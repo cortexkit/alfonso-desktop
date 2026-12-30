@@ -6,6 +6,7 @@
 
 use alfonso_core::drafts::Shared;
 use alfonso_core::gate::Press;
+use alfonso_core::panes::chat_files::removals::Item;
 use alfonso_core::panes::room::posting;
 use alfonso_core::panes::room::quote_box::{self as quotes, Remove};
 use alfonso_core::wire::Op;
@@ -395,7 +396,17 @@ pub(super) fn quote(s: &mut App, pane: u64, clicked: Option<(&str, &str)>, tx: &
 /// Removes one quote, joins the words it separated, and keeps the draft.
 pub(super) fn unquote(s: &mut App, pane: u64, room: &str, at: usize, tx: &mut Tx) {
     let which = s.windows.id_of(tx.window_key());
-    if editor(s, which, room).remove(at, &quote_keys(pane, room), tx) {
+    let draft = editor(s, which, room);
+    draft.break_typing();
+    if let Some(removed) = draft.remove(at, &quote_keys(pane, room), tx) {
+        let words = draft.saved();
+        if let Some(shared) = Shown::quiet(&mut s.panes.room_posts)
+            .drafts
+            .by_room
+            .get_mut(room)
+        {
+            shared.removals.record(words, Item::Quote(removed));
+        }
         keep_draft(s, which, room);
     }
 }
@@ -404,7 +415,42 @@ pub(super) fn quote_key(s: &mut App, pane: u64, room: &str, event: &KeyEvent, tx
     if s.panes.room_posts.drafts.draft(room).is_none() {
         return false;
     }
-    match editor(s, tx.window_key(), room).key(&quote_keys(pane, room), event, tx, 0) {
+    let which = s.windows.id_of(tx.window_key());
+    let layout = s.windows.get(which).layout.on;
+    let keys = quote_keys(pane, room);
+    let draft = editor(s, which, room);
+    if let Some((step, can_type)) = draft.history_key(&keys, event, tx) {
+        if layout {
+            return false;
+        }
+        let words = draft.saved();
+        let next = s
+            .panes
+            .room_posts
+            .drafts
+            .by_room
+            .get(room)
+            .and_then(|shared| shared.removals.next(step, &words, can_type));
+        let Some((id, Item::Quote(quote))) = next else {
+            return false;
+        };
+        let quote = quote.clone();
+        let draft = editor(s, which, room);
+        if let Some(item) = draft.quote_history(step, quote, &keys, tx) {
+            draft.break_typing();
+            let words = draft.saved();
+            if let Some(shared) = Shown::quiet(&mut s.panes.room_posts)
+                .drafts
+                .by_room
+                .get_mut(room)
+            {
+                shared.removals.did(step, id, words, item);
+            }
+            keep_draft(s, which, room);
+        }
+        return true;
+    }
+    match draft.key(&keys, event, tx, 0) {
         KeyUse::Remove(Remove::Quote(index)) => {
             unquote(s, pane, room, index, tx);
             true

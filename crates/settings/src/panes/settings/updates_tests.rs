@@ -2,6 +2,7 @@ use super::*;
 
 fn pending(id: &str, name: &str, from: &str, to: &str, finish: Finish) -> Pending {
     Pending {
+        changes: None,
         id: id.into(),
         name: name.into(),
         from: Some(from.into()),
@@ -21,11 +22,13 @@ fn only_pending(pending: Vec<Pending>) -> Computer {
     }
 }
 
-/// What a check found: only an update waiting for a restart.
-fn only_restart(ready: Ready) -> Computer {
-    Computer {
-        restart: Some(ready),
-        ..Computer::default()
+fn waiting_alfonso() -> Own {
+    Own {
+        restart: Some(Ready {
+            name: "Alfonso".into(),
+            version: "0.1.1".into(),
+        }),
+        ..Own::default()
     }
 }
 
@@ -49,6 +52,7 @@ fn updates(computer: Section<Computer>, catalog: Section<Vec<PackageUpdate>>) ->
     Updates {
         checked_at: None,
         computer,
+        own: Own::default(),
         catalog,
     }
 }
@@ -85,14 +89,8 @@ fn pending_updates_list_each_with_its_versions_and_one_update_button() {
     assert_eq!(
         words,
         [
-            (
-                "Alfonso",
-                "0.1.0 \u{2192} 0.1.1 \u{b7} Restart Alfonso to finish the update."
-            ),
-            (
-                "Voice & Media",
-                "1.2.0 \u{2192} 1.2.1 \u{b7} This module will restart."
-            ),
+            ("Alfonso", "0.1.0 \u{2192} 0.1.1"),
+            ("Voice & Media", "1.2.0 \u{2192} 1.2.1"),
         ]
     );
     assert_eq!(
@@ -136,13 +134,11 @@ fn pending_updates_list_each_with_its_versions_and_one_update_button() {
 
 #[test]
 fn an_update_waiting_for_a_restart_offers_only_the_restart() {
-    let facts = updates(
-        Section::Known(only_restart(Ready {
-            name: "Alfonso".into(),
-            version: "0.1.1".into(),
-        })),
+    let mut facts = updates(
+        Section::Known(Computer::default()),
         Section::Known(Vec::new()),
     );
+    facts.own = waiting_alfonso();
     let computer = facts.computer();
     assert_eq!(
         computer.rows,
@@ -264,9 +260,9 @@ fn rows(shown: &Shown) -> Vec<(&str, &str, Option<&str>)> {
 }
 
 /// An update waiting for a restart and updates to install show together:
-/// the restart first, then the updates in the order given, with both the
-/// restart button and Update this computer…; only an update with notes
-/// offers Release notes, and each way of finishing has its own words.
+/// the restart first, then the updates by name, with both the restart
+/// button and Update this computer…. Only updates with a link offer Release
+/// notes.
 #[test]
 fn a_restart_and_updates_show_together_with_notes_only_where_there_are_notes() {
     let mut vault = pending(
@@ -277,14 +273,8 @@ fn a_restart_and_updates_show_together_with_notes_only_where_there_are_notes() {
         Finish::ServiceRestarts,
     );
     vault.notes = None;
-    let facts = updates(
+    let mut facts = updates(
         Section::Known(Computer {
-            failed: None,
-            by_hand: false,
-            restart: Some(Ready {
-                name: "Alfonso".into(),
-                version: "0.1.1".into(),
-            }),
             pending: vec![
                 pending(
                     "voice-media",
@@ -306,26 +296,21 @@ fn a_restart_and_updates_show_together_with_notes_only_where_there_are_notes() {
         }),
         Section::Known(Vec::new()),
     );
+    facts.own = waiting_alfonso();
     let computer = facts.computer();
     assert_eq!(
         rows(&computer),
         [
             ("Alfonso 0.1.1 is ready", RESTART_LATER, Some(RESTART)),
             (
-                "Voice and Media",
-                "1.2.0 \u{2192} 1.2.1 \u{b7} This module will restart.",
-                Some(RELEASE_NOTES)
-            ),
-            (
-                "Credential Vault",
-                "1.0.0 \u{2192} 2.0.0 \u{b7} The service will restart.",
-                None
-            ),
-            // Nothing is said about restarting, and nothing trails the
-            // versions; its release notes are offered all the same.
-            (
                 "Agent Foundational Toolkit",
                 "1.0.0 \u{2192} 2.0.0",
+                Some(RELEASE_NOTES)
+            ),
+            ("Credential Vault", "1.0.0 \u{2192} 2.0.0", None),
+            (
+                "Voice and Media",
+                "1.2.0 \u{2192} 1.2.1",
                 Some(RELEASE_NOTES)
             ),
         ]
@@ -411,7 +396,6 @@ fn skipped_software_shows_apart_without_actions_and_never_as_up_to_date() {
                     "Some parts will stay as they are because their versions are unknown.",
                 ),
             ],
-            ..Computer::default()
         }),
         Section::Known(Vec::new()),
     );
@@ -420,7 +404,7 @@ fn skipped_software_shows_apart_without_actions_and_never_as_up_to_date() {
         rows(&computer),
         [(
             "Credential Vault",
-            "1.0.0 \u{2192} 2.0.0 \u{b7} This module will restart.",
+            "1.0.0 \u{2192} 2.0.0",
             Some(RELEASE_NOTES)
         )]
     );
@@ -445,21 +429,34 @@ fn skipped_software_shows_apart_without_actions_and_never_as_up_to_date() {
 
     // An update waiting for a restart is not one to install: the section
     // still reads as skipped, and offers only the restart.
-    let staged = updates(
+    let mut staged = updates(
         Section::Known(Computer {
-            restart: Some(Ready {
-                name: "Alfonso".into(),
-                version: "0.1.1".into(),
-            }),
             skipped: vec![skipped("Automations", "The installed version is unknown.")],
             ..Computer::default()
         }),
         Section::Known(Vec::new()),
     );
+    staged.own = waiting_alfonso();
     assert_eq!(staged.computer().rows.len(), 1);
     assert_eq!(staged.computer().all, None);
     assert_eq!(staged.skipped().unwrap().heading, SKIPPED);
     assert!(staged.title_entry());
+}
+
+#[test]
+fn a_waiting_version_is_shown_while_the_first_check_runs() {
+    let mut facts = updates(Section::Checking, Section::Checking);
+    facts.own = waiting_alfonso();
+    let card = facts.computer();
+    assert_eq!(
+        rows(&card),
+        [
+            ("Alfonso 0.1.1 is ready", RESTART_LATER, Some(RESTART)),
+            ("", CHECKING, None),
+        ]
+    );
+    assert!(facts.title_entry());
+    assert_eq!(facts.restarts_into(), Some("0.1.1"));
 }
 
 /// Nothing is listed as skipped while This computer's facts aren't known.

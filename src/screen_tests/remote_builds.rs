@@ -1,7 +1,7 @@
 //! Settings for building on a server, in whole windows. The Remote Builds
 //! module (`motor`), and the remote runs group of AFT and Prefrontal (the
-//! setting `/remote_exec` and everything under it), show only while a
-//! fresh positive Remote Builds answer for this computer is held. Each
+//! setting `/remote_exec` and everything under it), show while the last
+//! clear answer for this account on this computer is positive. Each
 //! answer here is a reply's bytes, decoded and held by the read the app
 //! itself runs and handed to the read a poll started. No daemon, account,
 //! build server or lease is reached: the window draws the design sample,
@@ -38,6 +38,7 @@ mod demand;
 mod focus;
 mod places;
 mod reviews;
+mod steady;
 
 const MOTOR: &str = "motor";
 /// An unrelated module whose catalog entry carries Remote Builds' title.
@@ -257,6 +258,16 @@ fn grant(rt: &mut Runtime<App>) -> offline::Watch {
     answer(rt, positive(ACCOUNT, now));
     assert!(proof(rt).is_some(), "a fresh positive is held");
     watch
+}
+
+fn deny(rt: &mut Runtime<App>, watch: &offline::Watch) {
+    rt.update(|s, _| {
+        watch.end(&mut s.data);
+        watch.relist(&mut s.data);
+    });
+    let now = clock(rt).get();
+    answer(rt, reply(Some(false), Some(ACCOUNT), now));
+    assert_eq!(proof(rt), None);
 }
 
 fn proof(rt: &Runtime<App>) -> Option<u64> {

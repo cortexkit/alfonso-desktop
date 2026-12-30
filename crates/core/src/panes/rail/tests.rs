@@ -1,5 +1,5 @@
-use super::fixture::{alfonso, drawn, fleet, ids, placed};
-use super::{Choice, RailList, Sort, Tree, lay_out, order};
+use super::fixture::{alfonso, archived, drawn, fleet, ids, pending, placed};
+use super::{Choice, RailList, Sort, Tree, hidden_words, lay_out, order};
 use crate::model::{Model, Workspace};
 
 #[test]
@@ -78,7 +78,10 @@ fn a_project_moved_into_a_chosen_workspace_stays_chosen_and_counts_once() {
         drawn(&lay_out(&model, &chosen, &[])),
         ["# Other", "p1", "p2", "# Studio", "w1", "w2"]
     );
-    assert_eq!(chosen.tag(&tree(&model)).as_deref(), Some("2 selected"));
+    assert_eq!(
+        chosen.showing(&tree(&model)).as_deref(),
+        Some("Studio and proj")
+    );
 
     move_project(&mut model, studio);
     assert_eq!(
@@ -88,7 +91,7 @@ fn a_project_moved_into_a_chosen_workspace_stays_chosen_and_counts_once() {
     );
     assert_eq!(admitted(&model), 4);
     assert_eq!(chosen.counted(&tree(&model)), [&chosen.choices[0]]);
-    assert_eq!(chosen.tag(&tree(&model)).as_deref(), Some("Studio"));
+    assert_eq!(chosen.showing(&tree(&model)).as_deref(), Some("Studio"));
     assert_eq!(chosen.foot(&tree(&model)), "1 selected");
 
     move_project(&mut model, other);
@@ -115,4 +118,50 @@ fn a_project_moved_into_a_chosen_workspace_stays_chosen_and_counts_once() {
     );
     assert_eq!(off.sort, Sort::Name);
     assert_eq!(ids(&order(&model, &off)).len(), 5);
+}
+
+#[test]
+fn hidden_counts_only_active_fonsos_that_are_not_visible() {
+    let mut model = fleet(vec![
+        placed(
+            alfonso("a", "A"),
+            Some(("first", "First")),
+            Some(("p", "One")),
+        ),
+        placed(
+            pending(alfonso("b", "B"), 4),
+            Some(("first", "First")),
+            None,
+        ),
+        pending(alfonso("c", "C"), 2),
+        alfonso("d", "D"),
+        archived(pending(alfonso("gone", "Gone"), 1)),
+    ]);
+    let mut list = RailList {
+        choices: vec![Choice::Workspace("first".into())],
+        ..RailList::default()
+    };
+    let rail = lay_out(&model, &list, &[]);
+    assert_eq!((rail.hidden, rail.hidden_waiting), (2, 1));
+    let shown = ["c", "c", "gone"];
+    let rail = lay_out(&model, &list, &shown);
+    assert_eq!((rail.hidden, rail.hidden_waiting), (1, 0));
+    let words = hidden_words(&list, rail.hidden, rail.hidden_waiting).unwrap();
+    assert_eq!(words.visible, "1 more elsewhere");
+    assert_eq!(words.spoken, "1 more in another workspace");
+
+    list.choices = vec![Choice::Project("p".into())];
+    let rail = lay_out(&model, &list, &shown);
+    assert_eq!((rail.hidden, rail.hidden_waiting), (2, 1));
+    let words = hidden_words(&list, rail.hidden, rail.hidden_waiting).unwrap();
+    assert_eq!(words.visible, "2 more, 1 waits for you");
+    assert_eq!(words.spoken, "2 more hidden by the filter, 1 waits for you");
+
+    model
+        .agents
+        .retain(|agent| !matches!(agent.id.as_str(), "b" | "d"));
+    let hidden = lay_out(&model, &list, &shown).hidden;
+    assert_eq!(hidden, 0);
+    assert!(hidden_words(&list, hidden, 0).is_none());
+    assert_eq!(lay_out(&model, &RailList::default(), &[]).hidden, 0);
 }

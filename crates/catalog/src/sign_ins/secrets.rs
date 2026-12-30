@@ -1,6 +1,7 @@
 //! Presentation and write eligibility for the local vault's agent secrets.
 
 mod deposit;
+pub mod edit;
 pub mod fleet;
 mod key_place;
 pub mod there;
@@ -19,7 +20,7 @@ use super::state::Input;
 use super::versions::{Answer, Chooser, Face, Noun, Refresh, Subject};
 
 pub use deposit::{site_login, sudo_password};
-pub use key_place::{KeyPlace, key_place};
+pub use key_place::{KeyPlace, key_path, key_place};
 pub use secrets::Kind;
 pub use words::*;
 

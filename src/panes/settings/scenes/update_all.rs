@@ -229,6 +229,7 @@ fn long() -> Vec<Package> {
 pub(crate) fn listed(packages: &[Package]) -> Updates {
     Updates {
         checked_at: None,
+        own: Default::default(),
         computer: Section::Known(Computer::default()),
         catalog: Section::Known(
             packages

@@ -8,7 +8,9 @@ use alfonso_core::setup::upgrade::{NeedsApproval, Preview};
 use rune::{Color, Cursor, El, ScrollSpec, Tx, col, el, row, text};
 
 use super::{BACKUP, Opened, backup_ticked, key_of, open_settings, settings_key};
-use crate::dialog::setup::draw::{part_row, part_row_saying, prompt, run_in_a_terminal, words};
+use crate::dialog::setup::draw::{
+    part_row, part_row_saying, part_waiting, prompt, run_in_a_terminal, words,
+};
 use crate::dialog::{Foot, FootAction, Frame, Ground, Head, Weight, foot_action};
 use crate::icons;
 use crate::palette::Palette;
@@ -153,10 +155,27 @@ fn body(s: &InWindow, page: &Page<'_>, height: f32) -> Vec<El> {
         Page::AllStay(_) => Vec::new(),
         Page::Running => run.map_or_else(Vec::new, |run| {
             let state = &run.state;
-            let rows = state
-                .parts
-                .iter()
-                .map(|part| part_row(p, part, setup_rules::standing(state)));
+            let rows = state.parts.iter().map(|part| {
+                let standing = setup_rules::standing(state);
+                let wait = s
+                    .data
+                    .update
+                    .waiting
+                    .iter()
+                    .find(|row| row.part == part.plan.component);
+                match wait {
+                    Some(wait) => part_waiting(
+                        p,
+                        part,
+                        standing,
+                        &wait.line,
+                        wait.key
+                            .as_ref()
+                            .map(|key| super::drain::row_action(p, key)),
+                    ),
+                    None => part_row(p, part, standing),
+                }
+            });
             // A prompt's box says what happens now, before the first stage.
             let waits = state.prompt.is_some() && state.phase.is_none();
             (!waits)

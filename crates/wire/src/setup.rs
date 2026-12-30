@@ -21,6 +21,7 @@ pub mod state;
 #[cfg(test)]
 mod tests;
 pub mod upgrade;
+pub mod waiting;
 
 pub const SCHEMA: &str = "ck.setup.event/v1";
 
@@ -304,6 +305,10 @@ pub enum Event {
     Start(Start),
     Plan(Plan),
     Part(PartUpdate),
+    Waiting(waiting::Waiting),
+    WaitingOver {
+        module_id: String,
+    },
     Question(Question),
     /// A system prompt `ck` itself raises is about to show.
     Prompt {
@@ -366,6 +371,10 @@ pub(crate) fn event(kind: String, mut fields: Fields) -> serde_json::Result<Even
         "start" => Event::Start(fields.decode()?),
         "plan" => Event::Plan(fields.decode()?),
         "part" => Event::Part(part(fields)?),
+        "waiting" => Event::Waiting(fields.decode()?),
+        "waiting_over" => Event::WaitingOver {
+            module_id: fields.take("module_id")?,
+        },
         "question" => Event::Question(fields.decode()?),
         "prompt" => Event::Prompt {
             sentence: fields.take("sentence")?,

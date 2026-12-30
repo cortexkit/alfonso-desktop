@@ -376,9 +376,11 @@ impl Live {
         let Some(conn) = self.history_conn(data, &start.at) else {
             return;
         };
+        let declarations = data.approval_declarations();
         let out = self.out.clone();
         self.runtime.spawn(async move {
-            let read = history::read(&conn, &start.query, start.before.as_deref()).await;
+            let read =
+                history::read(&conn, &start.query, start.before.as_deref(), declarations).await;
             out.change(move |data| data.answer_history_landed(&start, read));
         });
     }

@@ -386,36 +386,39 @@ fn backup_the_limit_is_typed_in_gb_and_a_limit_below_what_is_stored_is_refused()
     assert_eq!(limit::field_words(None), "");
     let (set, used) = (Some(1_000_000_000), Some(12_615));
     assert_eq!(
-        limit::typed("5", set, used),
+        limit::typed("5", set, used, None),
         limit::Typed::Set(5_000_000_000)
     );
     for words in [" 0.5 ", " 0,5 ", "0,500"] {
         assert_eq!(
-            limit::typed(words, set, used),
+            limit::typed(words, set, used, None),
             limit::Typed::Set(500_000_000)
         );
     }
-    assert_eq!(limit::typed("1", set, used), limit::Typed::Unchanged);
+    assert_eq!(limit::typed("1", set, used, None), limit::Typed::Unchanged);
     // The field shows three decimals. Saved as it opened, it moves no limit
     // that has more, and a nearby one is still a new limit.
     let odd = Some(2_500_400_123);
     assert_eq!(limit::field_words(odd), "2.5");
     for words in ["2.5", "2.50"] {
-        assert_eq!(limit::typed(words, odd, used), limit::Typed::Unchanged);
+        assert_eq!(
+            limit::typed(words, odd, used, None),
+            limit::Typed::Unchanged
+        );
     }
     assert_eq!(
-        limit::typed("2.501", odd, used),
+        limit::typed("2.501", odd, used, None),
         limit::Typed::Set(2_501_000_000)
     );
     assert_eq!(
-        limit::typed("0", set, used),
+        limit::typed("0", set, used, None),
         limit::Typed::Refused(
             "You already store 13 KB, so the limit can\u{2019}t be lower than that.".into()
         )
     );
     for words in ["", "five", "-1", "1e3", "1.2.3", "1,5.2"] {
         assert_eq!(
-            limit::typed(words, set, used),
+            limit::typed(words, set, used, None),
             limit::Typed::Refused(limit::NOT_A_NUMBER.into()),
             "{words:?}"
         );
@@ -440,5 +443,52 @@ fn backup_the_limit_is_typed_in_gb_and_a_limit_below_what_is_stored_is_refused()
             used
         ),
         "Verifying it\u{2019}s you didn\u{2019}t complete, so the limit wasn\u{2019}t changed."
+    );
+}
+
+#[test]
+fn backup_account_maximum_preserves_an_old_limit_but_refuses_a_new_one_above_it() {
+    let maximum = Some(100_000_000_000);
+    let old = Some(140_000_000_000);
+    assert_eq!(limit::field_words(old), "140");
+    assert_eq!(
+        limit::typed("140", old, None, maximum),
+        limit::Typed::Unchanged
+    );
+    assert_eq!(
+        limit::typed("100", old, None, maximum),
+        limit::Typed::Set(100_000_000_000)
+    );
+    assert_eq!(
+        limit::typed("145", old, None, maximum),
+        limit::Typed::Refused("At most 100 GB for one account.".into())
+    );
+    assert_eq!(
+        limit::typed("130", old, None, maximum),
+        limit::Typed::Refused("At most 100 GB for one account.".into())
+    );
+    assert_eq!(
+        limit::typed("145", old, None, None),
+        limit::Typed::Set(145_000_000_000)
+    );
+}
+
+#[test]
+fn backup_account_maximum_shows_the_recorded_refusal_but_not_raw_gateway_text() {
+    let all: Value = serde_json::from_str(include_str!(
+        "../../../../../fixtures/engram-account-limit-1230-pretag/samples.json"
+    ))
+    .unwrap();
+    let reply = &all["/samples/quota-above-account-limit"]["reply"];
+    let mut refusal: Refusal = serde_json::from_value(reply.clone()).unwrap();
+    assert_eq!(
+        limit::failure(&Failure::Refused(refusal.clone()), None),
+        reply["message"].as_str().unwrap(),
+    );
+    refusal.code = "gateway_refused".into();
+    refusal.message = "raw gateway reply: quota_above_account_limit".into();
+    assert_eq!(
+        limit::failure(&Failure::Refused(refusal), None),
+        "Something went wrong in Backup and Restore, so the limit wasn’t changed."
     );
 }

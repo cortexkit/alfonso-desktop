@@ -14,13 +14,16 @@
 //! once its filing is listed again unchanged ([`Attempts::take_back`]). It
 //! then belongs to no window: the one that shows the card goes on with it.
 
+use subc_client_rs::{CallError, CallOptions};
+
 use super::replies::{self, Chosen, Committed};
 use super::{Handoff, Review};
 use crate::approvals_under_way::{Key, Kind, Stage, UnderWay, Written};
 use crate::fleet_secret_card::MOST_SAFE;
 use crate::wire::consent::{AnswerRequest, Approvals, Card};
-use crate::wire::vault_answer::Stopped;
+use crate::wire::vault_answer::{Status, StatusTarget, Stopped};
 use crate::wire::vault_cards::ApprovalRequest;
+use crate::wire::{Op, maybe_sent};
 
 /// The app-wide key of one filing on this computer's list: M, the card and
 /// its round as served, an omitted round apart from an explicit zero.
@@ -104,6 +107,18 @@ struct Allow<O> {
     epoch: u64,
 }
 
+impl<O> Allow<O> {
+    fn status(&self) -> Box<Status> {
+        let review = self.handoff.review();
+        Box::new(Status::new(StatusTarget::fleet(
+            review.card(),
+            review.key().round(),
+            review.filing(),
+            review.duration(),
+        )))
+    }
+}
+
 #[derive(Debug)]
 enum Attempt<O> {
     /// The vault commit was handed on, and nothing has come back yet.
@@ -131,7 +146,11 @@ enum Attempt<O> {
     Allowed,
     /// What the vault made of the commit can't be known: only the same commit
     /// can go, which it answers as it did before.
-    Spent { allow: Allow<O>, stopped: Stopped },
+    Spent {
+        allow: Allow<O>,
+        stopped: Stopped,
+        status: Box<Status>,
+    },
     /// A Decline was handed on, so nothing more goes.
     Declined,
 }
@@ -161,14 +180,35 @@ impl Commit {
         &self.request
     }
 
-    /// Waits until the commit is on disk, before it leaves.
-    pub fn written(&self) -> Written {
-        self.under_way.written()
+    /// Sends the commit through `call`, once, after it is on disk. The time
+    /// `call` gets is the one a person may take to confirm: with less, the
+    /// app would call an approval lost while its question is still open.
+    pub async fn send<F>(
+        self,
+        call: impl FnOnce(Op, serde_json::Value, CallOptions) -> F,
+    ) -> Result<Vec<u8>, CallError>
+    where
+        F: Future<Output = Result<Vec<u8>, CallError>>,
+    {
+        self.under_way.written().await;
+        let request = &self.request;
+        let reply = call(request.op, request.params.clone(), request.options()).await;
+        if let Err(error) = &reply
+            && maybe_sent(error)
+        {
+            crate::log_line!(
+                "{}: the answer to {} was lost: {error}",
+                request.op.module(),
+                request.op.name()
+            );
+        }
+        self.returned(&reply);
+        reply
     }
 
     /// Notes a grant as soon as the vault's `reply` is here, so that the app
     /// closing before a window takes the reply doesn't lose it.
-    pub fn returned(&self, reply: &Result<Vec<u8>, subc_client_rs::CallError>) {
+    pub fn returned(&self, reply: &Result<Vec<u8>, CallError>) {
         let read = replies::committed(&self.request, &self.request_id, reply, 0);
         if read == Committed::Granted {
             self.under_way.granted(&self.kept);
@@ -217,6 +257,7 @@ impl<O> Attempts<O> {
             };
             let attempt = match entry.stage {
                 Stage::Asked => Attempt::Spent {
+                    status: allow.status(),
                     allow,
                     stopped: Stopped::Unconfirmed,
                 },
@@ -331,13 +372,34 @@ impl<O> Attempts<O> {
     /// None for a card that changed since: its Allow was another's.
     pub fn stopped<'a>(&'a self, card: &Card) -> Option<(&'a Handoff, &'a Stopped)> {
         self.held.iter().find_map(|(_, attempt)| match attempt {
-            Attempt::Granted { allow, stopped, .. } | Attempt::Spent { allow, stopped }
+            Attempt::Granted { allow, stopped, .. } | Attempt::Spent { allow, stopped, .. }
                 if same_filing(allow.handoff.review(), card) =>
             {
                 Some((&*allow.handoff, stopped))
             }
             _ => None,
         })
+    }
+
+    /// The status reads of uncertain fleet commits, shared by every window.
+    pub fn statuses(&self) -> impl Iterator<Item = &Status> {
+        self.held.iter().filter_map(|(_, attempt)| match attempt {
+            Attempt::Spent { status, .. } => Some(&**status),
+            _ => None,
+        })
+    }
+
+    pub fn status_mut(&mut self, target: &StatusTarget) -> Option<&mut Status> {
+        self.held
+            .iter_mut()
+            .find_map(|(key, attempt)| match attempt {
+                Attempt::Spent { status, .. }
+                    if key.card == target.id() && status.target().same_filing(target) =>
+                {
+                    Some(&mut **status)
+                }
+                _ => None,
+            })
     }
 
     /// Takes the next step of the Allow of `card` that stopped, over the
@@ -467,6 +529,7 @@ impl<O> Attempts<O> {
             }
             Committed::NotSent | Committed::TooLate => None,
             Committed::Uncertain => Some(Attempt::Spent {
+                status: allow.status(),
                 allow,
                 stopped: Stopped::Unconfirmed,
             }),

@@ -312,7 +312,7 @@ pub(in crate::panes::ask_dialog) fn pressed(s: &mut App, index: usize, press: Pr
         let Some(option) = opened.taken.options.iter().find(|o| o.grant).cloned() else {
             return;
         };
-        send::give_approval(s, tx.window_key(), option, &control, press);
+        send::give_approval(s, option, &control, press, tx);
         return;
     }
     if choice == Choice::Decline && record.expires_at.is_some_and(|at| at <= when) {
@@ -342,7 +342,7 @@ pub(in crate::panes::ask_dialog) fn pressed(s: &mut App, index: usize, press: Pr
     {
         return;
     }
-    send::give_approval(s, tx.window_key(), option, &control, press);
+    send::give_approval(s, option, &control, press, tx);
 }
 
 pub(super) fn draw(
@@ -351,7 +351,7 @@ pub(super) fn draw(
     window: [f32; 2],
     record: &Card,
     gone: bool,
-) -> crate::dialog::Surface {
+) -> crate::dialog::Drawing {
     let p = &s.palette;
     let decoded = access::access(record.vault.as_ref());
     let view = access::view(
@@ -376,27 +376,33 @@ pub(super) fn draw(
     );
     let title_style = TextStyle::new(22., MEDIUM).lh(28.).family(SERIF);
     let (heading, title) = styled_text(s, opened, CodeSlot::Title, &view.title, title_style, p.ink);
+    let recording = super::spoken::Scope::begin(s, opened, &title);
     if confirmation::waiting(s, opened) {
+        let description =
+            recording.finish(s, opened, deadline.as_ref(), record.no_answer.as_deref());
         return surface(
             s,
             opened,
             window,
-            [
-                super::heading(
-                    s,
-                    access::REQUESTER,
-                    deadline.as_ref(),
-                    None,
-                    &icons::KEY_ROUND,
-                    false,
-                ),
-                col()
-                    .min_w(0.)
-                    .px(INSET)
-                    .pb(INSET)
-                    .child(heading.role("heading").label(title.clone())),
-                confirmation::waiting_foot(s),
-            ],
+            (
+                [
+                    super::heading(
+                        s,
+                        access::REQUESTER,
+                        deadline.as_ref(),
+                        None,
+                        &icons::KEY_ROUND,
+                        false,
+                    ),
+                    col()
+                        .min_w(0.)
+                        .px(INSET)
+                        .pb(INSET)
+                        .child(heading.role("heading").label(title.clone())),
+                    confirmation::waiting_foot(s),
+                ],
+                description,
+            ),
             600.,
             &title,
             p.paper,
@@ -456,11 +462,11 @@ pub(super) fn draw(
                 .as_deref()
                 .map(|line| fact(s, &icons::MONITOR, line)),
         )
-        .children(
-            view.expiry
-                .as_deref()
-                .map(|line| fact(s, &icons::CLOCK, line)),
-        );
+        .children(view.expiry.as_deref().map(|line| {
+            super::spoken::expiry(line);
+            super::spoken::without(|| fact(s, &icons::CLOCK, line))
+        }));
+    let description = recording.finish(s, opened, deadline.as_ref(), record.no_answer.as_deref());
 
     let choices = if opened.change.waits() {
         opened.change.choices.borrow().clone()
@@ -480,13 +486,21 @@ pub(super) fn draw(
                 .map(|(index, choice)| button(s, opened, record, choice, index)),
         );
     let status = |line: El| line.key("approval-status").px(S4).role("status");
-    if let Some(over) = opened.exchange.over.as_deref() {
+    let vault_status = gone.then(|| send::vault_status::line(s, opened)).flatten();
+    if let Some(over) = opened.exchange.over.as_deref().filter(|over| {
+        vault_status.is_none() || decoded.is_some_and(|a| access::approval_done(&a.kind) == *over)
+    }) {
         let done = decoded.is_some_and(|a| access::approval_done(&a.kind) == over);
         foot = foot.child(status(if done {
             fact(s, &icons::CIRCLE_CHECK, over).px(0.)
         } else {
             words(s, over, SMALL, p.ink_2)
         }));
+    } else if let Some(line) = vault_status {
+        foot = foot.children(
+            line.as_deref()
+                .map(|line| status(words(s, line, SMALL, p.ink_2))),
+        );
     } else {
         let confirmation = confirmation::note(
             s,
@@ -558,7 +572,15 @@ pub(super) fn draw(
             foot = foot.child(words(s, line, SMALL, p.ink_2).px(S4).role("status"));
         }
     }
-    surface(s, opened, window, [head, body, foot], 600., &title, p.paper)
+    surface(
+        s,
+        opened,
+        window,
+        ([head, body, foot], description),
+        600.,
+        &title,
+        p.paper,
+    )
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]

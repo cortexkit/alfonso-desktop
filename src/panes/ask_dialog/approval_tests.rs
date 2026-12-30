@@ -15,10 +15,14 @@ use super::*;
 
 mod access;
 mod connect;
+mod descriptions;
+mod folders;
 mod grant_routes;
 mod media;
 mod media_terms;
 mod permission;
+mod program_input;
+mod recovery_transfer;
 pub(in crate::panes::ask_dialog) mod return_keys;
 mod settings_here;
 use crate::screen_tests::{click, rect_of, settle, top_of, window_of};

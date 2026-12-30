@@ -186,15 +186,34 @@ pub(crate) fn draw(s: &InWindow, opened: &Opened, window_width: f32) -> Frame {
     // The ticks of a review that is shown can give permissions that only
     // the person's signature gives.
     let signing = super::signed::signing(s, opened);
-    super::signed::keep_drawn(opened, &signing);
-    let signs = reviewed.is_some() && signing.checks();
-    let mut foot = foot(s, id, operation, &view, drawn, signs);
+    super::signed::keep_drawn(s, opened, &signing);
+    let approvals = view
+        .confirm
+        .as_ref()
+        .and_then(|_| super::signed::setup(s, s.id(), opened, &signing));
+    let revision = opened.lasting.setup_drawn.keep(approvals.as_ref());
+    let signs = reviewed.is_some() && signing.checks() && approvals.is_none();
+    let mut foot = foot(
+        s,
+        id,
+        operation,
+        &view,
+        drawn,
+        signs,
+        approvals.as_ref().map(|offer| (offer, revision)),
+    );
     if let Some(shown) = reviewed.filter(|_| view.confirm.is_some()) {
-        if let Some(note) = super::signed::note(opened, &signing) {
+        if let Some(note) = approvals
+            .as_ref()
+            .map(|offer| offer.note.clone())
+            .or_else(|| super::signed::note(opened, &signing))
+        {
             foot.note = Some(note);
             foot.note_wraps = true;
         }
-        foot.under = super::signed::under(&signing, shown);
+        if approvals.is_none() {
+            foot.under = super::signed::under(&signing, shown);
+        }
     }
     if let Some(shown) = reviewed.filter(|_| local) {
         let mut blocks = approval::blocks(shown, opened.computer());
@@ -1598,13 +1617,23 @@ fn files(s: &App, compared: &Compared) -> El {
 /// so its foot only closes. Where the press also `signs` permissions, a
 /// quiet note before the button says that this computer checks it's the
 /// person.
-fn foot(s: &App, id: u64, operation: Operation, view: &View, drawn: Drawn, signs: bool) -> Foot {
+fn foot(
+    s: &App,
+    id: u64,
+    operation: Operation,
+    view: &View,
+    drawn: Drawn,
+    signs: bool,
+    setup: Option<(&crate::source::approval_key::local_setup::Offer, u64)>,
+) -> Foot {
     const RETURN: &[&str] = &["Return"];
     let confirm = view.confirm.as_ref();
     let ready = confirm.is_some_and(|confirm| confirm.enabled);
     let mut hints: Vec<Hint> = Vec::new();
     let mut named = None;
-    if let Some(confirm) = confirm.filter(|_| ready) {
+    if let Some((offer, _)) = setup.filter(|(offer, _)| offer.ready()) {
+        named = Some(offer.label.clone());
+    } else if let Some(confirm) = confirm.filter(|_| ready) {
         // The hint names the action; an install's button names the version
         // too, and an approval's names its computer in both.
         if operation == Operation::ApproveHere {
@@ -1631,7 +1660,30 @@ fn foot(s: &App, id: u64, operation: Operation, view: &View, drawn: Drawn, signs
             )
         }),
     );
-    if let Some(confirm) = confirm {
+    if let Some((offer, revision)) = setup {
+        let step = offer.step.clone();
+        let ready = offer.ready();
+        let weight = if ready {
+            Weight::Primary
+        } else {
+            Weight::Preparing
+        };
+        foot.actions.push(
+            foot_action(s, super::SET_UP, &offer.label, weight)
+                .bind(move |button| {
+                    let button = button.focusable(ready).disabled(!ready).tab_index(TAB);
+                    match step {
+                        Some(step) => {
+                            crate::ui::pressable(button.cursor(Cursor::Pointer), move |s, tx| {
+                                super::signed::setup_pressed(s, id, &step, tx)
+                            })
+                        }
+                        None => button,
+                    }
+                })
+                .for_review(id, revision, None, None, ready),
+        );
+    } else if let Some(confirm) = confirm {
         let weight = if ready {
             Weight::Primary
         } else {
@@ -1661,7 +1713,15 @@ fn foot(s: &App, id: u64, operation: Operation, view: &View, drawn: Drawn, signs
                         control
                     }
                 })
-                .for_review(id, revision, connection, Some(inventory), ready),
+                .for_review(id, revision, connection, Some(inventory), ready)
+                .bind(|control| {
+                    row()
+                        .key(format!(
+                            "catalog-account-{}",
+                            s.data.approval_keys.settings.features().revision
+                        ))
+                        .child(control)
+                }),
         );
     }
     foot

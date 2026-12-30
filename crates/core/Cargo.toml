@@ -52,7 +52,6 @@ page-samples = ["alfonso-wire/page-samples"]
 # it on: script/source-checks looks.
 test-support = ["alfonso-analytics/test-support", "alfonso-settings/test-support", "alfonso-catalog/test-support", "alfonso-wire/test-support"]
 # The app's feature of the same name.
-permissions-preview = ["alfonso-wire/permissions-preview"]
 
 [dev-dependencies]
 alfonso-analytics = { path = "../analytics", features = ["test-support"] }

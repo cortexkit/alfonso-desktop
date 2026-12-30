@@ -404,6 +404,7 @@ fn a_computer_that_never_answers_does_not_hold_up_the_others() {
                 "last-read-permissions",
                 "incomplete-permissions",
                 "permissions-went-back",
+                "permissions-sign",
             ])
         );
     }

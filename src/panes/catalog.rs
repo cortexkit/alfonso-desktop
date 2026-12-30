@@ -30,7 +30,7 @@ use crate::icons;
 use crate::palette::Palette;
 use crate::shown::Shown;
 use crate::source::catalog_reads::{Icon, Reading, Wanted};
-use crate::state::{App, InWindow, Which};
+use crate::state::{App, InWindow, Which, WindowId};
 use crate::ui::action::{self, Size, Weight};
 use crate::ui::scale::{
     CATALOG_ORIGIN, CATALOG_ROW_GAP, RADIUS_CONTROL, S4, S6, S8, S10, S12, TITLE, TOOL_DESCRIPTION,
@@ -519,7 +519,26 @@ fn count(items: &[Item]) -> Option<String> {
     (listed > 0).then(|| listed.to_string())
 }
 
+pub(super) fn opening_ready(s: &App, window: WindowId) -> bool {
+    use crate::source::catalog_reads::CheckState;
+
+    let held = &s.data.cloud_catalog;
+    if own(s, window).chip == Chip::McpServers {
+        return s.data.connections.failed
+            || (s.data.connections.overview.is_some()
+                && (!shows_directory(s, window)
+                    || held.directory_read
+                    || held.directory_state == Reading::Failed));
+    }
+    held.list == Reading::Failed
+        || (held.packages.is_some()
+            && (held.installed.is_some() || held.installed_check.state == CheckState::Failed))
+}
+
 pub fn pane(s: &InWindow, pane: u64) -> Option<Drawn> {
+    if let Some(waiting) = super::first_picture::pane_body(s, pane, Component::Catalog, None) {
+        return Some(frame(s, pane, waiting, None, None));
+    }
     let items = Rc::new(items(s, s.id()));
     let keys = items.clone();
     let window = s.id();
@@ -560,23 +579,26 @@ pub fn pane(s: &InWindow, pane: u64) -> Option<Drawn> {
                 Shown::version(&s.data.connection_tools),
             )),
     );
-    Some(Drawn {
+    let action = personas::new_persona(s, pane)
+        .or_else(|| installs_servers(s, window).then(|| add_server(s, pane)));
+    Some(frame(s, pane, body, count, action))
+}
+
+fn frame(s: &InWindow, pane: u64, body: El, count: Option<String>, action: Option<El>) -> Drawn {
+    Drawn {
         body: col()
             .w_full()
             .grow(1.)
             .min_h(0.)
             .child(controls(s, pane))
-            .children(
-                personas::new_persona(s, pane)
-                    .or_else(|| installs_servers(s, window).then(|| add_server(s, pane))),
-            )
+            .children(action)
             .child(body),
         recessed: true,
         column: None,
         count,
         bare: false,
         trailing: None,
-    })
+    }
 }
 
 /// Line `item` of the list in pane `pane`. `room` is the width and height
@@ -1307,6 +1329,7 @@ fn controls(s: &InWindow, pane: u64) -> El {
         .on_press(move |s: &mut App, tx: &mut Tx| pick_chip(s, pane, one, tx))
     }));
     col()
+        .key("catalog-toolbar")
         .w_full()
         .min_w(0.)
         .px(GUTTER)

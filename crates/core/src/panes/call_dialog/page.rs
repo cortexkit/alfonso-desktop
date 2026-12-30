@@ -1,6 +1,6 @@
 //! The page parts supported by the desktop and the words each part speaks.
 
-pub use occipital_lang::{DisplayText, MarkdownKind, Tree, TreeNode, TreeValue};
+pub use occipital_lang::{Decimal, DisplayText, MarkdownKind, Tree, TreeNode, TreeValue};
 
 pub mod refresh;
 

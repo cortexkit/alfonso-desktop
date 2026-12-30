@@ -241,14 +241,11 @@ fn a_review_says_what_the_app_accepts_only_where_the_service_offers_it() {
             serde_json::json!(["picks.packages", "flow.growth_text", "package.changelog"])
         );
     }
-    // A service that offers lists with permissions to sign changes nothing
-    // until this app offers them, too.
-    let before: Vec<_> = plain.iter().map(|one| accepting(&s, one.clone())).collect();
+    // Older services still get the same request; only a service that lists
+    // the capability is asked for permissions to sign, and only by an
+    // Alfonso that is in the account.
+    s.data.approval_keys.settings.test_account(true);
     Shown::quiet(&mut s.data.cloud_catalog).signed_picks = true;
-    for (request, before) in plain.iter().zip(&before) {
-        assert_eq!(accepting(&s, request.clone()).body(), before.body());
-    }
-    let _offered = alfonso_core::permission_sign::offer_for_tests(true);
     for request in &plain {
         let sent = accepting(&s, request.clone());
         assert_eq!(

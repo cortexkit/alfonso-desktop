@@ -749,6 +749,10 @@ fn end(s: &InWindow, row: &Row, tab: i32) -> Option<El> {
             } else {
                 connect::ADD_KEY
             };
+            let enabled = !s.panes.sign_ins.vault.another_open(&row.need);
+            if !enabled {
+                sheet_view::spoken::line(words);
+            }
             let need = row.need.clone();
             let pressed_end = row.end.clone();
             Some(
@@ -758,7 +762,7 @@ fn end(s: &InWindow, row: &Row, tab: i32) -> Option<El> {
                     Weight::Plain,
                     Size::Compact,
                     // The vault takes one sign-in or new key at a time.
-                    !s.panes.sign_ins.vault.another_open(&row.need),
+                    enabled,
                     move |s: &mut App, tx: &mut rune::Tx| {
                         super::pressed(s, &need, &pressed_end, tx)
                     },
@@ -934,6 +938,11 @@ pub(in crate::panes::sign_ins) fn key_form(
                     move |s: &mut App, tx: &mut Tx| owner.choose_file(s, at, tx),
                 )
                 .key(of.field_key(at));
+                let choose = if sheet_view::spoken::active() {
+                    choose.label(format!("{}: {}", field.label, connect::CHOOSE_FILE))
+                } else {
+                    choose
+                };
                 col()
                     .grow(1.)
                     .min_w(0.)
@@ -996,6 +1005,8 @@ pub(in crate::panes::sign_ins) fn key_form(
             body.child(sheet_view::words(s, caption, SMALL, p.ink_3).key(of.part("name-caption")));
     }
     if asks {
+        sheet_view::spoken::line(words::MEDIA_SWITCH);
+        sheet_view::spoken::line(words::MEDIA_NOTE);
         let owner = of.clone();
         let changes = !standing.media_answered;
         body = body.child(session::field_line(
@@ -1017,6 +1028,9 @@ pub(in crate::panes::sign_ins) fn key_form(
         body = body.child(another_open(s, of.part("waits")));
     }
     let add_words = if lost { words::TRY_AGAIN } else { connect::ADD };
+    if !standing.sends {
+        sheet_view::spoken::line(add_words);
+    }
     let (adding, cancelling) = (of.clone(), of.clone());
     body.child(
         rune::row()
@@ -1067,6 +1081,8 @@ pub(in crate::panes::sign_ins) fn media_step(
     on: bool,
     tab: Option<i32>,
 ) -> El {
+    sheet_view::spoken::line(words::MEDIA_SWITCH);
+    sheet_view::spoken::line(words::MEDIA_NOTE);
     let (toggling, cancelling, continuing, keyed) =
         (of.clone(), of.clone(), of.clone(), of.clone());
     col()

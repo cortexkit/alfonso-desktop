@@ -104,7 +104,7 @@ pub struct ComputerLine {
     pub word: &'static str,
     /// The one sentence its recorded reason adds to its answer to the
     /// grant.
-    pub reason: Option<&'static str>,
+    pub reason: Option<String>,
     /// When it gave the answer shown, as it reports it, in Unix
     /// milliseconds; none when it reports no time.
     pub answered_at: Option<i64>,
@@ -237,15 +237,36 @@ fn single(frozen: &BTreeSet<String>) -> Option<String> {
 fn grant_answer(
     shared: &Shared,
     computer: &Computer,
-) -> (&'static str, Option<i64>, Option<&'static str>) {
+    machines: &Machines,
+) -> (&'static str, Option<i64>, Option<String>) {
     if shared.status_unavailable && !(computer.this_computer && computer.state == State::Applied) {
         return (NO_CONFIRMATION, None, None);
     }
     (
         grant_word(&computer.state),
         computer.result_at_ms,
-        reason_sentence(computer.reason.as_deref()),
+        answer_reason(computer, machines),
     )
+}
+
+/// The reason under a computer's answer. On another computer's row the
+/// sentence names that computer, because "this computer" is always the one the
+/// person sits at.
+fn answer_reason(computer: &Computer, machines: &Machines) -> Option<String> {
+    let reason = computer.reason.as_deref();
+    if computer.this_computer {
+        return reason_sentence(reason).map(str::to_owned);
+    }
+    let name = machines.called(computer).unwrap_or("That computer");
+    Some(match reason? {
+        "policy_denied" => format!("{name} doesn\u{2019}t allow this permission."),
+        "not_paired" => format!("{name} isn\u{2019}t paired with this computer."),
+        // It hasn't announced the key its answers are checked with.
+        "key_unknown" => format!("{name}\u{2019}s answers can\u{2019}t be checked here yet."),
+        "guard_unavailable" => format!("{name} can\u{2019}t run the required check."),
+        "signer_unknown" => format!("{name} doesn\u{2019}t recognize who signed the approval."),
+        _ => return None,
+    })
 }
 
 /// A computer's answer to the grant once a removal everywhere ended as
@@ -254,14 +275,15 @@ fn grant_answer(
 fn standing_answer(
     shared: &Shared,
     computer: &Computer,
-) -> (&'static str, Option<i64>, Option<&'static str>) {
+    machines: &Machines,
+) -> (&'static str, Option<i64>, Option<String>) {
     match &computer.state {
         State::Other(word) if word == "expired" && !shared.status_unavailable => (
             EXPIRED,
             computer.result_at_ms,
-            reason_sentence(computer.reason.as_deref()),
+            answer_reason(computer, machines),
         ),
-        _ => grant_answer(shared, computer),
+        _ => grant_answer(shared, computer, machines),
     }
 }
 
@@ -302,7 +324,7 @@ fn line(
         }
         _ if removed_here => ("Removed", None, None),
         _ if facts.local_pending.contains(machine) => (REVOKE_PENDING, None, None),
-        _ => grant_answer(shared, computer),
+        _ => grant_answer(shared, computer, machines),
     };
     let waits = word == REVOKE_PENDING;
     (
@@ -532,7 +554,7 @@ fn failed_card(
             let (word, answered_at, reason) = if computer.this_computer {
                 ("Removed", None, None)
             } else {
-                standing_answer(shared, computer)
+                standing_answer(shared, computer, machines)
             };
             ComputerLine {
                 machine_id: computer.machine_id.clone(),

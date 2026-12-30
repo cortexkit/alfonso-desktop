@@ -153,7 +153,7 @@ pub(super) fn draw(
     opened: &Opened,
     window: [f32; 2],
     card: &Card,
-) -> crate::dialog::Surface {
+) -> crate::dialog::Drawing {
     let p = &s.palette;
     let now = opened.card_now(s);
     let checked = card.grant_review();
@@ -170,6 +170,7 @@ pub(super) fn draw(
     };
     let compact = window[1] < 700.;
     let fonso = card.agent.as_deref().and_then(|id| s.model.agent(id));
+    let recording = super::spoken::Scope::begin(s, opened, title);
     let head = head(s, title, intro, fonso, deadline.as_ref(), compact);
     let body = col()
         .key("permission-body")
@@ -190,6 +191,7 @@ pub(super) fn draw(
                 .px(S4),
         ),
     };
+    let description = recording.finish(s, opened, deadline.as_ref(), card.no_answer.as_deref());
     let drawn = s
         .data
         .approval_keys
@@ -218,7 +220,7 @@ pub(super) fn draw(
         s,
         opened,
         window,
-        [head, body, foot],
+        ([head, body, foot], description),
         super::SheetSize {
             width: WIDTH,
             header_height: head_height,
@@ -1555,7 +1557,20 @@ fn list(s: &App, view: &review::Permission<'_>, compact: bool) -> El {
                 .min_w(0.)
                 .gap(caption_gap)
                 .child(caption(s, &view.caption).key(CAPTION))
-                .child(
+                .child({
+                    // Describe the same rows whether or not scrolling has mounted them.
+                    for row in rows.iter() {
+                        super::spoken::line(&row.heading);
+                        if let Some(place) = &row.place {
+                            super::spoken::line(place);
+                        }
+                        if let Some(note) = row.holder_note {
+                            super::spoken::line(note);
+                        }
+                        for (fact, _) in row.facts() {
+                            super::spoken::fact(fact.label, &fact.value);
+                        }
+                    }
                     panel(p).key("permission-rows").role("none").child(
                         col()
                             .w_full()
@@ -1574,8 +1589,8 @@ fn list(s: &App, view: &review::Permission<'_>, compact: bool) -> El {
                             // list at its first item built, so that item is
                             // always one the person can see.
                             .virtual_overscan(0., 0.),
-                    ),
-                ),
+                    )
+                }),
         )
         .children((!names.is_empty()).then(|| computers(s, &names, &nav, caption_gap)))
 }
@@ -1958,6 +1973,19 @@ fn details(
             )
     });
     let entries = checked.cloned().map(|checked| {
+        for index in 0..details.row_count() {
+            if let Some(entry) = review::detail_row(&checked, index) {
+                super::spoken::line(entry.resource_label);
+                super::spoken::line(entry.row_key);
+                for item in entry.entries() {
+                    super::spoken::line(item.id);
+                    if let Some(note) = item.group_note {
+                        super::spoken::line(&format!("{} · {}", note.label, note.effect));
+                    }
+                    super::spoken::line(item.digest);
+                }
+            }
+        }
         col()
             .w_full()
             .min_w(0.)

@@ -3,7 +3,7 @@
 //! fills what the app holds and opens the page as a press on the row does.
 
 use alfonso_core::panes::details_dialog::window::Part;
-use alfonso_core::panes::own_bot::{Accounts, Bot, End, Pick, Run, Standing, Step};
+use alfonso_core::panes::own_bot::{self as rules, Accounts, Bot, End, Pick, Run, Standing, Step};
 use rune::Tx;
 
 use crate::Scene;
@@ -30,10 +30,26 @@ pub(crate) const SCENES: &[Scene] = &[
     ("own-bot-row-unheard", |s| {
         row(s, Standing::Unheard { login: BOT.into() });
     }),
+    ("own-bot-row-retry-notices", |s| {
+        row(s, Standing::Unheard { login: BOT.into() });
+        hold(s, |bot| {
+            bot.notice_issue = Some(rules::NoticeIssue::Refused("relay_unavailable".into()))
+        });
+    }),
+    ("own-bot-row-retry-update", |s| {
+        row(s, Standing::Unheard { login: BOT.into() });
+        hold(s, |bot| {
+            bot.notice_issue = Some(rules::NoticeIssue::NeedsUpdate {
+                last: "relay_unavailable".into(),
+            })
+        });
+    }),
     ("own-bot-row-elsewhere", |s| {
         let computer = "studio".into();
         row(s, Standing::Elsewhere { computer });
     }),
+    ("own-bot-row-disabled", |s| row(s, Standing::Disabled)),
+    ("own-bot-row-moving", |s| row(s, Standing::Moving)),
     ("own-bot-row-long", |s| {
         long(s, |bot| {
             let login = LONG_BOT.into();
@@ -105,7 +121,16 @@ pub(crate) const SCENES: &[Scene] = &[
         end(s, Step::Allow, "vault_unavailable");
     }),
     ("own-bot-end-other", |s| {
-        end(s, Step::Allow, "relay_slot_limit");
+        end(s, Step::Allow, "github_app_failed");
+    }),
+    ("own-bot-end-notices-full", |s| {
+        end(s, Step::Allow, "relay_slot_limit")
+    }),
+    ("own-bot-end-old-vault", |s| {
+        end(s, Step::Repositories, "continue_needs_update")
+    }),
+    ("own-bot-end-missing", |s| {
+        end(s, Step::Repositories, "not_found")
     }),
     ("own-bot-end-long", |s| {
         long(s, |bot| bot.run = Some(Run::new()));
@@ -200,6 +225,7 @@ fn ended(s: &mut App, at: Step, code: &str) {
     run.end = Some(End {
         code: code.into(),
         computer: Some("studio".into()),
+        slug: None,
     });
     hold(s, |bot| bot.run = Some(run));
 }

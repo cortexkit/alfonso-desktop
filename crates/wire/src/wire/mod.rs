@@ -12,6 +12,7 @@ pub mod allowance;
 pub mod analytics;
 pub mod answer_history;
 pub mod app_confirm;
+pub mod approvers;
 pub mod archive;
 pub mod artifacts;
 pub mod ask_again;
@@ -51,6 +52,7 @@ pub mod delivery;
 pub mod details;
 pub mod device_access;
 pub mod device_approvals;
+pub mod device_removal;
 pub mod disk;
 pub mod dnd;
 pub mod download;
@@ -69,6 +71,7 @@ pub mod identity;
 pub mod import_run;
 pub mod ladder_choices;
 pub mod login;
+pub mod mail;
 pub mod map_states;
 pub mod mc_import;
 pub mod mcp_adapter;
@@ -133,10 +136,12 @@ pub mod session_facts;
 pub mod sessions;
 pub mod setting_status;
 pub mod settings;
+pub mod shared_permissions_use;
 pub mod shells;
 pub mod snapshot;
 pub mod speech_models;
 pub mod spend_limits;
+pub mod start_anew;
 pub mod start_status;
 pub mod steps;
 pub mod stop;
@@ -178,12 +183,32 @@ use serde::Serialize;
 use subc_client_rs::{CallOptions, CallReply, ConsumerOptions, SubcConsumer};
 pub use subc_protocol::{BindIdentity, RouteTarget};
 
+mod verification;
+pub use verification::operation_options;
+
 pub use conn::Reach;
 
 /// Every operation the app sends to a module. Calls name one of these, never
 /// a string, so the app's whole daemon surface is this list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Op {
+    /// End one part's existing drain over the local connection's control channel.
+    SupervisorDrainNow,
+    ApproverList,
+    ApproverDecide,
+    MailAssignmentsRead,
+    MailAssignmentsWatch,
+    MailPrepare,
+    MailCommit,
+    MailResult,
+    GmailSourceAddresses,
+    GmailSourceState,
+    GmailSourceStateWatch,
+    GmailGapSeen,
+    AppleMailSourceAddresses,
+    AppleMailSourceState,
+    AppleMailSourceStateWatch,
+    AppleMailGapSeen,
     UsageStepsSubscribe,
     UsageStepsHosts,
     UsageStepsSummary,
@@ -592,6 +617,8 @@ pub enum Op {
     VaultPhoneKeysRegister,
     VaultSecretHome,
     VaultSecretList,
+    VaultSecretCopiesCheck,
+    VaultSecretCopies,
     ConnectorsList,
     ConnectorsWatch,
     /// The local MCP servers' own list, from the adapter that starts them:
@@ -639,6 +666,7 @@ pub enum Op {
     VaultApproverKeyStatus,
     VaultApproverKeyCreate,
     VaultApproverSign,
+    VaultApproverTransferAllow,
     VaultApproverKeyDelete,
     /// The second key that the vault keeps for this desktop, which signs an
     /// everyday permission without asking the person: whether there is one,
@@ -678,6 +706,9 @@ pub enum Op {
     /// computer, from its 24 words, a passkey file or a password file, after
     /// this computer's check.
     VaultRecoveryImport,
+    VaultRecoveryTransferStatus,
+    VaultRecoveryTransferStart,
+    VaultRecoveryTransferCancel,
     /// The GitHub accounts this computer's vault is connected to, and one
     /// page of the repositories one of them can see. They read this
     /// computer's own vault, whichever computer a new folder is made on.
@@ -716,6 +747,8 @@ pub enum Op {
     /// permission inventory it is asked about. A read: it asks macOS for
     /// nothing.
     PermissionStatus,
+    /// Ask macOS about one permission of the verified Browser and Computer Use process.
+    PermissionRequest,
     RemoteBuildsEligibility,
     /// What Service Connections knows of the services outside this computer:
     /// each connection's health, each Alfonso's GitHub bot, and each web
@@ -853,6 +886,8 @@ pub enum Op {
     CallosumPairCancel,
     /// Ask this computer to introduce two of its paired computers.
     CallosumIntroduce,
+    CallosumStartAnew,
+    CallosumSharedPermissionsUse,
     /// Adding a phone to this computer by a code it scans: opening the
     /// code's window, its states, pushed, the four words the person typed,
     /// and ending it.
@@ -860,6 +895,10 @@ pub enum Op {
     CallosumPhoneCodeWatch,
     CallosumPhoneCodeConfirm,
     CallosumPhoneCodeCancel,
+    CallosumDeviceRemovalOtherStart,
+    CallosumDeviceRemovalOtherState,
+    CallosumDeviceRemovalOtherConfirm,
+    CallosumDeviceRemovalOtherCancel,
     /// Adding a phone or app to an already paired computer, and managing who may do it.
     CallosumRemotePairingCandidatesRead,
     CallosumRemotePairingOpen,
@@ -1080,6 +1119,7 @@ impl Op {
     /// still chooses the destination for each operation.
     pub fn reach(self) -> Reach {
         match self {
+            Self::HarnessStatus => Reach::Holder,
             Self::OccipitalTranscriptPage
             | Self::OccipitalChatWatch
             | Self::OccipitalChatRead
@@ -1341,6 +1381,19 @@ impl Op {
             | Self::SpendLimitsMediaCheck
             | Self::SpendLimitsEvents
             | Self::SpendLimitsSubscribe
+            | Self::MailAssignmentsRead
+            | Self::MailAssignmentsWatch
+            | Self::MailPrepare
+            | Self::MailCommit
+            | Self::MailResult
+            | Self::GmailSourceAddresses
+            | Self::GmailSourceState
+            | Self::GmailSourceStateWatch
+            | Self::GmailGapSeen
+            | Self::AppleMailSourceAddresses
+            | Self::AppleMailSourceState
+            | Self::AppleMailSourceStateWatch
+            | Self::AppleMailGapSeen
             | Self::AgentFleetIdentity
             | Self::AgentFleetIdentityWatch
             | Self::AgentRename
@@ -1428,10 +1481,11 @@ impl Op {
             | Self::VaultSecretDelete
             | Self::VaultSecretHome
             | Self::VaultSecretList
+            | Self::VaultSecretCopiesCheck
+            | Self::VaultSecretCopies
             | Self::ConnectorsWatch
             | Self::McpAdapterList
             | Self::McpAdapterWatch
-            | Self::HarnessStatus
             | Self::HarnessInstall
             | Self::HarnessRemove
             | Self::HarnessChooseFolder
@@ -1448,6 +1502,7 @@ impl Op {
             | Self::VaultApproverKeyStatus
             | Self::VaultApproverKeyCreate
             | Self::VaultApproverSign
+            | Self::VaultApproverTransferAllow
             | Self::VaultApproverKeyDelete
             | Self::VaultApproverTapKeyStatus
             | Self::VaultApproverTapKeyCreate
@@ -1470,6 +1525,9 @@ impl Op {
             | Self::VaultRecoveryPasskeySeal
             | Self::VaultRecoveryPasswordFileCreate
             | Self::VaultRecoveryImport
+            | Self::VaultRecoveryTransferStatus
+            | Self::VaultRecoveryTransferStart
+            | Self::VaultRecoveryTransferCancel
             | Self::GithubInstallations
             | Self::GithubInstallationRepositories
             | Self::PermissionsList
@@ -1488,6 +1546,7 @@ impl Op {
             | Self::AbilityAccessRevoke
             | Self::BrowserDetect
             | Self::PermissionStatus
+            | Self::PermissionRequest
             | Self::RemoteBuildsEligibility
             | Self::ConnectionsOverview
             | Self::GithubBot
@@ -1534,6 +1593,8 @@ impl Op {
             | Self::CallosumCandidatesWatch
             | Self::CallosumUnpair
             | Self::CallosumIntroduce
+            | Self::CallosumStartAnew
+            | Self::CallosumSharedPermissionsUse
             | Self::CallosumSharingSet
             | Self::CallosumRename
             | Self::CallosumDeviceApprovalsRead
@@ -1556,6 +1617,10 @@ impl Op {
             | Self::CallosumPhoneCodeWatch
             | Self::CallosumPhoneCodeConfirm
             | Self::CallosumPhoneCodeCancel
+            | Self::CallosumDeviceRemovalOtherStart
+            | Self::CallosumDeviceRemovalOtherState
+            | Self::CallosumDeviceRemovalOtherConfirm
+            | Self::CallosumDeviceRemovalOtherCancel
             | Self::CallosumRemotePairingCandidatesRead
             | Self::CallosumRemotePairingOpen
             | Self::CallosumRemotePairingWatch
@@ -1608,13 +1673,17 @@ impl Op {
             | Self::RoutingAccountChoices
             | Self::RoutingLadderChoices
             | Self::RoutingSettingsPage
-            | Self::RoutingSettingsSimulate => Reach::ThisComputer,
+            | Self::RoutingSettingsSimulate
+            | Self::SupervisorDrainNow
+            | Self::ApproverList
+            | Self::ApproverDecide => Reach::ThisComputer,
         }
     }
 
     /// The module on the selected paired computer, independent of local routes.
     pub fn far_module(self) -> Option<&'static str> {
         match self {
+            Self::HarnessStatus => Some(harness_programs::MODULE_ID),
             Self::OccipitalTranscriptPage
             | Self::OccipitalChatWatch
             | Self::OccipitalChatRead
@@ -1831,6 +1900,19 @@ impl Op {
             | Self::SpendLimitsMediaCheck
             | Self::SpendLimitsEvents
             | Self::SpendLimitsSubscribe
+            | Self::MailAssignmentsRead
+            | Self::MailAssignmentsWatch
+            | Self::MailPrepare
+            | Self::MailCommit
+            | Self::MailResult
+            | Self::GmailSourceAddresses
+            | Self::GmailSourceState
+            | Self::GmailSourceStateWatch
+            | Self::GmailGapSeen
+            | Self::AppleMailSourceAddresses
+            | Self::AppleMailSourceState
+            | Self::AppleMailSourceStateWatch
+            | Self::AppleMailGapSeen
             | Self::AgentFleetIdentity
             | Self::AgentFleetIdentityWatch
             | Self::AgentRename
@@ -1918,10 +2000,11 @@ impl Op {
             | Self::VaultSecretDelete
             | Self::VaultSecretHome
             | Self::VaultSecretList
+            | Self::VaultSecretCopiesCheck
+            | Self::VaultSecretCopies
             | Self::ConnectorsWatch
             | Self::McpAdapterList
             | Self::McpAdapterWatch
-            | Self::HarnessStatus
             | Self::HarnessInstall
             | Self::HarnessRemove
             | Self::HarnessChooseFolder
@@ -1938,6 +2021,7 @@ impl Op {
             | Self::VaultApproverKeyStatus
             | Self::VaultApproverKeyCreate
             | Self::VaultApproverSign
+            | Self::VaultApproverTransferAllow
             | Self::VaultApproverKeyDelete
             | Self::VaultApproverTapKeyStatus
             | Self::VaultApproverTapKeyCreate
@@ -1960,6 +2044,9 @@ impl Op {
             | Self::VaultRecoveryPasskeySeal
             | Self::VaultRecoveryPasswordFileCreate
             | Self::VaultRecoveryImport
+            | Self::VaultRecoveryTransferStatus
+            | Self::VaultRecoveryTransferStart
+            | Self::VaultRecoveryTransferCancel
             | Self::GithubInstallations
             | Self::GithubInstallationRepositories
             | Self::PermissionsList
@@ -1978,6 +2065,7 @@ impl Op {
             | Self::AbilityAccessRevoke
             | Self::BrowserDetect
             | Self::PermissionStatus
+            | Self::PermissionRequest
             | Self::RemoteBuildsEligibility
             | Self::ConnectionsOverview
             | Self::GithubBot
@@ -2024,6 +2112,8 @@ impl Op {
             | Self::CallosumCandidatesWatch
             | Self::CallosumUnpair
             | Self::CallosumIntroduce
+            | Self::CallosumStartAnew
+            | Self::CallosumSharedPermissionsUse
             | Self::CallosumSharingSet
             | Self::CallosumRename
             | Self::CallosumDeviceApprovalsRead
@@ -2043,6 +2133,10 @@ impl Op {
             | Self::CallosumPhoneCodeWatch
             | Self::CallosumPhoneCodeConfirm
             | Self::CallosumPhoneCodeCancel
+            | Self::CallosumDeviceRemovalOtherStart
+            | Self::CallosumDeviceRemovalOtherState
+            | Self::CallosumDeviceRemovalOtherConfirm
+            | Self::CallosumDeviceRemovalOtherCancel
             | Self::CallosumRemotePairingCandidatesRead
             | Self::CallosumRemotePairingOpen
             | Self::CallosumRemotePairingWatch
@@ -2095,13 +2189,17 @@ impl Op {
             | Self::RoutingAccountChoices
             | Self::RoutingLadderChoices
             | Self::RoutingSettingsPage
-            | Self::RoutingSettingsSimulate => None,
+            | Self::RoutingSettingsSimulate
+            | Self::SupervisorDrainNow
+            | Self::ApproverList
+            | Self::ApproverDecide => None,
         }
     }
 
     /// The module that serves the operation.
     pub fn module(self) -> &'static str {
         match self {
+            Op::SupervisorDrainNow | Op::ApproverList | Op::ApproverDecide => "subconscious",
             Op::UsageStepsSubscribe
             | Op::UsageStepsHosts
             | Op::UsageStepsSummary
@@ -2121,7 +2219,12 @@ impl Op {
             | Op::SpendLimitsMediaCheck
             | Op::SpendLimitsEvents
             | Op::SpendLimitsSubscribe => "astrocyte",
-            Op::AgentFleetIdentity
+            Op::MailAssignmentsRead
+            | Op::MailAssignmentsWatch
+            | Op::MailPrepare
+            | Op::MailCommit
+            | Op::MailResult
+            | Op::AgentFleetIdentity
             | Op::AgentFleetIdentityWatch
             | Op::AgentRename
             | Op::AgentSetAvatar
@@ -2343,6 +2446,8 @@ impl Op {
             | Op::CallosumCandidatesWatch
             | Op::CallosumUnpair
             | Op::CallosumIntroduce
+            | Op::CallosumStartAnew
+            | Op::CallosumSharedPermissionsUse
             | Op::CallosumSharingSet
             | Op::CallosumRename
             | Op::CallosumDeviceApprovalsRead
@@ -2368,6 +2473,10 @@ impl Op {
             | Op::CallosumPhoneCodeWatch
             | Op::CallosumPhoneCodeConfirm
             | Op::CallosumPhoneCodeCancel
+            | Op::CallosumDeviceRemovalOtherStart
+            | Op::CallosumDeviceRemovalOtherState
+            | Op::CallosumDeviceRemovalOtherConfirm
+            | Op::CallosumDeviceRemovalOtherCancel
             | Op::CallosumRemotePairingCandidatesRead
             | Op::CallosumRemotePairingOpen
             | Op::CallosumRemotePairingWatch
@@ -2417,7 +2526,11 @@ impl Op {
             | Op::PermissionsPrepare
             | Op::FleetRecordPublish
             | Op::PresenceReport => "cingulate",
-            Op::PluginAccessList
+            Op::GmailSourceAddresses
+            | Op::GmailSourceState
+            | Op::GmailSourceStateWatch
+            | Op::GmailGapSeen
+            | Op::PluginAccessList
             | Op::PluginAccessPrepare
             | Op::PluginAccessGrant
             | Op::PluginAccessRevoke
@@ -2440,12 +2553,17 @@ impl Op {
             | Op::ConnectionRulePrepare
             | Op::ConnectionRuleAdd
             | Op::ConnectionRuleRevoke => "plexus",
-            Op::AbilityAccessList
+            Op::AppleMailSourceAddresses
+            | Op::AppleMailSourceState
+            | Op::AppleMailSourceStateWatch
+            | Op::AppleMailGapSeen
+            | Op::AbilityAccessList
             | Op::AbilityAccessChoices
             | Op::AbilityAccessGrant
             | Op::AbilityAccessRevoke
             | Op::BrowserDetect
-            | Op::PermissionStatus => "cerebellum",
+            | Op::PermissionStatus
+            | Op::PermissionRequest => "cerebellum",
             Op::RemoteBuildsEligibility => "motor",
             Op::VaultSecretApprove
             | Op::VaultSecretApproveSigned
@@ -2454,6 +2572,8 @@ impl Op {
             | Op::VaultPhoneKeysRegister
             | Op::VaultSecretHome
             | Op::VaultSecretList
+            | Op::VaultSecretCopiesCheck
+            | Op::VaultSecretCopies
             | Op::ConnectorsList
             | Op::ConnectorsWatch
             | Op::VaultOperator
@@ -2469,6 +2589,7 @@ impl Op {
             | Op::VaultApproverKeyStatus
             | Op::VaultApproverKeyCreate
             | Op::VaultApproverSign
+            | Op::VaultApproverTransferAllow
             | Op::VaultApproverKeyDelete
             | Op::VaultApproverTapKeyStatus
             | Op::VaultApproverTapKeyCreate
@@ -2491,6 +2612,9 @@ impl Op {
             | Op::VaultRecoveryPasskeySeal
             | Op::VaultRecoveryPasswordFileCreate
             | Op::VaultRecoveryImport
+            | Op::VaultRecoveryTransferStatus
+            | Op::VaultRecoveryTransferStart
+            | Op::VaultRecoveryTransferCancel
             | Op::GithubInstallations
             | Op::GithubInstallationRepositories => "claustrum",
             Op::McpAdapterList | Op::McpAdapterWatch => mcp_adapter::MODULE_ID,
@@ -2590,6 +2714,12 @@ impl Op {
     pub fn target(self) -> RouteTarget {
         let module_id = self.module().into();
         match self {
+            Op::SupervisorDrainNow | Op::ApproverList | Op::ApproverDecide => {
+                panic!(
+                    "{} uses the control channel, not a module route",
+                    self.name()
+                )
+            }
             Op::McSessionData
             | Op::McContextStates
             | Op::McContextWatch
@@ -2651,6 +2781,18 @@ impl Op {
     /// The operation's name on the wire.
     pub fn name(self) -> &'static str {
         match self {
+            Op::SupervisorDrainNow => health::SUPERVISOR_DRAIN_NOW,
+            Op::ApproverList => subc_control::approver::LIST,
+            Op::ApproverDecide => subc_control::approver::DECIDE,
+            Op::MailAssignmentsRead => "mail.assignments_read",
+            Op::MailAssignmentsWatch => "mail.assignments_watch",
+            Op::MailPrepare => "mail.prepare",
+            Op::MailCommit => "mail.commit",
+            Op::MailResult => "mail.result",
+            Op::GmailSourceAddresses | Op::AppleMailSourceAddresses => "mail.source_addresses",
+            Op::GmailSourceState | Op::AppleMailSourceState => "mail.source_state",
+            Op::GmailSourceStateWatch | Op::AppleMailSourceStateWatch => "mail.source_state_watch",
+            Op::GmailGapSeen | Op::AppleMailGapSeen => "mail.gap_seen",
             Op::OccipitalCommandsList => "commands.list",
             Op::OccipitalCommandsPreview => "commands.preview",
             Op::OccipitalCommandsRun => "commands.run",
@@ -2913,6 +3055,8 @@ impl Op {
             Op::VaultPhoneKeysRegister => "secret.phone_keys_register",
             Op::VaultSecretHome => "secret.home",
             Op::VaultSecretList => "secret.list",
+            Op::VaultSecretCopiesCheck => "secret.copies_check",
+            Op::VaultSecretCopies => "secret.copies",
             Op::ConnectorsList => "connectors.list",
             Op::ConnectorsWatch => "connectors.watch",
             Op::McpAdapterList => "connectors.list",
@@ -2939,6 +3083,7 @@ impl Op {
             Op::VaultApproverKeyStatus => "approver.key_status",
             Op::VaultApproverKeyCreate => "approver.key_create",
             Op::VaultApproverSign => "approver.sign",
+            Op::VaultApproverTransferAllow => "approver.transfer_allow",
             Op::VaultApproverKeyDelete => "approver.key_delete",
             Op::VaultApproverTapKeyStatus => "approver.tap_key_status",
             Op::VaultApproverTapKeyCreate => "approver.tap_key_create",
@@ -2961,6 +3106,9 @@ impl Op {
             Op::VaultRecoveryPasskeySeal => "recovery.passkey_seal",
             Op::VaultRecoveryPasswordFileCreate => "recovery.password_file_create",
             Op::VaultRecoveryImport => "recovery.key_import",
+            Op::VaultRecoveryTransferStatus => "recovery.transfer_status",
+            Op::VaultRecoveryTransferStart => "recovery.transfer_start",
+            Op::VaultRecoveryTransferCancel => "recovery.transfer_cancel",
             Op::GithubInstallations => "github.installations",
             Op::GithubInstallationRepositories => "github.installation_repositories",
             Op::PermissionsList => "permissions.list_all",
@@ -2979,6 +3127,7 @@ impl Op {
             Op::AbilityAccessRevoke => "ability_access.revoke",
             Op::BrowserDetect => "browser.detect",
             Op::PermissionStatus => "permission.status",
+            Op::PermissionRequest => "permission.request",
             Op::RemoteBuildsEligibility => "remote_builds.eligibility",
             Op::ConnectionsOverview => "connections.overview",
             Op::GithubBot => "github.bot",
@@ -3029,6 +3178,8 @@ impl Op {
             Op::CallosumCandidatesWatch => "callosum.pairing_candidates_watch",
             Op::CallosumUnpair => "callosum.unpair",
             Op::CallosumIntroduce => "callosum.introduce",
+            Op::CallosumStartAnew => start_anew::KIND,
+            Op::CallosumSharedPermissionsUse => shared_permissions_use::KIND,
             Op::CallosumSharingSet => "callosum.sharing_set",
             Op::CallosumRename => "callosum.rename",
             Op::CallosumDeviceApprovalsRead => "callosum.device_approvals_read",
@@ -3061,6 +3212,10 @@ impl Op {
             Op::CallosumPhoneCodeWatch => "callosum.pairing_qr_watch",
             Op::CallosumPhoneCodeConfirm => "callosum.pairing_qr_confirm",
             Op::CallosumPhoneCodeCancel => "callosum.pairing_qr_cancel",
+            Op::CallosumDeviceRemovalOtherStart => "callosum.device_removal_other_start",
+            Op::CallosumDeviceRemovalOtherState => "callosum.device_removal_other_state",
+            Op::CallosumDeviceRemovalOtherConfirm => "callosum.device_removal_other_confirm",
+            Op::CallosumDeviceRemovalOtherCancel => "callosum.device_removal_other_cancel",
             Op::CallosumRemotePairingCandidatesRead => "callosum.remote_pairing_candidates_read",
             Op::CallosumRemotePairingOpen => "callosum.remote_pairing_open",
             Op::CallosumRemotePairingWatch => "callosum.remote_pairing_watch",
@@ -3510,6 +3665,11 @@ pub fn out_of_reach(module_id: &str, error: &subc_client_rs::CallError) -> Strin
     }
     let who = crate::module_names::label(module_id);
     match error {
+        // It runs, and refuses every call until its data is repaired or put
+        // back: "right now" would promise that waiting helps.
+        CallError::Module(refusal) if refusal.code == "store_damaged" => {
+            format!("The data of {who} is damaged.")
+        }
         CallError::NotSent(source)
             if source
                 .downcast_ref::<conn::PairedNotSent>()
@@ -4007,18 +4167,6 @@ pub fn call_options() -> CallOptions {
 
 /// Also used by the last request to reopen the app, after its windows close.
 const CONFIRMATION_TIMEOUT: Duration = Duration::from_secs(300);
-
-/// Options for every call that may ask the person at this computer (Touch ID,
-/// Windows Hello or the password): the service may wait 290 seconds for them.
-/// The client doesn't withdraw the question when a call runs out of time, so
-/// a shorter deadline would report a lost answer beside a question that is
-/// still open and may yet be confirmed.
-pub fn confirmation_options() -> CallOptions {
-    CallOptions {
-        timeout: CONFIRMATION_TIMEOUT,
-        ..call_options()
-    }
-}
 
 /// For a read that has the module gather much, such as a whole list or an
 /// Alfonso's board or work, which a busy module can take longer to answer.
@@ -5319,6 +5467,21 @@ mod tests {
             "Context and Memory Manager can’t be reached right now."
         );
         assert!(!words.contains("os error"), "{words}");
+    }
+
+    #[test]
+    fn a_module_with_damaged_data_is_not_called_out_of_reach() {
+        for recorded in [
+            fixture!("plexus-0.1.23-pretag/damaged-store-v1/database.json"),
+            fixture!("plexus-0.1.23-pretag/damaged-store-v1/list-of-removed-permissions.json"),
+        ] {
+            let recorded: serde_json::Value = serde_json::from_str(recorded).unwrap();
+            let error = refused(&recorded["refused_call"]).unwrap_err();
+            assert_eq!(
+                out_of_reach("plexus", &error),
+                "The data of Service Connections is damaged."
+            );
+        }
     }
 
     #[test]

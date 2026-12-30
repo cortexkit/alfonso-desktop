@@ -366,7 +366,7 @@ fn accepting(s: &App, request: Request) -> Request {
     } else {
         request
     };
-    if held.signed_picks && alfonso_core::permission_sign::offered() {
+    if held.signed_picks && s.data.signs_shared_permissions() {
         wire::accepting_signed_picks(request)
     } else {
         request
@@ -385,6 +385,9 @@ pub(crate) fn retire_picked(s: &mut App, held: &HashSet<u64>) {
 /// Asks this computer's service which permissions the ticks of the review in
 /// opening `opening` give, for the preparation `number` of that opening.
 pub(crate) fn ask_picked(s: &mut App, opening: u64, number: u64, request: Request) {
+    if !s.data.signs_shared_permissions() {
+        return;
+    }
     let arrived = move |result| CatalogEvent::Review(Event::Picked(opening, number, result));
     if !write(s, request, arrived) {
         let lost = CallError::OutcomeUnknown("no connection to this computer's service".into());

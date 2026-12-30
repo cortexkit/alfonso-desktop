@@ -323,6 +323,25 @@ fn a_lift_is_for_one_row_and_says_where_the_no_goes_away() {
         (None, "Allow again")
     );
 
+    // A Fonso's own permission that this "no" stops counts again without a
+    // question, so "they will ask" alone would be wrong.
+    let mut stopping = list_for(&exchange);
+    let grants = stopping["modules"][0]["grants"].as_array_mut().unwrap();
+    let mut own = grants[0].clone();
+    own["id"] = "own-yes".into();
+    own["stopped_by"] = "no-1".into();
+    // Only a "no" names its effect.
+    for name in ["effect", "fleet"] {
+        own.as_object_mut().unwrap().remove(name);
+    }
+    grants.push(own);
+    let said = |asked: &Asked| view(asked).groups[0].computers.clone();
+    let before = said(&asked);
+    assert!(asked.compare(Some(&read(&stopping)), Some(EPOCH)));
+    assert_eq!(said(&asked), format!("{before} {FREES}"));
+    assert!(asked.compare(Some(&read(&list_for(&exchange))), Some(EPOCH)));
+    assert_eq!(said(&asked), before);
+
     // Once the list names none of them, no words stand for all computers.
     let mut unnamed = list_for(&exchange);
     let row_ = &mut unnamed["modules"][0]["grants"][0];

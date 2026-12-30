@@ -61,6 +61,8 @@ pub(super) fn poll(s: &mut App) -> bool {
         // The Sessions list and persona choices name this computer by the
         // id the directory gives it.
         || crate::source::quick_sessions::wants_directory(s)
+        || crate::dialog::call::wants_file_computer(s)
+        || s.data.mail.wants_directory()
         // A mail permission names its sending computer by machine id.
         || crate::source::permission_reads::wants_computer_names(s);
     let before = Shown::version(&s.data.project_computers);

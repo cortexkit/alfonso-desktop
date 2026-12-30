@@ -77,7 +77,7 @@ impl Reading {
 
     /// What the bare or wrapped `consent.get` reply `body` told, to a
     /// request made at `sent`.
-    pub(crate) fn of_card(body: &[u8], sent: Instant) -> Option<Self> {
+    pub fn of_card(body: &[u8], sent: Instant) -> Option<Self> {
         let outer: RawFields<'_> = serde_json::from_slice(body).ok()?;
         let told = match outer.get("result").ok()? {
             Some(card) => served_at(&serde_json::from_str(card.get()).ok()?),
@@ -88,7 +88,7 @@ impl Reading {
 
     /// What that computer's clock says at `at`, counted on from the reading
     /// by a clock that nobody can set.
-    pub(super) fn their_time(self, at: Instant) -> i64 {
+    pub(crate) fn their_time(self, at: Instant) -> i64 {
         let since = at.saturating_duration_since(self.since).as_millis();
         self.served_at_ms
             .saturating_add(i64::try_from(since).unwrap_or(i64::MAX))

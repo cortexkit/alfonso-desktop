@@ -10,11 +10,12 @@ use crate::wire::projects::computers::Candidate;
 use crate::wire::{
     Op, Request,
     bindings::{Binding, Computer},
-    call_options, confirmation_options,
+    call_options,
     conn::CancelWrite,
+    operation_options,
     permissions::{
-        Grant, Identity, Permissions, RemovalScope, ScopeKind, list_params_to_sign,
-        list_params_with_features, revoke_params, scoped_revoke_params,
+        Grant, Identity, Permissions, RemovalScope, ScopeKind, list_params_to_sign, revoke_params,
+        scoped_revoke_params,
     },
     projects::computers::is_machine_id,
     request,
@@ -151,11 +152,7 @@ impl PairedPermissions<'_> {
     /// does on this computer. A computer that doesn't share the removal gives
     /// it as well.
     pub async fn list(&self, since: Option<String>) -> Result<Vec<u8>, CallError> {
-        let params = if crate::permission_sign::offered() {
-            list_params_to_sign(since)
-        } else {
-            list_params_with_features(since)
-        };
+        let params = list_params_to_sign(since);
         self.query(
             List,
             &INVENTORY.map(PermissionOp::catalog),
@@ -259,7 +256,7 @@ impl PairedPermissions<'_> {
                 op.catalog(),
                 required,
                 body,
-                confirmation_options().timeout,
+                operation_options(Op::PermissionsRevoke, call_options(), None).timeout,
                 cancel,
             )
             .await

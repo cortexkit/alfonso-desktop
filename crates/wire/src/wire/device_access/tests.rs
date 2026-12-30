@@ -274,8 +274,7 @@ fn device_access_pinned_watch_uses_full_bare_bodies() {
     }
 }
 
-const ASKED: &str =
-    include_str!("../../../../../fixtures/device-access-v1.6-pretag/confirmation.json");
+const ASKED: &str = include_str!("../../../../../fixtures/device-access-v1.6/confirmation.json");
 
 /// Switching something on again asks the person at this computer first. The
 /// preview says so, and without their yes nothing changes.

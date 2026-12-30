@@ -172,8 +172,7 @@ async fn every_refusal_of_the_words_is_told_apart() {
 
 #[test]
 fn every_recorded_confirm_reply_is_read() {
-    let set: Value =
-        serde_json::from_str(fixture!("pairing-qr-watch-v3-pretag/confirm.json")).unwrap();
+    let set: Value = serde_json::from_str(fixture!("pairing-qr-watch-v3/confirm.json")).unwrap();
     let cases = set["cases"].as_array().unwrap();
     assert_eq!(cases.len(), 7);
     for case in cases {
@@ -253,7 +252,7 @@ fn each_recorded_state_is_read_and_a_later_one_is_skipped() {
         fingerprint: ADDED_BEFORE.into(),
         already_paired,
     };
-    for case in cases(fixture!("pairing-qr-watch-v3-pretag/events.json")) {
+    for case in cases(fixture!("pairing-qr-watch-v3/events.json")) {
         let id = case["id"].as_str().unwrap();
         let expected = match id {
             "open" => Notice::Open,

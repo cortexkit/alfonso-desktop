@@ -19,6 +19,27 @@ fn everyone(names: &ModuleNames) -> Shown<'_> {
     }
 }
 
+#[test]
+fn plexus_0123_permission_words_keep_the_english_heading_and_scope() {
+    let recorded: serde_json::Value = serde_json::from_str(fixture!(
+        "plexus-0.1.23-pretag/permission-words-v1/list.json"
+    ))
+    .unwrap();
+    let mut held = Permissions::default();
+    // Approvals includes the service's rows in the inventory it sends to Desktop.
+    let reply = serde_json::json!({"result": {
+        "modules": [{"module": "plexus", "status": "ok", "grants": recorded["result"]["grants"]}],
+        "version": "sample"
+    }});
+    let result = permissions::list_outcome(Ok(reply.to_string().into_bytes()));
+    assert!(result.is_ok(), "{result:?}");
+    assert!(held.apply_read(result));
+    let list = list_of(&held, None);
+    let mut rows = list.given.iter().flat_map(|group| &group.rows);
+    assert!(rows.any(|row| row.subject == "Files: Write note"
+        && row.scope == "Cedar may use “Write note” in Files without asking"));
+}
+
 /// The app knows no computer by name.
 fn nobody() -> &'static computer_labels::Machines<'static> {
     static NOBODY: std::sync::LazyLock<computer_labels::Machines<'static>> =

@@ -41,6 +41,7 @@ pub(super) fn email() -> Part {
 }
 
 pub(super) fn card(request: &JoinRequest, facts: WaitingWords) -> Shown {
+    let reason = reason(Place::Joining(request));
     let (title, parts) = match request.state {
         JoinState::Waiting => (
             "Waiting for approval",
@@ -53,6 +54,7 @@ pub(super) fn card(request: &JoinRequest, facts: WaitingWords) -> Shown {
                 Tone::Main,
             ))
             .chain(deadline(Place::Joining(request), facts))
+            .chain(reason)
             .chain([Part::Buttons(vec![super::Button {
                 enabled: !facts.busy,
                 ..button("here-show-code", "Show the code", true, Act::Add)
@@ -61,10 +63,16 @@ pub(super) fn card(request: &JoinRequest, facts: WaitingWords) -> Shown {
         ),
         JoinState::Approved => (
             "Approved",
-            vec![line(
-                "This computer is being added. That can take some minutes.",
+            std::iter::once(line(
+                if reason.is_some() {
+                    "This computer is being added."
+                } else {
+                    "This computer is being added. That can take some minutes."
+                },
                 Tone::Main,
-            )],
+            ))
+            .chain(reason)
+            .collect(),
         ),
         JoinState::Unknown => (
             "This computer asked to join your account",
@@ -79,6 +87,21 @@ pub(super) fn card(request: &JoinRequest, facts: WaitingWords) -> Shown {
         title: title.into(),
         parts,
     }
+}
+
+pub(super) fn reason(place: Place<'_>) -> Option<Part> {
+    let Place::Joining(request) = place else {
+        return None;
+    };
+    let reason = request.reason.as_ref()?;
+    let words = match reason.code.as_str() {
+        "account_key_unproven" => {
+            "This computer couldn’t check that the answer really came from CortexKit. \
+             If you’re in a company network, try again from another one."
+        }
+        _ => &reason.message,
+    };
+    Some(line(words, Tone::Soft))
 }
 
 pub(super) fn deadline(place: Place<'_>, facts: WaitingWords) -> Option<Part> {

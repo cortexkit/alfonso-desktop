@@ -6,7 +6,7 @@ use chrono::Utc;
 
 use super::*;
 use crate::permission_sign::answer::{
-    self, Answer, Attempt, Current as Now, NotPicked, OnCard, Second, Started, Ticks,
+    self, Answer, Attempt, Current as Now, LocalCheck, NotPicked, OnCard, Second, Started, Ticks,
 };
 use crate::permission_sign::permission::{Known, Permission, Words};
 use crate::permission_sign::samples::cards::{
@@ -84,6 +84,10 @@ pub(super) fn at<'a>(card: &'a Card, key: &'a Key) -> Now<'a, Utc> {
         key: Some(key),
         known: known(),
         second: Second::default(),
+        local_check: LocalCheck {
+            machine: Some(STUDIO),
+            permits_tap: true,
+        },
         zone: &Utc,
         now_ms: THEN,
     }
@@ -136,7 +140,6 @@ pub(super) fn body(request: &AnswerRequest) -> Value {
 
 #[test]
 fn each_recorded_answer_is_signed_once_and_sent_as_recorded() {
-    let _offered = offer_for_tests(true);
     for (name, choice) in [
         ("option", ALWAYS),
         ("option_that_replaces", ALWAYS),
@@ -174,7 +177,6 @@ fn each_recorded_answer_is_signed_once_and_sent_as_recorded() {
 
 #[test]
 fn an_answer_says_what_the_signed_bytes_say_and_never_only_the_label() {
-    let _offered = offer_for_tests(true);
     let mut served = served(&case("option_that_replaces"));
     served["options"][1]["label"] = json!("Allow for one hour");
     let card = read_card(&served);
@@ -201,7 +203,6 @@ fn an_answer_says_what_the_signed_bytes_say_and_never_only_the_label() {
 
 #[test]
 fn a_name_counts_only_for_the_id_this_app_knows_by_it() {
-    let _offered = offer_for_tests(true);
     let card = card("option");
     let permission = on(&card).answer(ALWAYS).unwrap();
     let nobody = |_: &str| None;
@@ -322,7 +323,6 @@ fn bad_cards() -> Vec<(&'static str, Value)> {
 
 #[test]
 fn a_card_that_carries_what_it_may_not_can_only_be_declined() {
-    let _offered = offer_for_tests(true);
     // The unchanged card can be read, so each of these fails for its change.
     on(&card("option"));
     for (what, served) in bad_cards() {
@@ -344,7 +344,6 @@ fn a_card_that_carries_what_it_may_not_can_only_be_declined() {
 
 #[test]
 fn nothing_that_counts_everywhere_goes_unsigned_and_the_other_answers_stay() {
-    let _offered = offer_for_tests(true);
     let card = card("option");
     assert!(AnswerRequest::new(&card, ALWAYS, Vec::new()).is_err());
     for choice in ["send", "decline"] {
@@ -367,7 +366,6 @@ fn nothing_that_counts_everywhere_goes_unsigned_and_the_other_answers_stay() {
 
 #[test]
 fn ticks_that_need_no_permission_send_the_answer_at_once_and_say_so() {
-    let _offered = offer_for_tests(true);
     let card = card("section");
     let ticks: Selections = [("gmail".to_owned(), vec!["cedar".to_owned()])].into();
     let key = signs_as(&case("section"));
@@ -397,7 +395,6 @@ fn ticks_that_need_no_permission_send_the_answer_at_once_and_say_so() {
 
 #[test]
 fn a_press_stands_for_exactly_what_it_named() {
-    let _offered = offer_for_tests(true);
     let case = case("nine_sections");
     let card = card("nine_sections");
     let ticks = selections(&case["answer"]["params"]);
@@ -451,7 +448,6 @@ fn a_press_stands_for_exactly_what_it_named() {
 
 #[test]
 fn a_changed_card_or_key_or_another_text_after_the_check_sends_nothing() {
-    let _offered = offer_for_tests(true);
     let case = case("option");
     let card = card("option");
     let key = signs_as(&case);
@@ -514,7 +510,6 @@ fn a_changed_card_or_key_or_another_text_after_the_check_sends_nothing() {
 
 #[test]
 fn ticks_get_only_the_permissions_of_exactly_these_ticks() {
-    let _offered = offer_for_tests(true);
     let case = case("nine_sections");
     let card = card("nine_sections");
     let read = &case["picked_grants"];
@@ -568,7 +563,6 @@ fn ticks_get_only_the_permissions_of_exactly_these_ticks() {
 /// enough is signed by the first one, which Approvals always takes.
 #[test]
 fn a_press_is_not_enough_without_a_second_key() {
-    let _offered = offer_for_tests(true);
     let case = tapped("option");
     let card = read_card(&served(&case));
     assert_eq!(
@@ -581,25 +575,23 @@ fn a_press_is_not_enough_without_a_second_key() {
     assert_eq!(drawn.operation().kind, "lasting_card.allow");
 }
 
-/// While the app doesn't offer it, Approvals is asked as before, and a card
-/// that carried a permission all the same would be read as before, too.
 #[test]
-fn switched_off_nothing_is_asked_or_read_otherwise() {
-    assert!(!offered());
-    let asked = crate::wire::consent::asked_features_for_tests();
-    assert_eq!(asked, list_features());
-    assert!(!asked.contains(&answer::FEATURE));
-    for (_, served) in bad_cards() {
-        let card = read_card(&served);
-        assert_eq!(card.lasting, None);
+fn older_approvals_card_still_accepts_an_unsigned_answer() {
+    let asked = crate::wire::consent::asked_features_for_tests(true);
+    assert_eq!(
+        asked.strip_prefix(list_features()),
+        Some(&["folder-choice", answer::FEATURE][..])
+    );
+    let mut served = served(&case("option"));
+    assert!(read_card(&served).lasting.is_some());
+    for option in served["options"].as_array_mut().unwrap() {
+        option.as_object_mut().unwrap().remove("grant");
     }
-    let card = card("option");
+    let card = read_card(&served);
+    assert_eq!(card.lasting, None);
     let sent = AnswerRequest::new(&card, ALWAYS, Vec::new()).unwrap();
     assert_eq!(
         body(&sent)["params"],
         json!({"choiceId": ALWAYS, "clientFeatures": ["option-group"], "elicitationId": "el_1"})
     );
-    let _offered = offer_for_tests(true);
-    let asked = crate::wire::consent::asked_features_for_tests();
-    assert_eq!(asked.last(), Some(&answer::FEATURE));
 }

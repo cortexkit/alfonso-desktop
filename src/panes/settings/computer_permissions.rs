@@ -29,8 +29,7 @@ use crate::state::{App, InWindow, WindowId};
 use crate::ui::action::{Size, Weight};
 use crate::ui::icon;
 use crate::ui::scale::{
-    LABEL, S2, S4, S8, S12, S16, S24, SETTINGS_ROW_MIN, SETTINGS_ROW_TITLE, TOOL_DESCRIPTION,
-    TOOL_TITLE,
+    LABEL, S4, S8, S12, S16, SETTINGS_ROW_MIN, SETTINGS_ROW_TITLE, TOOL_DESCRIPTION, TOOL_TITLE,
 };
 
 pub(crate) mod scenes;
@@ -91,7 +90,7 @@ pub(crate) fn wants_local_network(s: &App) -> bool {
 /// the permission read has said whether it is there, doesn't keep it listed.
 pub(super) fn listed(s: &App) -> bool {
     s.data.permission_setup.listed()
-        || local_network_row(s).is_some()
+        || local_network::refused(s)
         || s.windows
             .ids()
             .into_iter()
@@ -235,9 +234,6 @@ pub(super) fn check_again(s: &App, pane: u64) -> El {
 /// The page under its title.
 pub(super) fn page(s: &InWindow, pane: u64) -> El {
     let p = &s.palette;
-    let about = styled(rules::ABOUT, TOOL_DESCRIPTION, p.ink_3)
-        .min_w(0.)
-        .wrap_anywhere();
     let network = local_network_row(s);
     let (why, rows) = match s.data.permission_setup.rows() {
         None => (Some(rules::State::Checking.words()), Vec::new()),
@@ -246,6 +242,7 @@ pub(super) fn page(s: &InWindow, pane: u64) -> El {
         Some(Err(why)) => (Some(rules::gone(why)), Vec::new()),
         Some(Ok(rows)) => (None, rows),
     };
+    let unverified = rules::unverified(&rows);
     let count = rows.len() + usize::from(network.is_some());
     let opened = &views(s, s.id()).permissions.rows;
     let rows = rows
@@ -256,24 +253,23 @@ pub(super) fn page(s: &InWindow, pane: u64) -> El {
             let open = opened.contains(&held.feature);
             frame(draw_row(s, pane, held, open), Edge::at(i, count), p)
         });
-    let body = col()
+    col()
         .w_full()
         .min_w(0.)
         .gap(S12)
         .children(why.map(|why| note(why, p).key(format!("permission-status-{pane}"))))
+        .children(unverified.map(|why| {
+            styled(why, TOOL_DESCRIPTION, p.ink_3)
+                .min_w(0.)
+                .wrap_anywhere()
+        }))
         .children((count > 0).then(|| {
             col()
                 .key(format!("permission-list-{pane}"))
                 .w_full()
                 .min_w(0.)
                 .children(rows)
-        }));
-    col()
-        .w_full()
-        .min_w(0.)
-        .gap(S4)
-        .child(about)
-        .child(col().w_full().min_w(0.).pt(S24).child(body))
+        }))
 }
 
 fn glyph(feature: Feature) -> &'static Icon {
@@ -329,7 +325,14 @@ fn plain(s: &InWindow, pane: u64, held: &Row) -> El {
             .child(local_network::sentence(s))
             .child(row().child(local_network::button(p, local_network_key(pane))))
     });
-    row()
+    let under: Vec<El> = line
+        .map(|line| explained(line, p))
+        .unwrap_or_default()
+        .into_iter()
+        .chain(finder(s, pane, held))
+        .chain(network)
+        .collect();
+    col()
         .key(row_key(pane, feature))
         .role("group")
         .label(held.spoken())
@@ -341,22 +344,37 @@ fn plain(s: &InWindow, pane: u64, held: &Row) -> El {
         .min_h(SETTINGS_ROW_MIN)
         .px(across)
         .py(down)
+        .gap(S4)
+        .justify_center()
+        .child(headline(
+            styled(feature.name(), SETTINGS_ROW_TITLE, p.ink),
+            Some(icon(glyph(feature), GLYPH, p.ink_2).a11y_hidden()),
+            state(&held.words, held.tone, p),
+            line.and_then(|line| way(s, pane, feature, line)),
+        ))
+        .children((!under.is_empty()).then(|| {
+            col()
+                .w_full()
+                .min_w(0.)
+                .pl(GLYPH + S12)
+                .gap(S4)
+                .children(under)
+        }))
+}
+
+/// A permission's name with its state and its button, all on one line. What
+/// there is to say stands below it, so neither the icon nor the state floats
+/// beside a paragraph.
+fn headline(name: El, glyph: Option<El>, state: El, way: Option<El>) -> El {
+    row()
+        .w_full()
+        .min_w(0.)
         .gap(S12)
         .center_y()
-        .child(icon(glyph(feature), GLYPH, p.ink_2).a11y_hidden())
-        .child(
-            col()
-                .min_w(0.)
-                .grow(1.)
-                .shrink()
-                .gap(S2)
-                .child(styled(feature.name(), SETTINGS_ROW_TITLE, p.ink).wrap())
-                .children(line.map(|line| explained(line, p)).unwrap_or_default())
-                .children(finder(s, pane, held))
-                .children(network),
-        )
-        .child(state(&held.words, held.tone, p))
-        .children(line.and_then(|line| way(s, pane, feature, line)))
+        .children(glyph)
+        .child(name.min_w(0.).grow(1.).shrink().wrap())
+        .child(state)
+        .children(way)
 }
 
 /// A row about several permissions: its name opens and closes it. The state
@@ -403,25 +421,21 @@ fn folding(s: &InWindow, pane: u64, held: Row, open: bool) -> El {
             .min_w(0.)
             .pl(across + GLYPH + S12)
             .pr(across)
+            .pt(S8)
             .pb(S16)
             .gap(S16)
             .children(held.lines.iter().map(|line| {
-                row()
+                col()
                     .w_full()
                     .min_w(0.)
-                    .gap(S12)
-                    .center_y()
-                    .child(
-                        col()
-                            .min_w(0.)
-                            .grow(1.)
-                            .shrink()
-                            .gap(S2)
-                            .child(styled(line.name, TOOL_TITLE, p.ink).wrap())
-                            .children(explained(line, p)),
-                    )
-                    .child(state(line.state.words(), line.state.tone(), p))
-                    .children(way(s, pane, feature, line))
+                    .gap(S4)
+                    .child(headline(
+                        styled(line.name, TOOL_TITLE, p.ink),
+                        None,
+                        state(line.state.words(), line.state.tone(), p),
+                        way(s, pane, feature, line),
+                    ))
+                    .children(explained(line, p))
             }))
             .children(finder(s, pane, &held))
     });
@@ -448,8 +462,19 @@ fn way(s: &InWindow, pane: u64, feature: Feature, line: &Line) -> Option<El> {
     let held = line.press.clone()?;
     let ready = !s.data.permission_setup.press_waits();
     let key = press_key(pane, feature, line);
-    let press = move |s: &mut App, tx: &mut Tx| source::press(s, held.clone(), To::Settings, tx);
-    if line.state != rules::State::Off {
+    let request = line
+        .asks_macos
+        .then_some(s.data.permission_setup.request_epoch)
+        .flatten();
+    let control = key.clone();
+    let press = move |s: &mut App, tx: &mut Tx| {
+        if let Some(epoch) = request {
+            source::press_request(s, held.clone(), epoch, &control, tx);
+        } else {
+            source::press(s, held.clone(), To::Settings, tx);
+        }
+    };
+    if line.state != rules::State::Off && !line.asks_macos {
         let words = format!("{}, {}", rules::OPEN_SETTINGS, line.name);
         let button =
             crate::ui::kit::icon_button(s, words, &icons::EXTERNAL_LINK, false, ready, press);

@@ -266,7 +266,7 @@ pub(super) fn ends_at(s: &mut App, now: i64, end: i64) {
     held.apply_details("daily-check-in".into(), flows::details(&detail));
 }
 
-/// Two reminders of one Fonso for the same time, and a third whose time went
+/// Two reminders of one Fonso at different times, and a third whose time went
 /// by while it was paused. The first is picked, so its details say what it
 /// is about.
 fn reminders(s: &mut App) {
@@ -294,7 +294,7 @@ fn reminders(s: &mut App) {
         row(
             "reminder_41c0aa17",
             "Call the dentist",
-            "2026-05-01T18:00:00Z",
+            "2026-05-01T19:30:00Z",
         ),
         row(
             "reminder_9e52f3d8",

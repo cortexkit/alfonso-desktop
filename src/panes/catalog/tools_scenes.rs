@@ -293,6 +293,9 @@ fn show(s: &mut App, look: Look) {
     let long = look == Look::Long;
     level(s, Savviness::Technical);
     story(s, Chip::Plugins, Some(Pick::Package(LINEAR.into())));
+    if look == Look::Tools {
+        super::sample_logos::hold_linear(s);
+    }
     catalog_version(s, LINEAR, "2.3.0", "2026-12-02T09:00:00Z");
     installed(s, |rows| add(rows, LINEAR, "plugin", "2.3.0"));
     used_by(s, LINEAR, &["Clio", "Alma"], "plexus");

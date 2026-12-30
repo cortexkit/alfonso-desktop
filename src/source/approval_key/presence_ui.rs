@@ -29,7 +29,7 @@ use alfonso_core::wire::paired_approval::presence::PresenceRequest;
 use rune::Tx;
 
 use super::{ApprovalKeys, Planned, filing_now, store};
-use crate::state::{App, Which};
+use crate::state::{App, Which, WindowId};
 
 /// How long a request that ended stays in sight, saying why, before it goes.
 const ENDED_FOR: i64 = 10_000;
@@ -909,6 +909,44 @@ pub(crate) fn allows_expecting(
         s.data.approval_keys.pressed = Some((computer.to_owned(), card.to_owned()));
     }
     Some(allowed)
+}
+
+/// A checked answer to a temporary preview still waits for the paired
+/// computer to verify the person, using the reviewed text's prepared answer.
+pub(crate) fn allows_preview_expecting<T>(
+    s: &mut App,
+    window: WindowId,
+    control: &str,
+    operation: &Operation,
+    computer: &str,
+    card: &str,
+    read: crate::gate::ReadPreview<T>,
+) -> Option<T> {
+    let approvals = crate::shown::Shown::peek(&s.data.approvals);
+    let round = approvals
+        .cards
+        .get(card)
+        .filter(|_| approvals.computer_of(card) == Some(computer))?
+        .round;
+    let awaiting = Awaiting::Card {
+        id: card.to_owned(),
+        round: Some(round),
+    };
+    let facts = bound_facts(&s.data.approval_keys, computer)?;
+    close_review_waits(s);
+    let now = crate::gate::now(s);
+    let answer = s.admit_read_preview(
+        window,
+        control,
+        operation,
+        crate::gate::PreviewPress::ExpectPresence(facts.clone(), awaiting),
+        read,
+    )?;
+    if unanswered(s, &facts, now) > 1 {
+        overlap(s, &facts);
+    }
+    s.data.approval_keys.pressed = Some((computer.to_owned(), card.to_owned()));
+    Some(answer)
 }
 
 /// Round `round` of card `card` on paired computer `computer` is over: its

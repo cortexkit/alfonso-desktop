@@ -248,7 +248,7 @@ mod tests {
             ($file:literal) => {
                 include_str!(concat!(
                     env!("CARGO_MANIFEST_DIR"),
-                    "/../../fixtures/mc-user-commands-leftovers-delete-v1-pretag/",
+                    "/../../fixtures/mc-user-commands-leftovers-delete-v1/",
                     $file,
                     ".json"
                 ))

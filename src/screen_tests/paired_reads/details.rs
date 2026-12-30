@@ -258,6 +258,56 @@ fn details_open_for_an_alfonso_on_a_paired_computer_and_read_it_from_there() {
 }
 
 #[test]
+fn details_identity_on_a_paired_fonso_shows_only_the_halves_the_hub_can_change() {
+    use crate::screen_tests::{rect_of, settle};
+    use alfonso_core::wire::avatars::StoredGenome;
+
+    let agent = focus_agent();
+    let workshop = computer(&[&agent]);
+    let mut w = on_workshop(&workshop);
+    open(&mut w, "Workshop");
+    let press_change = |w: &mut Paired| {
+        let rect = rect_of(&w.rt, details::RENAME).expect("the name row has a Change button");
+        crate::screen_tests::click(&mut w.rt, rect);
+        settle(&mut w.rt, 3);
+    };
+    w.rt.update(|s, _| {
+        s.data.genomes.by_agent.remove(&agent);
+    });
+    press_change(&mut w);
+    assert!(has_key(&w.rt, details::NAME));
+    assert!(!has_key(&w.rt, "details-avatar-types"));
+    w.rt.key(KeyEvent::from(Key::Escape));
+    settle(&mut w.rt, 3);
+
+    w.rt.update(|s, _| {
+        let fingerprint = "workshop-avatar".to_owned();
+        s.model
+            .agents
+            .iter_mut()
+            .find(|row| row.id == agent)
+            .unwrap()
+            .creature = Some(fingerprint.clone());
+        let kind = crate::creatures::AVATAR_KINDS[0];
+        s.data.genomes.by_agent.insert(
+            agent.clone(),
+            (
+                fingerprint,
+                StoredGenome {
+                    agent_id: agent.clone(),
+                    genome: "33".repeat(16_384),
+                    avatar_type: kind.wire.into(),
+                    version: Some(kind.current_version),
+                },
+            ),
+        );
+    });
+    press_change(&mut w);
+    assert!(has_key(&w.rt, details::NAME));
+    assert!(has_key(&w.rt, "details-avatar-types"));
+}
+
+#[test]
 fn a_change_of_whom_it_reports_to_goes_once_to_the_holding_computer() {
     let agent = focus_agent();
     let workshop = computer(&[&agent]);

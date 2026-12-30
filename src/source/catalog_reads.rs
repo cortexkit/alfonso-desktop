@@ -429,6 +429,7 @@ where
 
 /// Runs one request to the catalog's host.
 async fn fetch(get: Get) -> Result<Reply, Failure> {
+    crate::tls::no_internet_in_tests().await;
     let client = client()?;
     let mut response = answered(|| {
         let mut request = client.get(get.url());

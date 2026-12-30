@@ -27,6 +27,7 @@ mod github;
 mod key_form;
 mod list;
 mod losers;
+mod mail;
 mod more_access;
 mod moving;
 mod needs_program;
@@ -39,7 +40,7 @@ mod route;
 pub(crate) mod scenes;
 mod search;
 mod secrets;
-mod services;
+pub(in crate::panes) mod services;
 mod session;
 mod sync_setting;
 #[cfg(test)]
@@ -113,7 +114,12 @@ pub(crate) use other_computers::hints;
 pub(crate) use outside::limit_answered;
 pub(crate) use route::{goes_with, leave, poll, retire_window};
 pub(crate) use secrets::SCENES as SECRET_SCENES;
-pub(crate) use secrets::wants_home_name;
+pub(crate) use secrets::{open_named as open_secret_named, wants_home_name};
+
+pub(crate) fn open_removal_credential(s: &mut App, id: Option<&str>, tx: &mut Tx) {
+    secrets::select(s, false, tx);
+    open_key(s, id, tx);
+}
 
 /// A resolved grant must include the selector the vault needs to take it away.
 /// An id in the inventory alone is not evidence that the person granted it.
@@ -210,6 +216,7 @@ pub(crate) struct State {
     away: away::Away,
     /// How the sign-ins that approval cards' buttons started ended.
     more_access: more_access::Cards,
+    mail: mail::Following,
     /// Adding a key an automation waits for, from its details in Flows.
     flow_keys: flow_key::Page,
     /// What Service Connections adds to the place: the bots' rows and the

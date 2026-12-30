@@ -79,7 +79,7 @@ fn removed(list: &List) -> Option<u64> {
 #[test]
 fn reminder_titles_agree_across_views_and_watches_do_not_use_the_note() {
     let data: Value = serde_json::from_str(fixture!(
-        "flows-phone-v1-instance-titles-pretag/overview-instance-titles.json"
+        "flows-phone-v1-instance-titles/overview-instance-titles.json"
     ))
     .unwrap();
     let (overview, problems) = flows::overview(&data).unwrap();
@@ -117,11 +117,11 @@ fn reminder_titles_agree_across_views_and_watches_do_not_use_the_note() {
         assert_eq!(flow_title(&held, row, at), (Cow::Borrowed(title), false));
     }
     let detail: Value = serde_json::from_str(fixture!(
-        "flows-phone-v1-instance-titles-pretag/details-reminder.json"
+        "flows-phone-v1-instance-titles/details-reminder.json"
     ))
     .unwrap();
     let display: Value = serde_json::from_str(fixture!(
-        "flows-phone-v1-instance-titles-pretag/display-reminder.json"
+        "flows-phone-v1-instance-titles/display-reminder.json"
     ))
     .unwrap();
     let (details, problems) = flows::details(&detail).unwrap();

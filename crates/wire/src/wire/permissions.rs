@@ -1360,7 +1360,7 @@ pub async fn send_revoke(consumer: &SubcConsumer, grant: &Grant) -> Revoke {
             target,
             identity,
             body,
-            super::confirmation_options(),
+            super::operation_options(Op::PermissionsRevoke, super::call_options(), None),
         )
         .await,
     )

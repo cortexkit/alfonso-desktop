@@ -18,12 +18,7 @@ pub fn site_login(
     password: &str,
     code: &str,
 ) -> Result<Put, &'static str> {
-    let site = site.trim();
-    let origin = site.strip_suffix('/').unwrap_or(site);
-    let host = origin.strip_prefix("https://").ok_or(ORIGIN)?;
-    if host.contains(['/', '\\', ':', '@', '%', '?', '#']) || url::Host::parse(host).is_err() {
-        return Err(ORIGIN);
-    }
+    let origin = site_origin(site)?;
     if user.is_empty() {
         return Err("Enter the username.");
     }
@@ -60,7 +55,17 @@ pub fn sudo_password(name: &str, password: &str) -> Result<Put, &'static str> {
     })
 }
 
-fn check_password_len(password: &str) -> Result<(), &'static str> {
+pub(super) fn site_origin(site: &str) -> Result<&str, &'static str> {
+    let site = site.trim();
+    let origin = site.strip_suffix('/').unwrap_or(site);
+    let host = origin.strip_prefix("https://").ok_or(ORIGIN)?;
+    if host.contains(['/', '\\', ':', '@', '%', '?', '#']) || url::Host::parse(host).is_err() {
+        return Err(ORIGIN);
+    }
+    Ok(origin)
+}
+
+pub(super) fn check_password_len(password: &str) -> Result<(), &'static str> {
     if password.len() > 1024 {
         Err("A password can be at most 1,024 bytes long.")
     } else {

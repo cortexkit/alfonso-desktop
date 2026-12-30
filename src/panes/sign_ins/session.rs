@@ -9,7 +9,8 @@ use alfonso_core::wire::{
 use rune::{El, Key, KeyEvent, Mods, TextEdit, TextStyle, Tx, col, row, text_input};
 
 use super::personal::BROWSER_STEP;
-use super::{actions, key_form, list::command, note, other_account};
+use super::{actions, key_form, list::command, other_account};
+use crate::panes::ask_dialog::approval_view::spoken;
 use crate::panes::{LINE_HEIGHT, flows::line};
 use crate::state::App;
 use crate::ui::action::{Size, Weight};
@@ -248,17 +249,19 @@ pub(super) fn draw(s: &App, pane: u64, face: Face<'_>) -> El {
         .as_ref()
         .map(|w| w.text.as_ref())
         .filter(|_| key_note.is_some());
-    let under_field = if !key_face {
-        None
-    } else if let Some(problem) = problem {
-        Some(problem_line(s, problem))
-    } else if key_note.is_none() {
-        Some(note(
-            s,
-            &wording.as_ref().expect("the key panel has words").text,
-        ))
-    } else {
-        None
+    let under_field = || {
+        if !key_face {
+            None
+        } else if let Some(problem) = problem {
+            Some(problem_line(s, problem))
+        } else if key_note.is_none() {
+            Some(note(
+                s,
+                &wording.as_ref().expect("the key panel has words").text,
+            ))
+        } else {
+            None
+        }
     };
     step_box(s, prefix.clone(), title)
         .children(wording.as_ref().filter(|_| !key_face).map(|w| {
@@ -271,8 +274,12 @@ pub(super) fn draw(s: &App, pane: u64, face: Face<'_>) -> El {
             }
         }))
         .children(explanation.map(|words| note(s, words)))
-        .children(key_note.map(|words| key_form::note(s, words).key(format!("{prefix}-key-note"))))
+        .children(key_note.map(|words| {
+            spoken::line(words);
+            key_form::note(s, words).key(format!("{prefix}-key-note"))
+        }))
         .children(edit.map(|(label, placeholder)| {
+            spoken::line(label);
             let sample = TextEdit::new(if sample_key {
                 "example-key-for-the-picture"
             } else {
@@ -353,6 +360,7 @@ pub(super) fn draw(s: &App, pane: u64, face: Face<'_>) -> El {
             field_line_with(s, label, input_row(s, field), link)
         }))
         .children(account_id.filter(|_| key_face).map(|account| {
+            spoken::fact(words::ACCOUNT_ID, account);
             field_line(
                 s,
                 words::ACCOUNT_ID,
@@ -363,17 +371,19 @@ pub(super) fn draw(s: &App, pane: u64, face: Face<'_>) -> El {
                     .wrap_anywhere(),
             )
         }))
-        .children(under_field)
+        .children(under_field())
         .children(
             (!failure && !key_face)
                 .then_some(problem)
                 .flatten()
                 .map(|message| problem_line(s, message)),
         )
-        .children(
-            verification.map(|address| line(address, BODY.size, REGULAR, p.ink).wrap_anywhere()),
-        )
+        .children(verification.map(|address| {
+            spoken::line(address);
+            line(address, BODY.size, REGULAR, p.ink).wrap_anywhere()
+        }))
         .children(code.map(|code| {
+            spoken::line(code);
             line(code, 30., SEMIBOLD, p.ink)
                 .font(TextStyle::new(30., SEMIBOLD).mono())
                 .min_w(0.)
@@ -436,6 +446,7 @@ pub(super) fn draw(s: &App, pane: u64, face: Face<'_>) -> El {
 
 /// The box a sign-in's or a single key's step is drawn in, with its title.
 pub(super) fn step_box(s: &App, key: String, title: &str) -> El {
+    spoken::line(title);
     let p = &s.palette;
     col()
         .key(key)
@@ -460,10 +471,16 @@ pub(super) fn step_box(s: &App, key: String, title: &str) -> El {
 }
 
 pub(super) fn problem_line(s: &App, message: &str) -> El {
+    spoken::line(message);
     line(message, 12.5, REGULAR, s.palette.danger)
         .min_w(0.)
         .wrap_anywhere()
         .role("status")
+}
+
+fn note(s: &App, words: &str) -> El {
+    spoken::line(words);
+    super::note(s, words)
 }
 
 pub(super) fn input(s: &App, edit: &TextEdit, key: &str, label: &str, placeholder: &str) -> El {
@@ -508,7 +525,7 @@ pub(super) fn field_line_with(s: &App, label: &str, field: El, link: Option<El>)
         .min_w(0.)
         .center_y()
         .gap(S8)
-        .child(note(s, label).w(94.).shrink())
+        .child(super::note(s, label).w(94.).shrink())
         .child(field);
     match link {
         Some(link) => row.child(link),
@@ -534,6 +551,12 @@ pub(super) fn action(
     disabled: bool,
     pick: impl Fn(&mut App, &mut Tx) + 'static,
 ) -> El {
+    if disabled {
+        spoken::line(label);
+    }
+    if let Some(key) = hint {
+        spoken::line(key);
+    }
     row()
         .min_w(0.)
         .center_y()

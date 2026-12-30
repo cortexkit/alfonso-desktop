@@ -142,7 +142,7 @@ fn recorded_missing_pairs_give_their_lines_and_controls() {
     assert_eq!(rows(&old, false), Rows::Listed(Vec::new()));
     old.introduction_epoch = None;
     assert_eq!(rows(&old, false), Rows::Listed(Vec::new()));
-    assert!(computer_switch(&old, SERVER, 0, false, "studio").is_none());
+    assert!(computer_switch(&old, SERVER, false, "studio").is_none());
 }
 
 #[test]
@@ -446,10 +446,10 @@ async fn recorded_permissions_leave_computers_out_until_the_person_changes_that_
         .retain(|class| class != "phone");
     let old = super::super::actions::permission_change(&state, SERVER, Some(&device), Class::Phone)
         .unwrap();
-    let switch = computer_switch(&held, SERVER, 2, false, "studio").unwrap();
+    let switch = computer_switch(&held, SERVER, false, "studio").unwrap();
     assert_eq!(
-        (switch.label.as_str(), switch.status, switch.key.as_deref()),
-        ("Add computers to studio", "On", Some("3"))
+        (switch.label.as_str(), switch.status),
+        ("Add computers", "On")
     );
     let no_change = case("permission_set_leaves_computers_unchanged");
     remote_pairing::send_using(&old.write, async |op, actual, _| {
@@ -474,7 +474,7 @@ async fn recorded_permissions_leave_computers_out_until_the_person_changes_that_
         .confirm_classes
         .retain(|class| class != "computer");
     assert_eq!(
-        computer_switch(&held, SERVER, 2, false, "studio")
+        computer_switch(&held, SERVER, false, "studio")
             .unwrap()
             .status,
         "Off"
@@ -669,49 +669,29 @@ fn without_a_connection_for_them_nothing_is_said_of_introductions() {
         fingerprint: STUDIO.into(),
         name: Some("studio".into()),
     });
-    use super::super::actions::switch_pick;
     let shows = |held: &Computers| {
         let device = &held.inventory.as_ref().unwrap().devices[0];
         [
             rows(held, true) != Rows::Listed(Vec::new()),
             paired_through(held, device).is_some(),
-            computer_switch(held, LAPTOP, 2, false, "studio").is_some(),
-            switch_pick(held, LAPTOP, 2).is_some(),
+            computer_switch(held, LAPTOP, false, "studio").is_some(),
         ]
     };
-    assert_eq!(shows(&held), [true; 4]);
+    assert_eq!(shows(&held), [true; 3]);
     held.introduction_epoch = None;
-    assert_eq!(shows(&held), [false; 4]);
+    assert_eq!(shows(&held), [false; 3]);
 }
 
-/// A computer that left the account is named with the ones it introduced here;
-/// its last removal page says the same, and nothing before it is removed.
+/// A computer that left the account is named with the ones it introduced here.
 #[test]
 fn what_a_removed_computer_introduced_is_named_as_still_paired() {
-    use super::super::desktop::Way;
-    use super::super::removal::{self, Kind, Removal, State};
     let mut held = read("introduced_by");
     let line = "Paired here through studio, and still paired: laptop.";
     assert_eq!(still_paired(&held, STUDIO, "studio").as_deref(), Some(line));
     assert!(still_paired(&held, LAPTOP, "laptop").is_none());
-    let device = removal::Device {
-        fingerprint: STUDIO.into(),
-        name: "studio".into(),
-        kind: Kind::Computer,
-        fonsos: Vec::new(),
-    };
-    let mut removal = Removal::asked(device, Way::Email);
-    assert!(removal::still_paired(&held, &removal).is_none());
-    removal.state = State::Removed {
-        both_gone: true,
-        delivered: true,
-    };
     // The removed computer's own row can be gone by then.
     held.inventory.as_mut().unwrap().devices.remove(0);
-    assert_eq!(
-        removal::still_paired(&held, &removal).as_deref(),
-        Some(line)
-    );
+    assert_eq!(still_paired(&held, STUDIO, "studio").as_deref(), Some(line));
     held.introduction_epoch = None;
-    assert!(removal::still_paired(&held, &removal).is_none());
+    assert!(still_paired(&held, STUDIO, "studio").is_none());
 }

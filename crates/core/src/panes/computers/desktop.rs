@@ -136,6 +136,47 @@ pub enum Joining {
     },
 }
 
+/// A shared permission needs this app's enrollment and pairing with every
+/// computer on the roster. A sleeping computer is not a refusal; a known
+/// registration that cannot verify this app's key is.
+pub fn signs_shared_permissions(
+    joining: Option<&Joining>,
+    inventory: Option<&crate::wire::computers::Inventory>,
+    paired: impl Fn(&str) -> bool,
+    permission: impl Fn(&str) -> Option<crate::approval_registration::Permission>,
+) -> bool {
+    use crate::approval_registration::Permission;
+    matches!(joining, Some(Joining::Joined { .. }))
+        && inventory.is_some_and(|inventory| {
+            inventory
+                .devices
+                .iter()
+                .filter(|device| {
+                    device.class == "computer"
+                        && device
+                            .trust
+                            .as_deref()
+                            .is_none_or(|trust| trust == "verified")
+                })
+                .all(|device| {
+                    let id = &device.fingerprint;
+                    paired(id)
+                        && !matches!(
+                            permission(id),
+                            Some(
+                                Permission::Off
+                                    | Permission::Lost
+                                    | Permission::Unverified
+                                    | Permission::RegisteredElsewhere
+                                    | Permission::KeyUnavailable
+                                    | Permission::SetupUnconfirmed
+                                    | Permission::TurnOffUnconfirmed
+                            )
+                        )
+                })
+        })
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WaitReason {
     EnrollmentCooldown,
@@ -1441,6 +1482,81 @@ mod sign_in_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shared_permissions_require_confirmed_enrollment() {
+        let computers = crate::wire::computers::Inventory::default();
+        let signs = |state| signs_shared_permissions(state, Some(&computers), |_| false, |_| None);
+        assert!(!signs(None));
+        assert!(!signs(Some(&Joining::NotJoined { ended: None })));
+        assert!(!signs(Some(&Joining::Installing)));
+        assert!(signs(Some(&Joining::Joined { computers: None })));
+        assert!(!signs_shared_permissions(
+            Some(&Joining::Joined { computers: None }),
+            None,
+            |_| true,
+            |_| None
+        ));
+    }
+
+    #[test]
+    fn every_computer_but_no_phone_needs_pairing_and_a_key_that_can_count() {
+        use crate::approval_registration::Permission;
+        use crate::wire::computers::{Device, Inventory};
+        let devices = [
+            ("other", "computer", "verified"),
+            ("phone", "phone", "verified"),
+            ("gone", "computer", "tombstoned"),
+        ];
+        let inventory = Inventory {
+            devices: devices
+                .into_iter()
+                .map(|(id, class, trust)| Device {
+                    fingerprint: id.to_owned(),
+                    class: class.to_owned(),
+                    trust: Some(trust.to_owned()),
+                    ..Device::default()
+                })
+                .collect(),
+            ..Inventory::default()
+        };
+        let state = Joining::Joined { computers: None };
+        let signs = |paired, status| {
+            signs_shared_permissions(
+                Some(&state),
+                Some(&inventory),
+                |id| id == "other" && paired,
+                |id| {
+                    assert_eq!(id, "other");
+                    status
+                },
+            )
+        };
+        assert!(!signs(false, None));
+        for status in [
+            None,
+            Some(Permission::Reading),
+            Some(Permission::CheckFailed),
+            Some(Permission::Eligible),
+        ] {
+            assert!(signs(true, status), "{status:?}");
+        }
+        for status in [
+            Permission::Off,
+            Permission::Lost,
+            Permission::Unverified,
+            Permission::RegisteredElsewhere,
+            Permission::KeyUnavailable,
+            Permission::SetupUnconfirmed,
+            Permission::TurnOffUnconfirmed,
+        ] {
+            assert!(!signs(true, Some(status)), "{status:?}");
+        }
+        assert!(
+            signs(true, Some(Permission::Eligible)),
+            "setup made the key count"
+        );
+    }
 
     #[test]
     fn the_waiting_card_replaces_its_date_with_each_service_answer() {

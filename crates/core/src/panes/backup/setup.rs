@@ -1,8 +1,8 @@
 //! What the Backup & Restore place says and offers while backup is being set up.
 
 use super::Tone;
+use crate::clock::Zone;
 use crate::computer_labels::{Called, Machines};
-use crate::{clock::Zone, model::money};
 use chrono::Datelike;
 
 pub use crate::wire::backup::setup::{
@@ -10,13 +10,12 @@ pub use crate::wire::backup::setup::{
     WaitingBackups,
 };
 
-pub const INTRO: [&str; 3] = [
-    "Your Fonsos and their chats, memories, boards and settings, and your saved sign-ins and keys.",
-    "Chats are backed up every few minutes, everything else once a day. Project files aren’t included.",
-    "Everything is encrypted before it leaves the computer. Only the computers you add and your recovery key can open it.",
+pub const INTRO: [&str; 2] = [
+    "Your Fonsos with their chats, memories and boards, your settings, and your saved sign-ins and keys. Of a project’s files, only those you list in its .engram file.",
+    "Everything is encrypted before it leaves this computer. Only your own computers and your recovery key can open it.",
 ];
 pub const STORAGE_LIMIT: &str = "Storage limit";
-pub const AT_LIMIT: &str = "At the limit, new backups stop until you raise it. Nothing is deleted.";
+pub const AT_LIMIT: &str = "At the limit, new backups stop and nothing is deleted.";
 pub const BACKUP_OFF: &str = "Backup is off";
 pub const TURN_ON_OTHER: &str = "Turn on…";
 /// The list of the account's other computers isn't known yet.
@@ -31,16 +30,8 @@ pub fn shown(setup: Option<Setup>) -> Option<Setup> {
     })
 }
 
-/// Whether the app can open the account's backups with the recovery key on a
-/// computer that has lost all others. Until it can, the card says so where
-/// the button for it would stand.
+/// Whether to offer recovery without a computer that already has the backups.
 const RECOVERY_KEY_OPENS_BACKUPS: bool = false;
-/// Follows each promise of what the recovery key will open.
-pub(super) const NOT_YET: &str = if RECOVERY_KEY_OPENS_BACKUPS {
-    ""
-} else {
-    " Alfonso can’t do that yet."
-};
 pub const UNKNOWN_COMPUTER_NOTE: &str = "That computer could read the backups of every computer that joins it. Don’t join. Write to us, and we remove that backup.";
 
 /// The line under the place's title while backup is off or being turned on.
@@ -136,8 +127,8 @@ impl Button {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Body {
+    Enrollment(&'static str),
     Storage {
-        price: Option<String>,
         note: Option<(&'static str, Tone)>,
     },
     Waiting {
@@ -269,12 +260,43 @@ pub fn helper<'a>(setup: &'a Setup, known: Known) -> Option<Helper<'a>> {
 /// Files a report with what this computer's CortexKit knows.
 const REPORT_COMMAND: &str = "ck doctor --issue";
 
+/// The first-visit card for someone who can't yet turn backup on. Leave the
+/// regular page in place if backup history is available or an update is needed.
+pub fn enrollment(setup: &Setup, has_backups: bool) -> Option<Card> {
+    if has_backups
+        || setup.reason == Some(Reason::UpdateRequired)
+        || !setup.state.before_the_first()
+    {
+        return None;
+    }
+    let (title, line, buttons): (_, _, &[_]) = if setup.state == State::NeedsAccount {
+        (
+            "Cloud backup needs a CortexKit account",
+            "Sign in on this computer first. Cloud backup is by invitation for now; after you sign in, you see here whether your account has one.",
+            &[Button::SignIn],
+        )
+    } else if setup.invitation == Invitation::NotInvited {
+        (
+            "Cloud backup is by invitation for now",
+            "Your account hasn’t been invited yet. When it is, you can turn on backup here.",
+            &[],
+        )
+    } else {
+        return None;
+    };
+    Some(Card {
+        title: title.into(),
+        body: Body::Enrollment(line),
+        buttons,
+        waiting: None,
+    })
+}
+
 pub fn card(
     setup: &Setup,
     known: Known,
     here: bool,
     name: &str,
-    limit: Limit,
     now: i64,
     zone: Zone,
 ) -> Option<Card> {
@@ -304,7 +326,6 @@ pub fn card(
         State::Off if setup.checking => (message(CHECKING), &[]),
         State::Off => (
             Body::Storage {
-                price: setup.offer.as_ref().map(|offer| price(offer, limit)),
                 note: setup.reason.and_then(off_note),
             },
             &[B::TurnOn],
@@ -332,7 +353,7 @@ pub fn card(
             };
             (
                 message(&format!(
-                    "Create your recovery key{place} first. It will open your backups on a new computer, even if you lose every other one.{NOT_YET}"
+                    "Create your recovery key{place} first. With a later version of CortexKit, it can bring your backups back even if you lose every computer."
                 )),
                 if here { &[B::CreateRecoveryKey] } else { &[] },
             )
@@ -448,7 +469,7 @@ pub fn card(
         State::KeysLost if setup.alone => (
             Body::Message(
                 format!(
-                    "{} No other computer has them. Your recovery key will open your backups.{NOT_YET}",
+                    "{} No other computer has them. Your recovery key can bring your backups back with a later version of CortexKit.",
                     fell_out(state, here, name)
                 ),
                 Tone::Danger,
@@ -682,28 +703,6 @@ pub fn finished(name: &str) -> Card {
         buttons: &[Button::Done],
         waiting: None,
     }
-}
-
-/// Under the storage limit's own line: what the recovery key is for.
-pub fn recovery_key_line() -> String {
-    format!(
-        "Your recovery key will open your backups on a new computer, even if you lose every other one.{NOT_YET}"
-    )
-}
-
-fn price(offer: &Offer, limit: Limit) -> String {
-    let full = money(
-        &offer.currency,
-        offer.storage_per_gb_month_nanos.saturating_mul(limit.gb()),
-    );
-    let mut line = format!(
-        "Storing a full {} costs about {full} a month. Backing up and restoring also use some credit.",
-        limit.label()
-    );
-    if let Some(credit) = offer.credit_nanos {
-        line.push_str(&format!(" You have {}.", money(&offer.currency, credit)));
-    }
-    line
 }
 
 fn off_note(reason: Reason) -> Option<(&'static str, Tone)> {

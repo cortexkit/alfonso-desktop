@@ -15,6 +15,8 @@ use crate::views::{Component, NodeView as _};
 pub(crate) struct Demand {
     pub key: String,
     pub measured: Rc<cache::ReadDemand>,
+    pub details: bool,
+    pub full: bool,
 }
 
 impl Data {

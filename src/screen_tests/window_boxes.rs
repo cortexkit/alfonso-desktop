@@ -98,6 +98,26 @@ fn box_shows(drawn: &[ElementInfo], agent: &str, words: &str) -> bool {
 }
 
 #[test]
+fn chat_removal_undo_restores_the_shared_file_from_the_other_window() {
+    let (mut rt, b, agent) = one_chat_in_both();
+    type_in(&mut rt, Some(&b), &agent, "Shared words");
+    let owner = agent.clone();
+    rt.update(move |s, _| super::chat_files::stage(s, &owner, "one.txt"));
+    settle(&mut rt, 2);
+    let button = super::rect_of(&rt, "unstage-0").unwrap();
+    super::click(&mut rt, button);
+    assert!(rt.state.composer(&agent).unwrap().files.staged.is_empty());
+    rt.with_window(&b, |window| super::chat_files::undo_key(window, false))
+        .expect("the second window is open");
+    assert_eq!(
+        rt.state.composer(&agent).unwrap().files.staged[0].name,
+        "one.txt"
+    );
+    assert_eq!(field(&rt, Some(&b), &agent).text, "Shared words");
+    assert!(field(&rt, Some(&b), &agent).has_history());
+}
+
+#[test]
 fn typing_in_one_window_shows_in_the_other_and_each_keeps_its_own_caret_and_undo() {
     let (mut rt, b, agent) = one_chat_in_both();
     let in_b = Some(b.as_str());

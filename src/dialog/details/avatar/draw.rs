@@ -1,14 +1,22 @@
 use alfonso_core::model::Agent;
-use rune::{El, row};
+use rune::{El, Key, Mods, col, row, text};
 
-use super::{ACTIONS, KEYS, genome, shared};
+use super::{
+    ACTIONS, CANCEL, DrawnEdit, KEYS, NAME, RANDOMIZE, SAVE, for_save, genome, save, shared,
+};
 use crate::{
     creatures::{Drawn, PickerSize, avatar_kind},
     state::App,
 };
 
-use super::super::{Opened, rules};
-use crate::ui::scale::S16;
+use super::super::{Opened, Page, draw, opened_mut, rules};
+use crate::dialog::Weight;
+use crate::state::InWindow;
+use crate::ui::scale::{S2, S4, S6, S8, S10, S16, TEXT};
+use crate::ui::setup_offer::{self, OfferedLine};
+
+const NAME_SETUP: &str = "details-rename-setup-operator-prompt";
+const AVATAR_SETUP: &str = "avatar-picker-setup-operator-prompt";
 
 /// The avatar at the start of a card's row: the one just saved until the
 /// app's usual picture of the Alfonso has caught up with it.
@@ -56,35 +64,228 @@ pub(in super::super) fn kind(s: &App, opened: &Opened, agent: &Agent) -> Option<
     kind.map(|kind| kind.label)
 }
 
-/// The avatar row opened into the picker, which the hire form and the
-/// import's project page share.
-pub(in super::super) fn editor(
-    s: &crate::state::InWindow,
-    opened: &Opened,
-    picker: &rules::AvatarPicker,
-) -> El {
-    let art = &opened
+/// A name field and radio group share the right column; the preview sits to
+/// their left visually but its button comes after them in Tab order.
+pub(in super::super) fn editor(s: &InWindow, opened: &Opened, edit: &rules::IdentityEdit) -> El {
+    let drawn = for_save(s, opened, edit);
+    let parts = edit
         .avatar
-        .picker
         .as_ref()
-        .expect("the avatar page has artwork")
-        .art;
-    row()
-        .key("details-avatar-row")
+        .zip(opened.avatar.picker.as_ref())
+        .map(|(picker, art)| shared::Editor {
+            guard: None,
+            prompt: s.data.operator_prompt(),
+            selectable: !edit.sending(),
+            picker,
+            art: &art.art,
+            keys: &KEYS,
+            actions: ACTIONS,
+        });
+    let name_note = edit.name.as_ref().and_then(|name| {
+        let error = name.error_with_prompt(&opened.edit.text, s.data.operator_prompt())?;
+        Some(offered_note(s, &error, name.cannot_ask(), false))
+    });
+    let avatar_note = edit.avatar.as_ref().and_then(|picker| {
+        let error = picker.note_with_prompt(s.data.operator_prompt())?;
+        Some(offered_note(
+            s,
+            &error,
+            picker.cannot_ask(),
+            edit.name_saved,
+        ))
+    });
+    let name = edit
+        .name
+        .as_ref()
+        .map(|_| name_field(s, opened, edit, name_note.as_ref(), drawn.clone()));
+    let types = parts.as_ref().map(|parts| {
+        let drawn = drawn.clone();
+        shared::types(s, parts, true)
+            .on_key(move |s, ev, tx| save_on_return(s, ev, tx, drawn.as_ref()))
+    });
+    let preview = parts.as_ref().map(|parts| {
+        col()
+            .w(shared::PREVIEW_SIDE)
+            .items_center()
+            .gap(S10)
+            .child(shared::preview(s, parts))
+            .child(
+                draw::button(
+                    s,
+                    RANDOMIZE,
+                    rules::RANDOMIZE,
+                    Weight::Plain,
+                    parts.picker.picked().is_some() && !edit.sending(),
+                    super::randomize,
+                )
+                .control,
+            )
+            .pin(Some(0.), Some(0.), None, None)
+    });
+    let content = row()
+        .w_full()
+        .min_w(0.)
+        .child(
+            col()
+                .grow(1.)
+                .shrink()
+                .min_w(0.)
+                .gap(S6)
+                .pl(if preview.is_some() {
+                    shared::PREVIEW_SIDE + S16
+                } else {
+                    0.
+                })
+                .children(name)
+                .children(types),
+        )
+        .children(preview);
+    col()
+        .key("details-name-row")
         .w_full()
         .min_w(0.)
         .px(S16)
         .py(S16)
-        .child(shared::editor(
-            s,
-            shared::Editor {
-                guard: None,
-                prompt: s.data.operator_prompt(),
-                selectable: !s.windows.get(s.id()).gate.looks_only(),
-                picker,
-                art,
-                keys: &KEYS,
-                actions: ACTIONS,
-            },
-        ))
+        .gap(S8)
+        .child(content)
+        .child(
+            row()
+                .w_full()
+                .min_w(0.)
+                .center_y()
+                .gap(S8)
+                .child(
+                    avatar_notice(s, edit.name_saved, avatar_note.as_ref())
+                        .grow(1.)
+                        .shrink()
+                        .min_w(0.),
+                )
+                .children(
+                    [(name_note, NAME_SETUP), (avatar_note, AVATAR_SETUP)]
+                        .into_iter()
+                        .find(|(note, _)| note.as_ref().is_some_and(|note| note.button))
+                        .map(|(_, key)| setup_button(s, key)),
+                )
+                .child(
+                    draw::button(s, CANCEL, rules::CANCEL, Weight::Plain, true, super::cancel)
+                        .control,
+                )
+                .child(
+                    draw::button(
+                        s,
+                        SAVE,
+                        alfonso_core::panes::hire::SAVE,
+                        Weight::Primary,
+                        drawn.is_some(),
+                        move |s, tx| save(s, tx, drawn.as_ref()),
+                    )
+                    .control,
+                ),
+        )
+}
+
+fn name_field(
+    s: &InWindow,
+    opened: &Opened,
+    edit: &rules::IdentityEdit,
+    note: Option<&OfferedLine>,
+    drawn: Option<DrawnEdit>,
+) -> El {
+    let which = s.id();
+    let field = draw::field(s, opened, NAME, rules::NAME, "")
+        .disabled(edit.sending())
+        .on_input_key(move |s, ev, tx| save_on_return(s, ev, tx, drawn.as_ref()))
+        .on_input_change(move |s: &mut App, _| {
+            if let Some(held) = opened_mut(s, which)
+                && let Page::Identity(edit) = &mut held.page
+                && let Some(name) = &mut edit.name
+            {
+                name.edited(&held.edit.text);
+                held.avatar.edit_revision += 1;
+            }
+        });
+    col()
+        .min_w(0.)
+        .gap(S4)
+        .child(
+            text(rules::NAME.to_uppercase())
+                .font(shared::PICKER_HEADLINE)
+                .color(s.palette.ink_3),
+        )
+        .child(row().w_full().min_w(0.).child(field))
+        .child(
+            col()
+                .h(S8 + S6)
+                .shrink_by(0.)
+                .min_w(0.)
+                .children(note.map(|note| notice(s, "details-name-notice", &note.words))),
+        )
+}
+
+fn avatar_notice(s: &InWindow, name_saved: bool, note: Option<&OfferedLine>) -> El {
+    col()
+        .h(S16 + S16)
+        .shrink_by(0.)
+        .gap(S2)
+        .children(name_saved.then(|| draw::line(rules::NAME_SAVED, TEXT.size, s.palette.ink_2)))
+        .children(note.map(|note| notice(s, "details-avatar-notice", &note.words)))
+}
+
+fn offered_note(s: &InWindow, error: &str, cannot_ask: bool, name_saved: bool) -> OfferedLine {
+    let mut line = if cannot_ask {
+        let first = alfonso_core::wire::projects::presence_words(
+            alfonso_core::wire::projects::PRESENCE_UNAVAILABLE,
+        )
+        .unwrap_or("");
+        setup_offer::cannot_ask(s, first, error)
+    } else {
+        OfferedLine::unchanged(error)
+    };
+    if name_saved {
+        line.words = line
+            .words
+            .replace("nothing was changed", "the avatar wasn’t changed");
+    }
+    line
+}
+
+fn notice(s: &InWindow, key: &'static str, words: &str) -> El {
+    crate::ui::refusal_text(words, !s.windows.get(s.id()).gate.looks_only(), |words| {
+        draw::line(words, TEXT.size, s.palette.danger)
+    })
+    .key(key)
+    .help(words)
+}
+
+fn setup_button(s: &InWindow, key: &'static str) -> El {
+    use alfonso_core::{panes::setup::operator_prompt, setup::inputs::Entry};
+
+    // Keep the offer by the footer buttons so it can't displace the name
+    // field or the types when the computer first refuses the request.
+    draw::button(
+        s,
+        key,
+        operator_prompt::BUTTON,
+        Weight::Plain,
+        true,
+        move |s, tx| {
+            crate::dialog::setup::start(s, Entry::OperatorPrompt, key, tx);
+        },
+    )
+    .control
+}
+
+fn save_on_return(
+    s: &mut App,
+    ev: &rune::KeyEvent,
+    tx: &mut rune::Tx,
+    drawn: Option<&DrawnEdit>,
+) -> bool {
+    if ev.key != Key::Enter || ev.mods != Mods::default() {
+        return false;
+    }
+    if !tx.key_repeat() {
+        save(s, tx, drawn);
+    }
+    true
 }

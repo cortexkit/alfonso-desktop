@@ -23,9 +23,12 @@ pub enum Stop {
     /// Computers with a refused or unreadable reply, in review order.
     ServiceRefused(Vec<String>),
     /// A Fonso, one of the person's long-lived agents, still works on the
-    /// project. Holds its verified name when
-    /// exactly one Fonso is known by name.
-    Blocked(Option<String>),
+    /// project. The id is present only when the refusal names exactly one;
+    /// a name for it may still be unavailable.
+    Blocked {
+        name: Option<String>,
+        id: Option<String>,
+    },
     /// The registry refused to preview the removal, with this code.
     Refused(String),
 }
@@ -57,7 +60,13 @@ impl Stop {
             Failure::Unreadable => {
                 computer.map_or(Self::Roster, |name| Self::ServiceRefused(vec![name.into()]))
             }
-            Failure::InUse(_) => Self::Blocked(fonso),
+            Failure::InUse(ids) => Self::Blocked {
+                name: fonso,
+                id: match ids.as_slice() {
+                    [id] => Some(id.clone()),
+                    _ => None,
+                },
+            },
             Failure::CannotAsk => Self::Refused(crate::wire::projects::PRESENCE_UNAVAILABLE.into()),
             Failure::Refused(code) => Self::Refused(code),
         }
@@ -97,12 +106,12 @@ impl Stop {
             Self::ServiceRefused(computers) => format!(
                 "The records on {} can't be reviewed right now. {KEPT}", names(computers)
             ),
-            Self::Blocked(Some(name)) => format!(
-                "{name} still works on this project. Move, archive or retire {name} before removing the project. Nothing was removed."
+            Self::Blocked { name: Some(name), .. } => format!(
+                "{name} still works on this project. Move or retire {name} before removing the project. Nothing was removed."
             ),
             // Without one name to give, the registry's own refusal wording
             // stands, which speaks of "a Fonso" without naming it.
-            Self::Blocked(None) => super::super::problem(&Failure::InUse(Vec::new()), false).into(),
+            Self::Blocked { name: None, .. } => super::super::problem(&Failure::InUse(Vec::new()), false).into(),
             // Nothing was sent, so the registry's wording for a refusal
             // before sending applies.
             Self::Refused(code) => {
@@ -162,6 +171,32 @@ mod tests {
         assert_eq!(
             Stop::unopened(Failure::Unreadable, Some("Desk"), None),
             Stop::ServiceRefused(vec!["Desk".into()])
+        );
+    }
+
+    #[test]
+    fn removal_refusal_keeps_only_a_single_blocking_identity() {
+        assert_eq!(
+            Stop::unopened(
+                Failure::InUse(vec!["first".into()]),
+                None,
+                Some("Mira".into())
+            ),
+            Stop::Blocked {
+                name: Some("Mira".into()),
+                id: Some("first".into())
+            },
+        );
+        assert_eq!(
+            Stop::unopened(
+                Failure::InUse(vec!["first".into(), "second".into()]),
+                None,
+                None
+            ),
+            Stop::Blocked {
+                name: None,
+                id: None
+            },
         );
     }
 

@@ -143,6 +143,14 @@ pub fn refusal_words(error: &RuntimeError) -> String {
              again."
                 .into()
         }
+        RuntimeError::AccountBeingDeleted => {
+            "This account is being deleted, so nothing can join it. Cancel the deletion on one \
+             of its devices or with the link in its email, or sign in with another address."
+                .into()
+        }
+        RuntimeError::AccountDeleted => {
+            "This account was deleted, so nothing can join it any more.".into()
+        }
         RuntimeError::UnknownOutcome => {
             "No answer came back, so it isn’t known whether it went through. This card \
              shows what the account says next."

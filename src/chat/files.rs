@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use alfonso_core::attachments::{self, Bounds, Staged};
 use alfonso_core::history::Document;
+use alfonso_core::panes::chat_files::removals::{Item, Step};
 use alfonso_core::panes::chat_files::{
     self, Added, ChatFiles, Clipboard, Paste, Prepared, ReadFile, Reserved, SENT_PICTURE_SIDE,
     Target,
@@ -115,6 +116,11 @@ enum Ready {
     /// in the box.
     Read(Vec<(u64, Option<ReadFile>)>),
     Prepared(Reserved, Vec<WithPicture>),
+    Restored {
+        place: u64,
+        index: usize,
+        file: WithPicture,
+    },
     AskPhotos(&'static str, u64, Vec<WithPicture>),
     ReaderPicture(String, Weak<[u8]>, Option<Vec<u8>>),
     /// The small pictures of files that were in the box when the app closed.
@@ -1311,6 +1317,18 @@ pub fn poll(s: &mut App, tx: &Tx) -> bool {
                     of.changed(s);
                 }
             }
+            Ready::Restored { place, index, file } => {
+                if !history_files(s, &of)
+                    .is_some_and(|files| files.waiting().any(|(id, _)| id == place))
+                {
+                    continue;
+                }
+                let prepared = file.install(&mut s.chat_files, &s.creatures).0;
+                change_files(s, &of, |files, rules| {
+                    files.finish_restore(place, index, prepared, rules)
+                });
+                of.changed(s);
+            }
             Ready::AskPhotos(..) | Ready::ReaderPicture(..) | Ready::Kept(..) => unreachable!(),
         }
         let Owner::Id(agent) = of else {
@@ -1371,23 +1389,174 @@ pub(crate) fn attachment_model(s: &App, agent: &str) -> Option<String> {
 /// Takes the file at `index` out of the box over `chat`: the one shared by
 /// every window for an Alfonso's chat, the window `which`'s own for a quick
 /// session's. The files that aren't ready count on after those that are.
-pub(super) fn unstage(s: &mut App, which: impl Which, chat: ChatRef, index: usize) {
-    let of = Owner::of(s, which, chat);
-    let Some(files) = of.files(s) else {
+pub(super) fn unstage(s: &mut App, pane: u64, chat: ChatRef, index: usize, tx: &mut Tx) {
+    take_out_of(s, pane, chat, tx, |files| files.take_item(index));
+}
+
+fn take_out_of(
+    s: &mut App,
+    pane: u64,
+    chat: ChatRef,
+    tx: &mut Tx,
+    take: impl FnOnce(&mut ChatFiles) -> Option<Item>,
+) {
+    let of = Owner::of(s, tx.window_key(), chat);
+    let Some(item) = of.files(s).and_then(take) else {
         return;
     };
-    let waiting = index.checked_sub(files.staged.len());
-    let waiting = waiting.and_then(|at| files.waiting().nth(at));
-    match waiting.map(|(place, _)| place) {
-        Some(place) => give_up(s, &of, place),
-        None => {
-            if files.remove(index) {
-                of.changed(s);
-                refresh_quick(s, &of);
-            }
+    let Some(words) = super::composer::file_removed(s, pane, chat, tx) else {
+        return;
+    };
+    let restarted = matches!(item, Item::Waiting { .. });
+    if let Some(files) = of.files(s) {
+        files.removals.record(words, item);
+    }
+    file_changed(s, &of, restarted);
+}
+
+pub(super) fn history<'a>(
+    s: &'a App,
+    which: impl Which,
+    chat: ChatRef,
+) -> Option<&'a chat_files::removals::History> {
+    Some(&history_files(s, &Owner::of(s, which, chat))?.removals)
+}
+
+fn history_files<'a>(s: &'a App, of: &Owner) -> Option<&'a ChatFiles> {
+    match of {
+        Owner::Id(agent) => Some(&s.composer(agent)?.files),
+        Owner::Quick(window, chat) => {
+            Some(&s.data.quick_sessions.chats.draft(*window, chat)?.files)
         }
     }
-    Shown::quiet(&mut s.chat_files).prune();
+}
+
+pub(super) fn history_mut<'a>(
+    s: &'a mut App,
+    which: impl Which,
+    chat: ChatRef,
+) -> Option<&'a mut chat_files::removals::History> {
+    // Recording a quote is not itself a change to the files.
+    match chat {
+        ChatRef::Agent(agent) => Some(
+            &mut crate::shown::ShownBy::quiet(&mut s.chat_composers)
+                .get_mut(agent)?
+                .files
+                .removals,
+        ),
+        ChatRef::Quick(key) => {
+            let window = s.windows.number(which);
+            Some(
+                &mut s
+                    .data
+                    .quick_sessions
+                    .chats
+                    .draft_mut(window, key)
+                    .files
+                    .removals,
+            )
+        }
+    }
+}
+
+fn change_files<R>(
+    s: &mut App,
+    of: &Owner,
+    change: impl FnOnce(&mut ChatFiles, &chat_files::Restore<'_>) -> R,
+) -> Option<R> {
+    let mut files = of.files(s).map(std::mem::take)?;
+    let bounds = of.bounds(s);
+    let mut target = of.target(s);
+    if let Owner::Quick(_, chat) = of {
+        target.accepts = Some(s.data.chat_accepts(&chat.listed()).unwrap_or_default());
+    }
+    let model = match of {
+        Owner::Id(agent) if bounds.document_bytes_per_request.is_some() => {
+            attachment_model(s, agent)
+        }
+        _ => None,
+    };
+    let rules = chat_files::Restore {
+        target,
+        bounds,
+        model: model.as_deref().unwrap_or("this model"),
+        quick: matches!(of, Owner::Quick(..)),
+    };
+    let changed = change(&mut files, &rules);
+    *of.files(s)? = files;
+    Some(changed)
+}
+
+pub(super) fn file_history(
+    s: &mut App,
+    chat: ChatRef,
+    step: Step,
+    item: Item,
+    tx: &mut Tx,
+) -> Option<Item> {
+    let of = Owner::of(s, tx.window_key(), chat);
+    if step == Step::Redo {
+        let item = of.files(s)?.take_again(&item)?;
+        file_changed(s, &of, matches!(item, Item::Waiting { .. }));
+        return Some(item);
+    }
+    let restored = match item {
+        Item::File { index, file } => {
+            let inserted = change_files(s, &of, |files, rules| {
+                files.restore_file(index, file.clone(), rules)
+            });
+            refresh_quick(s, &of);
+            inserted.filter(|put| *put)?;
+            announce_file(tx, &file.name);
+            Item::File { index, file }
+        }
+        Item::Lost { index, file } => {
+            let files = of.files(s)?;
+            files.lost.insert(index.min(files.lost.len()), file.clone());
+            announce_file(tx, file.name());
+            Item::Lost { index, file }
+        }
+        Item::Waiting { index, source } => {
+            let place = change_files(s, &of, |files, rules| {
+                files.restore_pending_file(index, source.clone(), rules)
+            });
+            refresh_quick(s, &of);
+            let place = place.flatten()?;
+            let name = source.name();
+            let work = source.clone();
+            let bounds = of.bounds(s);
+            announce_file(tx, &name);
+            s.chat_files.work(of.clone(), move || {
+                use chat_files::removals::Source;
+                let file = match work {
+                    Source::Path(path) => chat_files::read_path(path, bounds)
+                        .unwrap_or_else(|| Err((format!("{name} could not be read."), None)))
+                        .map_err(|(reason, path)| (Err(reason), path)),
+                    Source::Paste { name, bytes } => Ok((name, bytes.to_vec(), None)),
+                };
+                let prepared = match file {
+                    Ok(file) => chat_files::prepare(file, bounds),
+                    Err(refused) => refused,
+                };
+                Ready::Restored {
+                    place,
+                    index,
+                    file: WithPicture::new(prepared),
+                }
+            });
+            Item::Restoring { place, source }
+        }
+        _ => return None,
+    };
+    file_changed(s, &of, false);
+    Some(restored)
+}
+
+pub(crate) fn announce_file(tx: &mut Tx, name: &str) {
+    tx.announce(
+        format!("{name} is back in your message"),
+        rune::LiveRegion::Polite,
+    );
 }
 
 /// Has the windows draw what changed in a quick session's box. A Fonso's box
@@ -1398,16 +1567,17 @@ fn refresh_quick(s: &mut App, of: &Owner) {
     }
 }
 
-/// Takes a file that isn't ready out of the box `of`, by its place.
-fn give_up(s: &mut App, of: &Owner, place: u64) {
-    if of.files(s).is_some_and(|files| files.give_up(place)) {
+fn file_changed(s: &mut App, of: &Owner, waiting_removed: bool) {
+    if waiting_removed {
         // Those that were added with it may have waited for it alone. The next
         // poll takes them on, as it does when a read ends.
         let taken_out = (of.clone(), Ready::Read(Vec::new()));
         let _ = s.chat_files.send.send(taken_out);
-        refresh_quick(s, of);
         s.wake_for_poll();
     }
+    of.changed(s);
+    refresh_quick(s, of);
+    Shown::quiet(&mut s.chat_files).prune();
 }
 
 /// The file at `index` in the box over `chat` in the window `which`.
@@ -1578,15 +1748,6 @@ pub(crate) fn take_out(
     )
 }
 
-/// Takes out the file at `index` of those that are gone from the box over
-/// `chat`.
-fn drop_lost(s: &mut App, which: impl Which, chat: ChatRef, index: usize) {
-    let owner = Owner::of(s, which, chat);
-    if owner.files(s).is_some_and(|files| files.remove_lost(index)) {
-        owner.changed(s);
-    }
-}
-
 /// A file with no picture: its name over `line`.
 pub(crate) fn named_tile(p: &Palette, name: &str, line: String, ink: Color) -> El {
     row()
@@ -1618,6 +1779,7 @@ pub(crate) fn named_tile(p: &Palette, name: &str, line: String, ink: Color) -> E
 /// name.
 pub(super) fn tray<'a>(
     s: &App,
+    pane: u64,
     chat: ChatRef,
     staged: &[Staged],
     lost: &[SavedFile],
@@ -1663,14 +1825,16 @@ pub(super) fn tray<'a>(
                 p,
                 format!("unstage-{index}"),
                 &file.name,
-                move |s, tx| unstage(s, tx.window_key(), owner.as_ref(), index),
+                move |s, tx| unstage(s, pane, owner.as_ref(), index, tx),
             ))
     });
     let lost = lost.iter().enumerate().map(|(index, file)| {
         let owner = chat.owned();
         let gone = alfonso_core::wire::files::Failure::Missing.words();
         let act = move |s: &mut App, tx: &mut Tx| {
-            drop_lost(s, tx.window_key(), owner.as_ref(), index);
+            take_out_of(s, pane, owner.as_ref(), tx, |files| {
+                files.take_item(files.staged.len() + index)
+            });
         };
         row()
             .key(format!("lost-{index}"))
@@ -1686,8 +1850,9 @@ pub(super) fn tray<'a>(
     let waiting = waiting.map(|(place, name)| {
         let owner = chat.owned();
         let act = move |s: &mut App, tx: &mut Tx| {
-            let of = Owner::of(s, tx.window_key(), owner.as_ref());
-            give_up(s, &of, place);
+            take_out_of(s, pane, owner.as_ref(), tx, |files| {
+                files.take_waiting(place)
+            });
         };
         row()
             .key(format!("waiting-{place}"))

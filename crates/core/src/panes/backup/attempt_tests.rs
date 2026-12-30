@@ -656,7 +656,6 @@ fn own_card(st: &Standing, now: std::time::Instant) -> setup::Card {
         st.known_at(now),
         true,
         "",
-        setup::Limit::Fifty,
         0,
         crate::clock::Zone::Utc,
     )

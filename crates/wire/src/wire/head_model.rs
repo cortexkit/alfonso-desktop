@@ -662,7 +662,7 @@ mod tests {
     #[tokio::test]
     async fn withheld_keys_name_their_groups_and_are_no_missing_sign_in() {
         let pairs: Value = serde_json::from_str(include_str!(
-            "../../../../fixtures/route-keys-withheld-v1-pretag/withheld.json"
+            "../../../../fixtures/route-keys-withheld-v1/withheld.json"
         ))
         .unwrap();
         let pair = &pairs["head-choices"];

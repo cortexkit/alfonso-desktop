@@ -23,7 +23,7 @@ use crate::permission_sign::plugins::Fonso;
 use crate::permission_sign::prepare::{self, LeftOut, Prepared};
 use crate::permission_sign::publish::Outcome;
 use crate::permission_sign::{Action, Refusal, SignError, Target};
-use crate::wire::permissions::Inventory;
+use crate::wire::permissions::{Effect, Inventory};
 
 use super::{RowId, listed};
 
@@ -74,6 +74,9 @@ pub struct Note {
 }
 
 const TOGETHER: &str = "These belong together.";
+/// What lifting a "no" also does while it stops a Fonso's own permission.
+const FREES: &str =
+    "A permission that this \u{201c}no\u{201d} stops counts again, without asking you.";
 const THEY_COUNT: &str = "They then count on all of these computers.";
 const IT_COUNTS: &str = "It then counts on all of these computers.";
 /// While the first answer about a "no" is on its way.
@@ -182,6 +185,8 @@ pub struct Asked {
     note: Option<&'static str>,
     /// The computers of a "no" on every one, as its row names them.
     everywhere: Option<Computers>,
+    /// The "no" stops a permission in the list, which counts again without it.
+    frees: bool,
     /// The last press was enough by itself, or that of a picture would be.
     by_press: bool,
     /// No press is enough by itself in this dialog any more.
@@ -212,10 +217,12 @@ impl Asked {
                 left_out: Vec::new(),
                 note: None,
                 everywhere: None,
+                frees: false,
                 by_press: false,
                 asks_check: false,
             };
             asked.everywhere = asked.named_by_the_row(inventory);
+            asked.frees = asked.stops_a_permission(inventory);
             asked
         })
     }
@@ -239,6 +246,7 @@ impl Asked {
             left_out: Vec::new(),
             note: again.then_some(CHANGED_SINCE),
             everywhere: None,
+            frees: false,
             by_press: false,
             asks_check: again,
         }
@@ -289,6 +297,7 @@ impl Asked {
             left_out: Vec::new(),
             note,
             everywhere: None,
+            frees: false,
             by_press: false,
             asks_check: false,
         }
@@ -338,6 +347,18 @@ impl Asked {
             names,
             asked: "this computer".into(),
         })
+    }
+
+    /// Whether lifting this "no" lets a Fonso act without asking: a permission
+    /// of its own that the "no" stopped counts again.
+    fn stops_a_permission(&self, inventory: &Inventory) -> bool {
+        self.action == Action::Lift
+            && inventory.shown().any(|grant| {
+                grant.effect == Effect::Allow
+                    && self.targets.iter().any(|no| {
+                        grant.module == no.module && grant.stopped_by.as_ref() == Some(&no.id)
+                    })
+            })
     }
 
     /// The rows to prepare now, and the number their answer comes back with.
@@ -459,6 +480,11 @@ impl Asked {
             let everywhere = self.named_by_the_row(inventory);
             if everywhere != self.everywhere {
                 self.everywhere = everywhere;
+                changed = true;
+            }
+            let frees = self.stops_a_permission(inventory);
+            if frees != self.frees {
+                self.frees = frees;
                 changed = true;
             }
         }
@@ -789,14 +815,22 @@ impl Asked {
             let on = on.map(Computers::words);
             let computers = match self.action {
                 Action::Confirm | Action::SwitchOn | Action::AddRule => on.unwrap_or_default(),
-                // Lifting a "no" allows nothing by itself: the person is
-                // asked again. The computers of one that holds on every
-                // computer aren't always known, and no words stand for all.
-                Action::Lift => format!(
-                    "This \u{201c}no\u{201d} goes away on {}. {} will ask you the next time.",
-                    on.as_deref().unwrap_or("every computer it holds on"),
-                    lets.unwrap_or("They")
-                ),
+                // Lifting a "no" allows nothing new: the person is asked
+                // again, or an earlier yes that it stopped counts again. The
+                // computers of one that holds on every computer aren't always
+                // known, and no words stand for all.
+                Action::Lift => {
+                    let mut words = format!(
+                        "This \u{201c}no\u{201d} goes away on {}. {} will ask you the next time.",
+                        on.as_deref().unwrap_or("every computer it holds on"),
+                        lets.unwrap_or("They")
+                    );
+                    if self.frees {
+                        words.push(' ');
+                        words.push_str(FREES);
+                    }
+                    words
+                }
             };
             match groups.iter_mut().find(|group| group.computers == computers) {
                 Some(group) => group.sentences.extend(record.sentences),

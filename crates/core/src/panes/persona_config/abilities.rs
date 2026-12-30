@@ -1516,6 +1516,11 @@ pub struct Section {
 /// The section for the Alfonso's abilities as `read`, with the person's
 /// `draft` on top.
 pub fn section(read: &Read<'_>, draft: &Abilities) -> Section {
+    section_with_off(read, draft, None)
+}
+
+/// A separate mail limit can turn a tool off without changing its saved grant.
+pub fn section_with_off(read: &Read<'_>, draft: &Abilities, off: Option<&str>) -> Section {
     let heading = match read.place {
         Place::Paired { name, .. } => on_computer(name),
         Place::Here | Place::Elsewhere => ON_THIS_COMPUTER.to_owned(),
@@ -1544,7 +1549,9 @@ pub fn section(read: &Read<'_>, draft: &Abilities) -> Section {
     }
     let on = list
         .iter()
-        .filter(|ability| draft.saved_on(ability) == Some(true))
+        .filter(|ability| {
+            off != Some(ability.ability.as_str()) && draft.saved_on(ability) == Some(true)
+        })
         .count();
     Section {
         count: Some(count(on, list.len())),

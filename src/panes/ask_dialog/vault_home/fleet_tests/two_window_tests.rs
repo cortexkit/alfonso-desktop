@@ -13,11 +13,36 @@ use subc_client_rs::CallError;
 use alfonso_core::wire::vault_answer::{NEVER_REACHED, Stopped};
 
 use super::commit_tests::{V4_REQUEST, granted, holds, recording, turned_down};
+use super::lost_status_tests::record_status;
 use super::*;
 use crate::dialog::one_holder::{answer_raises, take_raised};
 use crate::panes::ask_dialog::approval_view::VAULT_RETRY;
 use crate::screen_tests::window_draws::{in_window, two_windows};
 use crate::state::WindowId;
+
+#[test]
+fn lost_vault_status_follows_the_card_between_windows_without_a_second_read() {
+    let _on = fleet_secret_card::allow_for_tests();
+    let mut two = Two::open();
+    record_status(&mut two.w);
+    two.w.press("1");
+    two.w.lose();
+    assert_eq!(two.w.goes_on_with().as_deref(), Some("Try again"));
+    two.move_to_b();
+    two.w.leaves_its_list();
+    two.settle_b_first();
+    assert_eq!(two.w.calls(alfonso_core::wire::Op::ConsentGet).len(), 1);
+    two.reply_while_b_polls(Err(CallError::OutcomeUnknown("lost read".into())));
+    let shown = two.w.rt.with_window(&two.b, |rt| {
+        crate::screen_tests::top_of(rt, alfonso_core::vault_view::LOOK_IN_PERMISSIONS).is_some()
+    });
+    assert_eq!(shown, Some(true));
+    assert!(!two.b_drawn(VAULT_RETRY));
+    assert_eq!(two.shown(None), None);
+    assert_eq!(two.w.commits(), 1);
+    assert!(two.w.choices().is_empty());
+    assert_eq!(two.w.calls(alfonso_core::wire::Op::ConsentGet).len(), 1);
+}
 
 /// The served local v4 card open in window A of two, trusted for Allow,
 /// and window B's key.

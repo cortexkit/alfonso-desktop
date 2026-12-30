@@ -66,16 +66,20 @@ fn keyboard_within(rt: &Runtime<App>, key: &str) -> bool {
 /// The form on Studio with "Hello" typed, whose runner offers two models with
 /// efforts, one of them faster at a price.
 fn with_efforts() -> Desk {
+    with_effort_recommendation("medium")
+}
+
+fn with_effort_recommendation(recommended: &str) -> Desk {
     let desk = unplaced();
     let efforts = json!(["low", "medium", "high"]);
     desk.a.script.always(
         MODELS,
         json!({"result": {"catalog_version": "41", "runner_module": "broca", "models": [
             {"provider": "example", "model": "example-model", "billing": "subscription",
-                "variants": efforts, "default_variant": "medium",
+                "variants": efforts, "default_variant": recommended,
                 "service_tiers": ["standard"]},
             {"provider": "example", "model": "example-other", "billing": "subscription",
-                "variants": efforts, "default_variant": "medium",
+                "variants": efforts, "default_variant": recommended,
                 "service_tiers": ["standard", "fast"]},
         ]}}),
     );
@@ -158,6 +162,22 @@ fn recommended_effort_reaches_the_quick_session_field_and_open() {
         desk.sent()[0]["model"],
         json!({"provider": "example", "model": "example-other", "variant": "medium"})
     );
+}
+
+#[test]
+fn quick_form_names_an_unchosen_effort_in_the_field() {
+    let mut desk = with_effort_recommendation("unsupported");
+    assert_eq!(
+        desk.says(MODEL),
+        Some("Model, Example Model, No effort chosen".into())
+    );
+    opens(&mut desk);
+    focus(&mut desk.rig.rt, "model-effort");
+    press(&mut desk.rig.rt, Key::Right);
+    desk.clicks(choose_model::USE);
+    settle(&mut desk.rig.rt, 2);
+    assert_eq!(desk.says(MODEL), Some("Model, Example Model · Low".into()));
+    assert!(desk.sent().is_empty());
 }
 
 #[test]

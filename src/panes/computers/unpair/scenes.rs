@@ -17,6 +17,10 @@ const OTHER: &str = "4a6de0b19c57f382e1d04b7a9f3c5268";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Scene {
+    PairedRow,
+    ProgramFailed,
+    PermissionHold,
+    NarrowRow,
     Asked,
     SignIns,
     /// Laptop is the person's main computer.
@@ -33,6 +37,14 @@ enum Scene {
 }
 
 pub(crate) const SCENES: &[crate::Scene] = &[
+    ("computers-paired-row", |s| show(s, Scene::PairedRow)),
+    ("computers-paired-row-failed", |s| {
+        show(s, Scene::ProgramFailed)
+    }),
+    ("computers-paired-row-hold", |s| {
+        show(s, Scene::PermissionHold)
+    }),
+    ("computers-paired-row-narrow", |s| show(s, Scene::NarrowRow)),
     ("computers-unpair-added", |s| show(s, Scene::Asked)),
     ("computers-unpair-sign-ins", |s| show(s, Scene::SignIns)),
     ("computers-unpair-added-main", |s| show(s, Scene::AskedMain)),
@@ -70,7 +82,11 @@ fn device(id: &str, name: &str, class: &str, platform: &str) -> Device {
 /// Laptop added a phone and its own Alfonso here, and Office added nothing.
 fn show(s: &mut App, scene: Scene) {
     storyboard(s, Storyboard::Rest);
-    let long = scene == Scene::Long;
+    let new_row = matches!(
+        scene,
+        Scene::PairedRow | Scene::ProgramFailed | Scene::PermissionHold | Scene::NarrowRow
+    );
+    let long = matches!(scene, Scene::Long | Scene::NarrowRow);
     let named = |name: &str| {
         if long {
             format!(
@@ -97,13 +113,12 @@ fn show(s: &mut App, scene: Scene) {
             "macos",
             if unpaired { "available" } else { "paired" },
         )];
-        if old_key {
-            list.devices
-                .push(row(OLD_OFFICE, "Office".into(), "macos", "paired"));
-            list.devices
-                .push(row(OFFICE, "Office".into(), "macos", "available"));
-        } else {
-            let state = if scene == Scene::Copy {
+        if !new_row {
+            if old_key {
+                list.devices
+                    .push(row(OLD_OFFICE, "Office".into(), "macos", "paired"));
+            }
+            let state = if old_key || scene == Scene::Copy {
                 "available"
             } else {
                 "paired"
@@ -114,7 +129,12 @@ fn show(s: &mut App, scene: Scene) {
     }
     if let Some(mut inventory) = s.data.computers.inventory.clone() {
         inventory.name = Some("Studio".into());
-        let mut laptop = device(LAPTOP, "Laptop", "computer", "macos");
+        let laptop_name = if scene == Scene::NarrowRow {
+            named("Laptop")
+        } else {
+            "Laptop".into()
+        };
+        let mut laptop = device(LAPTOP, &laptop_name, "computer", "macos");
         laptop.shares = Some(vec![Share {
             module: "claustrum".into(),
             share: "vault".into(),
@@ -123,7 +143,11 @@ fn show(s: &mut App, scene: Scene) {
             needs_review: false,
         }]);
         laptop.remote_pairing = Some(RemotePairing {
-            confirm_classes: vec!["phone".into(), "app".into()],
+            confirm_classes: if new_row {
+                vec!["phone".into()]
+            } else {
+                vec!["phone".into(), "app".into()]
+            },
             confirmed_devices: vec![PHONE.into(), APP.into()],
         });
         let mut office = device(
@@ -169,6 +193,20 @@ fn show(s: &mut App, scene: Scene) {
     let own = &mut s.windows.scene_mut().panes.computers;
     let pick = own.panes.entry(pane).or_default();
     match scene {
+        Scene::PairedRow | Scene::ProgramFailed | Scene::PermissionHold | Scene::NarrowRow => {
+            pick.id = Some(LAPTOP.into());
+            pick.open = Some(LAPTOP.into());
+            if scene == Scene::PermissionHold {
+                pick.permission_ready = Some(
+                    super::super::Access::Permission(
+                        LAPTOP.into(),
+                        alfonso_core::wire::remote_pairing::Class::App,
+                    )
+                    .key(),
+                );
+            }
+            seed_programs(s, pane, scene);
+        }
         Scene::SignIns => {
             pick.id = Some(OFFICE.into());
             pick.open = Some(OFFICE.into());
@@ -220,6 +258,24 @@ fn show(s: &mut App, scene: Scene) {
             });
         }
     }
+}
+
+fn seed_programs(s: &mut App, pane: u64, scene: Scene) {
+    use crate::source::harness_programs::paired::{self, Line};
+    use alfonso_core::wire::harness_programs::status;
+
+    let rows = if scene == Scene::ProgramFailed {
+        status(include_bytes!("../../../../fixtures/thalamus-harness-status-computer-v1.1-pretag/status.reply.json"))
+    } else {
+        status(br#"{"result":{"harnesses":[{"harness":"claude-code","state":"ready","version":"2.1.401"},{"harness":"opencode","state":"ready","version":"1.0"}]}}"#)
+    }.expect("a status reply");
+    paired::scene(
+        s,
+        s.windows.id_of(crate::state::SCENE),
+        pane,
+        LAPTOP,
+        Line::Programs(rows),
+    );
 }
 
 fn sign_ins(s: &mut App) {

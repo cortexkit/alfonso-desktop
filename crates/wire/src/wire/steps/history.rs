@@ -12,10 +12,14 @@ use crate::wire::{
     Op, call_options, conn::Conn, out_of_reach, read_refusal, request, residence, result_or_bare,
 };
 
+mod bars;
+mod compact;
 mod loaded;
 #[cfg(test)]
 mod tests;
 
+pub use bars::{BarPage, BarsRequest};
+pub use compact::{Compact, CompactAnswer, CompactRead};
 pub use loaded::{Edge, Loaded};
 
 /// How many of the newest steps the first read asks for.
@@ -250,12 +254,7 @@ struct Envelope {
 
 pub fn decode(body: &[u8]) -> Result<Reply, Refusal> {
     let value = result_or_bare(body).map_err(unreadable)?;
-    let error = value.get("error").unwrap_or(&value);
-    if let Some((code, message)) = error
-        .get("code")
-        .and_then(Value::as_str)
-        .zip(error.get("message").and_then(Value::as_str))
-    {
+    if let Some((code, message)) = super::refusal(&value) {
         return Err(Refusal::of(code, message));
     }
     let envelope: Envelope = serde_json::from_value(value).map_err(unreadable)?;
@@ -318,11 +317,53 @@ struct Load {
 #[derive(Default)]
 pub struct History {
     loads: HashMap<String, Load>,
+    compact: HashMap<String, Compact>,
     serial: u64,
     disconnected: bool,
 }
 
 impl History {
+    pub fn compact(&self, agent: &str) -> Option<&Compact> {
+        self.compact.get(agent)
+    }
+
+    pub fn begin_compact(
+        &mut self,
+        agent: String,
+        session: Session,
+        at_edge: bool,
+    ) -> Option<CompactRead> {
+        if self.disconnected {
+            return None;
+        }
+        let held = self
+            .compact
+            .entry(agent.clone())
+            .or_insert_with(|| Compact::new(session.clone()));
+        if held.session.session != session.session {
+            return None;
+        }
+        if held.session.harness != session.harness {
+            held.session.harness.clone_from(&session.harness);
+            held.reopen();
+        }
+        let kind = held.next(at_edge)?;
+        self.serial += 1;
+        held.begin(self.serial, &kind);
+        Some(CompactRead {
+            agent,
+            session,
+            kind,
+            serial: self.serial,
+        })
+    }
+
+    pub fn finish_compact(&mut self, read: CompactRead, answer: CompactAnswer) -> bool {
+        self.compact
+            .get_mut(&read.agent)
+            .is_some_and(|held| held.finish(read, answer))
+    }
+
     pub fn of(&self, agent: &str, session: &Session) -> Option<&State> {
         let load = self.loads.get(agent)?;
         (load.session == *session).then_some(&load.state)
@@ -375,7 +416,18 @@ impl History {
 
     /// Whether anything is held or on its way for the Alfonso.
     pub fn of_agent(&self, agent: &str) -> bool {
-        self.loads.contains_key(agent)
+        self.loads.contains_key(agent) || self.compact.contains_key(agent)
+    }
+
+    /// Whether the Alfonso's short bars are being read.
+    pub fn compact_waits(&self, agent: &str) -> bool {
+        self.compact.get(agent).is_some_and(Compact::waits)
+    }
+
+    /// Drops everything held or on its way for the Alfonso: it was read from a
+    /// computer that no longer has it.
+    pub fn forget(&mut self, agent: &str) -> bool {
+        self.loads.remove(agent).is_some() | self.compact.remove(agent).is_some()
     }
 
     pub fn begin(&mut self, agent: String, session: Session) -> Option<Read> {
@@ -432,10 +484,11 @@ impl History {
 
     /// The person asks again for the older steps that couldn't be read.
     pub fn retry_older(&mut self, agent: &str) -> bool {
-        match self.loads.get_mut(agent).map(|load| &mut load.state) {
+        let full = match self.loads.get_mut(agent).map(|load| &mut load.state) {
             Some(State::Read(loaded)) => loaded.retry_older(),
             _ => false,
-        }
+        };
+        self.compact.get_mut(agent).is_some_and(Compact::retry) || full
     }
 
     /// Forgets a home that changed, and forgets a claim on a still-unanswered
@@ -447,10 +500,20 @@ impl History {
         self.loads.len() != before
     }
 
+    /// Compact history belongs to the chat, even if its current harness changes.
+    pub fn retain_compact(&mut self, keep: impl Fn(&str, &str) -> bool) -> bool {
+        let before = self.compact.len();
+        self.compact
+            .retain(|agent, held| keep(agent, &held.session.session));
+        before != self.compact.len()
+    }
+
     /// Lets go of the older steps, and of a read of more on its way, of each
     /// Alfonso `shown` doesn't name. The newest ones stay.
     pub fn release_older(&mut self, shown: impl Fn(&str) -> bool) -> bool {
-        let mut changed = false;
+        let before = self.compact.len();
+        self.compact.retain(|agent, _| shown(agent));
+        let mut changed = before != self.compact.len();
         for (agent, load) in &mut self.loads {
             if let State::Read(loaded) = &mut load.state
                 && !shown(agent)
@@ -510,18 +573,20 @@ impl History {
     /// steps are read again, and those held stand until then. Returns
     /// whether anything shown changed.
     pub fn read_over(&mut self, agent: &str) -> bool {
+        let compact = self.compact.get_mut(agent).is_some_and(Compact::reopen);
         let Some(load) = self.loads.get_mut(agent) else {
-            return false;
+            return compact;
         };
         load.newest_out = None;
         load.older_out = None;
         load.again = true;
-        match &mut load.state {
-            State::Read(loaded) => loaded.connection_changed(true),
-            State::Reading => self.loads.remove(agent).is_some(),
-            // Why there are no steps stands until the next answer.
-            State::Unsupported | State::Failed(_) => false,
-        }
+        compact
+            | match &mut load.state {
+                State::Read(loaded) => loaded.connection_changed(true),
+                State::Reading => self.loads.remove(agent).is_some(),
+                // Why there are no steps stands until the next answer.
+                State::Unsupported | State::Failed(_) => false,
+            }
     }
 
     pub fn connection_changed(&mut self, restored: bool) -> bool {
@@ -531,6 +596,9 @@ impl History {
         // what was read of those, or why it couldn't be, stays to be shown
         // meanwhile.
         let mut changed = self.retain(|_, _, pending| !pending);
+        for held in self.compact.values_mut() {
+            changed |= held.reopen();
+        }
         for load in self.loads.values_mut() {
             load.newest_out = None;
             load.older_out = None;

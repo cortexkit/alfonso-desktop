@@ -68,7 +68,7 @@ fn the_hire_forms_picked_model_keeps_its_provider_and_billing_whole_beside_the_h
         let field = labelled(&rt, "Model, ");
         assert_eq!(
             field.label.as_deref(),
-            Some("Model, GPT-6 Luna, OpenAI Platform, Pay per token"),
+            Some("Model, GPT-6 Luna, No effort chosen, OpenAI Platform, Pay per token"),
             "{size:?}: a screen reader hears the name and the detail once, in the field's label"
         );
         assert!(
@@ -91,7 +91,7 @@ fn the_hire_forms_picked_model_keeps_its_provider_and_billing_whole_beside_the_h
         until_drawn(&mut rt, "OpenAI");
         assert_eq!(
             labelled(&rt, "Model, ").label.as_deref(),
-            Some("Model, GPT-6 Luna, OpenAI")
+            Some("Model, GPT-6 Luna, No effort chosen, OpenAI")
         );
         assert!(text(&rt, PLATFORM_PAID).is_none());
     }

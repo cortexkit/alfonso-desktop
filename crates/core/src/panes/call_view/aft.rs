@@ -13,7 +13,7 @@ use crate::{
 
 mod details;
 mod files;
-mod read_answer;
+pub(super) mod read_answer;
 mod request;
 mod search;
 mod tasks;

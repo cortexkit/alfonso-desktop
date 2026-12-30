@@ -32,6 +32,7 @@ use rune_kit::syntax::SyntaxTheme;
 use super::{
     copy,
     draw::{SOURCE_LINE, action, card, code, expand_bar, icon_button, rule, source_code, words},
+    file_open::{Group as FileGroup, Scope as FileScope},
     parts::{
         diff::{self, FileDraw},
         file::{self, Faces},
@@ -71,6 +72,7 @@ pub(super) type Bind = Rc<dyn Fn(El, usize) -> El>;
 /// The dialog keeps the parts the reader expanded and the heights layout reported.
 pub(super) struct Controls<'a> {
     pub key: &'a str,
+    pub files: Option<FileScope<'a>>,
     pub chat: Option<&'a ChatKey>,
     pub expanded: &'a BTreeSet<usize>,
     pub words_heights: &'a BTreeMap<usize, f32>,
@@ -608,14 +610,29 @@ fn draw_part(
                     .iter()
                     .enumerate()
                     .map(|(index, line)| (first.saturating_add(index as u64), line.as_str()));
+                let file = controls.files.as_ref().and_then(|files| {
+                    files.group(
+                        s,
+                        &key,
+                        path,
+                        rows.clone().map(|(n, text)| (Some(n), Some(text))),
+                    )
+                });
                 numbered(
                     s,
                     &key,
-                    file_bar(p, &format!("Lines {first} to {last}"), None, None).label(path),
+                    file_bar(
+                        p,
+                        &format!("Lines {first} to {last}"),
+                        None,
+                        None,
+                        file.as_ref(),
+                    ),
                     rows,
                     last,
                     more.as_deref(),
                     syntax.clone(),
+                    file,
                 )
             };
             let Some(document) = document else {
@@ -639,21 +656,32 @@ fn draw_part(
             let PartSyntax::Numbered(syntax, _) = syntax else {
                 unreachable!()
             };
+            let file = controls.files.as_ref().and_then(|files| {
+                let symbol = files.symbols_only();
+                files.group(
+                    s,
+                    &key,
+                    path,
+                    rows.iter()
+                        .map(|(n, text)| (Some(*n), (!symbol).then_some(text.as_str()))),
+                )
+            });
             numbered(
                 s,
                 &key,
-                file_bar(p, label, None, None).label(path),
+                file_bar(p, label, None, None, file.as_ref()),
                 rows.iter().map(|(number, line)| (*number, line.as_str())),
                 rows.iter().map(|(number, _)| *number).max().unwrap_or(0),
                 more.as_deref(),
                 syntax.clone(),
+                file,
             )
         }
         Part::Matches(files) => {
             let PartSyntax::Matches(syntax) = syntax else {
                 unreachable!()
             };
-            matches(s, &key, files, syntax.clone())
+            matches(s, &key, files, syntax.clone(), controls.files.as_ref())
         }
         Part::SourceMatches(sources) => reading::sources(s, &key, sources),
         Part::Changes(changes) => {
@@ -680,6 +708,11 @@ fn draw_part(
                             expand_key: format!("{key}-{file}-show"),
                             expand: move |s: &mut App, tx: &mut rune::Tx| expand(s, tx, at),
                             page: None,
+                            row_head: None,
+                            open: controls
+                                .files
+                                .as_ref()
+                                .map(|scope| (scope, change.path.as_str())),
                         },
                     )
                 }))
@@ -1031,6 +1064,7 @@ fn expanded_output(
 
 /// A card of numbered source lines under `bar`, building only the lines in
 /// sight when there are many.
+#[allow(clippy::too_many_arguments)]
 fn numbered<'a>(
     s: &InWindow,
     key: &str,
@@ -1039,10 +1073,12 @@ fn numbered<'a>(
     widest: u64,
     more: Option<&str>,
     syntax: Rc<NumberedSyntax>,
+    open: Option<FileGroup>,
 ) -> El {
     let window = s.id();
     let p = &s.palette;
     let gutter = (widest.to_string().len() as f32 * 7.).max(34.);
+    let open = open.map(|open| open.virtual_lines(rows.len() >= VIRTUAL_AT));
     let file = card(p, 8.)
         .key(key)
         .selection_group(!s.windows.get(window).gate.looks_only())
@@ -1050,7 +1086,10 @@ fn numbered<'a>(
     let body = col().w_full().min_w(0.).py(S4);
     let body = if rows.len() >= VIRTUAL_AT {
         let rows: Arc<[(u64, String)]> = rows.map(|(n, text)| (n, text.into())).collect();
-        let version = version((key, &*rows));
+        let version = (
+            version((key, &*rows)),
+            open.as_ref().map(FileGroup::version),
+        );
         let key = key.to_owned();
         body.key(format!("{key}-lines"))
             .growth(GrowthSpec::default())
@@ -1062,28 +1101,30 @@ fn numbered<'a>(
                     // Rune builds the rows in sight later, handing each the app.
                     let s = &InWindow::new(s, window);
                     let (number, text) = &rows[index];
-                    source_line(
+                    let line = source_line(
                         s,
                         Some(*number),
                         text,
                         syntax.spans(s, index, text.len()),
                         gutter,
                         1,
-                    )
+                    );
+                    file_line(line, open.as_ref(), index, &s.palette)
                 },
             )
             .virtual_rows_version(version)
             .virtual_overscan(0., 0.)
     } else {
         body.children(rows.enumerate().map(|(index, (number, text))| {
-            source_line(
+            let line = source_line(
                 s,
                 Some(number),
                 text,
                 syntax.spans(s, index, text.len()),
                 gutter,
                 1,
-            )
+            );
+            file_line(line, open.as_ref(), index, p)
         }))
     };
     file.child(body)
@@ -1092,7 +1133,7 @@ fn numbered<'a>(
 
 /// What stands below the lines of a file that may not be the whole file.
 pub(super) fn note_bar(p: &Palette, note: &str) -> El {
-    file_bar(p, note, None, None)
+    file_bar(p, note, None, None, None)
 }
 
 /// A line of source beside its number; a line given without one keeps the
@@ -1135,8 +1176,14 @@ fn source_line(
         )
 }
 
-fn file_bar(p: &Palette, name: &str, folder: Option<&str>, count: Option<&str>) -> El {
-    row()
+fn file_bar(
+    p: &Palette,
+    name: &str,
+    folder: Option<&str>,
+    count: Option<&str>,
+    file: Option<&FileGroup>,
+) -> El {
+    let bar = row()
         .w_full()
         .min_w(0.)
         .shrink()
@@ -1160,22 +1207,115 @@ fn file_bar(p: &Palette, name: &str, folder: Option<&str>, count: Option<&str>) 
                 .shrink()
                 .truncate()
         }))
-        .children(count.map(|_| el().grow(1.)))
-        .children(count.map(|count| words(count, 11., 15., REGULAR, p.ink_3).ml(8.).nowrap()))
+        .children((count.is_some() || file.is_some()).then(|| el().grow(1.)))
+        .children(file.map(|file| file.button(p)))
+        .children(count.map(|count| words(count, 11., 15., REGULAR, p.ink_3).ml(8.).nowrap()));
+    match file {
+        Some(file) => file.head(bar, p),
+        None => bar,
+    }
 }
 
-fn matches(s: &InWindow, key: &str, files: &[FileMatches], syntax: Rc<[NumberedSyntax]>) -> El {
+pub(in crate::dialog::call) fn file_line(
+    line: El,
+    file: Option<&FileGroup>,
+    index: usize,
+    p: &Palette,
+) -> El {
+    match file {
+        Some(file) => file.line(line, index, p),
+        None => line,
+    }
+}
+
+/// A tool page's written file has its own source text rather than a diff.
+pub(in crate::dialog::call) fn written_file(
+    s: &InWindow,
+    key: &str,
+    path: &str,
+    text: &str,
+    scope: &FileScope<'_>,
+    head: Option<super::file_open::RowHead<'_>>,
+) -> Option<El> {
+    let rows: Vec<_> = text
+        .lines()
+        .enumerate()
+        .map(|(index, text)| (index as u64 + 1, text))
+        .collect();
+    shown_file(s, key, path, rows, scope, head, None)
+}
+
+pub(in crate::dialog::call) fn shown_file(
+    s: &InWindow,
+    key: &str,
+    path: &str,
+    rows: Vec<(u64, &str)>,
+    scope: &FileScope<'_>,
+    head: Option<super::file_open::RowHead<'_>>,
+    more: Option<&str>,
+) -> Option<El> {
+    let file = scope
+        .group(
+            s,
+            key,
+            path,
+            rows.iter().map(|(line, text)| (Some(*line), Some(*text))),
+        )?
+        .head_at(head.and_then(|head| head.line));
+    let (folder, name) = alfonso_core::paths::split(path);
+    let count = rows.len();
+    let count = format!("{count} {}", if count == 1 { "line" } else { "lines" });
+    let about = head.and_then(|head| head.about).unwrap_or(&count);
+    let bar = file_bar(
+        &s.palette,
+        name,
+        Some(folder.unwrap_or_default()),
+        Some(about),
+        Some(&file),
+    );
+    let syntax = Rc::new(NumberedSyntax::new(path, &rows, |(number, text)| {
+        (*number, *text)
+    }));
+    let widest = rows.iter().map(|(number, _)| *number).max().unwrap_or(0);
+    Some(numbered(
+        s,
+        key,
+        bar,
+        rows.into_iter(),
+        widest,
+        more,
+        syntax,
+        Some(file),
+    ))
+}
+
+fn matches(
+    s: &InWindow,
+    key: &str,
+    files: &[FileMatches],
+    syntax: Rc<[NumberedSyntax]>,
+    scope: Option<&FileScope<'_>>,
+) -> El {
     let window = s.id();
     let list = col().key(key).w_full().min_w(0.).gap(S10);
     if files.len() < VIRTUAL_AT {
         return list.children(
-            files
-                .iter()
-                .enumerate()
-                .map(|(i, file)| match_file(s, &format!("{key}-file-{i}"), file, &syntax, i)),
+            files.iter().enumerate().map(|(i, file)| {
+                match_file(s, &format!("{key}-file-{i}"), file, &syntax, i, scope)
+            }),
         );
     }
-    let version = version(files.iter().map(file_version).collect::<Vec<_>>());
+    let version = version(
+        files
+            .iter()
+            .map(|file| {
+                (
+                    file_version(file),
+                    scope.and_then(|scope| scope.path(&file.path)),
+                )
+            })
+            .collect::<Vec<_>>(),
+    );
     let files: Arc<[FileMatches]> = Arc::from(files);
     let base = key.to_owned();
     let row_key = base.clone();
@@ -1187,7 +1327,15 @@ fn matches(s: &InWindow, key: &str, files: &[FileMatches], syntax: Rc<[NumberedS
             move |s: &App, i| {
                 // Rune builds the rows in sight later, handing each the app.
                 let s = &InWindow::new(s, window);
-                match_file(s, &format!("{base}-file-{i}"), &files[i], &syntax, i)
+                let scope = FileScope::active(s, window);
+                match_file(
+                    s,
+                    &format!("{base}-file-{i}"),
+                    &files[i],
+                    &syntax,
+                    i,
+                    scope.as_ref(),
+                )
             },
         )
         .virtual_rows_version(version)
@@ -1209,6 +1357,7 @@ fn match_file(
     file: &FileMatches,
     syntax: &Rc<[NumberedSyntax]>,
     file_at: usize,
+    scope: Option<&FileScope<'_>>,
 ) -> El {
     let window = s.id();
     let p = &s.palette;
@@ -1216,16 +1365,36 @@ fn match_file(
     let folder = folder.unwrap_or_default();
     let count = file.lines.len();
     let total = format!("{count} {}", if count == 1 { "line" } else { "lines" });
+    let open = scope
+        .and_then(|scope| {
+            let grep = scope.whole_matches(&file.path);
+            scope.group(
+                s,
+                key,
+                &file.path,
+                file.lines.iter().map(|line| {
+                    (
+                        Some(line.number),
+                        grep.as_ref()
+                            .and_then(|grep| grep.complete(Some(line.number), &line.text, false)),
+                    )
+                }),
+            )
+        })
+        .map(|open| open.virtual_lines(count >= VIRTUAL_AT));
+    let bar = file_bar(p, name, Some(folder), Some(&total), open.as_ref());
     let list = col().w_full().min_w(0.).py(S4);
     let list = if count < VIRTUAL_AT {
-        list.children(
-            file.lines
-                .iter()
-                .enumerate()
-                .map(|(i, line)| match_line(s, line, syntax[file_at].spans(s, i, line.text.len()))),
-        )
+        list.children(file.lines.iter().enumerate().map(|(i, line)| {
+            file_line(
+                match_line(s, line, syntax[file_at].spans(s, i, line.text.len())),
+                open.as_ref(),
+                i,
+                p,
+            )
+        }))
     } else {
-        let version = file_version(file);
+        let version = (file_version(file), open.as_ref().map(FileGroup::version));
         let lines: Arc<[MatchLine]> = Arc::from(file.lines.as_slice());
         let name = key.to_owned();
         let syntax = syntax.clone();
@@ -1238,11 +1407,12 @@ fn match_file(
                 move |s: &App, i| {
                     // Rune builds the rows in sight later, handing each the app.
                     let s = &InWindow::new(s, window);
-                    match_line(
+                    let line = match_line(
                         s,
                         &lines[i],
                         syntax[file_at].spans(s, i, lines[i].text.len()),
-                    )
+                    );
+                    file_line(line, open.as_ref(), i, &s.palette)
                 },
             )
             .virtual_rows_version(version)
@@ -1250,7 +1420,7 @@ fn match_file(
     };
     card(p, 8.)
         .selection_group(!s.windows.get(window).gate.looks_only())
-        .child(file_bar(p, name, Some(folder), Some(&total)))
+        .child(bar)
         .child(list)
 }
 

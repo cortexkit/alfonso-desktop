@@ -223,6 +223,42 @@ fn assert_snapshot(keys: &RecordSet, reply: &Value) -> Snapshot {
 }
 
 #[test]
+fn setting_status_replays_v13_reads_and_watch_frames() {
+    let vectors: Value = serde_json::from_str(include_str!(
+        "../../../fixtures/fleet-record-status-v1.3-pretag/cases.json"
+    ))
+    .unwrap();
+    let mut replies = 0;
+    let mut errors = 0;
+    let mut notices = 0;
+    for case in vectors["cases"].as_array().unwrap() {
+        if let Some(reply) = case.get("reply") {
+            let keys = keys(&case["request"]);
+            assert_request(keys.read_request(), &case["request"]);
+            assert_snapshot(&keys, reply);
+            replies += 1;
+            if let Some(watch) = case.get("watch") {
+                assert_request(keys.watch_request(), &watch["request"]);
+                assert_snapshot(&keys, &watch["notice"]);
+                notices += 1;
+            }
+        } else {
+            assert!(case["error"]["code"].is_string(), "{}", case["name"]);
+            errors += 1;
+        }
+    }
+    let watch = &vectors["watch"];
+    let watch_keys = keys(&watch["request"]);
+    assert_request(watch_keys.watch_request(), &watch["request"]);
+    for notice in watch["notices"].as_array().unwrap() {
+        assert_snapshot(&watch_keys, notice);
+        notices += 1;
+    }
+    assert_eq!(errors, 4);
+    assert!(replies >= 30 && notices >= 7);
+}
+
+#[test]
 fn setting_status_reads_all_recorded_shapes_and_joins_only_the_exact_setting() {
     let mut replies = 0;
     let mut settings = 0;
@@ -835,8 +871,9 @@ fn setting_status_preserves_result_bounds_omissions_and_unfamiliar_reasons() {
         (get(3).state.clone(), get(3).result_at_ms, get(3).revision),
         (TargetState::Waiting, None, None)
     );
+    assert_eq!(get(4).state, TargetState::Waiting);
+    assert_eq!(get(4).reason.as_deref(), Some("future-prerequisite"));
     for (n, reported, reason) in [
-        (4, "waiting", "future-prerequisite"),
         (5, "unverifiable", "future-key-state"),
         (6, "superseded", "future-conflict"),
     ] {

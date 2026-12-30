@@ -374,7 +374,11 @@ impl SandboxEscape {
 
 /// The command card as it is now, with what a paired computer told of its
 /// clock.
-pub(super) async fn read_again(write: &Write, id: &str) -> Result<(Card, Option<Reading>), String> {
+pub(super) async fn read_again(
+    write: &Write,
+    id: &str,
+    declarations: super::Features,
+) -> Result<(Card, Option<Reading>), String> {
     let sent = std::time::Instant::now();
     // This get is for a command card, not a read of pending secret cards.
     let features: Vec<_> = list_features()
@@ -386,18 +390,14 @@ pub(super) async fn read_again(write: &Write, id: &str) -> Result<(Card, Option<
                 super::HOUR_FEATURE
                     | super::GRANT_HOUR_FEATURE
                     | crate::saved_login_sign_in::FEATURE
+                    | super::PROGRAM_INPUT_FEATURE
             )
         })
         .collect();
+    let mut params = serde_json::json!({"elicitationId": id, "clientFeatures": features});
+    declarations.add_recovery(write.conn(), &mut params);
     let bytes = write
-        .read(
-            Op::ConsentGet,
-            &serde_json::json!({
-                "elicitationId": id,
-                "clientFeatures": features,
-            }),
-            call_options(),
-        )
+        .read(Op::ConsentGet, &params, call_options())
         .await
         .map_err(|error| super::describe(&error, false))?;
     let card = super::card_from_bytes(&bytes)?;

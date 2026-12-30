@@ -854,8 +854,10 @@ mod update_polls {
 
         clock.set(1_200_000_000);
         *d.app.data.updates = Some(crate::panes::settings::UpdatesSource {
+            opening: None,
             facts: Updates {
                 checked_at: None,
+                own: Default::default(),
                 computer: Section::Checking,
                 catalog: Section::Checking,
             },

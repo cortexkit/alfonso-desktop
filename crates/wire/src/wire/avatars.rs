@@ -198,7 +198,7 @@ pub async fn answer_reads(
             request(Op::AgentAvatarRead, &serde_json::json!({ "agentIds": ids }));
         let rows = match super::call(&consumer, target, identity, body, call_options()).await {
             Ok(bytes) => match decode::<Reply>(&bytes) {
-                Ok(reply) => Some(rows(reply.avatars)),
+                Ok(reply) => Some(rows_for(&batch, reply.avatars)),
                 Err(error) => {
                     log_line!("avatars: a reply this app cannot read: {error}");
                     None
@@ -213,6 +213,26 @@ pub async fn answer_reads(
             return;
         }
     }
+}
+
+fn rows_for(asked: &[(String, String)], avatars: Vec<Value>) -> Vec<StoredGenome> {
+    // A creature can change after the fleet named it but before this read
+    // answered. Pixels from the newer genome must not be kept under the
+    // old fingerprint. Older services didn't return the field.
+    rows(
+        avatars
+            .into_iter()
+            .filter(|row| {
+                let Some(fingerprint) = row.get("fingerprint") else {
+                    return true;
+                };
+                asked.iter().any(|(id, expected)| {
+                    row["agentId"].as_str() == Some(id.as_str())
+                        && fingerprint.as_str() == Some(expected.as_str())
+                })
+            })
+            .collect(),
+    )
 }
 
 /// The rows this app can read; each one it cannot is reported and skipped.
@@ -235,6 +255,17 @@ fn rows(avatars: Vec<Value>) -> Vec<StoredGenome> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_read_of_a_newer_creature_does_not_supply_the_old_fingerprint() {
+        let served: Value =
+            serde_json::from_str(fixture!("agent-identity-reads-v1/avatar-read.json")).unwrap();
+        let row = &served[0]["reply"]["result"]["avatars"][0];
+        let id = row["agentId"].as_str().unwrap().to_owned();
+        let fp = row["fingerprint"].as_str().unwrap().to_owned();
+        assert!(rows_for(&[(id.clone(), "old".into())], vec![row.clone()]).is_empty());
+        assert_eq!(rows_for(&[(id, fp)], vec![row.clone()]).len(), 1);
+    }
 
     #[test]
     fn applying_genomes_reports_changes_to_held_rows_and_fingerprints() {

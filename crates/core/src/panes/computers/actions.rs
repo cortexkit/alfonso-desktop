@@ -5,8 +5,8 @@ use crate::wire::Op;
 use crate::wire::computers::{Computers, Device, Share};
 use crate::wire::remote_pairing::{Class, RemotePairing, Write, WriteStatus};
 
+use super::allowed;
 use super::remote::{Action, Adding, class_word};
-use super::{allowed, details};
 
 /// How long an armed control waits for a second press.
 pub const ARMED_FOR: Duration = Duration::from_secs(5);
@@ -39,14 +39,16 @@ pub enum ActionKey {
     Attempt(Action),
     /// Allow the picked phone to use the vault.
     Vault,
-    /// Change the switch in this zero-based position of the picked computer.
-    Switch(usize),
 }
 
 pub(super) const ADD_KEY: &str = "a";
 
 /// A computer action by its pane key. The caller supplies an add panel only
 /// while it is visible; device keys are independent of the computer rows.
+///
+/// No key here changes what a paired computer may do. Turning a right off is
+/// one press without a question, so a PIN typed into a window that has just
+/// closed would take rights away unseen. The switches are reached with Tab.
 pub fn action_key(
     key: &str,
     computer_open: bool,
@@ -67,9 +69,6 @@ pub fn action_key(
         "n" if open => ActionKey::Attempt(Action::Mismatch),
         "c" if open => ActionKey::Attempt(Action::Cancel),
         "v" => ActionKey::Vault,
-        "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" if computer_open => {
-            ActionKey::Switch(usize::from(key.as_bytes()[0] - b'1'))
-        }
         _ => return None,
     })
 }
@@ -155,49 +154,6 @@ pub fn share_operation(fingerprint: &str, share: &Share, enable: bool) -> Operat
         kind: "callosum.sharing_set",
         target: format!("{fingerprint}/{}/{}", share.module, share.share),
         choice: if enable { "on" } else { "off" }.into(),
-    }
-}
-
-/// The change named by a digit on the picked computer.
-pub enum SwitchPick<'a> {
-    /// One of the computer's sharing switches, in the order shown.
-    Share(&'a Share),
-    /// Permission to add a phone or app after the sharing switches.
-    Permission {
-        /// The computer whose permission set would change, if read yet.
-        device: Option<&'a Device>,
-        /// The kind of device whose permission would change.
-        class: Class,
-    },
-    /// Permission to add computers, after those two, where the service has it.
-    Computers,
-}
-
-/// Resolves a zero-based digit position in the switches on a paired computer.
-/// Keyboard changes to sharing wait for any existing sharing change to finish.
-pub fn switch_pick<'a>(
-    state: &'a Computers,
-    fingerprint: &str,
-    index: usize,
-) -> Option<SwitchPick<'a>> {
-    let device = details(state.inventory.as_ref(), fingerprint);
-    let shares = device.and_then(|d| d.shares.as_deref()).unwrap_or_default();
-    let class = match index.checked_sub(shares.len()) {
-        Some(2) => {
-            return super::introductions::adds_computers(state, fingerprint)
-                .then_some(SwitchPick::Computers);
-        }
-        Some(0) => Some(Class::Phone),
-        Some(1) => Some(Class::App),
-        _ => None,
-    };
-    if let Some(class) = class {
-        Some(SwitchPick::Permission { device, class })
-    } else {
-        shares
-            .get(index)
-            .filter(|_| state.sharing.is_none())
-            .map(SwitchPick::Share)
     }
 }
 

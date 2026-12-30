@@ -19,7 +19,7 @@ const MAKE_STUDIO: &str = "Make it the main one: Studio";
 /// with Studio connected and Attic, which is off, beside it.
 fn removed() -> Inventory {
     let cases: Value = serde_json::from_str(include_str!(
-        "../../../../fixtures/hub-conflicts-v1.3-pretag/cases-v1.3.json"
+        "../../../../fixtures/hub-conflicts-v1.3/cases-v1.3.json"
     ))
     .unwrap();
     let mut held = inventory(&serde_json::to_vec(&cases["removed"]).unwrap())

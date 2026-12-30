@@ -3,6 +3,7 @@
 //! The measured pane chooses the placement of its name, state and needs.
 //! After the head is laid out, the remaining height chooses the detail lines.
 
+use crate::clock::Zone;
 use crate::model::{Agent, AgentState, ago};
 
 /// Below this height the pane is a single line.
@@ -114,6 +115,31 @@ pub struct StateChip {
     pub tone: StateTone,
 }
 
+pub struct PauseWords {
+    pub line: String,
+    pub detail: Option<String>,
+}
+
+impl PauseWords {
+    pub fn explanation(&self) -> &str {
+        self.detail.as_deref().unwrap_or(&self.line)
+    }
+}
+
+/// The pause's short line and, where the chat has a sentence for the same
+/// reason, that sentence for the tip and the spoken label.
+pub fn pause_words(agent: &Agent, now: i64, zone: Zone) -> Option<PauseWords> {
+    use sentences::Language::English;
+
+    let pause = agent.paused.as_ref()?;
+    let shared = alfonso_chat::transcript::FonsoPaused::read(
+        &serde_json::json!({ "reason": pause.reason, "next_ms": pause.next_ms }),
+    )?;
+    let line = shared.line(now, zone, English);
+    let detail = Some(shared.sentence(now, zone, English)).filter(|detail| *detail != line);
+    Some(PauseWords { line, detail })
+}
+
 /// What an Alfonso is doing: working, waiting on something by its own
 /// account, idle, or when it last ran a step. What waits on the person is
 /// never here: separate ask and approval counts say that, so a fleet where
@@ -128,6 +154,8 @@ pub fn state_chip(agent: &Agent, now: i64, short: bool) -> Option<StateChip> {
         AgentState::Unknown if agent.since == 0 || short => return None,
         AgentState::Unknown => ("Last step", StateTone::Quiet),
         AgentState::Idle => ("Idle", StateTone::Quiet),
+        // The rail and Fleet use the pause line in place of the usual chip.
+        AgentState::Paused => return None,
     };
     let text = if short {
         word.to_string()
@@ -148,6 +176,40 @@ mod tests {
     use super::*;
     use crate::model::Model;
 
+    #[test]
+    fn paused_fleet_words_use_the_calendar_and_drop_an_expired_retry() {
+        use crate::wire::residence::TurnPause;
+
+        // 30 Dec 12:42 UTC and 2 Jan 23:15 UTC.
+        let now = 1_798_634_520_000;
+        let next = 1_798_931_700_000;
+        let mut agent = crate::dnd::test_agent();
+        assert!(pause_words(&agent, now, Zone::Utc).is_none());
+        agent.paused = Some(TurnPause {
+            reason: "account_limit".into(),
+            since_ms: now,
+            next_ms: Some(next),
+        });
+        let line = |agent: &Agent, now| pause_words(agent, now, Zone::Utc).unwrap().line;
+        assert_eq!(line(&agent, now), "Paused, next try 2 Jan 23:15");
+        assert_eq!(line(&agent, next - 60_000), "Paused, next try 23:15");
+        assert_eq!(line(&agent, next), "Paused");
+        assert_eq!(line(&agent, next + 60_000), "Paused");
+        let words = pause_words(&agent, now, Zone::Utc).unwrap();
+        assert_eq!(
+            words.explanation(),
+            "Paused: the account’s usage limit was reached. Next try: 2 Jan 23:15."
+        );
+        agent.paused.as_mut().unwrap().next_ms = None;
+        assert_eq!(line(&agent, now), "Paused");
+
+        // A reason that this version doesn't know promises no time.
+        let pause = agent.paused.as_mut().unwrap();
+        pause.reason = "new_reason".into();
+        pause.next_ms = Some(next);
+        let words = pause_words(&agent, now, Zone::Utc).unwrap();
+        assert_eq!((words.line.as_str(), words.detail), ("Paused", None));
+    }
     #[test]
     fn form_uses_the_measured_height_and_width() {
         assert_eq!(form(None), (Form::Inline, false));

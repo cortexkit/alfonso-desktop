@@ -36,6 +36,7 @@
 
 pub(crate) mod after_click;
 pub(crate) mod approval;
+pub(crate) mod archived;
 pub(crate) mod arrival;
 pub(crate) mod binding;
 pub(crate) mod chat_ref;

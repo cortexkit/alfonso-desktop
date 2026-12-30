@@ -8,6 +8,7 @@ use std::cell::RefCell;
 use alfonso_core::gate::Gate;
 use alfonso_core::model::Source;
 use alfonso_core::panes::ask_dialog::approval::more_access as rules;
+use alfonso_core::panes::ask_dialog::approval::replaced::WITHDRAWN;
 use alfonso_core::sign_ins::state::{Effect, SessionWatch, WriteBody, WriteId, WriteKind};
 use alfonso_core::sign_ins::words;
 use alfonso_core::wire::consent::{self, Answered, Update};
@@ -25,7 +26,6 @@ use crate::panes::sign_ins::scenes;
 
 const PAGE: &str = "https://sign-in.example/authorize?state=sample";
 const WAITING: &str = "Waiting for Cloudflare…";
-const NO_LONGER_WAITING: &str = "This ask is no longer waiting: it was answered or ended.";
 
 #[derive(Default)]
 struct Recording {
@@ -353,7 +353,7 @@ fn a_saved_sign_in_is_checked_until_the_card_closes_as_added() {
         ),
         (
             include_str!("../../../../fixtures/consent-sign-in-v1/closed-without-reason.json"),
-            NO_LONGER_WAITING,
+            WITHDRAWN,
         ),
     ] {
         let mut rt = cloudflare();
@@ -368,7 +368,7 @@ fn a_saved_sign_in_is_checked_until_the_card_closes_as_added() {
         // Where nothing was added, the button keeps its place among the
         // answers, and like them takes no press any more.
         if let Some(button) = rect_of(&rt, BUTTON) {
-            assert_eq!(said, NO_LONGER_WAITING);
+            assert_eq!(said, WITHDRAWN);
             rt.frame(1.);
             click(&mut rt, button);
             rt.frame(0.);

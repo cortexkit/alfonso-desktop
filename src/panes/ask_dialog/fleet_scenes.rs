@@ -72,7 +72,7 @@ fn record(picture: Picture) -> Value {
 }
 
 /// The Fonso as the fleet lists it, named `name`.
-fn fonso(name: &str) -> cortexkit_agent_identity::FleetAgentIdentity {
+pub(super) fn fonso(name: &str) -> cortexkit_agent_identity::FleetAgentIdentity {
     serde_json::from_value(json!({
         "agentId": FONSO, "displayName": name, "tag": "CDR", "labels": [], "role": "head",
         "workspace": {"id": "wk-orchard", "name": "Orchard"},

@@ -15,9 +15,8 @@ use alfonso_core::model::Source;
 use alfonso_core::panes::approval_key::DECLINED_APPROVAL;
 use alfonso_core::panes::computer_check;
 use alfonso_core::permission_sign::samples::cards::{NOW, edit, recorded, served};
-use alfonso_core::permission_sign::{Offered, offer_for_tests};
 use alfonso_core::wire::computers::{Device, Inventory};
-use alfonso_core::wire::consent::{AnswerRequest, Answered, Update, card};
+use alfonso_core::wire::consent::{AnswerRequest, Answered, Update, card, transient_preview};
 use rune::{ElementInfo, Key, KeyEvent, Mods, Runtime};
 use serde_json::{Value, json};
 use subc_client_rs::CallError;
@@ -40,7 +39,6 @@ pub(super) struct Page {
     /// What the service says to the next answers; with none left it is
     /// silent.
     pub(super) replies: Rc<RefCell<VecDeque<Result<Answered, String>>>>,
-    _offered: Offered,
 }
 
 /// The card `served` open over a live connection, on a computer whose
@@ -56,7 +54,6 @@ pub(super) fn page_asking(
     registered: bool,
     guard: GuardKind,
 ) -> Page {
-    let offered = offer_for_tests(true);
     let checks = Arc::new(AtomicUsize::new(0));
     let sent: Rc<RefCell<Vec<Arc<AnswerRequest>>>> = Rc::default();
     let asked: Rc<RefCell<Vec<Asked>>> = Rc::default();
@@ -103,7 +100,6 @@ pub(super) fn page_asking(
         sent,
         asked,
         replies,
-        _offered: offered,
     }
 }
 
@@ -185,6 +181,72 @@ fn option() -> Value {
     served(&recorded("option"))
 }
 
+fn local_choice() -> Value {
+    let book: Value = serde_json::from_str(include_str!(
+        "../../../fixtures/option-grant-v1.1/local-desktop.json"
+    ))
+    .unwrap();
+    book["option_as_local_choice"].clone()
+}
+
+#[test]
+fn a_local_choice_uses_the_service_words_and_goes_without_a_check_or_signature() {
+    let case = local_choice();
+    let mut page = page(
+        &case["get"]["reply"]["result"],
+        CheckOutcome::Approved,
+        true,
+    );
+    page.rt
+        .update(|s, _| s.data.approval_keys.settings.test_account(false));
+    let reply = serde_json::to_vec(&case["answer"]["reply"]).unwrap();
+    let (answer, _) = alfonso_core::wire::consent::answered(&reply).unwrap();
+    page.replies.borrow_mut().push_back(Ok(answer));
+    settle(&mut page.rt, 3);
+    assert!(page.says("Always allow emails to anna@example.com on this computer"));
+    assert!(!page.says(computer_check::badge()));
+    page.digit("2");
+    page.digit("2");
+    let mut sent = page.params();
+    assert_eq!(sent.len(), 1);
+    let mut expected = case["answer"]["params"].clone();
+    expected.as_object_mut().unwrap().remove("clientFeatures");
+    let features = sent[0]
+        .as_object_mut()
+        .unwrap()
+        .remove("clientFeatures")
+        .unwrap();
+    assert!(
+        !features
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|name| name == "option-grant")
+    );
+    assert_eq!(sent, [expected]);
+    assert_eq!(page.checks(), 0);
+}
+
+#[test]
+fn a_card_drawn_before_joining_cannot_be_answered_after_joining() {
+    let case = local_choice();
+    let mut page = page(
+        &case["get"]["reply"]["result"],
+        CheckOutcome::Approved,
+        true,
+    );
+    page.rt
+        .update(|s, _| s.data.approval_keys.settings.test_account(false));
+    settle(&mut page.rt, 3);
+    page.digit("2");
+    page.rt
+        .update(|s, _| s.data.approval_keys.settings.observe_shared_choices(true));
+    page.digit("2");
+    assert!(page.params().is_empty());
+    assert_eq!(page.checks(), 0);
+    assert!(crate::gate::take_authorized().is_empty());
+}
+
 const SENTENCE: &str = "Cedar may send an email with Gmail";
 /// Where and how long it counts, under the sentence.
 const ON: &str = "On Studio and Laptop \u{b7} Until you revoke it";
@@ -224,6 +286,70 @@ fn one_press_on_a_lasting_answer_is_one_check_and_one_signed_answer() {
     page.digit("2");
     page.digit("1");
     assert_eq!((page.check(), page.params().len()), (0, 1));
+}
+
+/// The window that asks for the password takes the focus. The card's text
+/// goes meanwhile, and reading it again before the answer is over would have
+/// Approvals refuse the answer, which carries the text the person saw.
+#[test]
+fn a_cards_text_is_read_again_only_after_the_check_and_its_answer() {
+    const TEXT: &str = "To: anna@example.com";
+    for (outcome, sends) in [
+        (CheckOutcome::Approved, true),
+        (CheckOutcome::CancelledOrDeclined, false),
+    ] {
+        let mut card = option();
+        card["transientPreview"] = json!({"label": "Email", "bytes": TEXT.len()});
+        let mut page = page(&card, outcome, true);
+        let opens = Rc::new(Cell::new(0_u8));
+        let count = opens.clone();
+        page.rt.window_focus(true);
+        page.rt.update(move |s, _| {
+            s.panes.ask_dialog.preview_wire = Some(Box::new(move |call| {
+                count.set(count.get() + 1);
+                let reply = json!({"result": {
+                    "label": "Email",
+                    "text": TEXT,
+                    "challenge": format!("{:064x}", count.get()),
+                }});
+                Some(transient_preview::opened(
+                    &call.card,
+                    &serde_json::to_vec(&reply).unwrap(),
+                ))
+            }));
+            *s.windows.first_mut().gate = Gate::settled(crate::gate::now(s));
+        });
+        let ask_away = |page: &mut Page| {
+            page.rt.window_focus(false);
+            settle(&mut page.rt, 3);
+            page.rt.window_focus(true);
+            settle(&mut page.rt, 3);
+        };
+        ask_away(&mut page);
+        page.rt.update(|s, _| {
+            *s.windows.first_mut().gate = Gate::settled(crate::gate::now(s));
+        });
+        settle(&mut page.rt, 3);
+        assert!(page.says(TEXT));
+        let shown = opens.get();
+
+        page.digit("2");
+        assert!(page.params().is_empty());
+        ask_away(&mut page);
+        assert_eq!(opens.get(), shown, "the text was read under the check");
+        assert_eq!(page.check(), 1);
+        if sends {
+            let sent = page.params();
+            assert_eq!(sent.len(), 1);
+            assert_eq!(sent[0]["previewChallenge"], format!("{shown:064x}"));
+            ask_away(&mut page);
+            assert_eq!(opens.get(), shown, "the answer is still on its way");
+        } else {
+            assert!(page.params().is_empty());
+            assert_eq!(opens.get(), shown + 1);
+            assert!(page.says(TEXT));
+        }
+    }
 }
 
 #[test]

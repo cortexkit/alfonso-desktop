@@ -747,6 +747,55 @@ fn other_computers_replacement_shows_the_number_of_automations_kept() {
 }
 
 #[test]
+fn a_recorded_key_replacement_says_the_automation_goes_on() {
+    use crate::sign_ins::rows::RowAction;
+
+    let sample: Value = serde_json::from_str(fixture!(
+        "key-replace-kept-v1-pretag/login-replacement.json"
+    ))
+    .unwrap();
+    let credential = "apikey:openai:work";
+    let mut existing = row(credential, "key_refused");
+    existing["kind"] = json!("api_key");
+    existing["provider"] = json!("openai");
+
+    let mut route = Route::new();
+    route.providers();
+    route.list(vec![existing]);
+    let key = route.state.row_key(credential).unwrap();
+    let start = route
+        .action(Press::Direct, |s, i| {
+            s.start_row(&key, RowAction::ReplaceKey, i)
+        })
+        .unwrap();
+    let sent = &route.writes.last().unwrap().2["params"];
+    assert_eq!(sent["id"], sample["login.start"]["params"]["id"]);
+    assert_eq!(sent["replace"], true);
+    route.start_reply(start, sample["login.start"]["reply"]["body"].clone());
+
+    let events = sample["login.watch"]["replies"].as_array().unwrap();
+    route.session_event(events[0]["body"].clone());
+    assert!(route.state.done_notes(credential).is_empty());
+    let complete = &sample["login.complete"];
+    assert!(route.state.set_secret(
+        start,
+        crate::wire::sealed::SecretText::new(complete["params"]["key"].as_str().unwrap().into())
+    ));
+    let saved = route
+        .action(Press::Direct, |s, i| s.submit(start, i))
+        .unwrap();
+    let ack = serde_json::to_vec(&complete["reply"]["body"]).unwrap();
+    assert!(route.state.complete_reply(saved, Ok(&ack)).is_none());
+    assert!(route.state.done_notes(credential).is_empty());
+
+    route.session_event(events[1]["body"].clone());
+    assert_eq!(
+        route.state.done_notes(credential),
+        ["Saved.", "1 automation goes on with the new key."]
+    );
+}
+
+#[test]
 fn other_computers_restore_preserves_the_id_and_uses_only_the_current_list() {
     let mut route = Route::new();
     let body: Value = serde_json::from_slice(fixture_bytes!(

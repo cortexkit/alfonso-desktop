@@ -322,6 +322,7 @@ impl RestoreRecipe<'_> {
             part: self.part.to_owned(),
             params,
             target,
+            module_copy: false,
         }
     }
 }
@@ -334,9 +335,43 @@ pub struct Restore {
     params: Map<String, Value>,
     /// The folder the files go into.
     pub target: String,
+    module_copy: bool,
 }
 
 impl Restore {
+    /// Copies all the listed entries of one module without constraining the
+    /// job to a single entry. The manifest binds the paths to the open point.
+    pub fn module_copy<'a>(
+        place: &Place,
+        module: &str,
+        paths: impl IntoIterator<Item = &'a str>,
+        target: String,
+    ) -> Option<Self> {
+        let manifest_id = place.manifest_id.as_ref()?;
+        let paths: Vec<_> = paths.into_iter().collect();
+        if place.entry.is_some() || !place.path.is_empty() || paths.is_empty() {
+            return None;
+        }
+        let params = Map::from_iter([
+            ("device".into(), json!(place.computer)),
+            ("generation".into(), json!(place.generation)),
+            ("paths".into(), json!(paths)),
+            ("manifestId".into(), json!(manifest_id)),
+        ]);
+        Some(Self {
+            part: module.to_owned(),
+            params,
+            target,
+            module_copy: true,
+        })
+    }
+
+    /// What a module copy takes from the backup, regardless of where it goes.
+    pub fn copy_contents(&self) -> Option<String> {
+        self.module_copy
+            .then(|| json!([self.part, self.params]).to_string())
+    }
+
     /// The part and the exact recipe, into the chosen folder. Two parts can
     /// contain the same path, and the same generation can be made anew.
     pub fn operation(&self) -> Operation {

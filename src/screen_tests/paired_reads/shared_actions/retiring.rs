@@ -262,6 +262,65 @@ fn retirements(asked: &Asked, agent: &str) -> Vec<String> {
 }
 
 #[test]
+fn retire_and_archive_commands_follow_the_paired_holders_offers() {
+    let agent = focus_agent();
+    let workshop = holder(&agent, work(EMPTY));
+    let mut w = window_with(|s, agent| {
+        place_elsewhere(
+            s,
+            agent,
+            &[(WORKSHOP, WORKSHOP_BOX, Some(&workshop))],
+            (WORKSHOP_BOX, "Workshop"),
+        );
+        s.data.approval_keys.scene(WORKSHOP, ready());
+        s.data.quick_sessions.need_nothing();
+    });
+    let name = name(&w);
+    let press = |w: &mut Paired, key| {
+        w.rt.key(KeyEvent {
+            key,
+            mods: Mods::default(),
+        });
+        crate::screen_tests::settle(&mut w.rt, 3);
+    };
+
+    for (step, (query, label, words)) in [
+        (
+            "delete",
+            format!("Retire {name}…"),
+            rules::confirm_here(&name, "Workshop"),
+        ),
+        (
+            "put away",
+            format!("Archive {name}…"),
+            alfonso_core::panes::archive::remote_account_keys("Workshop"),
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        workshop.offer(&[]);
+        press(&mut w, Key::Command('k'));
+        press(&mut w, Key::Text(query.into()));
+        w.until("the holder's catalog while searching", |rt| {
+            offered(rt, 2 + 2 * step as u64)
+        });
+        assert!(!drawn(&w.rt, &label));
+
+        workshop.offer(DETAILS_OFFERS);
+        w.until("the command enabled by the holder", |rt| drawn(rt, &label));
+        crate::gate::take_authorized();
+        press(&mut w, Key::Enter);
+        w.until("the paired computer's review", |rt| drawn(rt, &words));
+        assert!(crate::gate::take_authorized().is_empty());
+        assert_eq!(writes(&workshop, AgentDispose), 0);
+        assert_eq!(writes(&workshop, Op::AgentArchive), 0);
+        w.rt.update(|s, _| s.close_dialog(FIRST));
+        w.idle();
+    }
+}
+
+#[test]
 fn a_finished_hold_retires_once_here_without_a_key_and_reads_the_cleanup_at_the_holder() {
     let agent = focus_agent();
     let workshop = holder(&agent, work(SEVEN));

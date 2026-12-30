@@ -11,8 +11,8 @@
 //! and the code go to the screen and the browser, and the app's sign-in to
 //! the program's input, never into the log.
 
-use std::future::{Future, poll_fn};
-use std::pin::{Pin, pin};
+use std::future::poll_fn;
+use std::pin::Pin;
 use std::process::Stdio;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -38,6 +38,7 @@ use crate::shown::Shown;
 use crate::state::{App, WindowId};
 use crate::views::Component;
 
+pub(crate) mod devices;
 mod methods;
 
 #[cfg(test)]
@@ -65,6 +66,7 @@ enum Arrived {
     Ended(u64, Option<i32>),
     Status(u64, Option<Standing>),
     Methods(u64, methods::Checked),
+    Devices(devices::Answer),
     /// The app's own request to join has waited its whole time for the run.
     /// This only wakes the window, whose poll reads the clock itself.
     Waited,
@@ -81,31 +83,8 @@ impl Out {
     }
 }
 
-/// The program of a run. It can be ended from any thread and at once, which
-/// the app's quit needs: nothing runs after it that could. Dropping this
-/// ends it too.
-struct Child(Arc<Mutex<Held>>);
-
-#[derive(Default)]
-struct Held {
-    /// The run is to end, even if the program hasn't started yet.
-    ended: bool,
-    child: Option<tokio::process::Child>,
-}
-
 fn lock<T>(held: &Mutex<T>) -> MutexGuard<'_, T> {
     held.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-impl Drop for Child {
-    fn drop(&mut self) {
-        let mut held = lock(&self.0);
-        held.ended = true;
-        if let Some(child) = &mut held.child {
-            // Fails only for a program that has ended already.
-            let _ = child.start_kill();
-        }
-    }
 }
 
 type Input = Arc<Mutex<Option<StdinLine>>>;
@@ -123,9 +102,9 @@ fn start(
     program: String,
     args: Vec<String>,
     first_line: Option<Input>,
-) -> Child {
-    let held = Arc::new(Mutex::new(Held::default()));
-    let child = Child(held.clone());
+) -> ck::Running {
+    let child = ck::Running::default();
+    let held = child.process();
     runtime.spawn(async move {
         let exit = follow(&held, &out, number, &program, args, first_line).await;
         alfonso_core::log_line!("account login: ck ended (exit {exit:?})");
@@ -135,7 +114,7 @@ fn start(
 }
 
 async fn follow(
-    held: &Mutex<Held>,
+    held: &ck::Process,
     out: &Out,
     number: u64,
     program: &str,
@@ -149,23 +128,13 @@ async fn follow(
         } else {
             Stdio::null()
         })
-        .stdout(Stdio::piped())
-        .kill_on_drop(true);
-    let (stdin, stdout) = {
-        let mut held = lock(held);
-        if held.ended {
+        .stdout(Stdio::piped());
+    let (stdin, stdout) = match held.spawn(&mut command) {
+        Ok(Some(pipes)) => pipes,
+        Ok(None) => return None,
+        Err(error) => {
+            alfonso_core::log_line!("account login: ck could not start: {}", error.kind());
             return None;
-        }
-        match ck::spawn(&mut command) {
-            Ok(mut child) => {
-                let pipes = (child.stdin.take(), child.stdout.take());
-                held.child = Some(child);
-                pipes
-            }
-            Err(error) => {
-                alfonso_core::log_line!("account login: ck could not start: {}", error.kind());
-                return None;
-            }
         }
     };
     if let (Some(mut stdin), Some(line)) = (stdin, first_line) {
@@ -202,17 +171,7 @@ async fn follow(
             }
         }
     }
-    // The program stays where it can be ended while this waits for it, so
-    // each look takes the lock anew.
-    poll_fn(|context| {
-        let mut held = lock(held);
-        let child = held.child.as_mut().expect("the program was started above");
-        let mut wait = pin!(child.wait());
-        wait.as_mut().poll(context)
-    })
-    .await
-    .ok()
-    .and_then(|status| status.code())
+    held.exit().await
 }
 
 /// The run the card shows, and what only the app needs to know of it.
@@ -287,7 +246,7 @@ pub(crate) struct Driver {
     /// The vault said it was already finishing this request.
     busy_until: Option<f64>,
     running: Option<Running>,
-    child: Option<Child>,
+    child: Option<ck::Running>,
     /// Cancel sends a kill signal, but this stays held until the child exits.
     process: Option<u64>,
     /// Start over authorises a new run, which must wait for the old one to exit.
@@ -734,7 +693,8 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
     changed |= look(s);
     changed |= expire_busy(s, tx);
     read_status(s, tx);
-    changed | settle(s, tx)
+    let devices = devices::poll(s, tx);
+    changed | settle(s, tx) | devices
 }
 
 fn take(s: &mut App, arrived: Arrived, tx: &mut Tx) -> bool {
@@ -742,6 +702,7 @@ fn take(s: &mut App, arrived: Arrived, tx: &mut Tx) -> bool {
         Arrived::Waited => false,
         Arrived::Status(number, standing) => take_status(s, tx, number, standing),
         Arrived::Methods(number, checked) => methods::take(s, number, checked),
+        Arrived::Devices(answer) => devices::take(s, answer),
         Arrived::Ended(number, exit) => {
             let driver = &mut Shown::quiet(&mut s.panes.computers).add_here;
             if driver.process != Some(number) {
@@ -806,6 +767,7 @@ fn take(s: &mut App, arrived: Arrived, tx: &mut Tx) -> bool {
                     s.panes.computers.add_here.child = None;
                 }
                 Next::ReadStatus { busy } => {
+                    devices::changed(s);
                     let now = shared_clock::now(s, tx).seconds();
                     let driver = &mut s.panes.computers.add_here;
                     driver.forget_run();
@@ -1017,6 +979,7 @@ fn current(s: &mut App, number: u64) -> Option<&mut Running> {
 
 /// The run came to an end: this computer may be in the account now.
 fn after_run(s: &mut App, tx: &Tx) {
+    devices::changed(s);
     let now = shared_clock::now(s, tx).seconds();
     let driver = &mut s.panes.computers.add_here;
     driver.due = true;

@@ -2,7 +2,7 @@ use super::*;
 
 fn sample(name: &str) -> Value {
     let vectors: Value = serde_json::from_str(include_str!(
-        "../../../../../fixtures/persona-authoring-v1.6/save-for-agent.json"
+        "../../../../../fixtures/persona-authoring-v1.7/save-for-agent.json"
     ))
     .unwrap();
     vectors["samples"][name].clone()

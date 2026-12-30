@@ -4,6 +4,28 @@ use crate::model::{AskKind, Model};
 use crate::wire::consent::tests::{aft_secret_card, app_control_card, sudo_password_card};
 
 #[test]
+fn plexus_0123_card_says_when_the_service_does_not_describe_the_effect() {
+    let recording: serde_json::Value =
+        serde_json::from_str(fixture!("plexus-0.1.23-pretag/card-words-v1/cards.json")).unwrap();
+    let mut served = recording["filings"]["tool-its-service-does-not-mark"].clone();
+    // The sample is the request to file a card. Approvals adds the id and
+    // state when it serves the card to Desktop.
+    served["elicitationId"] = "cedar-card".into();
+    served["state"] = "pending".into();
+    let card = crate::wire::consent::card(&serde_json::json!({"result": served})).unwrap();
+    let shown = heading(&card, None);
+    assert_eq!(shown.label.as_deref(), Some("Read events on Cedar"));
+    assert_eq!(
+        shown.question,
+        "Allow Read events to run once on Cedar with what is shown here? Cedar doesn't say whether this tool changes data."
+    );
+    assert_eq!(
+        facts(&tests_approval(&card))[1],
+        ("Effect".into(), "Not known".into())
+    );
+}
+
+#[test]
 fn an_approval_card_asks_its_prompt_under_its_title() {
     let ask = tests_approval(&aft_secret_card("git-fetch"));
     assert_eq!(

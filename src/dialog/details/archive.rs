@@ -252,11 +252,11 @@ fn paired(s: &App, agent: &str) -> bool {
     matches!(s.data.shown_source(agent), ShownSource::Paired(_))
 }
 
-/// The control of Archive… on the dialog `opened`: the shared rule for an
+/// The control of Archive… in the details: the shared rule for an
 /// Alfonso a paired computer holds, the row's own rule otherwise.
-pub(super) fn row_control(s: &App, opened: &Opened) -> Control {
-    remote::control(s, opened, Paired::OpenArchive, &Subject::default())
-        .unwrap_or_else(|| super::elsewhere::control(s, opened, Change::Archive))
+pub(super) fn row_control(s: &App, agent: &str) -> Control {
+    remote::control_for(s, agent, Paired::OpenArchive, &Subject::default())
+        .unwrap_or_else(|| super::elsewhere::holder_control(s, agent, Change::Archive))
 }
 
 /// The request key of a start on a paired computer whose answer was lost,
@@ -375,11 +375,7 @@ pub(super) fn enter(s: &mut App, tx: &mut Tx) {
     let Some(opened) = opened(s, tx.window_key()) else {
         return;
     };
-    let opens = match remote::control(s, opened, Paired::OpenArchive, &Subject::default()) {
-        Some(control) => control.button() == Some(true),
-        None => local_agent(s, opened.agent()),
-    };
-    if opened.retirement_sent() || !opens {
+    if opened.retirement_sent() || !can_enter(s, opened.agent()) {
         return;
     }
     let agent = opened.agent().to_owned();
@@ -390,6 +386,13 @@ pub(super) fn enter(s: &mut App, tx: &mut Tx) {
     opened.archive = Some(Form::default());
     crate::ui::focus_when_shown(tx, crate::dialog::SURFACE);
     tx.instant();
+}
+
+pub(super) fn can_enter(s: &App, agent: &str) -> bool {
+    match remote::control_for(s, agent, Paired::OpenArchive, &Subject::default()) {
+        Some(control) => control.button() == Some(true),
+        None => local_agent(s, agent),
+    }
 }
 
 pub(super) fn reads_due(s: &App, opened: &Opened) -> bool {
@@ -676,7 +679,7 @@ fn start_there(s: &mut App, tx: &mut Tx, drawn: &Review<WindowId>) {
         destination: Destination::Holder,
         op: Op::AgentArchive,
         params,
-        options: paired_options(),
+        options: alfonso_core::wire::operation_options(Op::AgentArchive, call_options(), None),
         key,
         attempt,
         reads: start_still_holds,

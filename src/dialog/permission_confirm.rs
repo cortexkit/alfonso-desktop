@@ -39,6 +39,7 @@ use crate::source::Data;
 use crate::source::agent_dialogs::persona_config::{self as source, AccessAt};
 use crate::source::approval_key::permission_page::{Asker, Opening, Returned};
 use crate::source::approval_key::presence_ui::authorize;
+use crate::source::approval_key::{local_setup, owner::Surface};
 use crate::state::{App, InWindow, WindowId};
 use crate::ui::faces::faces;
 use crate::ui::scale::{RADIUS_CARD, S2, S6, S8, S10, S12, S16};
@@ -50,6 +51,7 @@ pub(crate) const CANCEL: &str = "permission-confirm-cancel";
 pub(crate) const CLOSE: &str = "permission-confirm-close";
 /// Confirm, or Allow again.
 pub(crate) const CONFIRM: &str = "permission-confirm-main";
+pub(crate) const SET_UP: &str = "permission-confirm-set-up-approvals";
 /// Prepares once more what couldn't be prepared.
 pub(crate) const TRY_AGAIN: &str = "permission-confirm-try-again";
 
@@ -70,11 +72,16 @@ pub struct Opened {
     /// What the main button drawn last would sign. A press is for that and
     /// for nothing else.
     drawn: RefCell<Option<Review>>,
+    setup_drawn: local_setup::Drawn,
     /// How often that changed, the key that signs included.
     redrawn: Cell<u64>,
 }
 
 impl Opened {
+    pub(crate) fn serial(&self) -> u64 {
+        self.serial
+    }
+
     pub(super) fn pane(&self) -> Option<u64> {
         self.pane
     }
@@ -86,6 +93,7 @@ impl Opened {
             serial: next_opening(),
             asked,
             drawn: RefCell::default(),
+            setup_drawn: local_setup::Drawn::default(),
             redrawn: Cell::default(),
         }
     }
@@ -105,11 +113,9 @@ pub(crate) fn open(s: &mut App, pane: u64, asks: Asks, rows: &[RowId], tx: &mut 
     }
     let asked = if s.sample() {
         state.panes.permissions.sample_asked(asks, rows)
-    } else if permission_sign::offered() {
+    } else {
         let inventory = s.data.permissions.inventory.as_ref();
         inventory.and_then(|inventory| Asked::new(asks, rows, inventory))
-    } else {
-        None
     };
     let Some(asked) = asked else {
         return;
@@ -198,14 +204,10 @@ fn page_opening(window: WindowId, serial: u64) -> Opening {
 
 /// Whether what `opened` holds can be signed now, and what a press on it
 /// would sign.
-fn can_sign(s: &App, opened: &Opened) -> (CanSign, Option<Review>) {
-    match opened.asked.ready() {
-        Some(prepared) => {
-            let current = current(&s.data, opened.asked.asks_check(), s.model.now);
-            can(s, Review::of(prepared, &current))
-        }
-        None => (CanSign::Checking, None),
-    }
+fn review(s: &App, opened: &Opened) -> Option<Result<Review, Refusal>> {
+    let prepared = opened.asked.ready()?;
+    let current = current(&s.data, opened.asked.asks_check(), s.model.now);
+    Some(Review::of(prepared, &current))
 }
 
 /// Everything that a press in the dialog rests on, at `now_ms`: this
@@ -220,8 +222,11 @@ fn current(data: &Data, asks_check: bool, now_ms: i64) -> Current<'_> {
 
 /// Whether this computer could sign `prepared` now, after its check of the
 /// person, and what a press would sign.
-pub(super) fn signs_now(s: &App, prepared: &Arc<Prepared>) -> (CanSign, Option<Review>) {
-    can(s, Review::of(prepared, &s.data.page_current(s.model.now)))
+pub(super) fn signs_now(s: &App, prepared: &Arc<Prepared>) -> (CanSign, Option<Review>, bool) {
+    let review = Review::of(prepared, &s.data.page_current(s.model.now));
+    let no_key = matches!(review, Err(Refusal::NoKey));
+    let (signs, review) = can(s, review);
+    (signs, review, no_key)
 }
 
 fn can(s: &App, review: Result<Review, Refusal>) -> (CanSign, Option<Review>) {
@@ -246,6 +251,35 @@ fn no_key(s: &App) -> CanSign {
     }
 }
 
+fn setup(s: &App, window: WindowId, serial: u64) -> Option<local_setup::Offer> {
+    let seat = local_setup::seat(window, Surface::PermissionConfirm(serial), SET_UP);
+    local_setup::offer(s, &seat)
+}
+
+fn setup_pressed(s: &mut App, serial: u64, step: &local_setup::Step, tx: &mut Tx) {
+    let window = s.windows.id_of(tx.window_key());
+    let Some(opened) = top(s, window).filter(|opened| opened.serial == serial) else {
+        return;
+    };
+    if opened
+        .page
+        .as_ref()
+        .is_none_or(|page| plugin_sign::asks(s, window, page, serial))
+        && matches!(review(s, opened), Some(Err(Refusal::NoKey)))
+        && setup(s, window, serial)
+            .and_then(|offer| offer.step)
+            .as_ref()
+            == Some(step)
+    {
+        local_setup::pressed(
+            s,
+            local_setup::seat(window, Surface::PermissionConfirm(serial), SET_UP),
+            step,
+            tx,
+        );
+    }
+}
+
 /// The main button's press in the dialog numbered `serial`. Only what was
 /// drawn is signed, and only while it is still so; everything else ends the
 /// press.
@@ -260,6 +294,9 @@ fn press(s: &mut App, serial: u64, tx: &mut Tx) {
     let Some(opened) = top(s, window).filter(|opened| opened.serial == serial) else {
         return;
     };
+    if opened.page.is_some() && !s.data.signs_shared_permissions() {
+        return;
+    }
     let (Some(held), Some(drawn)) = (opened.asked.ready().cloned(), opened.drawn.borrow().clone())
     else {
         return;
@@ -356,7 +393,8 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
         let left = top(s, window)
             .and_then(|opened| opened.asked.switched())
             .is_some_and(|switched| {
-                source::plugins_at(&s.data, &switched.fonso.id) != Some(AccessAt::Here)
+                !s.data.signs_shared_permissions()
+                    || source::plugins_at(&s.data, &switched.fonso.id) != Some(AccessAt::Here)
             });
         if left && let Some(opened) = top_mut(s, window) {
             changed |= opened.asked.leaves();
@@ -442,6 +480,12 @@ fn returned(s: &mut App, window: WindowId, step: Returned, tx: &mut Tx) -> bool 
             top_mut(s, window).is_some_and(|opened| opened.asked.read_finished(asked, answer))
         }
         Returned::Signed { result, .. } => {
+            if top(s, window).is_some_and(|opened| opened.page.is_some())
+                && !s.data.signs_shared_permissions()
+            {
+                refused(s, window, Refusal::Changed);
+                return true;
+            }
             let Some(result) = result else {
                 refused(s, window, Refusal::Unsigned(SignError::Failed));
                 return true;
@@ -486,7 +530,12 @@ fn returned(s: &mut App, window: WindowId, step: Returned, tx: &mut Tx) -> bool 
 
 pub(crate) fn draw(s: &InWindow, opened: &Opened) -> Frame {
     let p = &s.palette;
-    let (sign, review) = can_sign(s, opened);
+    let review = review(s, opened);
+    let setup = (matches!(review, Some(Err(Refusal::NoKey))) || local_setup::scene_blocked(s))
+        .then(|| setup(s, s.id(), opened.serial))
+        .flatten();
+    let setup_revision = opened.setup_drawn.keep(setup.as_ref());
+    let (sign, review) = review.map_or((CanSign::Checking, None), |review| can(s, review));
     if *opened.drawn.borrow() != review {
         *opened.drawn.borrow_mut() = review;
         opened.redrawn.set(opened.redrawn.get() + 1);
@@ -523,8 +572,14 @@ pub(crate) fn draw(s: &InWindow, opened: &Opened) -> Frame {
         .children(view.groups.iter().map(|group| permissions(s, group)))
         .children(view.after.map(|line| plain(line, p.ink_2)))
         .children(
+            setup
+                .as_ref()
+                .map(|offer| status(&offer.note, true).key("permission-confirm-note")),
+        )
+        .children(
             view.note
                 .as_ref()
+                .filter(|_| setup.is_none())
                 .map(|note| status(&note.words, note.warns).key("permission-confirm-note")),
         );
     let mut foot = Foot::new([]);
@@ -549,7 +604,35 @@ pub(crate) fn draw(s: &InWindow, opened: &Opened) -> Frame {
                 try_again(s, serial, tx);
             }));
     }
-    if let Some(main) = view.main {
+    if let Some(offer) = setup {
+        let ready = offer.ready();
+        let weight = if ready {
+            Weight::Primary
+        } else {
+            Weight::Preparing
+        };
+        foot.actions.push(
+            foot_action(s, SET_UP, &offer.label, weight)
+                .bind(move |button| {
+                    let button = button
+                        .focusable(ready)
+                        .disabled(!ready)
+                        .cursor(hand_if(ready))
+                        .tab_index(BODY_TAB);
+                    match offer.step {
+                        Some(step) => {
+                            button
+                                .press_on_return()
+                                .on_press(move |s: &mut App, tx: &mut Tx| {
+                                    setup_pressed(s, serial, &step, tx)
+                                })
+                        }
+                        None => button,
+                    }
+                })
+                .for_review(serial, setup_revision, None, None, ready),
+        );
+    } else if let Some(main) = view.main {
         let mut spoken = main.words.to_owned();
         if main.checks {
             // The button's spoken label says it, so the note is silent.

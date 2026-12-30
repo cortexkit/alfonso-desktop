@@ -5,6 +5,56 @@ use super::Pin;
 
 pub(super) const PINS: &[Pin] = &[
     Pin {
+        dir: "chat-effort-refusal-1229",
+        manifests: &[(
+            "SHA256SUMS",
+            "ebe86425dd794aab985a8ef3013617ca549a67f7ace2bde6b10c9330eeef7d56",
+        )],
+        archived: &[],
+    },
+    Pin {
+        dir: "chat-retry-unsent-v2",
+        manifests: &[(
+            "SHA256SUMS",
+            "34426f0d9d220a4f80e1683547d1ecab95a58c15c2f19e04c5e4ee6b8ca61e0e",
+        )],
+        archived: &[],
+    },
+    Pin {
+        dir: "chat-list-pool-reset-v1",
+        manifests: &[(
+            "SHA256SUMS",
+            "1dbc46dca81d5c0d4fd7c2f1ecc081f45f7002b9c8a435a3e51322daaa22b4e1",
+        )],
+        archived: &[],
+    },
+    Pin {
+        dir: "chat-pool-projections-1228",
+        manifests: &[],
+        archived: &[
+            (
+                "broca-pool-012.json",
+                "8f5fee4c211f413eb97eeab26c18cb62a440a7ae5845524e325636d317a1f393",
+            ),
+            (
+                "broca-pool-8708d283.json",
+                "ddf982c53cece2abbd3f9f598aedf0ab14171e879edb268a60a0870fe03dcb8f",
+            ),
+            (
+                "thal-reset-103.json",
+                "0b37a67f1cd544ec2f1202ee1f9fee2189a72f49c0ec921d509981ba5e1776b7",
+            ),
+        ],
+    },
+    Pin {
+        dir: "chat-reset-repeated-enqueue-1228",
+        manifests: &[],
+        archived: &[(
+            "repeated-enqueue-8aa24e8f.json",
+            "c2e34592bf3781fd81b64e784780db1058c46c59de57168620d1780464e5a594",
+        )],
+    },
+    Pin {
         dir: "chat-list-retry-unsent-v2",
         manifests: &[(
             "SHA256SUMS",
@@ -110,7 +160,7 @@ pub(super) const PINS: &[Pin] = &[
     Pin {
         // Chat Views' chat-list-queued-refusals-v1 before the tag. These
         // are entries before the list assigns their revision.
-        dir: "chat-list-queued-refusals-v1-pretag",
+        dir: "chat-list-queued-refusals-v1",
         manifests: &[(
             "SHA256SUMS",
             "f4a70866aeea60989f66f3fc5185ce1bc752d874b8c663a2e92853177d956f97",
@@ -143,7 +193,7 @@ pub(super) const PINS: &[Pin] = &[
         )],
     },
     Pin {
-        dir: "chat-list-stop-all-v1-pretag",
+        dir: "chat-list-stop-all-v1",
         manifests: &[(
             "SHA256SUMS",
             "f28563ccbf77889df7f190db2fa97bd3e101979f76fef7b101c45a3b71b4eef7",
@@ -157,7 +207,7 @@ pub(super) const PINS: &[Pin] = &[
         // Chat Views' (occipital) recordings of a message that waits for a
         // Fonso the person put to sleep, copied on 26 December 2026 from its test
         // vectors at 723cb597, before their tag.
-        dir: "chat-list-asleep-v1-pretag",
+        dir: "chat-list-asleep-v1",
         manifests: &[(
             "SHA256SUMS",
             "70ab6ad39aeebbc5704a1c031e78809df33f886e451081c158e7343ea2216db6",
@@ -194,7 +244,7 @@ pub(super) const PINS: &[Pin] = &[
         dir: "ask-open-again-v1",
         manifests: &[(
             "SHA256SUMS",
-            "c7138792da57e6b189173d0099551a2837f9fa8fbf3efaf431eaf214282f62a5",
+            "2fec3f097be9716cdd297d8d0c9c94023f67b9e383298b93719f737b06bb9724",
         )],
         archived: &[(
             "README.md",
@@ -218,7 +268,7 @@ pub(super) const PINS: &[Pin] = &[
         // Chat Views' (occipital) recordings of what a message it kept ended
         // with, copied on 26 December 2026 from its test
         // vectors at 723cb597, before their tag.
-        dir: "chat-list-kept-ends-v1-pretag",
+        dir: "chat-list-kept-ends-v1",
         manifests: &[(
             "SHA256SUMS",
             "94d902d2566c5d0ac588c6127c4877317641f902ebfad8b89593f5a0543eb61c",

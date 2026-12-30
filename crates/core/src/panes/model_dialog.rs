@@ -125,6 +125,12 @@ pub fn chosen_model_words(name: String, selection: &Selection) -> String {
     }
 }
 
+/// A new form points out a choice the person can make, without implying
+/// there's an effort to pick for models that don't offer one.
+pub fn unchosen_effort(selection: &Selection, offered: &Choice) -> Option<&'static str> {
+    (selection.variant.is_none() && !offered.variants.is_empty()).then_some("No effort chosen")
+}
+
 /// The runner and model selection reported for this Alfonso, if a runner hosts it.
 pub fn hosted<'a>(details: &'a AgentDetails, agent: &str) -> Option<&'a (String, Selection)> {
     details.by_agent.get(agent)?.head.as_ref()

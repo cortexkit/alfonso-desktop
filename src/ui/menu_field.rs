@@ -55,6 +55,18 @@ pub(crate) fn face(p: &Palette, on: bool, holds: El) -> El {
 /// line wraps rather than being cut, so the field can grow; the caller speaks
 /// it in the label.
 pub(crate) fn choice(p: &Palette, name: &str, detail: Option<&str>, on: bool) -> El {
+    choice_with_note(p, name, None, detail, on)
+}
+
+/// A quiet note can follow the name on the first line without taking the
+/// place of the provider or billing detail below it.
+pub(crate) fn choice_with_note(
+    p: &Palette,
+    name: &str,
+    note: Option<&str>,
+    detail: Option<&str>,
+    on: bool,
+) -> El {
     let name = text(name.to_owned())
         .font(BODY)
         .color(ink(p, on))
@@ -62,10 +74,29 @@ pub(crate) fn choice(p: &Palette, name: &str, detail: Option<&str>, on: bool) ->
         .shrink()
         .truncate()
         .a11y_hidden();
+    let first = if let Some(note) = note {
+        row()
+            .gap(GAP)
+            .min_w(0.)
+            .shrink()
+            .center_y()
+            .child(name)
+            .child(
+                text(note.to_owned())
+                    .font(BODY)
+                    .color(p.ink_3)
+                    .min_w(0.)
+                    .shrink()
+                    .truncate()
+                    .a11y_hidden(),
+            )
+    } else {
+        name
+    };
     face(
         p,
         on,
-        col().py(ABOVE).child(name).children(detail.map(|detail| {
+        col().py(ABOVE).child(first).children(detail.map(|detail| {
             text(detail.to_owned())
                 .font(TEXT)
                 .color(p.ink_2)

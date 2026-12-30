@@ -592,7 +592,7 @@ fn settle_limit(s: &mut App, window: WindowId) {
     };
     let (used, limit) = used_and_limit(s);
     if matches!(
-        limits::typed(&field.text, limit, used),
+        limits::typed(&field.text, limit, used, super::account_maximum(s)),
         limits::Typed::Refused(_)
     ) {
         return;
@@ -621,7 +621,7 @@ pub(crate) fn limit_saved(s: &mut App, pane: u64, tx: &mut Tx) {
     }
     let text = field.text.clone();
     let (used, limit) = used_and_limit(s);
-    match limits::typed(&text, limit, used) {
+    match limits::typed(&text, limit, used, super::account_maximum(s)) {
         limits::Typed::Unchanged => limit_closed(s, pane, tx),
         limits::Typed::Refused(words) => {
             s.data.backup.limit = Some(Writing {

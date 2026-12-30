@@ -8,7 +8,7 @@
 //! approval: the apply names exactly what was picked, by each list's key.
 
 use serde::Deserialize;
-use serde::de::{Deserializer, Error as _};
+use serde::de::Deserializer;
 use serde_json::Value;
 
 use super::body::PackageRef;
@@ -108,12 +108,7 @@ struct RawPick {
     grant: Option<Value>,
 }
 
-/// Without the switch this app never asks for such a list, and reads one as
-/// a member it doesn't know.
 fn grant<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Value>, D::Error> {
-    if !crate::permission_sign::offered() {
-        return Err(D::Error::unknown_field("grant", &[]));
-    }
     Value::deserialize(d).map(Some)
 }
 

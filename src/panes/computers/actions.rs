@@ -1,4 +1,4 @@
-use actions::{AccessChange, ActionKey, SwitchPick, UnpairPress};
+use actions::{AccessChange, ActionKey, UnpairPress};
 use alfonso_core::gate::Press;
 use alfonso_core::panes::computers::{self as cards, actions, introductions, remote};
 use alfonso_core::wire::{
@@ -22,6 +22,17 @@ pub(crate) enum Access {
 }
 
 impl Access {
+    pub(crate) fn note_change(&self, s: &mut App) {
+        let id = match self {
+            Self::Permission(id, _) | Self::Computers(id) => id,
+            Self::Vault(_) => return,
+        };
+        let change = (id.clone(), self.key());
+        if s.panes.computers.last_permission.as_ref() != Some(&change) {
+            s.panes.computers.last_permission = Some(change);
+        }
+    }
+
     pub(crate) fn key(&self) -> String {
         match self {
             Self::Permission(id, class) => actions::permission_key(id, *class),
@@ -34,7 +45,13 @@ impl Access {
         format!("computers-{pane}-{}", self.key())
     }
 
-    fn change(&self, s: &App, which: impl Which, pane: u64) -> Option<AccessChange> {
+    pub(super) fn change(&self, s: &App, which: impl Which, pane: u64) -> Option<AccessChange> {
+        let target = match self {
+            Self::Computers(id) | Self::Permission(id, _) | Self::Vault(id) => id,
+        };
+        if super::removal::on_way(s, target) {
+            return None;
+        }
         match self {
             Self::Computers(fingerprint) => {
                 if !paired_and_open(s, which, pane, fingerprint) {
@@ -106,10 +123,14 @@ pub(super) fn access(
             AccessInput::Down => None,
             AccessInput::Key(key) => Some(key),
         };
+        if !matches!(access, Access::Vault(_)) {
+            super::paired_controls::clear_ready(s, pane, tx);
+        }
         s.begin_computer_hold(pane, access, change, key, press, tx);
     } else if !matches!(input, AccessInput::Down)
         && s.allows_press(tx.window_key(), &access.key(), &change.operation, press)
     {
+        access.note_change(s);
         wire::send(s, change.write);
     }
 }
@@ -127,7 +148,7 @@ pub(super) fn press_kind(s: &mut App, key: &str, tx: &Tx) -> Press {
 /// ([`super::unpair`]); any other is unpaired by a second press.
 pub(super) fn unpair(s: &mut App, pane: u64, fingerprint: &str, tx: &mut Tx) {
     // One at a time: the button of each other computer is off meanwhile.
-    if s.data.computers.unpair_under_way() {
+    if s.data.computers.unpair_under_way() || super::removal::on_way(s, fingerprint) {
         return;
     }
     if super::unpair::open(s, pane, fingerprint, tx) {
@@ -180,6 +201,9 @@ pub(super) fn unpair(s: &mut App, pane: u64, fingerprint: &str, tx: &mut Tx) {
 }
 
 pub(super) fn share(s: &mut App, fingerprint: &str, share: Share, tx: &Tx) {
+    if super::removal::on_way(s, fingerprint) {
+        return;
+    }
     let key = format!("share-{fingerprint}-{}-{}", share.module, share.share);
     let enable = cards::turns_on(&share);
     let press = press_kind(s, &key, tx);
@@ -189,11 +213,22 @@ pub(super) fn share(s: &mut App, fingerprint: &str, share: Share, tx: &Tx) {
         &actions::share_operation(fingerprint, &share, enable),
         press,
     ) {
+        let change = (
+            fingerprint.to_owned(),
+            share.module.clone(),
+            share.share.clone(),
+        );
+        if s.panes.computers.last_share.as_ref() != Some(&change) {
+            s.panes.computers.last_share = Some(change);
+        }
         wire::share(s, fingerprint.into(), share, enable);
     }
 }
 
 pub(super) fn start(s: &mut App, pane: u64, fingerprint: &str, tx: &Tx) {
+    if super::removal::on_way(s, fingerprint) {
+        return;
+    }
     if s.panes.computers.adding_open(&s.data.remote_pairing)
         || press_kind(s, &format!("add-to-{fingerprint}"), tx) == Press::Refused
     {
@@ -348,28 +383,14 @@ pub(super) fn key(s: &mut App, pane: u64, name: &str, tx: &mut Tx) -> bool {
                 tx,
             );
         }
-        ActionKey::Switch(index) => {
-            let Some(computer) = paired else {
-                return false;
-            };
-            let id = computer.fingerprint.clone();
-            let target = match actions::switch_pick(&s.data.computers, &id, index) {
-                Some(SwitchPick::Share(which)) => {
-                    share(s, &id, which.clone(), tx);
-                    return true;
-                }
-                Some(SwitchPick::Permission { class, .. }) => Access::Permission(id, class),
-                Some(SwitchPick::Computers) => Access::Computers(id),
-                None => return false,
-            };
-            let press = s.key_press(tx);
-            access(s, pane, target, AccessInput::Key(name.into()), press, tx);
-        }
     }
     true
 }
 
 pub(super) fn release_key(s: &mut App, event: &KeyEvent, tx: &mut Tx) -> bool {
+    if let Some(input) = super::paired_controls::activation(&event.key) {
+        return s.release_computer_hold(Some(input), tx);
+    }
     let Key::Text(name) = &event.key else {
         return false;
     };
@@ -465,6 +486,7 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
     for pane in gone {
         super::put_away(s, window, pane, None);
     }
+    super::approvers::poll(s);
     super::device_access::poll(s);
     let linked = s.data.links.ready_computers();
     if linked != s.panes.computers.linked {

@@ -1,12 +1,10 @@
 //! An "Allow" of Add a rule that is signed once for all of the person's
-//! computers. The form is asked about while it's filled in, and a block above
-//! the buttons says what Service Connections answered. With something to sign
+//! computers. The form is asked about while it's filled in and says where the
+//! rule counts. With something to sign
 //! there, one press on Add is one check of the person, one signature, one
 //! `rules.add` that carries what was signed and one call that publishes it to
 //! the other computers. Core has the rules
 //! (`alfonso_core::panes::connection_rules::all_computers`).
-//!
-//! While that is switched off, nothing here asks, draws or sends anything.
 
 use std::sync::Arc;
 
@@ -22,11 +20,12 @@ use alfonso_core::permission_sign::{self, Fonso, Refusal as NotSigned, Review, S
 use alfonso_core::wire::connection_rules::{Added, NotTaken, Refusal, RuleEffect};
 use rune::{TextEdit, Tx};
 
-use super::{ADD, ADD_RULE, Opened, alfonsos, opened, opened_mut};
+use super::{ADD, ADD_RULE, Opened, SET_UP, alfonsos, opened, opened_mut};
 use crate::dialog::{Dialog, permission_confirm};
 use crate::shown::Shown;
 use crate::source::approval_key::permission_page::{Asker, Opening, Returned};
 use crate::source::approval_key::presence_ui::authorize;
+use crate::source::approval_key::{local_setup, owner::Surface};
 use crate::source::connection_rules as source;
 use crate::state::{App, Which, WindowId};
 
@@ -41,7 +40,7 @@ pub(super) struct Drawn {
 /// The rule of the form in `opened`, once it's one to ask about: an "Allow"
 /// that could be added now, where Service Connections knows the question.
 fn wanted(s: &App, opened: &Opened) -> Option<Wanted> {
-    if !rules::offered() || !s.data.module_names.rules_prepare() {
+    if !s.data.signs_shared_permissions() || !s.data.module_names.rules_prepare() {
         return None;
     }
     let form = opened.state.form()?;
@@ -72,29 +71,42 @@ fn wanted(s: &App, opened: &Opened) -> Option<Wanted> {
 
 /// The block's words for the form in `opened`, and what a press on Add signs
 /// while they stand there. None where the form has no such block.
-pub(super) fn block(s: &App, opened: &Opened) -> Option<(Block, Option<Drawn>)> {
+pub(super) fn block(s: &App, opened: &Opened) -> Option<(Block, Option<Drawn>, bool)> {
     let form = opened.state.form()?;
-    if !rules::offered() || form.effect != RuleEffect::Allow {
+    if form.effect != RuleEffect::Allow {
         return None;
     }
     if let Some((block, _)) = opened.all.picture() {
-        return Some((block.clone(), None));
+        return Some((block.clone(), None, local_setup::scene_blocked(s)));
+    }
+    if !s.data.signs_shared_permissions() || !s.data.module_names.rules_prepare() {
+        return None;
     }
     let wanted = wanted(s, opened);
     let held = wanted.as_ref().and_then(|it| opened.all.permission(it));
-    let (signs, review) = match held.map(|held| permission_confirm::signs_now(s, held)) {
-        Some((CanSign::Yes, review)) => (Signs::Yes, review),
-        None | Some((CanSign::Checking | CanSign::Refused(NotSigned::Changed), _)) => {
-            (Signs::Reading, None)
-        }
-        Some(_) => (Signs::No, None),
+    let (sign, review, no_key) = held.map_or((CanSign::Checking, None, false), |held| {
+        permission_confirm::signs_now(s, held)
+    });
+    let signs = match sign {
+        CanSign::Yes => Signs::Yes,
+        CanSign::Checking | CanSign::Refused(NotSigned::Changed) => Signs::Reading,
+        _ => Signs::No,
     };
     let block = opened.all.block(wanted.as_ref(), signs);
+    if matches!(block, Block::Empty) && !s.data.module_names.rules_prepare_reserves_room() {
+        return None;
+    }
+    let needs_setup = no_key && !form.sending() && opened.all.kept(wanted.as_ref()).is_none();
     let drawn = match (&block, wanted, review) {
         (Block::Everywhere(_), Some(wanted), Some(review)) => Some(Drawn { wanted, review }),
         _ => None,
     };
-    Some((block, drawn))
+    Some((block, drawn, needs_setup))
+}
+
+pub(super) fn setup(s: &App, window: WindowId, serial: u64) -> Option<local_setup::Offer> {
+    let seat = local_setup::seat(window, Surface::ConnectionRule(serial), SET_UP);
+    local_setup::offer(s, &seat)
 }
 
 /// Keeps what the Add button now drawn signs.
@@ -120,7 +132,7 @@ pub(super) fn form_opened(s: &mut App, which: impl Which) {
         return;
     };
     opened.all.reset();
-    if rules::offered() {
+    if s.data.signs_shared_permissions() && s.data.module_names.rules_prepare() {
         s.data.approval_keys.settings_card_opened();
         s.wake_for_poll();
     }
@@ -129,9 +141,6 @@ pub(super) fn form_opened(s: &mut App, which: impl Which) {
 /// Compares what is held with the form as it stands, and drops what was for
 /// another one. True when the form shows something else now.
 pub(super) fn settle(s: &mut App, here: WindowId) -> bool {
-    if !rules::offered() {
-        return false;
-    }
     let Some(opened) = opened(s, here) else {
         return false;
     };
@@ -203,6 +212,20 @@ pub(super) fn pressed(s: &mut App, tx: &mut Tx) -> bool {
     let Some(opened) = opened(s, window) else {
         return false;
     };
+    let setup_drawn = opened.setup_drawn.offer();
+    let serial = opened.serial;
+    let setup_now = block(s, opened)
+        .filter(|(_, _, no_key)| *no_key)
+        .and_then(|_| setup(s, window, serial));
+    if setup_drawn.is_some() || setup_now.is_some() {
+        if setup_drawn == setup_now
+            && let Some(step) = setup_drawn.and_then(|offer| offer.step)
+        {
+            let seat = local_setup::seat(window, Surface::ConnectionRule(serial), SET_UP);
+            local_setup::pressed(s, seat, &step, tx);
+        }
+        return true;
+    }
     let wanted = wanted(s, opened);
     if let Some(wanted) = &wanted
         && let Some(signed) = opened.all.kept(Some(wanted))

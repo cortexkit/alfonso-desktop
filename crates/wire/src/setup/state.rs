@@ -136,7 +136,10 @@ impl SetupState {
             changed |= std::mem::replace(&mut self.can_stop, can_stop) != can_stop;
         }
         if !refused
-            && !matches!(event, Event::Unknown { .. })
+            && !matches!(
+                event,
+                Event::Unknown { .. } | Event::Waiting(_) | Event::WaitingOver { .. }
+            )
             && let Some(open) = self.open.take()
         {
             self.answered = None;
@@ -323,7 +326,10 @@ impl SetupState {
                 self.run.end(exit_code, outcome);
                 true
             }
-            Event::Download(_) | Event::Unknown { .. } => false,
+            Event::Download(_)
+            | Event::Unknown { .. }
+            | Event::Waiting(_)
+            | Event::WaitingOver { .. } => false,
         };
         changed
     }

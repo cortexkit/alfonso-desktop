@@ -621,7 +621,7 @@ fn pinned_steps_have_words_and_an_unknown_one_reads_one_more_step() {
 #[test]
 fn a_waiting_summary_says_what_it_waits_for() {
     let paused: Value = serde_json::from_str(fixture!(
-        "mc-app-read-summarizer-cause-v2-pretag/paused.session-data.reply.json"
+        "mc-app-read-summarizer-cause-v2/paused.session-data.reply.json"
     ))
     .unwrap();
     let row = &paused["response"]["result"]["row"]["summarizer"];

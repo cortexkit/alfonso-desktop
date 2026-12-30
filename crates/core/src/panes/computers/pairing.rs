@@ -76,6 +76,8 @@ pub enum Part {
     Code(String),
     /// What happens, or what the person does.
     Line(String),
+    /// What to do when the other computer still has this one as paired.
+    PeerStillPaired(String),
     /// Several things under a line that announces them.
     List(Vec<Listed>),
     /// Something "They match" also allows while its box is ticked.
@@ -318,8 +320,8 @@ pub fn strip(
         }
         Some(session) => {
             match &session.step {
-                Step::Opening | Step::Waiting | Step::Connecting => {
-                    let title = if session.step == Step::Connecting {
+                Step::Opening | Step::Waiting { .. } | Step::Connecting { .. } => {
+                    let title = if matches!(session.step, Step::Connecting { .. }) {
                         format!("Connecting to {name}\u{2026}")
                     } else if super::offline(computer) {
                         // While the account service can't reach the other
@@ -333,6 +335,18 @@ pub fn strip(
                         "On {name}, open Computers in Alfonso and press \u{201c}Pair with {here}\u{201d}."
                     );
                     let mut parts = vec![Part::Title(title)];
+                    if matches!(
+                        session.step,
+                        Step::Waiting {
+                            peer_still_paired: true
+                        } | Step::Connecting {
+                            peer_still_paired: true
+                        }
+                    ) {
+                        parts.push(Part::PeerStillPaired(format!(
+                            "{name} still has this computer as paired. Unpair this computer there, then pair again there."
+                        )));
+                    }
                     match here_id {
                         Some(id) => {
                             parts.push(line(format!(
@@ -551,8 +565,8 @@ fn why(step: &Step, cancelled: bool, names: Names<'_>) -> String {
         },
         Step::Refused(words) => words.clone(),
         Step::Opening
-        | Step::Waiting
-        | Step::Connecting
+        | Step::Waiting { .. }
+        | Step::Connecting { .. }
         | Step::Code { .. }
         | Step::Paired { .. } => String::new(),
     }

@@ -871,6 +871,7 @@ fn run_card(run: &Run, facts: &Facts<'_>) -> Shown {
                             .map(|code| Part::Large(grouped(code.expose()))),
                     )
                     .chain([waiting::before_cancel(facts.place, facts.waiting)])
+                    .chain(waiting::reason(facts.place))
                     .chain([Part::Buttons(vec![CANCEL])])
                     .collect(),
             )

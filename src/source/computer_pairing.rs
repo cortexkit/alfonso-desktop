@@ -118,7 +118,7 @@ pub(crate) fn arrive(data: &mut Data, generation: u64, event: Result<Step, Strin
 /// Applies what the watch of the pairing of `generation` sent. Once the
 /// computers are paired, the list of computers is read again, so the row
 /// reads as a paired computer's even while the list's watch is down.
-fn arrive_notice(data: &mut Data, generation: u64, event: Result<Notice, String>) {
+pub(crate) fn arrive_notice(data: &mut Data, generation: u64, event: Result<Notice, String>) {
     match &event {
         Ok(notice) => alfonso_core::log_line!("computers: the pairing is {}", logged(&notice.step)),
         Err(words) => alfonso_core::log_line!("computers: the pairing can't be followed: {words}"),
@@ -154,6 +154,8 @@ fn arrive_notice(data: &mut Data, generation: u64, event: Result<Notice, String>
 /// A step as the log names it: never the code it shows.
 fn logged(step: &Step) -> String {
     match step {
+        Step::Waiting { .. } => "waiting".into(),
+        Step::Connecting { .. } => "connecting".into(),
         Step::Code { peer_confirmed, .. } => format!(
             "showing a code to compare{}",
             if *peer_confirmed {

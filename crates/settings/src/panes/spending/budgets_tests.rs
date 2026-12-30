@@ -582,7 +582,7 @@ fn a_computer_whose_spending_cant_be_read_is_told_from_one_with_an_old_report() 
     use super::media::test_data::published;
     let read = |name: &str, change: &dyn Fn(&mut Value)| {
         let pack = (
-            "budget-fleet-v1.6-pretag",
+            "budget-fleet-v1.6",
             "3783918671aff3f7907c253ed6b265bff63aee50156b7d3ac06147b6b46605d2",
         );
         let bytes = published(pack, &format!("status-{name}.reply.json"));

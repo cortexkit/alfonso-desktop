@@ -137,7 +137,7 @@ fn a_press_finds_only_the_very_plan_it_was_drawn_with() {
 }
 
 #[test]
-fn the_outside_line_counts_the_part_at_work() {
+fn the_outside_line_says_how_far_the_run_is() {
     let lines: Vec<_> = [2, 3, 5, 10, 18, 19, 20, 21, 27]
         .map(|through| run(through).outside_line().unwrap())
         .into();
@@ -146,8 +146,8 @@ fn the_outside_line_counts_the_part_at_work() {
         [
             "Starting…",
             "Waiting for you to verify it\u{2019}s you",
-            "Downloading 1 of 4",
-            "Downloading 2 of 4",
+            "Downloading, 0 B of 156 MB",
+            "Downloading, 61 MB of 156 MB",
             "Backing up",
             "Installing 1 of 4",
             "Installing 1 of 4",
@@ -156,6 +156,48 @@ fn the_outside_line_counts_the_part_at_work() {
         ]
     );
     assert_eq!(run(usize::MAX).outside_line(), None);
+}
+
+/// Parts report in turns while they download at the same time. Neither the
+/// Updates page's line nor the list's place may jump between them.
+#[test]
+fn downloads_side_by_side_dont_make_the_line_or_the_list_jump() {
+    use crate::panes::setup::part_in_progress;
+    let mut run = run(5);
+    let (mut lines, mut places) = (Vec::new(), Vec::new());
+    for (component, done, total) in [
+        ("core", 0_u64, 41_943_040_u64),
+        ("alfonso-desktop", 0, 62_914_560),
+        ("core", 10_485_760, 41_943_040),
+        ("alfonso-desktop", 20_971_520, 62_914_560),
+        ("mc", 0, 38_797_312),
+        ("core", 41_943_040, 41_943_040),
+        ("alfonso-desktop", 31_457_280, 62_914_560),
+        ("mc", 38_797_312, 38_797_312),
+        ("alfonso-desktop", 62_914_560, 62_914_560),
+    ] {
+        say(
+            &mut run,
+            json!({"type": "part", "component": component, "state": "working",
+                   "text": "downloading", "done_bytes": done, "total_bytes": total,
+                   "can_stop": true}),
+        );
+        lines.push(run.outside_line().unwrap());
+        places.push(part_in_progress(&run.state).unwrap());
+    }
+    assert_eq!(places, [0, 0, 0, 0, 0, 1, 1, 3, 3]);
+    let here = |line: &String| {
+        let (_, far) = line.split_once(", ").unwrap();
+        far.split_once(' ').unwrap().0.parse::<u64>().unwrap()
+    };
+    assert!(
+        lines.windows(2).all(|two| here(&two[0]) <= here(&two[1])),
+        "{lines:?}"
+    );
+    assert!(
+        lines.iter().all(|line| line.ends_with(" of 156 MB")),
+        "{lines:?}"
+    );
 }
 
 #[test]
@@ -438,6 +480,7 @@ fn each_recorded_update_ends_on_the_page_that_is_true_of_it() {
             "part-put-back.jsonl",
             "part-kept-data-updated.jsonl",
             "part-kept-unproved.jsonl",
+            "partly-service-only.jsonl",
         ],
         PARTLY,
     );
@@ -463,10 +506,71 @@ fn each_recorded_update_ends_on_the_page_that_is_true_of_it() {
             "refused-not-installed.jsonl",
             "refused-not-started.jsonl",
             "refused-run-not-found.jsonl",
+            "failed-service-replacement.jsonl",
+            "service-not-installed-by-setup.jsonl",
         ],
         FAILED,
     );
     titles(&["refused-macos-too-old.jsonl"], REVIEW);
+    titles(
+        &["stopped-download.jsonl", "stopped-question.jsonl"],
+        STOPPED,
+    );
+}
+
+#[test]
+fn recorded_stop_and_service_outcomes_say_what_happened() {
+    use crate::setup::upgrade::read_stop;
+
+    for name in ["stopped-download.jsonl", "stopped-question.jsonl"] {
+        let run = ran(name);
+        assert_eq!(shown(&run), Page::Stopped, "{name}");
+        assert!(STOPPED_NOTE.starts_with("Nothing was changed."));
+        assert_eq!(buttons(&shown(&run), Some(&run), false)[0].act, Act::Close);
+    }
+    let failed = ran("failed-service-replacement.jsonl");
+    assert_eq!(
+        shown(&failed),
+        Page::Failed(
+            "The update failed, and every part still has its old version. Try again later."
+        )
+    );
+    let partial = ran("partly-service-only.jsonl");
+    assert_eq!(shown(&partial), Page::Partly);
+    assert!(
+        end_line(partial.end_rows()[0])
+            .unwrap()
+            .contains("service is updated")
+    );
+    let refused = ran("service-not-installed-by-setup.jsonl");
+    assert_eq!(
+        shown(&refused),
+        Page::Failed(
+            "CortexKit Setup didn't install this service, so ck can't update it. Starting the update again won't help."
+        )
+    );
+    assert!(
+        buttons(&shown(&refused), Some(&refused), false)
+            .iter()
+            .all(|button| button.act != Act::ReadPlan)
+    );
+
+    let mut running = Run::started(DIGEST);
+    for line in recorded("stopped-download.jsonl").lines().take(3) {
+        running.apply(decode_line(line.as_bytes()));
+    }
+    assert!(running.request_stop(ID));
+    let late = read_stop(recorded("too_late.json").as_bytes(), ID);
+    assert_eq!(running.stop_answered(ID, late), (true, Next::Nothing));
+    assert_eq!(shown(&running), Page::Running);
+    assert_eq!(running.stop_note(), Some(STOP_TOO_LATE));
+    assert!(GOES_ON.contains("update goes on"));
+    assert!(!running.may_stop(ID));
+
+    let last = read_last(recorded("last-stopped.json").as_bytes()).unwrap();
+    assert_eq!(running.process_ended(None), Next::AskLast);
+    assert_eq!(running.last_answered(Some(last)), Next::Nothing);
+    assert_eq!(shown(&running), Page::Stopped);
 }
 
 #[test]
@@ -737,7 +841,7 @@ fn a_bad_end_from_before_alfonso_opened_is_told_for_a_day() {
     };
     let partly = fixture!("ck-upgrade-run-v1/last-partly.json");
     let run = told(partly, 60_000).expect("a run that left parts as they were");
-    let sentence = "CortexKit is updated. Context and Memory Manager, Credential Vault and Alfonso still have the old version. Start the update again to finish it.";
+    let sentence = "The new version of Context and Memory Manager didn't work here, so Context and Memory Manager has its old version again. CortexKit is updated. Credential Vault and Alfonso still have the old version. Start the update again to finish it.";
     assert_eq!(shown(&run), Page::PartlyTold(sentence));
     assert_eq!(title(&shown(&run)), PARTLY);
     assert!(run.over() && unfinished(&run));

@@ -39,6 +39,8 @@ mod compact;
 use compact::{CacheCause, Shared};
 pub use compact::{Count, ServiceTiers, Step};
 pub mod current;
+mod detailed;
+pub use detailed::follow_cache;
 pub mod history;
 pub mod run_start;
 
@@ -93,6 +95,12 @@ pub struct Steps {
     finalized: bool,
     /// The shaped sessions have not yet been published together.
     summary_dirty: bool,
+    /// Compact charts are published separately from the rows used by the step log.
+    compact: Option<current::Version>,
+    offered: Option<Option<current::Version>>,
+    scoped: HashMap<String, Scoped>,
+    /// Full bars from before switching to compact charts, until an open Cache pane's scoped read answers.
+    before_compact: HashMap<String, Arc<Session>>,
     #[cfg(test)]
     publications: usize,
     pub summary: Arc<Summary>,
@@ -102,6 +110,15 @@ pub struct Steps {
     /// Counts the reads that brought new steps, so a reader of another
     /// ledger view, such as the Runs list, can tell the feed moved.
     pub revision: u64,
+}
+
+#[derive(Default)]
+struct Scoped {
+    steps: Steps,
+    /// Only the full pane looks up former harnesses. A one-harness Step Log
+    /// read must not take the place of a chart that shows all of them.
+    wants_cache: bool,
+    cache_ready: bool,
 }
 
 impl Steps {
@@ -147,6 +164,35 @@ impl Steps {
             Event::Restart => {
                 self.over = Some(Store::default());
                 false
+            }
+            Event::Strategy(compact) => self.offered.replace(compact) != Some(compact),
+            Event::Chart(version, sessions) => {
+                if self.compact == Some(version)
+                    && sessions.len() == self.built.len()
+                    && sessions.iter().all(|session| {
+                        self.built
+                            .get(&session.session)
+                            .is_some_and(|held| Arc::ptr_eq(held, session) || held == session)
+                    })
+                {
+                    return false;
+                }
+                self.over = None;
+                self.changed.clear();
+                self.finalized = false;
+                if self.compact.is_none()
+                    || self.compact == Some(current::Version::V2) && version == current::Version::V1
+                {
+                    self.before_compact = std::mem::take(&mut self.built);
+                }
+                self.compact = Some(version);
+                self.built = sessions
+                    .into_iter()
+                    .map(|session| (session.session.clone(), session))
+                    .collect();
+                self.summary_dirty = true;
+                self.revision += 1;
+                true
             }
             Event::State(state) => {
                 let lasts = match &state {
@@ -197,6 +243,11 @@ impl Steps {
         // either is shaped again, and one that is only in the old goes.
         self.changed.extend(self.store.sessions.keys().cloned());
         self.changed.extend(store.sessions.keys().cloned());
+        if self.compact.take().is_some() {
+            self.changed
+                .extend(self.built.keys().map(|id| Arc::from(id.as_str())));
+            self.before_compact.clear();
+        }
         self.store = store;
         self.finalized = true;
         self.revision += 1;
@@ -226,16 +277,121 @@ impl Steps {
 
     /// How many steps are held.
     pub fn len(&self) -> usize {
-        self.store.len
+        if self.is_compact() {
+            self.summary
+                .sessions
+                .iter()
+                .map(|session| session.bars.len())
+                .sum()
+        } else {
+            self.store.len
+        }
     }
 
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
 
+    pub fn is_compact(&self) -> bool {
+        self.compact.is_some()
+    }
+
+    /// The format of the chart on screen, even during a new catalog's first read.
+    pub fn chart_version(&self) -> Option<current::Version> {
+        self.compact
+    }
+
+    pub fn offered_compact(&self) -> Option<bool> {
+        self.offered.map(|version| version.is_some())
+    }
+
+    pub fn offered_version(&self) -> Option<current::Version> {
+        self.offered.flatten()
+    }
+
+    /// Full rows asked for by a detail view. A partial catch-up belongs to
+    /// the request, not the view that has to keep displaying the last answer.
+    pub fn scope(&self, session: &str) -> Option<&Steps> {
+        self.scoped
+            .get(session)
+            .map(|scoped| &scoped.steps)
+            .filter(|steps| matches!(steps.shown_state(), FeedState::Live) || steps.revision != 0)
+    }
+
+    pub fn cache_scope(&self, session: &str) -> Option<&Steps> {
+        let scoped = self.scoped.get(session)?;
+        (scoped.wants_cache && scoped.cache_ready).then_some(&scoped.steps)
+    }
+
+    pub fn wants_cache(&self, session: &str) -> bool {
+        self.scoped
+            .get(session)
+            .is_some_and(|scoped| scoped.wants_cache)
+    }
+
+    pub fn want_scope(&mut self, session: String, cache: bool) -> bool {
+        use std::collections::hash_map::Entry;
+        match self.scoped.entry(session) {
+            Entry::Vacant(at) => {
+                at.insert(Scoped {
+                    wants_cache: cache,
+                    ..Scoped::default()
+                });
+                true
+            }
+            Entry::Occupied(mut held) => {
+                let held = held.get_mut();
+                let changed = held.wants_cache != cache;
+                held.wants_cache = cache;
+                changed
+            }
+        }
+    }
+
+    pub fn before_compact(&self, session: &str) -> Option<&Arc<Session>> {
+        self.before_compact.get(session)
+    }
+
+    pub fn receive_scope(&mut self, session: String, event: Event) -> bool {
+        let scope = self.scoped.entry(session.clone()).or_default();
+        let before = matches!(scope.steps.shown_state(), FeedState::Live);
+        let whole = matches!(&event, Event::Reply(reply) if reply.next.is_none())
+            || matches!(&event, Event::State(FeedState::Refused(_)));
+        let changed = scope.steps.apply(event).is_some();
+        let newly_ready = whole && scope.cache_ready != scope.wants_cache;
+        if newly_ready {
+            scope.cache_ready = scope.wants_cache;
+        }
+        if changed || newly_ready || before != matches!(scope.steps.shown_state(), FeedState::Live)
+        {
+            if scope.cache_ready {
+                self.before_compact.remove(&session);
+            }
+            self.revision += 1;
+            return true;
+        }
+        false
+    }
+
+    pub fn retain_scopes(&mut self, retain: impl Fn(&str) -> bool) -> bool {
+        let before = (self.scoped.len(), self.before_compact.len());
+        self.scoped.retain(|session, _| retain(session));
+        self.before_compact.retain(|session, _| retain(session));
+        if self.is_compact() && self.before_compact.is_empty() && !self.store.sessions.is_empty() {
+            self.store = Store::default();
+            self.numbers.clear();
+        }
+        if (self.scoped.len(), self.before_compact.len()) != before {
+            self.revision += 1;
+            return true;
+        }
+        false
+    }
+
     /// Every row held for `session`, in no particular order.
     pub fn session_rows<'a>(&'a self, session: &str) -> impl Iterator<Item = &'a Arc<Step>> {
-        self.store.session_rows(session)
+        let detail = self.is_compact().then(|| self.scope(session)).flatten();
+        detail.unwrap_or(self).store.session_rows(session)
     }
 
     /// The steps of session `id` shaped for drawing, as last built: one
@@ -298,6 +454,10 @@ impl Default for Steps {
             numbers: HashMap::new(),
             finalized: false,
             summary_dirty: false,
+            compact: None,
+            offered: None,
+            scoped: HashMap::new(),
+            before_compact: HashMap::new(),
             #[cfg(test)]
             publications: 0,
             summary: Arc::default(),
@@ -502,6 +662,9 @@ impl Store {
 /// What the follower tells the window.
 pub enum Event {
     Reply(ReadReply),
+    Chart(current::Version, Vec<Arc<Session>>),
+    /// What the catalog and any refusal say is usable, before its read lands.
+    Strategy(Option<current::Version>),
     /// The cursor was older than the feed holds; the history is read again
     /// from the start, and takes the place of what the window kept once it is
     /// whole.
@@ -525,10 +688,25 @@ enum Stop {
 /// that computer: this computer's feed, or a paired computer's over its link
 /// for the Alfonsos it holds.
 pub async fn follower(conn: Conn, tx: mpsc::UnboundedSender<Event>) {
+    follow(conn, None, tx).await;
+}
+
+/// A detail view needs the full rows of its own chat, not all the computer's rows.
+pub async fn follow_session(
+    conn: Conn,
+    session: history::Session,
+    tx: mpsc::UnboundedSender<Event>,
+) {
+    if send(&tx, Event::Restart).is_ok() {
+        follow(conn, Some(session), tx).await;
+    }
+}
+
+async fn follow(conn: Conn, session: Option<history::Session>, tx: mpsc::UnboundedSender<Event>) {
     let mut after: Option<Cursor> = None;
     let mut delay = Duration::from_secs(1);
     while !tx.is_closed() {
-        let stop = match follow_once(&conn, &mut after, &tx).await {
+        let stop = match follow_once(&conn, session.as_ref(), &mut after, &tx).await {
             // Astrocyte ended the stream cleanly, as when it restarts:
             // subscribe again shortly.
             Ok(()) => {
@@ -561,6 +739,7 @@ pub async fn follower(conn: Conn, tx: mpsc::UnboundedSender<Event>) {
 /// until the subscription ends.
 async fn follow_once(
     conn: &Conn,
+    session: Option<&history::Session>,
     after: &mut Option<Cursor>,
     tx: &mpsc::UnboundedSender<Event>,
 ) -> Result<(), Stop> {
@@ -569,18 +748,22 @@ async fn follow_once(
         event_buffer: 64,
         ..Default::default()
     };
+    let mut request = SubscribeRequest::new();
+    if let Some(session) = session {
+        request = request.for_session(&session.harness, &session.session);
+    }
     let mut subscription = conn
-        .watch(Op::UsageStepsSubscribe, &SubscribeRequest::new(), options)
+        .watch(Op::UsageStepsSubscribe, &request, options)
         .await
         .map_err(watch_stop)?;
-    read_to_through(conn, after, tx).await?;
+    read_to_through(conn, session, after, tx).await?;
     send(tx, Event::State(FeedState::Live))?;
     // A step that has just finished can take a few seconds to commit.
     tokio::time::sleep(Duration::from_secs(3)).await;
-    read_to_through(conn, after, tx).await?;
+    read_to_through(conn, session, after, tx).await?;
     while subscription.next().await.is_some() {
         // A notice only says new steps may exist; the read brings them.
-        read_to_through(conn, after, tx).await?;
+        read_to_through(conn, session, after, tx).await?;
     }
     // A refusal, a closed route or falling behind ends the stream as an
     // error.
@@ -598,11 +781,15 @@ fn watch_stop(error: CallError) -> Stop {
 /// Reads pages until the feed has nothing newer than `after`.
 async fn read_to_through(
     conn: &Conn,
+    session: Option<&history::Session>,
     after: &mut Option<Cursor>,
     tx: &mpsc::UnboundedSender<Event>,
 ) -> Result<(), Stop> {
     loop {
         let mut read = ReadRequest::new();
+        if let Some(session) = session {
+            read = read.for_session(&session.harness, &session.session);
+        }
         read.after = after.clone();
         read.limit = Some(MAX_READ_LIMIT);
         let reply = match conn.call(Op::UsageStepsRead, &read, call_options()).await {
@@ -638,6 +825,14 @@ async fn read_to_through(
 /// so the rows held stay.
 fn place_refused(named: bool, code: &str) -> bool {
     named && matches!(code, "cursor_expired" | "invalid_request")
+}
+
+fn refusal(value: &serde_json::Value) -> Option<(&str, &str)> {
+    let error = value.get("error").unwrap_or(value);
+    Some((
+        error.get("code")?.as_str()?,
+        error.get("message")?.as_str()?,
+    ))
 }
 
 fn send(tx: &mpsc::UnboundedSender<Event>, event: Event) -> Result<(), Stop> {
@@ -802,6 +997,11 @@ impl Deref for Bar {
 }
 
 impl Bar {
+    /// Only for grouping a cache chart. An opaque turn key is not a harness run ID.
+    pub fn cache_turn_key(&self) -> Option<&str> {
+        self.turn().or_else(|| self.run_id())
+    }
+
     /// Tokens read from cache, or none when the step's cache health cannot be
     /// judged: a session's first step, an unknown verdict, or an empty prompt.
     pub fn cached(&self) -> Option<u64> {
@@ -851,7 +1051,7 @@ impl Bar {
 }
 
 /// One session's steps, oldest first.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Session {
     pub harness: String,
     pub session: String,

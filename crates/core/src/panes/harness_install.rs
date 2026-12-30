@@ -908,6 +908,9 @@ pub fn in_chat(
     let name = name(harness)?;
     let reason = needs.broken.then(|| needs.reason.clone()).flatten();
     if let At::Computer(computer) = at {
+        // That computer is often a server without a screen, where nobody can
+        // open Alfonso, so the line names the command, too. It stands last
+        // and without a full stop, to be copied as it is.
         let on = computer.unwrap_or("the other computer");
         return Some(InChat {
             words: if needs.switched_off {
@@ -915,9 +918,17 @@ pub fn in_chat(
                     "{name} is switched off on {on}. Turn it on there in Settings → Third-Party Harnesses."
                 )
             } else if needs.broken {
-                format!("{name} on {on} doesn’t work with CortexKit. Look at it there in Alfonso.")
+                format!(
+                    "{name} on {on} doesn’t work with CortexKit. Look at it there in Alfonso, or in a terminal there: ck harness status"
+                )
+            } else if harness == PI {
+                format!(
+                    "{name} isn’t on {on}. Install {name} there, then run in a terminal there: ck harness install {harness}"
+                )
             } else {
-                format!("{name} isn’t on {on}. Install it there in Alfonso.")
+                format!(
+                    "{name} isn’t on {on}. Install it there in Alfonso, or in a terminal there: ck harness install {harness}"
+                )
             },
             reason: reason.filter(|_| !needs.switched_off),
             act: None,

@@ -35,6 +35,7 @@ pub(crate) mod scenes;
 #[cfg(test)]
 pub(in crate::dialog) mod tests;
 pub(in crate::dialog) mod window;
+pub(super) use window::mail_help;
 pub(crate) use window::permissions::{
     Pressed as PermissionsPress, held as permission_held, in_sight as permissions_in_sight,
     machine as permissions_machine, open_review as open_permission_review,
@@ -42,6 +43,7 @@ pub(crate) use window::permissions::{
     review_mut as permission_review_mut,
 };
 pub(crate) use window::scenes::permission_sample as linked_permissions_sample;
+pub(crate) use window::{mail_prepared, poll_mail};
 
 pub(crate) const RENAME: &str = "details-rename";
 pub(crate) const NAME: &str = "details-name";
@@ -247,7 +249,7 @@ impl Opened {
 
     fn change_page(&mut self, page: Page) {
         window::permissions::leave_review(self);
-        if matches!(self.page, Page::Avatar(_)) {
+        if matches!(self.page, Page::Identity(_)) {
             self.avatar.close_picker();
         }
         self.phase += 1;
@@ -425,6 +427,7 @@ fn put_in_place(s: &mut App, id: &str, tx: &mut Tx) {
             opened.archive = Some(archive::Form::default());
         }
         s.open_dialog(tx.window_key(), Dialog::Details(Box::new(opened)));
+        crate::source::own_bot::opened(s, id, s.windows.id_of(tx.window_key()));
         read_afresh(s, id);
         if archive::can_resume(s, id) {
             crate::source::archive::retry_file(s, id);
@@ -511,21 +514,7 @@ pub(crate) fn type_for_test(s: &mut App, which: impl Which, text: &str) {
 }
 
 fn open_name(s: &mut App, tx: &mut Tx) {
-    let Some(opened) = opened(s, tx.window_key()) else {
-        return;
-    };
-    let name = s
-        .agent(opened.agent())
-        .unwrap_or(&opened.original)
-        .name
-        .clone();
-    let opened = opened_mut(s, tx.window_key()).expect("the name row is open");
-    opened.edit = TextEdit::new(name);
-    opened.edit.anchor = 0;
-    opened.edit.focus = opened.edit.text.len();
-    opened.change_page(Page::Rename(rules::Rename::default()));
-    crate::ui::focus_when_shown(tx, NAME);
-    tx.instant();
+    avatar::open(s, tx);
 }
 
 /// What a purpose or persona control was drawn for: the dialog as the
@@ -682,7 +671,7 @@ fn open_persona_into(
 
 fn open_retire(s: &mut App, tx: &mut Tx) {
     if !opened(s, tx.window_key())
-        .is_some_and(|opened| retire::row_control(s, opened).button() == Some(true))
+        .is_some_and(|opened| retire::row_control(s, opened.agent()).button() == Some(true))
     {
         return;
     }
@@ -691,6 +680,29 @@ fn open_retire(s: &mut App, tx: &mut Tx) {
         crate::ui::focus_when_shown(tx, super::SURFACE);
         tx.instant();
     }
+}
+
+/// Whether the details would offer its Retire button for this Fonso now.
+pub(crate) fn offers_retirement(s: &App, agent: &str) -> bool {
+    s.agent(agent).is_some() && retire::row_control(s, agent).button() == Some(true)
+}
+
+/// Once an archive is on its way, the details offer to follow it instead.
+pub(crate) fn offers_archive(s: &App, agent: &str) -> bool {
+    s.agent(agent).is_some() && !archive::can_resume(s, agent) && archive::can_enter(s, agent)
+}
+
+/// Opens the same archive review as the button in the details.
+pub(crate) fn open_agent_archive(s: &mut App, id: &str, tx: &mut Tx) {
+    let id = id.to_owned();
+    window::leave(s, tx, move |s, tx| {
+        if offers_archive(s, &id) {
+            put_in_place(s, &id, tx);
+            if shown_agent(s, tx.window_key()) == Some(id.as_str()) {
+                archive::enter(s, tx);
+            }
+        }
+    });
 }
 
 /// What the Alfonso is in charge of, as Prefrontal last said.
@@ -796,6 +808,9 @@ pub(crate) fn open_agent_retirement(s: &mut App, id: &str, tx: &mut Tx) {
 }
 
 pub(super) fn back(s: &mut App, tx: &mut Tx) -> bool {
+    if window::back_mail(s, tx) {
+        return true;
+    }
     if return_from_permission_review(s, tx, false) {
         return true;
     }
@@ -809,8 +824,7 @@ pub(super) fn back(s: &mut App, tx: &mut Tx) -> bool {
         return browse::close(s, tx);
     }
     let focus = match opened(s, tx.window_key()).map(|opened| &opened.page) {
-        Some(Page::Rename(_)) => RENAME,
-        Some(Page::Avatar(_)) => avatar::CHANGE,
+        Some(Page::Identity(_)) => RENAME,
         Some(Page::Persona(_)) => PERSONA,
         Some(Page::Harness(_)) => harness::MOVE,
         Some(Page::Computer(_)) => computer::MOVE,
@@ -855,7 +869,7 @@ pub(super) fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if window::permissions::key(s, ev, tx) {
         return true;
     }
-    if opened(s, tx.window_key()).is_some_and(|opened| matches!(opened.page, Page::Avatar(_))) {
+    if opened(s, tx.window_key()).is_some_and(|opened| matches!(opened.page, Page::Identity(_))) {
         return avatar::key(s, ev, tx);
     }
     if opened(s, tx.window_key()).is_some_and(|opened| matches!(opened.page, Page::Harness(_))) {
@@ -890,27 +904,6 @@ pub(super) fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     tx.scroll_into_view_in(window::SCROLL, &rows[next]);
     crate::ui::focus_when_shown(tx, &rows[next]);
     true
-}
-
-fn rename(s: &mut App, tx: &mut Tx) {
-    let Some(opened) = opened(s, tx.window_key()) else {
-        return;
-    };
-    let Page::Rename(rename) = &opened.page else {
-        return;
-    };
-    let Some((op, req)) = rename.request(opened.agent(), &opened.edit.text, outbox::new_id) else {
-        return;
-    };
-    if !s.allows(SAVE, &op, tx) {
-        return;
-    }
-    let opened = opened_mut(s, tx.window_key()).expect("the rename is open");
-    let Page::Rename(rename) = &mut opened.page else {
-        unreachable!()
-    };
-    rename.start(&opened.edit.text, req.clone());
-    send(s, Call::Agent(req), tx);
 }
 
 /// One press on a persona change, drawn as `drawn` for the persona `shown`,
@@ -1218,9 +1211,8 @@ pub(super) fn answered(s: &mut App, which: WindowId, reply: Reply, tx: &mut Tx) 
     }
     let now = crate::gate::now(s);
     let cannot_ask = match &reply.answer {
-        Answer::Supervisor(_, Err(failure))
-        | Answer::Renamed(_, Err(failure))
-        | Answer::AvatarChanged(_, Err(failure)) => failure.cannot_ask(),
+        Answer::Supervisor(_, Err(failure)) => failure.cannot_ask(),
+        Answer::Identity(saved) => saved.cannot_ask(),
         Answer::FolderWritten(Err(failure)) => failure.cannot_ask(),
         Answer::ComputerMoved(Err(failure)) | Answer::ComputerStopped(Err(failure)) => {
             failure.cannot_ask()
@@ -1407,11 +1399,8 @@ pub(super) fn answered(s: &mut App, which: WindowId, reply: Reply, tx: &mut Tx) 
                 .unwrap()
                 .finish_holder(&agent, result);
         }
-        (Page::Rename(rename), Answer::Renamed(req, result)) => {
-            if rename.finish(&req, result) == Some(true) {
-                opened.change_page(Page::Rows);
-                crate::ui::focus_when_shown(tx, RENAME);
-            }
+        (Page::Identity(_), Answer::Identity(saved)) => {
+            return avatar::answered(s, which, *saved, tx);
         }
         (Page::Purpose(change), Answer::Purpose(req, result)) => {
             if let Some(stored) = change.finish(&req, result) {
@@ -1428,11 +1417,6 @@ pub(super) fn answered(s: &mut App, which: WindowId, reply: Reply, tx: &mut Tx) 
                     true
                 });
                 crate::ui::focus_when_shown(tx, PURPOSE_CHANGE);
-            }
-        }
-        (Page::Avatar(picker), Answer::AvatarChanged(req, result)) => {
-            if let Some(avatar) = picker.finish(&req, result) {
-                avatar::applied(s, avatar, tx);
             }
         }
         (Page::Retire(retire), Answer::Work(result)) => {
@@ -1567,8 +1551,7 @@ pub(crate) fn drop_cannot_ask_refusals(s: &mut App, window: crate::state::Window
     {
         if let crate::dialog::Dialog::Details(opened) = dialog {
             let page_cleared = match &mut opened.page {
-                Page::Rename(rename) => rename.clear_cannot_ask(),
-                Page::Avatar(picker) => picker.clear_cannot_ask(),
+                Page::Identity(edit) => edit.clear_cannot_ask(),
                 Page::Computer(picker) => picker.clear_cannot_ask(),
                 Page::Harness(chooser) => chooser.clear_cannot_ask(),
                 _ => false,

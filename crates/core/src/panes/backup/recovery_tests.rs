@@ -49,7 +49,7 @@ fn backup_recovery_sealed_promises_nothing_that_doesnt_work_yet() {
     let sealed = card(&overview("overview"));
     assert_eq!(
         sealed.line,
-        "If you lose all your computers, you will need your recovery key\u{2019}s 24 words to get these backups back. Alfonso can\u{2019}t do that yet. While one of your computers still runs, a new one can use them from there."
+        "Keep your recovery key safe. If you lose all your computers, it brings these backups back, with a later version of CortexKit."
     );
     assert!(!sealed.warn);
     assert_eq!((sealed.button, sealed.note), (None, None));
@@ -63,7 +63,7 @@ fn backup_recovery_ready_offers_the_move() {
     let ready = card(&overview("overview-recovery-move-ready"));
     assert_eq!(
         ready.line,
-        "These backups are still protected by the old Backup and Restore code. Move them to your recovery key, so that you only need to keep its 24 words. The old code then stops working."
+        "These backups are still protected by the old Backup and Restore code. Move them to your recovery key, so that you only need to keep that key. The old code then stops working."
     );
     assert_eq!(ready.button, Some(Button::Move));
     assert_eq!(recovery::MOVE, "Move to my recovery key\u{2026}");

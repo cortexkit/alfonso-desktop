@@ -463,7 +463,12 @@ pub(crate) fn send(s: &mut App, to: Option<To>, attempt: Attempt, (op, params): 
         let result = match to {
             To::Here => match here {
                 Some(conn) if may_send().await && !cancel.cancelled() => {
-                    conn.call(op, &params, checked_options()).await
+                    conn.call(
+                        op,
+                        &params,
+                        alfonso_core::wire::operation_options(op, checked_options(), None),
+                    )
+                    .await
                 }
                 _ => Err(not_sent()),
             },

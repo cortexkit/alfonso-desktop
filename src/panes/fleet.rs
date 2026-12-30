@@ -58,6 +58,7 @@ pub struct State {
     /// columns the last frame actually drew, not a fresh measurement.
     columns: RefCell<HashMap<u64, usize>>,
     archived: HashMap<u64, String>,
+    archive_reveal: HashMap<u64, String>,
     archived_columns: RefCell<HashMap<u64, usize>>,
     delete_visible: RefCell<HashMap<u64, archived::DeleteVisibility>>,
     #[cfg(test)]
@@ -418,7 +419,12 @@ fn card(
     let big = matches!(rep, CardRep::Card | CardRep::Rich);
     let id = content.id.to_owned();
     let start = s.data.chat_start(&id);
-    let stopped = start.is_none().then(|| s.stopped_by_error(&id)).flatten();
+    let pause = (start.is_none() && agent.paused.is_some() && s.data.moved_away(&id).is_none())
+        .then(|| alfonso_core::panes::alfonso::pause_words(agent, s.shown_now(), s.zone()))
+        .flatten();
+    let stopped = (start.is_none() && pause.is_none())
+        .then(|| s.stopped_by_error(&id))
+        .flatten();
     // Narrow cards give the heading to the Fonso's name. What stopped the
     // chat matters more than the status it wrote before the failed turn.
     let below_head = w < 280.;
@@ -482,6 +488,22 @@ fn card(
                 failed_line()
             }
         }
+        None if pause.is_some() => pause.as_ref().filter(|_| !tile).map(|pause| {
+            row()
+                .h(STATE_TAG_HEIGHT)
+                .center_y()
+                .min_w(0.)
+                .shrink()
+                .child(
+                    text(pause.line.clone())
+                        .font(s.kit.ty.text_small_medium)
+                        .color(p.ink_3)
+                        .min_w(0.)
+                        .shrink()
+                        .truncate()
+                        .a11y_hidden(),
+                )
+        }),
         None => content
             .state
             .filter(|_| s.data.moved_away(&agent.id).is_none())
@@ -564,7 +586,7 @@ fn card(
         });
         top = top.child(reply.h(height).min_h(height));
     }
-    col()
+    let card = col()
         .key(card_key(pane, &id))
         .size(w, h)
         .min_w(0.)
@@ -572,10 +594,14 @@ fn card(
         .role("button")
         .label(start.map_or_else(
             || {
-                failed_words.as_ref().map_or_else(
-                    || content.spoken.to_owned(),
-                    |words| format!("{}, {words}", content.spoken),
-                )
+                pause
+                    .as_ref()
+                    .map(|pause| pause.explanation())
+                    .or(failed_words.as_deref())
+                    .map_or_else(
+                        || content.spoken.to_owned(),
+                        |words| format!("{}, {words}", content.spoken),
+                    )
             },
             |start| format!("{}, {}", content.spoken, chat_start::short(start)),
         ))
@@ -592,7 +618,11 @@ fn card(
         .clip_rounded(14.)
         .on_press(move |s: &mut App, tx: &mut Tx| open(s, pane, &id, tx))
         .child(top)
-        .children(foot)
+        .children(foot);
+    match pause {
+        Some(pause) => card.help(pause.explanation().to_owned()),
+        None => card,
+    }
 }
 
 fn line(words: impl Into<String>, size: f32, weight: f32, ink: Color) -> El {

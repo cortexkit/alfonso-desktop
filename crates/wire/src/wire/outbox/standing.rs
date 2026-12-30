@@ -155,6 +155,7 @@ pub fn standing_behind<'a>(
     read_at: (i64, impl FnOnce() -> i64),
     zone: Zone,
 ) -> Standing {
+    let now = read_at.0;
     let mut shown = stands(sent, behind, || Some(name), computers, clock, read_at, zone);
     // Replace only ordinary accepted wording, never feedback for joining a
     // turn or a Send now press. The queue says nothing about either action.
@@ -170,6 +171,17 @@ pub fn standing_behind<'a>(
             shown.reason.clone_from(&waits.reason);
             shown.tone = Tone::Temporary;
             shown.floats = false;
+        }
+    }
+    if let Some(evidence) = &sent.evidence
+        && matches!(shown.tone, Tone::Temporary | Tone::Danger)
+    {
+        for line in evidence.cause_words(now, zone) {
+            let reason = shown.reason.get_or_insert_with(String::new);
+            if !reason.is_empty() {
+                reason.push('\n');
+            }
+            reason.push_str(&line);
         }
     }
     shown
@@ -493,6 +505,16 @@ fn stands<'a>(
             shown.edit = true;
             shown.delete = true;
         }
+    }
+    if let Some(words) = sent
+        .account_reset()
+        .and_then(|reset| reset.sentence(*wall, zone, sentences::Language::English))
+    {
+        let reason = shown.reason.get_or_insert_with(String::new);
+        if !reason.is_empty() {
+            reason.push('\n');
+        }
+        reason.push_str(&words);
     }
     shown
 }

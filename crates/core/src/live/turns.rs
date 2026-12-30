@@ -12,7 +12,7 @@ use std::sync::Arc;
 use super::Elsewhere;
 use crate::model::{Bust, Shared, Turn, ViewRef};
 use crate::wire::residence::Residence;
-use crate::wire::steps::{Bar, Session, Steps, history};
+use crate::wire::steps::{Bar, Session, Steps, current::Version, history};
 
 /// The turns last made, by Alfonso.
 #[derive(Default)]
@@ -34,6 +34,7 @@ struct MadeFrom {
     rows: u64,
     /// The newest and the older stored steps, when they were read.
     stored: Option<[Arc<Vec<Bar>>; 2]>,
+    compact: bool,
 }
 
 impl PartialEq for MadeFrom {
@@ -47,7 +48,10 @@ impl PartialEq for MadeFrom {
             (None, None) => true,
             _ => false,
         };
-        stored && self.rows == other.rows && same(&self.shaped, &other.shaped)
+        stored
+            && self.compact == other.compact
+            && self.rows == other.rows
+            && same(&self.shaped, &other.shaped)
     }
 }
 
@@ -57,14 +61,29 @@ impl MadeFrom {
             session
                 .bars
                 .iter()
-                .map(|bar| cache_turn(bar, &session.harness, &session.session))
+                .map(|bar| cache_turn(bar, bar.harness(), &session.session))
         });
         let mut turns: Vec<Turn>;
         if let Some([newest, older]) = &self.stored {
             // Even a feed row without prompt counts replaces the stored
             // copy: counting the old row would undo the feed's correction.
-            let stored =
-                |bar: &&Bar| bar.prompt > 0 && !steps.contains(bar.harness(), bar.step_ref());
+            let live: std::collections::HashSet<_> = if self.compact {
+                self.shaped
+                    .iter()
+                    .flat_map(|session| &session.bars)
+                    .map(|bar| (bar.harness(), bar.step_ref()))
+                    .collect()
+            } else {
+                Default::default()
+            };
+            let stored = |bar: &&Bar| {
+                bar.prompt > 0
+                    && if self.compact {
+                        !live.contains(&(bar.harness(), bar.step_ref()))
+                    } else {
+                        !steps.contains(bar.harness(), bar.step_ref())
+                    }
+            };
             let turn = |bar: &Bar| cache_turn(bar, bar.harness(), bar.session());
             turns = newest.iter().filter(stored).map(turn).collect();
             turns.extend(shaped);
@@ -130,18 +149,42 @@ impl Kept {
         }));
         let mut kept = std::mem::take(&mut self.0);
         for (agent, id, session, steps) in homes {
-            let stored = session
-                .and_then(|session| stored.loaded(agent, &session))
-                .map(|loaded| [loaded.newest().clone(), loaded.older().clone()]);
+            let v1 = steps.chart_version() == Some(Version::V1);
+            let compact = steps.chart_version() == Some(Version::V2);
+            let full = v1.then(|| steps.cache_scope(id)).flatten();
+            let previous_full = steps
+                .before_compact(id)
+                .filter(|_| v1 && steps.wants_cache(id));
+            let stored = if compact {
+                stored
+                    .compact(agent)
+                    .map(|held| [held.newest().clone(), held.older().clone()])
+            } else {
+                session
+                    .filter(|_| !v1 || full.is_some() || previous_full.is_some())
+                    .and_then(|session| stored.loaded(agent, &session))
+                    .map(|loaded| [loaded.newest().clone(), loaded.older().clone()])
+            };
+            let input = full.unwrap_or(steps);
+            let shaped = if v1 && full.is_none() {
+                if let Some(held) = previous_full {
+                    vec![held.clone()]
+                } else {
+                    steps.session(id).cloned().collect()
+                }
+            } else {
+                input.session(id).cloned().collect()
+            };
             let from = MadeFrom {
-                shaped: steps.session(id).cloned().collect(),
-                rows: steps.rows_number(id),
+                shaped,
+                rows: input.rows_number(id),
                 stored,
+                compact,
             };
             let made = match kept.remove(agent) {
                 Some(made) if made.from == from => made,
                 _ => Made {
-                    turns: from.turns(steps).into(),
+                    turns: from.turns(input).into(),
                     from,
                 },
             };
@@ -160,7 +203,7 @@ impl Kept {
 pub(crate) fn cache_turn(bar: &Bar, harness: &str, session: &str) -> Turn {
     Turn {
         turn: bar.id(),
-        run_id: bar.run_id().map(str::to_owned),
+        run_id: bar.cache_turn_key().map(str::to_owned),
         t: bar.at_ms as i64,
         input: bar.prompt,
         cached: bar.cached(),

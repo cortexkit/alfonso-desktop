@@ -397,7 +397,7 @@ fn every_scene_draws_its_words() {
         ("harness-row-failed", "Claude Code couldn’t be installed."),
         (
             "harness-chat-elsewhere",
-            "Claude Code isn’t on Studio. Install it there in Alfonso.",
+            "Claude Code isn’t on Studio. Install it there in Alfonso, or in a terminal there: ck harness install claude-code",
         ),
         (
             "harness-hire-by-hand",

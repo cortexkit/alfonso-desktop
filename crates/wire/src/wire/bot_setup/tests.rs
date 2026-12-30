@@ -536,6 +536,184 @@ fn all_twenty_seven_recordings_match_readme_end_to_end() {
 }
 
 #[test]
+fn all_five_continue_recordings_match_their_outcomes() {
+    let all: Vec<Recording> =
+        serde_json::from_str(fixture!("github-bot-create-json-v1.1-pretag/samples.json")).unwrap();
+    let expected = [
+        ("continue-pending", true, None),
+        ("continue-installed", false, None),
+        ("continue-missing", false, Some("not_found")),
+        ("continue-other-slug", false, Some("not_found")),
+        ("continue-with-org", false, Some("invalid_params")),
+    ];
+    assert_eq!(all.len(), expected.len());
+    for (recording, (case, opens_install, refusal)) in all.into_iter().zip(expected) {
+        assert_eq!(recording.case, case);
+        let slug = recording
+            .args
+            .windows(2)
+            .find(|pair| pair[0] == "--continue")
+            .map(|pair| pair[1].as_str())
+            .unwrap();
+        assert_eq!(
+            slug,
+            if case == "continue-other-slug" {
+                "fern-bot"
+            } else {
+                "mira-alfonso"
+            }
+        );
+        assert_eq!(
+            recording.args.iter().any(|arg| arg == "--org"),
+            case == "continue-with-org"
+        );
+        let mut reader = RunReader::new();
+        for bytes in compact(&recording.lines) {
+            match reader.push(&bytes) {
+                Line::Event(Event::Open(page)) => {
+                    assert_eq!(page.slug(), Some(slug), "{case}");
+                }
+                Line::Event(_) => {}
+                _ => panic!("a line of {case} did not decode"),
+            }
+        }
+        match (reader.finish(Some(recording.exit)), refusal) {
+            (Outcome::Done(outcome), None) => {
+                assert!(outcome.went_on_with_saved_app(), "{case}");
+                assert_eq!(outcome.done.slug, slug, "{case}");
+                assert_eq!(outcome.done.notices, None, "{case}");
+                assert_eq!(outcome.progress.opened_install, opens_install, "{case}");
+            }
+            (Outcome::Refused(outcome), Some(code)) => {
+                assert_eq!(outcome.refusal.code, code, "{case}");
+                assert_eq!(outcome.progress, Progress::default(), "{case}");
+            }
+            _ => panic!("unexpected outcome for {case}"),
+        }
+    }
+}
+
+#[test]
+fn the_first_matching_refusal_rule_decides_whether_a_slug_is_saved() {
+    let slug = "example-app".to_owned();
+    let opened = Progress {
+        opened_create: true,
+        ..Progress::default()
+    };
+    for (code, carries_slug, progress, want) in [
+        (
+            "github_app_unsaved",
+            true,
+            opened,
+            BotState::UnsavedAtGithub {
+                slug: Some(slug.clone()),
+            },
+        ),
+        (
+            "github_app_unsaved",
+            false,
+            opened,
+            BotState::UnsavedAtGithub { slug: None },
+        ),
+        ("not_found", true, opened, BotState::RemovedFromVault),
+        (
+            "not_found",
+            false,
+            Progress::default(),
+            BotState::RemovedFromVault,
+        ),
+        (
+            "github_app_conversion_unknown",
+            true,
+            opened,
+            BotState::Saved { slug: slug.clone() },
+        ),
+        (
+            "unrecognised_code",
+            true,
+            Progress::default(),
+            BotState::Saved { slug: slug.clone() },
+        ),
+        (
+            "github_app_conversion_unknown",
+            false,
+            opened,
+            BotState::MayExistAtGithub,
+        ),
+        (
+            "vault_unavailable",
+            false,
+            Progress::default(),
+            BotState::NotOpenedToCreate,
+        ),
+    ] {
+        let refusal = Refusal {
+            code: code.into(),
+            message: String::new(),
+            slug: carries_slug.then(|| slug.clone()),
+        };
+        assert_eq!(bot_state(&refusal, progress), want, "{code}");
+    }
+}
+
+#[test]
+fn the_five_notice_retry_recordings_are_one_terminal_line_each() {
+    use relay_retry::{Outcome, Reader};
+    let rows: Vec<Recording> = serde_json::from_str(fixture!(
+        "github-bot-relay-retry-json-v1-pretag/samples.json"
+    ))
+    .unwrap();
+    let expected = [
+        ("success", Outcome::Done),
+        (
+            "relay-unavailable",
+            Outcome::Refused("relay_unavailable".into()),
+        ),
+        (
+            "relay-slot-expired",
+            Outcome::Refused("relay_slot_expired".into()),
+        ),
+        ("not-found", Outcome::Refused("not_found".into())),
+        ("invalid-params", Outcome::Refused("invalid_params".into())),
+    ];
+    assert_eq!(rows.len(), expected.len());
+    for (row, (case, outcome)) in rows.into_iter().zip(expected) {
+        assert_eq!(row.case, case);
+        assert_eq!(row.lines.len(), 1);
+        assert_eq!(
+            row.args,
+            if case == "invalid-params" {
+                vec!["--json"]
+            } else {
+                vec!["--slug", "mira-alfonso", "--json"]
+            }
+        );
+        let line = serde_json::to_vec(&row.lines[0]).unwrap();
+        let mut reader = Reader::default();
+        assert!(reader.push(&line));
+        assert_eq!(reader.finish("mira-alfonso", Some(row.exit)), outcome);
+        let mut reader = Reader::default();
+        assert!(reader.push(&line));
+        assert!(!reader.push(&line));
+        assert_eq!(
+            reader.finish("mira-alfonso", Some(row.exit)),
+            Outcome::Unknown
+        );
+    }
+    let mut reader = Reader::default();
+    assert!(reader.push(br#"{"event":"done","slug":"different-bot"}"#));
+    assert_eq!(reader.finish("mira-alfonso", Some(0)), Outcome::Unknown);
+    assert_eq!(
+        Reader::default().finish("mira-alfonso", Some(1)),
+        Outcome::NeedsUpdate
+    );
+    assert_eq!(
+        Reader::default().finish("mira-alfonso", None),
+        Outcome::Unknown
+    );
+}
+
+#[test]
 fn done_and_installed_carry_no_repository_access() {
     // Exhaustive field patterns (no `..`) fail to compile if a field claiming
     // repository access is ever added to these types: README says `installed`

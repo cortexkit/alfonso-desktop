@@ -433,16 +433,16 @@ fn backup_each_windows_button_deletes_only_the_span_it_shows() {
 fn backup_a_file_restores_with_its_recipe_and_retries_the_same_request() {
     let engram = Engram::default();
     let file_params = json!({
-        "paths": ["m/docs/index"], "entry": "m/docs", "manifestId": "example-backup",
+        "paths": ["repo/m/docs/index"], "entry": "repo/m/docs", "manifestId": "example-backup",
         "futureOption": {"nested": [false, null, 2]}
     });
     let part_params = json!({
-        "paths": ["m/docs/index"], "entry": "m/docs/index", "manifestId": "example-backup"
+        "paths": ["repo/m/docs/index"], "entry": "repo/m/docs/index", "manifestId": "example-backup"
     });
     *engram.browse_replies.lock().unwrap() = Some((
         json!({"result": {"items": [
-            {"entry": "m/docs", "kind": "folder"},
-            {"entry": "m/docs/index", "kind": "folder", "restoreOptions": [
+            {"entry": "repo/m/docs", "kind": "repo"},
+            {"entry": "repo/m/docs/index", "kind": "repo", "restoreOptions": [
                 {"kind": "to_folder", "params": part_params}
             ]}
         ]}}),
@@ -519,7 +519,7 @@ fn backup_a_file_restores_with_its_recipe_and_retries_the_same_request() {
         first[0],
         json!({
             "device": COMPUTER, "generation": 1,
-            "paths": ["m/docs/index"], "entry": "m/docs", "manifestId": "example-backup",
+            "paths": ["repo/m/docs/index"], "entry": "repo/m/docs", "manifestId": "example-backup",
             "futureOption": {"nested": [false, null, 2]},
             "targetRoot": "/home/example/restore", "requestKey": key
         })
@@ -554,7 +554,7 @@ fn backup_a_file_restores_with_its_recipe_and_retries_the_same_request() {
     let sent = engram.sent(Op::BackupRestoreStart);
     assert_eq!(sent.len(), 3);
     assert_eq!(sent[2]["paths"], first[0]["paths"]);
-    assert_eq!(sent[2]["entry"], "m/docs/index");
+    assert_eq!(sent[2]["entry"], "repo/m/docs/index");
     assert_ne!(sent[2]["requestKey"], first[0]["requestKey"]);
     assert_ne!(take_authorized()[0].target, authorized[0].target);
     step(&mut rt, "the replaced backup's refusal", |rt| {
@@ -757,4 +757,37 @@ fn backup_a_lower_limit_declined_at_the_check_says_so() {
         [json!({"quotaBytes": 500_000_000})]
     );
     assert_boxes(&rt, &["limit-field"]);
+}
+
+#[test]
+fn backup_the_account_maximum_keeps_an_old_limit_visible_and_blocks_a_higher_write() {
+    let engram = Engram::default();
+    let mut rt = live(&engram);
+    until(&mut rt, |rt| boxed(rt, "button:limit-change").is_some());
+    rt.update(|s, _| {
+        let usage = s.data.backup.usage.as_mut().unwrap();
+        usage.limit_bytes = Some(140_000_000_000);
+        usage.max_quota_bytes = Some(100_000_000_000);
+    });
+    settle(&mut rt, 3);
+    assert_shows(&rt, &["13 KB of 140 GB"]);
+    press(&mut rt, "button:limit-change");
+    until(&mut rt, |rt| shows(rt, "At most 100 GB for one account."));
+    assert_eq!(own(&rt.state, FIRST).limit.as_ref().unwrap().text, "140");
+
+    rt.update(|s, _| own_mut(s, FIRST).limit = Some(TextEdit::new("145")));
+    take_authorized();
+    press(&mut rt, "button:limit-save");
+    assert!(engram.sent(Op::BackupQuotaSet).is_empty());
+    assert!(take_authorized().is_empty());
+
+    rt.update(|s, _| own_mut(s, FIRST).limit = Some(TextEdit::new("100")));
+    engram.answer(Err(declined()));
+    press(&mut rt, "button:limit-save");
+    until(&mut rt, |_| engram.sent(Op::BackupQuotaSet).len() == 1);
+    assert_eq!(
+        engram.sent(Op::BackupQuotaSet),
+        [json!({"quotaBytes": 100_000_000_000_u64})]
+    );
+    assert_eq!(take_authorized(), vec![quota_operation(100_000_000_000)]);
 }

@@ -17,7 +17,8 @@ use subc_client_rs::CallError;
 use subc_protocol::ErrorBody;
 
 use super::{
-    ADD, ADD_RULE, SHOW_OLDER, TO, WHAT, WHO, opened, rule_button_key, setting_key, stop_key,
+    ADD, ADD_RULE, DOMAIN, EFFECT, SHOW_OLDER, TO, WHAT, WHO, opened, rule_button_key, setting_key,
+    stop_key,
 };
 use crate::screen_tests::{click, rect_of, window_of};
 use crate::state::App;
@@ -139,6 +140,14 @@ fn shows(rt: &Runtime<App>, words: &str) -> bool {
     rt.elements()
         .iter()
         .any(|e| !e.exiting && e.text.as_deref() == Some(words))
+}
+
+fn description(rt: &Runtime<App>, label: &str) -> Option<String> {
+    rt.accessibility_tree()
+        .nodes
+        .into_iter()
+        .find(|(_, node)| node.label() == Some(label))
+        .and_then(|(_, node)| node.description().map(str::to_owned))
 }
 
 fn press(rt: &mut Runtime<App>, control: &str) {
@@ -440,12 +449,10 @@ fn each_write_is_sent_once_at_a_press_the_gate_lets_through() {
 
     // No Fonso may send mail to anyone at example.com.
     fill_form(&mut rt, 0, "example.com", true);
-    press(&mut rt, super::DOMAIN);
-    assert!(shows(
-        &rt,
-        "No Fonso may send mail to anyone at example.com."
-    ));
-    assert!(shows(&rt, rules::FORBIDS_NOTE));
+    press(&mut rt, DOMAIN);
+    let sentence = "No Fonso may send mail to anyone at example.com.";
+    assert_eq!(description(&rt, rules::ADD_RULE).as_deref(), Some(sentence));
+    assert!(!shows(&rt, sentence));
     press(&mut rt, ADD);
     settle(&mut rt);
     assert_eq!(
@@ -472,6 +479,134 @@ fn each_write_is_sent_once_at_a_press_the_gate_lets_through() {
     );
     settle(&mut rt);
     assert_eq!(writes(), 3, "nothing is sent again");
+}
+
+#[test]
+fn the_fields_share_edges_and_dont_move_when_the_effect_changes() {
+    let mut rt = window("policies_set", "rules_add", Vec::new());
+    fill_form(&mut rt, 0, "maya@example.com", false);
+    let bounds = |rt: &Runtime<App>| {
+        [super::SURFACE, EFFECT, WHO, WHAT, super::draw::TO_FRAME]
+            .map(|key| rect_of(rt, key).unwrap())
+    };
+    let before = bounds(&rt);
+    for field in &before[3..] {
+        assert_eq!(
+            (field[0], field[2], field[3]),
+            (before[2][0], before[2][2], before[2][3])
+        );
+    }
+    assert_eq!(before[1][0] + before[1][2], before[2][0] + before[2][2]);
+    let halves: Vec<_> = rt
+        .elements()
+        .into_iter()
+        .filter(|e| {
+            !e.exiting
+                && e.role == "radio"
+                && matches!(e.label.as_deref(), Some(rules::ALLOW | rules::DONT_ALLOW))
+        })
+        .map(|e| e.rect)
+        .collect();
+    let [allow, deny] = halves.as_slice() else {
+        panic!("two effect choices: {halves:?}")
+    };
+    assert!((allow[2] - deny[2]).abs() < 0.1);
+    assert!((deny[0] + deny[2] - (before[1][0] + before[1][2] - 2.)).abs() < 0.1);
+    assert!(shows(&rt, alfonso_core::panes::computer_check::badge()));
+    let sentence = "Any Fonso may send mail to maya@example.com.";
+    assert_eq!(description(&rt, rules::ADD_RULE).as_deref(), Some(sentence));
+    assert!(!shows(&rt, sentence));
+
+    click(&mut rt, *deny);
+    wait(&mut rt, "the prohibition is drawn", |rt| {
+        description(rt, rules::ADD_RULE).as_deref()
+            == Some("No Fonso may send mail to maya@example.com.")
+    });
+    assert_eq!(bounds(&rt), before);
+    assert!(!shows(&rt, alfonso_core::panes::computer_check::badge()));
+    assert_eq!(writes(), 0);
+}
+
+#[test]
+fn the_tick_names_only_a_complete_domain_and_a_public_one_can_be_unchecked() {
+    for (typed, label) in [
+        ("maya@example.com", "Everyone at example.com"),
+        ("maya@example", "Everyone at this domain"),
+        ("gmail.com", "Everyone at gmail.com"),
+    ] {
+        let mut rt = window("policies_set", "public_mail_domain", Vec::new());
+        fill_form(&mut rt, 0, typed, false);
+        let checkbox = |rt: &Runtime<App>| {
+            rt.elements()
+                .into_iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some(DOMAIN))
+                .unwrap()
+        };
+        assert_eq!(checkbox(&rt).role, "checkbox");
+        assert_eq!(checkbox(&rt).label.as_deref(), Some(label));
+        press(&mut rt, DOMAIN);
+        if typed != "gmail.com" {
+            continue;
+        }
+        press(&mut rt, ADD);
+        let error = "Many people share gmail.com, so only an exact address can be allowed.";
+        wait(&mut rt, error, |rt| shows(rt, error));
+        let error = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.role == "alert" && e.text.as_deref() == Some(error))
+            .unwrap();
+        let field = rect_of(&rt, super::draw::TO_FRAME).unwrap();
+        assert!(field[1] + field[3] <= error.rect[1] && error.rect[1] < checkbox(&rt).rect[1]);
+        press(&mut rt, DOMAIN);
+        assert!(state(&rt).unwrap().form().unwrap().line.is_none());
+        assert!(!state(&rt).unwrap().form().unwrap().domain);
+        assert_eq!(asked("rules.add").len(), 1);
+    }
+}
+
+#[test]
+fn tab_walks_the_fields_and_return_and_escape_keep_their_actions() {
+    let mut rt = window("policies_set", "rules_add_deny", Vec::new());
+    fill_form(&mut rt, 0, "example.com", true);
+    press(&mut rt, WHO);
+    key(&mut rt, Key::Escape);
+    wait(&mut rt, "Who has focus again", |rt| {
+        focused(rt).as_deref() == Some(WHO)
+    });
+    rt.key(KeyEvent {
+        key: Key::Tab,
+        mods: Mods {
+            shift: true,
+            ..Mods::default()
+        },
+    });
+    rt.frame(0.);
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|e| !e.exiting && e.focused && e.label.as_deref() == Some(rules::DONT_ALLOW))
+    );
+    for stop in [WHO, WHAT, TO, DOMAIN, ADD] {
+        key(&mut rt, Key::Tab);
+        assert_eq!(focused(&rt).as_deref(), Some(stop));
+    }
+    key(&mut rt, Key::Escape);
+    wait(&mut rt, "Escape went back without saving", |rt| {
+        state(rt).is_some_and(|state| state.view == View::Overview)
+    });
+    assert_eq!(writes(), 0);
+    fill_form(&mut rt, 0, "example.com", true);
+    press(&mut rt, DOMAIN);
+    press(&mut rt, TO);
+    key(&mut rt, Key::Enter);
+    wait(&mut rt, "Return added the rule", |_| {
+        asked("rules.add").len() == 1
+    });
+    assert_eq!(
+        asked("rules.add"),
+        [sample("rules_add_deny")["request"]["params"].clone()]
+    );
 }
 
 fn who(rt: &Runtime<App>) -> Option<rules::Who> {
@@ -596,11 +731,16 @@ fn a_declined_check_leaves_the_row_as_it_was_and_says_so() {
     );
 
     fill_form(&mut rt, 1, "bob@example.com", false);
+    let bounds = rect_of(&rt, super::SURFACE);
     press(&mut rt, ADD);
     let line = format!("Not added. {declined}.");
     wait(&mut rt, "the form says the check was declined", |rt| {
         shows(rt, &line)
     });
+    assert_eq!(rect_of(&rt, super::SURFACE), bounds);
+    let foot = rect_of(&rt, crate::dialog::FOOT).unwrap();
+    let status = rect_of(&rt, super::draw::STATUS).unwrap();
+    assert!(foot[1] <= status[1] && status[1] + status[3] <= foot[1] + foot[3]);
     assert!(
         state(&rt).is_some_and(|state| state.form().is_some()),
         "the form stays"

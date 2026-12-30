@@ -11,6 +11,7 @@ mod reviews;
 
 const START: i64 = 1_000_000;
 const VALID: i64 = 660_000;
+const RENEW: i64 = VALID - 30_000;
 const A: &str = "000000000000000a";
 const B: &str = "000000000000000b";
 const FIRST: Owner = Owner(1);
@@ -164,7 +165,7 @@ fn simultaneous_entries_share_one_read_and_an_entry_joins_a_pending_answer() {
     play.answer(id, positive(A, START));
     assert_eq!(play.frame(&[FIRST, SECOND]), None);
     assert!(play.proof().is_some());
-    assert_eq!(play.deadline(), Some(play.at(VALID)));
+    assert_eq!(play.deadline(), Some(play.at(RENEW)));
     assert_eq!(play.frame(&[FIRST, SECOND]), None);
     assert_eq!(play.requests, 1);
 }
@@ -253,7 +254,7 @@ fn second_visit_and_reopening_keep_the_original_proof_and_deadline() {
     play.answer(id, positive(A, START));
     assert_eq!(play.frame(&[SECOND]), None);
     assert_eq!(play.proof(), Some(proof));
-    assert_eq!(play.deadline(), Some(play.at(VALID)));
+    assert_eq!(play.deadline(), Some(play.at(RENEW)));
     // Nothing was presented to the poll between two samples of SECOND.
     assert_eq!(play.frame(&[SECOND]), None);
     window_closed(&mut play.data, SECOND);
@@ -269,7 +270,7 @@ fn second_visit_and_reopening_keep_the_original_proof_and_deadline() {
     play.answer(id, Err(Failure::Timeout));
     assert_eq!(play.frame(&[FIRST]), None);
     assert_eq!(play.proof(), Some(proof));
-    assert_eq!(play.deadline(), Some(play.at(VALID)));
+    assert_eq!(play.deadline(), Some(play.at(RENEW)));
     assert_eq!(play.requests, 3);
 }
 
@@ -299,7 +300,7 @@ fn stopping_demand_retires_the_read_and_its_late_success_failure_or_timeout() {
 }
 
 #[test]
-fn negatives_unusable_replies_and_failures_hide_without_retry_or_wake() {
+fn only_a_denial_retires_the_display_when_a_read_cannot_supply_proof() {
     for answer in [
         reply(Some(false), Some(A), START),
         reply(None, None, START),
@@ -313,10 +314,16 @@ fn negatives_unusable_replies_and_failures_hide_without_retry_or_wake() {
     ] {
         let mut play = Play::ready();
         let before = play.open();
+        let account = play.data.remote_builds.account_revision();
+        let denied = matches!(answer, Ok(reply) if reply.at(START) == Status::Negative);
         let id = play.frame(&[FIRST, SECOND]).unwrap();
         play.answer(id, answer);
         assert_eq!(play.frame(&[FIRST, SECOND]), None);
         assert_eq!(play.proof(), None);
+        assert_eq!(
+            play.data.remote_builds.account_revision(),
+            account.filter(|_| !denied)
+        );
         assert_eq!(play.deadline(), None);
         assert_eq!(play.frame(&[FIRST, SECOND]), None);
         assert_eq!(play.requests, 2);
@@ -328,7 +335,8 @@ fn negatives_unusable_replies_and_failures_hide_without_retry_or_wake() {
         play.answer(id, positive(A, START));
         assert_eq!(play.frame(&[FIRST, SECOND]), None);
         assert_ne!(play.proof().unwrap(), before);
-        assert_eq!(play.deadline(), Some(play.at(VALID)));
+        assert_eq!(play.deadline(), Some(play.at(RENEW)));
+        assert_eq!(play.data.remote_builds.account_revision(), account);
     }
 
     let mut play = Play::ready();
@@ -350,7 +358,7 @@ fn same_account_renewal_is_quiet_but_replacement_retires_the_proof() {
     play.answer(id, positive(A, START + 50));
     assert_eq!(play.frame(&[FIRST, SECOND]), None);
     assert_eq!(play.proof(), Some(first));
-    assert_eq!(play.deadline(), Some(play.at(VALID + 50)));
+    assert_eq!(play.deadline(), Some(play.at(RENEW + 50)));
     assert_eq!(Shown::version(&play.data.remote_builds), draw);
     assert_eq!(play.frame(&[FIRST]), None);
 
@@ -363,23 +371,31 @@ fn same_account_renewal_is_quiet_but_replacement_retires_the_proof() {
 }
 
 #[test]
-fn eleven_minute_expiry_hides_first_and_renews_once_without_a_catalog_change() {
+fn renewal_starts_before_expiry_but_a_slow_read_does_not_extend_proof() {
     let mut play = Play::ready();
     let first = play.open();
+    let account = play.data.remote_builds.account_revision();
+    play.tick(RENEW - 1);
+    assert_eq!(play.frame(&[FIRST]), None);
+    play.tick(RENEW);
+    let id = play
+        .frame(&[FIRST])
+        .expect("renew before the exclusive end");
+    assert_eq!(play.deadline(), Some(play.at(VALID)));
     play.tick(VALID - 1);
     assert_eq!(play.frame(&[FIRST]), None);
     assert_eq!(play.proof(), Some(first));
     play.tick(VALID);
-    let id = play
-        .frame(&[FIRST])
-        .expect("one renewal at the exclusive end");
+    assert_eq!(play.frame(&[FIRST]), None, "there is already a read");
     assert_eq!(play.proof(), None);
+    assert_eq!(play.data.remote_builds.account_revision(), account);
     assert_eq!(play.deadline(), None);
     assert_eq!(play.frame(&[FIRST]), None);
     play.answer(id, positive(A, START + VALID));
     assert_eq!(play.frame(&[FIRST]), None);
     assert_ne!(play.proof().unwrap(), first);
-    assert_eq!(play.deadline(), Some(play.at(2 * VALID)));
+    assert_eq!(play.deadline(), Some(play.at(VALID + RENEW)));
+    assert_eq!(play.data.remote_builds.account_revision(), account);
     assert_eq!(play.requests, 2);
 }
 
@@ -388,7 +404,7 @@ fn a_replayed_check_cannot_gain_time_on_a_rolled_back_wall_clock() {
     let mut play = Play::ready();
     play.tick(100);
     let proof = play.open();
-    let original = play.at(VALID);
+    let original = play.at(RENEW);
     assert_eq!(play.deadline(), Some(original));
     play.tick(200);
     play.clock.wall_ms = START + 100;
@@ -457,20 +473,22 @@ fn a_stale_first_reply_cannot_revive_but_a_new_check_past_the_wall_cutoff_can() 
     play.answer(id, positive(A, START + 501));
     assert_eq!(play.frame(&[FIRST, SECOND]), None);
     assert!(play.proof().is_some());
-    assert_eq!(play.deadline(), Some(play.at(2 * VALID + 501)));
+    assert_eq!(play.deadline(), Some(play.at(VALID + RENEW + 501)));
     assert_eq!(play.requests, 3);
 }
 
 #[test]
-fn expiry_without_demand_hides_but_does_not_read_until_reentry() {
+fn expiry_without_demand_retires_proof_but_does_not_read_until_reentry() {
     let mut play = Play::ready();
     play.open();
+    let account = play.data.remote_builds.account_revision();
     assert_eq!(play.frame(&[]), None);
     assert_eq!(play.deadline(), None);
     assert!(play.proof().is_some());
     play.tick(VALID);
     assert_eq!(play.frame(&[]), None);
     assert_eq!(play.proof(), None);
+    assert_eq!(play.data.remote_builds.account_revision(), account);
     assert_eq!(play.requests, 1);
     assert!(play.frame(&[SECOND]).is_some());
     assert_eq!(play.proof(), None);
@@ -485,7 +503,7 @@ fn a_shared_wake_is_kept_for_the_other_window_and_cancelled_when_demand_stops() 
         .build()
         .unwrap();
     let mut task = None;
-    let at = play.at(VALID);
+    let at = play.at(RENEW);
     Shown::quiet(&mut play.data.remote_builds).schedule_wake(play.clock, |deadline| {
         assert_eq!(deadline, at);
         let pending = runtime.spawn(std::future::pending::<()>());
@@ -544,7 +562,7 @@ fn an_identical_relist_and_connection_loss_retire_proof_and_older_replies() {
     play.answer(during, positive(A, START));
     assert_eq!(play.frame(&[FIRST, SECOND]), None);
     assert_ne!(play.proof().unwrap(), proof);
-    assert_eq!(play.deadline(), Some(play.at(VALID)));
+    assert_eq!(play.deadline(), Some(play.at(RENEW)));
 
     assert_eq!(play.frame(&[FIRST]), None);
     let disconnected = play.frame(&[FIRST, SECOND]).unwrap();
@@ -569,7 +587,7 @@ fn an_identical_relist_and_connection_loss_retire_proof_and_older_replies() {
 }
 
 #[test]
-fn the_end_of_a_watch_hides_until_the_next_observed_list() {
+fn the_end_of_a_watch_retires_proof_until_a_read_on_the_next_observed_list() {
     let mut play = Play::ready();
     let before = play.open();
     let pending = play.frame(&[FIRST, SECOND]).unwrap();
@@ -613,6 +631,14 @@ fn a_relist_cannot_restart_a_replayed_checks_deadline_after_wall_clock_rollback(
 
     play.clock.mono = deadline;
     let renewal = play.frame(&[FIRST]).unwrap();
+    assert!(play.proof().is_some(), "renewal begins before expiry");
+    play.answer(renewal, positive(A, START));
+    assert_eq!(play.frame(&[FIRST]), None);
+
+    let expiry = deadline + Duration::from_millis((VALID - RENEW) as u64);
+    assert_eq!(play.deadline(), Some(expiry));
+    play.clock.mono = expiry;
+    let renewal = play.frame(&[FIRST]).unwrap();
     assert_eq!(play.proof(), None);
     play.answer(renewal, positive(A, START));
     assert_eq!(play.frame(&[FIRST]), None);
@@ -642,6 +668,7 @@ fn repeated_inventory_and_unknown_states_are_quiet_but_account_round_trips_retir
     assert_ne!(play.proof().unwrap(), proof);
     account_observed(&mut play.data, Some(false), None);
     assert_eq!(play.proof(), None);
+    assert_eq!(play.data.remote_builds.account_revision(), None);
     assert!(play.frame(&[FIRST, SECOND]).is_some());
     assert_eq!(play.deadline(), None);
     assert_eq!(play.requests, 4);

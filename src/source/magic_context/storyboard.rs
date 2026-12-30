@@ -537,8 +537,7 @@ fn removed_projects(s: &mut App, shows: &str) {
     let Some(super::CommandRead::Preview(read)) = previews.pop() else {
         unreachable!("scene preview")
     };
-    let body =
-        include_str!("../../../fixtures/mc-user-commands-leftovers-delete-v1-pretag/preview.json");
+    let body = include_str!("../../../fixtures/mc-user-commands-leftovers-delete-v1/preview.json");
     dispatch.apply_preview(&read, super::commands::decode(&super::envelope(body)));
     if shows == "notes" {
         view.close();

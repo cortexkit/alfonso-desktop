@@ -43,6 +43,13 @@ fn draft(play: &mut Play, module: &str, paths: &[&str]) -> DraftKey {
                 .stage(path, EditAction::Set(json!(7)))
         );
     }
+    let account = play.data.remote_builds.account_revision();
+    play.data
+        .settings
+        .drafts
+        .get_mut(&key)
+        .unwrap()
+        .bind_remote_builds(&key, account);
     key
 }
 
@@ -86,6 +93,12 @@ fn same_account_renewal_keeps_a_review_but_replacement_retires_it() {
         "the replacement must retire the old account's unsent review"
     );
     assert_eq!(play.data.settings.drafts[&key], original);
+    assert!(
+        plan(&mut play, &key).is_none(),
+        "the draft belongs to the old account"
+    );
+    play.data.settings.drafts.remove(&key);
+    let key = draft(&mut play, "aft", &[REMOTE, LOCAL]);
     let fresh = plan(&mut play, &key).unwrap();
     assert_ne!(review, fresh);
     crate::source::settings_reads::take_level_plan(
@@ -97,7 +110,7 @@ fn same_account_renewal_keeps_a_review_but_replacement_retires_it() {
 }
 
 #[test]
-fn watch_loss_invalidates_all_three_cached_surfaces_but_not_an_unrelated_review() {
+fn watch_loss_retires_strict_visibility_but_not_an_unrelated_review() {
     let mut play = Play::ready();
     play.open();
     let _motor = draft(&mut play, "motor", &[LOCAL]);
@@ -112,7 +125,7 @@ fn watch_loss_invalidates_all_three_cached_surfaces_but_not_an_unrelated_review(
         Page::Values("aft".into(), "/remote_exec".into()),
         Page::Values("prefrontal".into(), "/remote_exec".into()),
     ];
-    let showed = visibility(&play.data);
+    let showed = strict_visibility(&play.data);
     assert!(
         cached
             .iter()
@@ -124,7 +137,7 @@ fn watch_loss_invalidates_all_three_cached_surfaces_but_not_an_unrelated_review(
     let reopening = play.publish();
     play.observe(reopening);
     assert!(play.frame(&[FIRST]).is_some());
-    let hidden = visibility(&play.data);
+    let hidden = strict_visibility(&play.data);
     for page in cached {
         let module = page.module().unwrap();
         assert_ne!(showed.cache_key(module), hidden.cache_key(module));

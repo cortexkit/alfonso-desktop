@@ -1,0 +1,26 @@
+## New
+
+- **Work that a Fonso hands on no longer stops at a spending limit when a model without extra cost can do it.** Coding workers, lookups and reviews go on with a model on one of your plans or on this computer, at the same quality level, and a coding worker keeps what it has already written. The limit still holds. When there is no such model, the work waits and asks you, as before. A model that you chose yourself is never replaced. This needs a version of Model Runner or Third-Party Harnesses that supports it; until then nothing changes.
+- **Work that waits for a model says why.** A Fonso sees the reason and the next try, and the apps get the waiting work as a list of its own. When only a pay-per-use key could do the work and you haven't decided about that key yet, a notice asks you at once.
+- **You can open a closed question again.** What closed it no longer counts, the Fonso hears about it, and silence never settles it a second time. You can also put a closed question aside for later. The apps get the buttons with their next versions.
+- **A question tells you when its Fonso answered your notes or changed the document.** One notice for each round of answers, on the computer or on the phone, wherever you are. The question's row carries it too; Alfonso shows the marks from its next version on.
+- **A Fonso can put its own question aside** until something else has happened. It stays open under your parked questions, with the reason. It can also bring back a question that it dismissed too early, instead of asking you a second time. A question that you put aside yourself, only you can close.
+- **Change the instructions of one Fonso in one step.** The private copy of its persona and giving it to that Fonso happen together or not at all, and the Fonso keeps the abilities that you ticked. Alfonso uses it from its next version on.
+- **A project's new head hears which Fonsos report to it now,** when it takes over from one that is gone. That needs at least Fonsos and Projects 0.1.187.
+- **A Fonso can search the models that it can choose for a worker,** with their effort levels, service tiers and billing. That needs at least AI Model Routing 0.1.3.
+
+## Changed
+
+- **Finished reviews take much less room in the database.** Two weeks after a review ends, its long list of models that weren't chosen is cut to a count for each reason. What the review said, and who sat in it, stays.
+
+## Repaired
+
+- **A large Athena review is split only when it has to be, and then each part has its own files.** Files that you give to a review count whole, other changed files only with their change. Until now some reviews were split without need, and every part read all the files again.
+- A campaign's check no longer takes a label such as "domain tag `…/v1`" for a Git tag.
+- **A Fonso that ran out of credit goes on at once when you change its model.** Until now up to a minute passed first.
+- **A lookup that goes on after an update keeps its finished steps.** It ended when the computer's installed worker roles couldn't be read within ten seconds; now it waits for them.
+- **Settling a campaign slice that was done elsewhere brings back the slices that were cancelled with it,** and cancelling a slice says how to do that. A file that was changed after the other work was merged no longer stops it.
+- **A board item can wait on a timer that was started a moment ago.** Until now that was refused for a second or two, and a refusal now names what it refused.
+- **An approval that only certain phones can answer rings only on those phones.** That needs at least Approvals 0.95.0.
+- **Notices and alerts show words instead of tag code.** When a Fonso's message had a link card or a coloured label in it, the notice list and the phone's alert showed the tags as code. The chat was always right.
+- **Large HTML pages open.** A page that a Fonso attached or saved may be up to 64 MB now instead of 2 MB, and pictures inside the file no longer count as missing files.

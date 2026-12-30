@@ -14,7 +14,7 @@
 //! computers' names are made up, and nothing reads, signs or sends one.
 
 use alfonso_core::panes::lasting::{
-    Answer, Blocked, CHECK_NOW, Computers, OnCard, Said, Sentence, Signs, Switched, Who,
+    Answer, Blocked, CHECK_NOW, Computers, OnCard, Presented, Said, Sentence, Signs, Who,
 };
 use alfonso_core::permission_words::UNTIL_REVOKED;
 use alfonso_core::wire::consent;
@@ -100,7 +100,7 @@ pub(super) fn said(sentences: &[&str], who: &[String]) -> Said {
 /// Gives the open card `held`.
 pub(super) fn put(s: &mut App, held: OnCard) {
     if let Some(Dialog::Ask(opened)) = &mut *s.windows.scene_mut().dialog {
-        opened.lasting = Switched::sample(held);
+        opened.lasting = Presented::sample(held);
     }
 }
 

@@ -10,7 +10,7 @@ use super::*;
 #[test]
 fn a_doubled_identity_shows_the_command_and_copies_it_by_key_and_pointer() {
     let cases: Value = serde_json::from_str(include_str!(
-        "../../../../fixtures/devices-identity-in-use-v1-pretag/cases.json"
+        "../../../../fixtures/devices-identity-in-use-v1/cases.json"
     ))
     .unwrap();
     let mut reply = cases["cases"][0]["reply"].clone();

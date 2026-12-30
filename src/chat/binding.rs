@@ -142,6 +142,9 @@ impl Owner for Page {
         // it showed when the panel opened: a switch of Alfonso while the
         // panel stays open names the new one.
         let (_, agent) = s.view_of(window).root.pane_subject(self.pane)?;
+        if s.data.archived_place(agent).is_some() {
+            return None;
+        }
         let name = s.agent(agent)?.name.clone();
         Some((name, s.detail_of(window, self.pane, agent).level))
     }

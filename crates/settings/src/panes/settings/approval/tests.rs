@@ -912,6 +912,51 @@ fn a_wait_without_a_card_is_visible_but_only_a_file_capture_can_be_approved() {
 }
 
 #[test]
+fn settings_card_code_explains_a_review_without_changing_the_no_plan_fallback() {
+    let mut reply = read("config-stamp-v1", "status-stamped.json")["reply"].clone();
+    reply["status"]["pending_settings_card_reason"] = json!("The service's own words");
+    let state = SettingsState::default();
+    let names = ModuleNames::default();
+    let files = changed_file("pending-proposal.json");
+    let mut page = Approval::default();
+    for (code, sentence) in [
+        (
+            Some("too_many_changes"),
+            Some("Too many changes for a phone. Review them here."),
+        ),
+        (Some("a_new_code"), None),
+        (None, None),
+    ] {
+        if let Some(code) = code {
+            reply["status"]["pending_settings_card_code"] = json!(code);
+        } else {
+            reply["status"]
+                .as_object_mut()
+                .unwrap()
+                .remove("pending_settings_card_code");
+        }
+        for count in [1, 0] {
+            reply["status"]["pending_proposals"] = json!(count);
+            reread(&mut page, answers(decode_approval(&bytes(&reply)).unwrap()));
+            let rows = page.waiting(&files, &state, &names);
+            assert_eq!(rows.len(), 1);
+            assert!(rows[0].review);
+            assert_eq!(rows[0].no_card, sentence);
+
+            let fallback = page.waiting(&Waiting::default(), &state, &names);
+            if count == 0 {
+                assert!(fallback.is_empty());
+            } else {
+                assert_eq!(fallback.len(), 1);
+                assert_eq!(fallback[0].about, NO_CARD);
+                assert!(!fallback[0].review);
+                assert_eq!(fallback[0].no_card, None);
+            }
+        }
+    }
+}
+
+#[test]
 fn what_waits_is_one_row_for_all_settings_and_one_for_each_program() {
     let mut on = decode_approval(&bytes(&read(
         "config-settings-v1",

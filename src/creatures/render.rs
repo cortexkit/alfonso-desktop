@@ -11,10 +11,11 @@ use rune::{Image, ImageCache};
 use super::{Hue, POINT_SIZES, hue_of};
 
 /// A row decoded once for all of its draws, including the notification.
+#[derive(Clone)]
 pub(crate) struct Prepared {
-    bytes: Vec<u8>,
-    avatar_type: String,
-    version: u32,
+    pub(super) bytes: Vec<u8>,
+    pub(super) avatar_type: String,
+    pub(super) version: u32,
 }
 
 impl Prepared {

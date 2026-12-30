@@ -41,7 +41,12 @@ pub(super) fn review(owner: Owner, reply: raw::Reply, expected: &str) -> Result<
     let groups = reply
         .groups
         .into_iter()
-        .map(|Object(raw)| group(owner, sharing, raw))
+        .map(|Object(raw)| {
+            let id = GroupId::parse(&raw.group);
+            group(owner, sharing, raw).inspect_err(|_| {
+                crate::log_line!("projects: a removal review's group {id:?} breaks the rules");
+            })
+        })
         .collect::<Result<Vec<_>, _>>()?;
 
     let mut ids = BTreeSet::new();
@@ -140,7 +145,13 @@ fn group(owner: Owner, sharing: Option<Sharing>, raw: raw::Group) -> Result<Grou
     };
     // A count that belongs to another kind of group means the reply was not
     // built for this group.
-    if reported.leftover() || (scope == Scope::Local && empty_local_group(counts)) {
+    if reported.leftover() {
+        return Err(Error::Invalid);
+    }
+    // Agent Coordination leaves an empty group out. Magic Context lists a local
+    // group exactly when it has rows to delete, and its counts may all be zero:
+    // the schedules of nightly tasks that never ran, for example, have none.
+    if matches!(counts, Counts::Chats { chats: 0 }) {
         return Err(Error::Invalid);
     }
 
@@ -192,40 +203,6 @@ fn group(owner: Owner, sharing: Option<Sharing>, raw: raw::Group) -> Result<Grou
         shared_view,
         chats,
     })
-}
-
-/// Local groups are omitted when empty. Unsynced items are reported even
-/// though they won't be deleted, so this is not a test of what can be removed.
-/// Check each count separately to avoid overflowing a total.
-fn empty_local_group(counts: Counts) -> bool {
-    match counts {
-        Counts::Chats { chats } | Counts::ChatSummaries { chats, .. } => chats == 0,
-        Counts::Memories {
-            memories,
-            observations,
-            not_synced,
-        } => memories == 0 && observations == 0 && not_synced.is_none(),
-        Counts::Answers {
-            answers,
-            not_synced,
-        } => answers == 0 && not_synced.is_none(),
-        Counts::Notes { notes } => notes == 0,
-        Counts::Records {
-            answer_candidates,
-            docs_proposals,
-            indexed_commits,
-            keeper_rows,
-            task_runs,
-        } => [
-            answer_candidates,
-            docs_proposals,
-            indexed_commits,
-            keeper_rows,
-            task_runs,
-        ]
-        .iter()
-        .all(|&count| count == 0),
-    }
 }
 
 fn need(count: &mut Option<u64>) -> Result<u64, Error> {

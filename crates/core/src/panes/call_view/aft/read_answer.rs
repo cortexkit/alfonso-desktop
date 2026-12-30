@@ -15,7 +15,7 @@ const LONG_FILE: &str = "This is a long file. The tool may have shown only part 
 const END_LEFT_OUT: &str = "This file was too long to keep whole, so its end was left out.";
 const PART_KEPT: &str = "Only part of the read was kept.";
 
-pub(super) struct ReadAnswer<'a> {
+pub struct ReadAnswer<'a> {
     /// The file's lines. Their numbers go up by one, except where the middle
     /// of the answer was left out.
     pub rows: Vec<(u64, &'a str)>,
@@ -26,7 +26,7 @@ pub(super) struct ReadAnswer<'a> {
 }
 
 /// `shortened` says that the answer was longer than the text that was kept.
-pub(super) fn read(text: &str, shortened: bool) -> Option<ReadAnswer<'_>> {
+pub fn read(text: &str, shortened: bool) -> Option<ReadAnswer<'_>> {
     let mut lines: Vec<&str> = text.lines().collect();
     let mut note = None;
     let runner_cut = last(&mut lines).is_some_and(is_runner_note);

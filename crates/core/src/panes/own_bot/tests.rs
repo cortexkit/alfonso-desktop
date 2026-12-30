@@ -63,7 +63,7 @@ fn each_way_a_fonso_stands_on_github_has_its_line_and_at_most_one_button() {
             Standing::Unheard { login: login() },
             "Writes as mira-alfonso, but doesn’t hear about new comments yet",
             false,
-            Some("Try again"),
+            None,
         ),
         (
             Standing::Elsewhere {
@@ -406,6 +406,7 @@ fn every_end_has_its_sentence_in_the_place_of_its_step_and_its_buttons() {
             end: Some(End {
                 code: code.into(),
                 computer: Some("studio".into()),
+                slug: None,
             }),
             ..Run::at(Step::Repositories)
         };
@@ -433,22 +434,123 @@ fn a_declined_request_can_be_shown_again_while_there_is_one() {
 
 #[test]
 fn a_code_without_a_sentence_stands_small_under_the_general_one() {
+    let run = Run {
+        end: Some(End::new("something_new")),
+        ..Run::new()
+    };
+    let step = &run.steps(NAME, Some(BOT))[0];
+    assert_eq!(step.words, "Mira’s bot couldn’t be finished.");
+    assert_eq!(step.code.as_deref(), Some("something_new"));
+    assert_eq!(step.buttons, [RunButton::TryAgain]);
+}
+
+#[test]
+fn a_refusal_that_named_a_bot_continues_that_bot() {
     for code in [
         "github_identity_conflict",
         "gone",
         "relay_slot_limit",
         "fleet_unnamed",
         "machine_id_missing",
-        "something_new",
+        "unknown_refusal",
     ] {
-        let run = Run {
-            end: Some(End::new(code)),
-            ..Run::new()
-        };
-        let step = &run.steps(NAME, Some(BOT))[0];
-        assert_eq!(step.words, "Mira’s bot couldn’t be finished.");
-        assert_eq!(step.code.as_deref(), Some(code));
-        assert_eq!(step.buttons, [RunButton::TryAgain]);
+        let mut run = Run::at(Step::Repositories);
+        let mut end = End::new(code);
+        end.slug = Some(BOT.into());
+        run.end = Some(end);
+        assert_eq!(run.buttons(), [RunButton::Continue], "{code}");
+    }
+    let run = Run {
+        end: Some(End::new("continue_needs_update")),
+        ..Run::at(Step::Repositories)
+    };
+    assert_eq!(run.buttons(), [RunButton::OpenUpdates]);
+    assert_eq!(
+        run.steps(NAME, Some(BOT))[1].words,
+        "Going on with this bot needs a newer Credential Vault. Update CortexKit, then continue."
+    );
+}
+
+#[test]
+fn only_notice_refusals_that_can_change_offer_try_again() {
+    for code in [
+        "relay_unavailable",
+        "relay_registration_failed",
+        "github_app_rotation_pending",
+        "vault_unavailable",
+    ] {
+        assert_eq!(
+            NoticeIssue::Refused(code.into()).button(),
+            Some(RowButton::TryAgain),
+            "{code}"
+        );
+    }
+    for code in [
+        "relay_slot_expired",
+        "relay_slot_limit",
+        "relay_scope_conflict",
+        "github_app_no_relay",
+        "not_found",
+        "invalid_params",
+        "later_code",
+    ] {
+        assert_eq!(NoticeIssue::Refused(code.into()).button(), None, "{code}");
+    }
+    assert_eq!(
+        NoticeIssue::NeedsUpdate {
+            last: "relay_unavailable".into()
+        }
+        .button(),
+        Some(RowButton::OpenUpdates)
+    );
+}
+
+#[test]
+fn the_recorded_service_states_stand_as_their_rows() {
+    let ready = Standing::Ready {
+        login: "ada-bot".into(),
+        repositories: Some(1),
+    };
+    let cases = [
+        ("none", Standing::NoBot { key: true }),
+        ("setting-up", Standing::Unfinished),
+        ("waiting-for-approval", Standing::Waiting),
+        ("waiting-for-approval-card-not-filed", Standing::Waiting),
+        ("ready", ready.clone()),
+        ("ready-and-waiting", ready),
+        (
+            "no-repository",
+            Standing::NoneInProjects {
+                login: "ada-bot".into(),
+            },
+        ),
+        (
+            "declined",
+            Standing::NoneInProjects {
+                login: "ada-bot".into(),
+            },
+        ),
+        ("disabled", Standing::Disabled),
+        ("moving", Standing::Moving),
+        (
+            "elsewhere",
+            Standing::Elsewhere {
+                computer: "studio".into(),
+            },
+        ),
+    ];
+    for (name, want) in cases {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/github-bot-state-v1")
+            .join(format!("{name}.json"));
+        let value: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        let reply = wire::reply(Ok(serde_json::to_vec(&value["reply"]["body"]).unwrap())).unwrap();
+        assert_eq!(
+            Standing::from_connection(&reply, true, Some("studio"), None),
+            Some(want),
+            "{name}"
+        );
     }
 }
 

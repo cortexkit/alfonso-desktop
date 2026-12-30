@@ -221,24 +221,19 @@ pub(crate) fn laid_out(s: &mut App, which: impl Which, opening: u64, open: u64) 
     }
 }
 
-/// Approvals refused an Allow of card `id` because the card changed under
-/// the text it carried. The card says so, and isn't read again, in this
-/// opening or another, until the list shows it anew.
+/// Approvals refused an Allow of card `id`, because the text it carried
+/// isn't the one that counts now. The next poll reads the text afresh, and
+/// the person presses again on what they then see. If the card itself changed,
+/// that read says so, and nothing more is read until the list shows it anew.
 pub(crate) fn refused_as_changed(s: &mut App, which: impl Which, id: &str) {
-    let Some(card) = s.data.approvals.cards.get(id).cloned() else {
-        return;
-    };
-    if card.transient_preview.is_none() {
-        return;
-    }
-    s.panes.ask_dialog.preview_refused.note(&card);
     let which = s.windows.id_of(which);
     change_top(
         s,
         which,
         |opened| opened.id == id,
-        |opened| opened.preview.changed(),
+        |opened| opened.preview.leave(),
     );
+    s.wake_for_poll();
 }
 
 /// The poll of window `tx`'s frame: lands what came back for any window,
@@ -320,6 +315,27 @@ fn top_id(s: &App, which: WindowId) -> String {
     }
 }
 
+/// Whether an answer to card `id` is being signed or on its way, from any
+/// window. Approvals counts only the newest challenge it gave this computer.
+/// The window that asks for the password or the fingerprint takes the focus,
+/// so the text goes meanwhile, and opening it again as soon as the focus is
+/// back would have Approvals refuse the answer that carries the earlier one.
+fn answering(s: &App, id: &str) -> bool {
+    let sends = |dialog: &Dialog| {
+        matches!(dialog, Dialog::Ask(opened)
+            if opened.id == id && opened.approval_sending.is_some())
+    };
+    super::lasting::busy(s, id)
+        || s.windows.ids().into_iter().any(|which| {
+            let window = s.windows.get(which);
+            window.dialog.as_ref().is_some_and(sends)
+                || window
+                    .covered_dialogs
+                    .iter()
+                    .any(|(dialog, _)| sends(dialog))
+        })
+}
+
 /// Opens the text of the card on top in `which` when it is due there. A
 /// sample, and a window a script drives, open nothing.
 fn open_due(s: &mut App, which: WindowId) -> bool {
@@ -336,6 +352,12 @@ fn open_due(s: &mut App, which: WindowId) -> bool {
     if !opened
         .preview
         .due(card, now, &s.panes.ask_dialog.preview_refused)
+        || answering(s, &opened.id)
+        // The person is confirming a screen reader's press, or a permission
+        // review's answer is under way.
+        || crate::source::screen_reader::answering_card(s, which, opened.serial())
+        || opened.exchange.sending
+        || super::approval_view::permission::answering(s, which, opened)
     {
         return false;
     }

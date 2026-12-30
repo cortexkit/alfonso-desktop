@@ -844,10 +844,15 @@ impl Reviewed {
     }
 }
 
-/// Space on a focused scope chooses it, as Return and a press do; Escape
-/// is left to the modal, which closes the review and sends nothing.
+/// The arrows choose the other scope and take the keyboard with them, and
+/// Space chooses the focused one. Return doesn't: a person who presses it on a
+/// scope means the red button, and would then remove the permission from
+/// fewer computers than they saw. Escape is left to the modal, which closes
+/// the review and sends nothing.
 pub(crate) fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    if ev.mods != Mods::default() || ev.key != Key::Text(" ".into()) {
+    let space = ev.key == Key::Text(" ".into());
+    let arrow = matches!(ev.key, Key::Up | Key::Down | Key::Left | Key::Right);
+    if ev.mods != Mods::default() || !(space || arrow) {
         return false;
     }
     let window = s.windows.id_of(tx.window_key());
@@ -858,7 +863,15 @@ pub(crate) fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     for scope in [RemovalScope::ThisComputer, RemovalScope::AllComputers] {
         if focused.as_deref() == Some(choice_key(scope).as_str()) {
             if !tx.key_repeat() {
+                let scope = match scope {
+                    RemovalScope::ThisComputer if arrow => RemovalScope::AllComputers,
+                    RemovalScope::AllComputers if arrow => RemovalScope::ThisComputer,
+                    focused => focused,
+                };
                 choose(s, serial, scope, tx);
+                if arrow && top(s, window).is_some_and(|opened| opened.scope == scope) {
+                    crate::ui::focus(tx, choice_key(scope));
+                }
             }
             return true;
         }
@@ -1290,8 +1303,8 @@ fn choices(s: &InWindow, opened: &Opened, review: &Review) -> El {
                 .label(spoken)
                 .checked(choice.selected)
                 .focusable(true)
-                .tab_index(BODY_TAB)
-                .press_on_return()
+                // One stop for the group, on what is chosen now.
+                .tab_index(if choice.selected { BODY_TAB } else { -1 })
                 .cursor(Cursor::Pointer)
                 .w_full()
                 .min_w(0.)

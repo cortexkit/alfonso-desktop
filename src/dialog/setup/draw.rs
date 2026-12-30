@@ -349,7 +349,28 @@ pub(in crate::dialog) fn part_row_saying(
     run: Standing,
     line: &str,
 ) -> El {
-    let (glyph, ink) = match rules::part_mark(part, run) {
+    part_row_with(p, part, run, line, None, None)
+}
+
+pub(in crate::dialog) fn part_waiting(
+    p: &Palette,
+    part: &Part,
+    run: Standing,
+    line: &str,
+    action: Option<El>,
+) -> El {
+    part_row_with(p, part, run, line, Some(PartMark::Working), action)
+}
+
+fn part_row_with(
+    p: &Palette,
+    part: &Part,
+    run: Standing,
+    line: &str,
+    mark: Option<PartMark>,
+    action: Option<El>,
+) -> El {
+    let (glyph, ink) = match mark.unwrap_or_else(|| rules::part_mark(part, run)) {
         PartMark::Waiting => (&icons::CIRCLE_DASHED, p.ink_4),
         PartMark::Working => (&icons::LOADER_CIRCLE, p.ink_2),
         PartMark::Done => (&icons::CIRCLE_CHECK, p.ok),
@@ -357,14 +378,13 @@ pub(in crate::dialog) fn part_row_saying(
         PartMark::Limited => (&icons::CIRCLE_ALERT, p.warn),
         PartMark::Failed => (&icons::CIRCLE_X, p.danger),
     };
-    let failed = part.state == Some(PartState::Failed);
+    let failed = mark.is_none() && part.state == Some(PartState::Failed);
     let line = Some(line).filter(|line| !line.is_empty());
-    let limit = part
-        .state
-        .is_none()
+    let include_details = mark.is_none() && part.state.is_none();
+    let limit = include_details
         .then_some(part.plan.limit.as_deref())
         .flatten();
-    let size = (part.state.is_none() && part.plan.download_bytes > 0)
+    let size = (include_details && part.plan.download_bytes > 0)
         .then(|| rules::size(part.plan.download_bytes));
     let spoken = [Some(part.plan.name.as_str()), line, limit, size.as_deref()]
         .into_iter()
@@ -386,8 +406,12 @@ pub(in crate::dialog) fn part_row_saying(
             line.map(|line| words(line, 12., REGULAR, if failed { p.danger } else { p.ink_3 })),
         )
         .children(limit.map(|limit| words(limit, 12., REGULAR, p.ink_3)))
-        .children(rules::part_progress(part, run).map(|done| bar(p, done, 4.).mt(5.)));
-    row()
+        .children(
+            rules::part_progress(part, run)
+                .filter(|_| mark.is_none())
+                .map(|done| bar(p, done, 4.).mt(5.)),
+        );
+    let row = row()
         .role("listitem")
         .label(spoken)
         .w_full()
@@ -395,7 +419,6 @@ pub(in crate::dialog) fn part_row_saying(
         .px(14.)
         .py(S8)
         .gap(S10)
-        .items_baseline()
         .child(
             el().self_start()
                 .pt(1.)
@@ -403,7 +426,11 @@ pub(in crate::dialog) fn part_row_saying(
                 .a11y_hidden(),
         )
         .child(body.a11y_hidden())
-        .children(size.map(|size| frame_text(size, 12., 16., REGULAR, p.ink_3).a11y_hidden()))
+        .children(size.map(|size| frame_text(size, 12., 16., REGULAR, p.ink_3).a11y_hidden()));
+    match action {
+        Some(action) => row.items_center().child(action),
+        None => row.items_baseline(),
+    }
 }
 
 pub(in crate::dialog) fn bar(p: &Palette, done: f32, height: f32) -> El {

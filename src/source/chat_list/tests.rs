@@ -574,6 +574,40 @@ fn the_connection_goes_and_comes_back() {
     world.until("the third watch", |world| world.watches() == 3);
 }
 
+#[test]
+fn an_unlisted_fonsos_chat_stops_following_offscreen_but_can_be_read_again() {
+    let mut world = World::new();
+    world.fonso("planner");
+    world.data.residences.read = true;
+    world.data.fleet.replace(Vec::new());
+    assert!(world.live.reach(&mut world.data, "planner").is_some());
+    let pane = shown(PANE, "ses_planner");
+    let _events = world.watch("ses_planner", None);
+
+    world.show(&[]);
+    assert_eq!(world.here.watching(), 1, "one list still names the Fonso");
+    world.data.residences.rows.remove("planner");
+    world.poll();
+    world.until("the offscreen watch closed", |world| {
+        world.here.watching() == 0
+    });
+    world.pass(60);
+    assert_eq!(world.watches(), 1);
+
+    world.show(std::slice::from_ref(&pane));
+    world.until("the explicitly shown chat followed again", |world| {
+        world.watches() == 2
+    });
+    world.show(&[]);
+    world.until("the watch closed again", |world| world.here.watching() == 0);
+
+    world.fonso("planner");
+    world.show(&[pane]);
+    world.until("the returning Fonso's chat followed again", |world| {
+        world.watches() == 3
+    });
+}
+
 /// A dialog on a transcript that has no rows yet says that it can't be reached for
 /// as long as its computer is away, and until that computer has answered again.
 #[test]

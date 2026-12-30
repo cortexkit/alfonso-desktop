@@ -196,27 +196,6 @@ fn waiting(flow: &Flow, now: i64) -> bool {
         && !missed(flow, now)
 }
 
-/// How long after its time a flow with one time may still be about to run:
-/// Basal starts a late one within a minute, or right after it is back itself.
-const LATE_MS: i64 = 3 * 60 * 1000;
-
-/// A one-time schedule can be in the past with no completed run. The list
-/// does not tell us whether a late run is already pending.
-fn missed(flow: &Flow, now: i64) -> bool {
-    flow.state == "enabled"
-        && flow.hold.is_none()
-        && flow.last_run.is_none()
-        && only_time(flow).is_some_and(|at| at.saturating_add(LATE_MS) < now)
-}
-
-/// The instant at which `flow` runs, when it runs at one instant alone.
-pub(super) fn only_time(flow: &Flow) -> Option<i64> {
-    let schedule = flow.display.when.as_ref()?.schedule.as_ref()?;
-    (schedule.cron.is_none() && schedule.interval.is_none())
-        .then(|| schedule.at_ms())
-        .flatten()
-}
-
 /// A stored automation's end, as distinct from the time of a one-off reminder.
 pub(super) fn ends_at(flow: &Flow) -> Option<i64> {
     (flow.stored() && flow.state != "removed" && only_time(flow).is_none())
@@ -266,7 +245,7 @@ pub fn display_state(flow: &Flow, model: &Model) -> String {
         return "Waiting".into();
     }
     if missed(flow, model.now) {
-        return "Scheduled time passed".into();
+        return TIME_PASSED.into();
     }
     if flow.state == "enabled" && flow.hold.is_none() && failed(flow) {
         return "Last run failed".into();
@@ -554,6 +533,7 @@ pub struct Card {
     /// How an update stands beside the version the status is about, on a
     /// line of its own under it.
     pub update: Option<String>,
+    pub over_reason: Option<String>,
     pub tone: Tone,
     pub chip: Option<Chip>,
     pub avatar: Option<String>,
@@ -572,6 +552,7 @@ impl Card {
             self.place.as_deref(),
             self.hold.as_deref(),
             self.update.as_deref(),
+            self.over_reason.as_deref(),
         ]
         .into_iter()
         .flatten()
@@ -602,8 +583,13 @@ fn card(rows: &Rows<'_>, source: &Source<'_>, flow: &Flow, nested: bool) -> Card
     let (title, small_title) = flow_title(held, flow, at);
     let state = display_state(flow, model);
     let mut status = vec![state.clone()];
+    let scheduled = only_time(flow).and_then(|ms| instant(ms, at));
+    let shows_time = scheduled.is_some();
+    status.extend(scheduled);
     if flow.state == "removed" {
-        status.push(last_run(flow, at.now));
+        if !shows_time {
+            status.push(last_run(flow, at.now));
+        }
     } else if !state.starts_with("Turned off for ") {
         // In a group a row carries the avatar of the Fonso it reaches, and
         // its title mostly the name, as in "Tidy Mae’s board".
@@ -612,7 +598,7 @@ fn card(rows: &Rows<'_>, source: &Source<'_>, flow: &Flow, nested: bool) -> Card
         if !named {
             status.push(reach_line(flow, |agent| agent_name(model, agent)));
         }
-        if state != "Last run failed" && !waiting(flow, model.now) && flow.stored() {
+        if !shows_time && state != "Last run failed" && !waiting(flow, model.now) && flow.stored() {
             status.push(last_run(flow, at.now));
         }
     }
@@ -644,6 +630,7 @@ fn card(rows: &Rows<'_>, source: &Source<'_>, flow: &Flow, nested: bool) -> Card
         status: status.join(" · "),
         hold: hold.map(|hold| held_words(hold, source.place())),
         update: update_words(flow).map(|update| update.line),
+        over_reason: over_words(flow).map(str::to_owned),
         tone,
         chip: origin(flow, model, modules, nested).filter(|_| flow.stored()),
         avatar: (nested || flow.state == "removed")

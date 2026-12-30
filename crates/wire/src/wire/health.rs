@@ -12,9 +12,13 @@ use std::sync::Arc;
 
 use subc_client_rs::{CatalogList, ConnectionState, SubcConsumer, SupervisorEntry};
 pub use subc_control::SupervisorHealthEntry;
+pub use subc_control::SupervisorHealthReport;
 use subc_control::{SupervisorHealthStatus, TerminalExitKind};
+use subc_protocol::session::Causes;
 
 use super::setting_status::fleet_computers::{LIST_CAPABILITY, READ_CAPABILITY};
+use super::shared_permissions_use;
+use super::start_anew::{IdentityError, Report as IdentityReport};
 use super::{Link, reconnect};
 
 /// The page about CortexKit's modules on this computer, by its title: their
@@ -22,6 +26,12 @@ use super::{Link, reconnect};
 /// names it the same.
 pub const STATUS_PAGE_PLACE: &str = "CortexKit on this computer";
 pub const MODULES_COMMAND: &str = STATUS_PAGE_PLACE;
+
+pub const SUPERVISOR_DRAIN_NOW: &str = "supervisor.drain_now";
+
+pub fn offers_drain_now(subc_ops: &[String]) -> bool {
+    subc_ops.iter().any(|op| op == SUPERVISOR_DRAIN_NOW)
+}
 
 /// Module labels and the live service declarations used by the window.
 /// A label or an icon is never evidence that a module supports an operation.
@@ -35,6 +45,8 @@ pub struct ModuleNames {
     analytics_origin: bool,
     shared_credit_history: bool,
     tracker_spawn: Option<u64>,
+    start_anew: bool,
+    shared_permissions_use: bool,
     command_card_presence: bool,
     permissions_revoke_all: bool,
     permissions_went_back: bool,
@@ -142,6 +154,11 @@ impl ModuleNames {
                 .iter()
                 .find(|row| row.module_id == super::Op::SpendReport.module())
                 .and_then(|row| row.spawn),
+            start_anew: super::served::serves(catalog, super::Op::CallosumStartAnew),
+            shared_permissions_use: super::served::serves(
+                catalog,
+                super::Op::CallosumSharedPermissionsUse,
+            ),
             routing_page: super::provider_of(catalog, super::routing_page::CAPABILITY)
                 .is_ok_and(|id| id == super::Op::RoutingSettingsPage.module()),
             local_token_keys: super::provider_of(catalog, "token-key-local-create/v1")
@@ -259,6 +276,14 @@ impl ModuleNames {
         self.shared_credit_history
     }
 
+    pub fn start_anew(&self) -> bool {
+        self.start_anew && !self.relisting
+    }
+
+    pub fn shared_permissions_use(&self) -> bool {
+        self.shared_permissions_use && !self.relisting
+    }
+
     /// Two lists can straddle a restart without showing the stopped process.
     /// A pause in the catalog watch alone is not a restart.
     pub fn tracker_returned_since(&self, before: &Self) -> bool {
@@ -320,6 +345,18 @@ impl ModuleNames {
     /// come and go with every module that restarts.
     pub fn rules_prepare(&self) -> bool {
         self.rules_prepare
+    }
+
+    /// Service Connections before 0.1.21 can list `rules.prepare`, but it
+    /// returns no signing records. Keep the old form's layout on those
+    /// versions. A missing version can't tell us whether to expect a record.
+    pub fn rules_prepare_reserves_room(&self) -> bool {
+        self.rules_prepare()
+            && self
+                .marks
+                .get(super::Op::ConnectionRulePrepare.module())
+                .and_then(|module| semver::Version::parse(module.version.as_deref()?).ok())
+                .is_none_or(|version| version >= semver::Version::new(0, 1, 21))
     }
 
     /// `None` means the provider list is unavailable. An empty set means
@@ -388,6 +425,8 @@ impl ModuleNames {
         let page = std::mem::take(&mut self.routing_page);
         let origin = std::mem::take(&mut self.analytics_origin);
         let credit = std::mem::take(&mut self.shared_credit_history);
+        let start_anew = std::mem::take(&mut self.start_anew);
+        let shared_permissions_use = std::mem::take(&mut self.shared_permissions_use);
         let media = self.media_providers.take();
         let media_changed = media.is_some();
         let notes_changed = if relisting {
@@ -425,6 +464,8 @@ impl ModuleNames {
             || page
             || origin
             || credit
+            || start_anew
+            || shared_permissions_use
             || listed
     }
 
@@ -568,6 +609,7 @@ impl Summary {
 #[derive(Default)]
 pub struct Health {
     entries: Option<Vec<SupervisorHealthEntry>>,
+    causes: HashMap<String, Causes>,
     roster: Option<Vec<SupervisorEntry>>,
     /// The transport to Subconscious is down right now: set when it drops,
     /// cleared when it comes back or a health read answers.
@@ -816,10 +858,30 @@ impl Health {
     /// Returns whether the reported health, last failure or transport
     /// indication changed. Entry metadata not used in the report is ignored.
     pub fn apply_entries(&mut self, read: Result<Vec<SupervisorHealthEntry>, String>) -> bool {
+        self.apply_reports(read.map(|entries| {
+            entries
+                .into_iter()
+                .map(|entry| SupervisorHealthReport::new(entry, None))
+                .collect()
+        }))
+    }
+
+    pub fn apply_reports(&mut self, read: Result<Vec<SupervisorHealthReport>, String>) -> bool {
         match read {
-            Ok(entries) => {
+            Ok(reports) => {
+                let mut causes = HashMap::new();
+                let entries: Vec<_> = reports
+                    .into_iter()
+                    .map(|report| {
+                        if let Some(found) = report.causes() {
+                            causes.insert(report.entry().module_id.clone(), found.clone());
+                        }
+                        report.into_entry()
+                    })
+                    .collect();
                 let changed = self.failed.is_some()
                     || self.link_dropped
+                    || self.causes != causes
                     || self.entries.as_ref().is_none_or(|held| {
                         held.len() != entries.len()
                             || held.iter().zip(&entries).any(|(a, b)| {
@@ -831,6 +893,7 @@ impl Health {
                             })
                     });
                 self.entries = Some(entries);
+                self.causes = causes;
                 self.failed = None;
                 // An answer means the link is back, even if word of that
                 // hasn't arrived yet.
@@ -894,6 +957,67 @@ impl Health {
 
     pub fn held_roster(&self) -> Option<&[SupervisorEntry]> {
         self.roster.as_deref()
+    }
+
+    /// The cached health report belongs to the old process until it is probed
+    /// again after that process exited. Don't put its old button on a new one.
+    fn current_callosum(&self) -> Option<(&SupervisorHealthEntry, Option<u64>)> {
+        if self.link_dropped || self.failed.is_some() {
+            return None;
+        }
+        let module = super::Op::CallosumStartAnew.module();
+        let row = self
+            .held_roster()
+            .iter()
+            .flat_map(|rows| rows.iter())
+            .find(|row| row.module_id == module);
+        if row.is_some_and(|row| !row.enabled || row.state == "failed") {
+            return None;
+        }
+        let entry = self
+            .held_entries()?
+            .iter()
+            .find(|row| row.module_id == module)?;
+        if matches!(
+            entry.status,
+            SupervisorHealthStatus::Unknown | SupervisorHealthStatus::Unresponsive
+        ) {
+            return None;
+        }
+        let exited = row.and_then(|row| row.last_exit_ms);
+        if exited.is_some_and(|exit| entry.last_probe_ms.is_none_or(|probe| probe <= exit)) {
+            return None;
+        }
+        Some((entry, exited))
+    }
+
+    pub fn callosum_identity(&self) -> Option<IdentityReport> {
+        let (entry, exited) = self.current_callosum()?;
+        let metrics = entry.metrics.as_ref();
+        Some(IdentityReport {
+            issue: metrics.and_then(IdentityError::from_metrics),
+            starting_anew: metrics
+                .and_then(|m| m.get("startup_stage"))
+                .and_then(serde_json::Value::as_str)
+                == Some("start_anew"),
+            probed: entry.last_probe_ms,
+            exited,
+        })
+    }
+
+    pub fn callosum_shared_permissions(&self) -> Option<shared_permissions_use::Report> {
+        let (entry, exited) = self.current_callosum()?;
+        let work_not_confirmed = self.causes.get(&entry.module_id).is_some_and(|causes| {
+            causes
+                .as_slice()
+                .iter()
+                .any(|cause| cause.code == shared_permissions_use::CAUSE)
+        });
+        Some(shared_permissions_use::Report {
+            work_not_confirmed,
+            probed: entry.last_probe_ms,
+            exited,
+        })
     }
 
     /// The counts and troubles, once a health read has answered.
@@ -970,11 +1094,11 @@ impl Health {
 }
 
 /// Reads every module's stored health record.
-pub async fn read(consumer: Arc<SubcConsumer>) -> Result<Vec<SupervisorHealthEntry>, String> {
+pub async fn read(consumer: Arc<SubcConsumer>) -> Result<Vec<SupervisorHealthReport>, String> {
     consumer
-        .supervisor_health()
+        .supervisor_health_reports()
         .await
-        .map(|reply| reply.modules)
+        .map(subc_control::SupervisorHealthReports::into_modules)
         .map_err(|error| error.to_string())
 }
 
@@ -989,6 +1113,51 @@ pub async fn read_roster(consumer: Arc<SubcConsumer>) -> Result<Vec<SupervisorEn
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn restarting_a_part_early_needs_exactly_the_listed_operation() {
+        use super::offers_drain_now;
+
+        assert!(!offers_drain_now(&[]));
+        assert!(!offers_drain_now(&[
+            "supervisor.restart".into(),
+            "supervisor.drain_now_other".into()
+        ]));
+        assert!(offers_drain_now(&["supervisor.drain_now".into()]));
+    }
+
+    #[test]
+    fn drain_recordings_agree_about_the_wait_and_do_not_break_the_roster() {
+        use crate::setup::waiting::Work;
+        use serde_json::Value;
+
+        let report: Value = serde_json::from_str(include_str!(
+            "../../../../fixtures/drain-wait-v1/module-report.json"
+        ))
+        .unwrap();
+        let roster = include_str!("../../../../fixtures/drain-wait-v1/supervisor-list.json");
+        let subc_control::ClientControlResponse::SupervisorList { modules, .. } =
+            serde_json::from_str(roster).unwrap()
+        else {
+            panic!("expected a bare supervisor.list reply");
+        };
+        assert_eq!(modules[0].module_id, "example-runner");
+        let roster: Value = serde_json::from_str(roster).unwrap();
+        assert_eq!(roster["modules"][0]["accepting_drain"], true);
+        let observed = &roster["modules"][0]["drain"];
+        assert_eq!(observed["ends_in_ms"], 180_000);
+        let original: Work = serde_json::from_value(report["waiting"][0].clone()).unwrap();
+        let later: Work = serde_json::from_value(observed["waiting"][0].clone()).unwrap();
+        assert_eq!(original.kind, "consultation");
+        assert_eq!(original.phase.as_deref(), Some("answer"));
+        assert_eq!(
+            later,
+            Work {
+                since_ms: original.since_ms + 2_000,
+                ..original
+            }
+        );
+    }
+
     #[test]
     fn release_install_requires_a_live_list_of_known_releases() {
         let names = |modules| {

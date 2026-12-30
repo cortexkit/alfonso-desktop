@@ -45,10 +45,9 @@ mod tests {
     use super::*;
     use crate::wire::memories::{Failure, RefusalKind};
 
-    const LIST: &[u8] = fixture_bytes!("project-removed-v1-pretag/removed-list.json");
-    const EMPTY: &[u8] = fixture_bytes!("project-removed-v1-pretag/removed-empty.json");
-    const FORBIDDEN: &[u8] =
-        fixture_bytes!("project-removed-v1-pretag/removed-caller-forbidden.json");
+    const LIST: &[u8] = fixture_bytes!("project-removed-v1/removed-list.json");
+    const EMPTY: &[u8] = fixture_bytes!("project-removed-v1/removed-empty.json");
+    const FORBIDDEN: &[u8] = fixture_bytes!("project-removed-v1/removed-caller-forbidden.json");
 
     #[test]
     fn the_recorded_list_names_each_removed_project_the_last_one_first() {

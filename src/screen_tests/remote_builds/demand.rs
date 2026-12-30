@@ -75,15 +75,17 @@ fn a_window_that_only_looks_asks_for_no_answer_but_draws_the_one_held() {
     answer(&mut rt, positive(ACCOUNT, START));
     wait_for(&mut rt, |rt| in_list(rt, MOTOR) && control(rt, LIMIT));
     rt.update(|s, _| watch.end(&mut s.data));
+    wait_for(&mut rt, |rt| proof(rt).is_none());
+    assert!(in_list(&rt, MOTOR) && control(&rt, LIMIT));
+    deny(&mut rt, &watch);
     wait_for(&mut rt, |rt| !in_list(rt, MOTOR) && !control(rt, LIMIT));
 }
 
 /// Two windows a person uses, A on AFT's page and B on Remote Builds',
 /// share one read. While B's next visit reads again, the answer held stays
-/// drawn in both, and the same account's renewal changes nothing. When it
-/// is lost B draws Appearance and keeps its page, which comes back with
-/// the answer. After B closes, A's visit still stands: at the answer's
-/// deadline A hides the group and reads once more.
+/// drawn in both, and the same account's renewal changes nothing. A relist
+/// retires proof without moving either page. After B closes, A still
+/// renews at the deadline without hiding the group.
 #[test]
 fn two_windows_share_one_answer_and_keep_their_own_pages() {
     let _ = crate::state::OPTIONS.set(crate::state::Options {
@@ -160,8 +162,9 @@ fn two_windows_share_one_answer_and_keep_their_own_pages() {
 
     rt.update(|s, _| watch.end(&mut s.data));
     draw(&mut rt);
-    assert!(!control(&rt, LIMIT) && !in_b(&mut rt, POOL));
-    assert_eq!(b_page(&rt), (motor.clone(), Page::Appearance));
+    assert!(control(&rt, LIMIT) && in_b(&mut rt, POOL));
+    assert_eq!(proof(&rt), None);
+    assert_eq!(b_page(&rt), (motor.clone(), motor));
     rt.update(|s, _| watch.relist(&mut s.data));
     answer(&mut rt, positive(ACCOUNT, renewed));
     draw(&mut rt);
@@ -172,7 +175,7 @@ fn two_windows_share_one_answer_and_keep_their_own_pages() {
     clock(&rt).set(renewed + VALID);
     settle(&mut rt, 3);
     assert_eq!(proof(&rt), None);
-    assert!(!control(&rt, LIMIT));
+    assert!(control(&rt, LIMIT));
     answer(&mut rt, positive(ACCOUNT, renewed + VALID));
     wait_for(&mut rt, |rt| control(rt, LIMIT));
     assert_eq!(applies(&rt), 0);

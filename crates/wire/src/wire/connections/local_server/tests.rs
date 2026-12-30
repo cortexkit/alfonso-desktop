@@ -5,9 +5,9 @@ use super::super::decode_overview;
 use super::*;
 
 const REMOVE: &str = fixture!("connections-app-v1.17/mcp-remove.json");
-const REMOVE_LOCAL: &str = fixture!("connections-local-mcp-v1.6/remove.json");
-const OVERVIEW: &str = fixture!("connections-local-mcp-v1.6/overview.json");
-const ACCEPT: &str = fixture!("connections-local-mcp-v1.6/accept-change.json");
+const REMOVE_LOCAL: &str = fixture!("plexus-0.1.23-pretag/connections-local-mcp-v1/remove.json");
+const OVERVIEW: &str = fixture!("plexus-0.1.23-pretag/connections-local-mcp-v1/overview.json");
+const ACCEPT: &str = fixture!("plexus-0.1.23-pretag/connections-local-mcp-v1/accept-change.json");
 
 fn body(value: &Value) -> Result<Vec<u8>, CallError> {
     Ok(serde_json::to_vec(value).unwrap())

@@ -913,20 +913,39 @@ fn detail_text(value: &str, style: TextStyle, color: rune::Color) -> El {
 }
 
 fn facts<'a>(p: &'a Palette, facts: &'a [Fact]) -> impl Iterator<Item = El> + 'a {
-    facts
-        .iter()
-        .map(|fact| pair(p, &fact.label, &fact.value, fact.code))
+    facts.iter().map(|fact| {
+        if fact.argument_lines {
+            detail_pair(
+                p,
+                &fact.label,
+                col().min_w(0.).children(
+                    fact.value
+                        .split('\n')
+                        .map(|line| detail_text(line, CODE, p.ink)),
+                ),
+            )
+        } else {
+            pair(p, &fact.label, &fact.value, fact.code)
+        }
+    })
 }
 
 fn pair(p: &Palette, name: &str, value: &str, code: bool) -> El {
-    let style = QUESTION;
+    detail_pair(
+        p,
+        name,
+        detail_text(value, if code { CODE } else { QUESTION }, p.ink),
+    )
+}
+
+fn detail_pair(p: &Palette, name: &str, value: El) -> El {
     row()
         .w_full()
         .min_w(0.)
         .items_start()
         .gap(S12)
-        .child(detail_text(name, style, p.ink_3).w(116.).min_w(62.))
-        .child(detail_text(value, if code { CODE } else { style }, p.ink).grow(1.))
+        .child(detail_text(name, QUESTION, p.ink_3).w(116.).min_w(62.))
+        .child(value.grow(1.))
 }
 
 fn details(p: &Palette, pane: u64, opened: &Opened) -> El {

@@ -616,6 +616,7 @@ mod tests {
             model: String::new(),
             mc: false,
             state: AgentState::Idle,
+            paused: None,
             since,
             pending: None,
             creature: None,

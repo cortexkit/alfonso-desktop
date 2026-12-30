@@ -105,6 +105,11 @@ impl Step {
         self.text.run_id.as_deref()
     }
 
+    /// An opaque grouping key from a compact bar, not a harness run ID.
+    pub fn turn(&self) -> Option<&str> {
+        self.text.turn.as_deref()
+    }
+
     pub fn finish(&self) -> Option<&str> {
         self.text.finish.as_deref()
     }
@@ -311,6 +316,7 @@ struct Profile {
     model: Option<Arc<str>>,
     provider: Option<Arc<str>>,
     run_id: Option<Arc<str>>,
+    turn: Option<Arc<str>>,
     finish: Option<Arc<str>>,
     service_tiers: ServiceTiers,
 }
@@ -323,6 +329,7 @@ impl Profile {
             model: row.model.as_deref().map(&mut text),
             provider: row.provider.as_deref().map(&mut text),
             run_id: row.run_id.as_deref().map(&mut text),
+            turn: None,
             finish: row.finish.as_deref().map(&mut text),
             service_tiers: ServiceTiers {
                 applied: row.service_tier_applied.as_deref().map(&mut text),
@@ -338,6 +345,7 @@ impl Profile {
             self.model.as_ref(),
             self.provider.as_ref(),
             self.run_id.as_ref(),
+            self.turn.as_ref(),
             self.finish.as_ref(),
             self.service_tiers.applied.as_ref(),
             self.service_tiers.served.as_ref(),
@@ -363,10 +371,28 @@ impl Shared {
             model: None,
             provider: None,
             run_id: None,
+            turn: row.detail.turn.as_deref().map(&mut *text),
             finish: None,
-            service_tiers: ServiceTiers::default(),
+            service_tiers: ServiceTiers {
+                applied: row.detail.service_tier_applied.as_deref().map(&mut *text),
+                served: row.detail.service_tier_served.as_deref().map(text),
+            },
         });
-        let counts = [row.cache_read, None, None, None, None, None, None, None];
+        let cause = row.detail.cause.as_ref().map(CacheCause::of);
+        let view_version = row
+            .detail
+            .view_version
+            .filter(|_| cause == Some(CacheCause::ViewChanged));
+        let counts = [
+            row.cache_read,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            view_version,
+        ];
         // A summary omits input and cache write counts, but their estimates
         // still make the prompt total approximate. Keep those marks without
         // making up values for the step log.
@@ -388,7 +414,7 @@ impl Shared {
             counts: Quantities::new(counts),
             estimated,
             health: Health::of(&row.verdict),
-            cause: None,
+            cause,
             recorded: row.source != StepSource::Runner,
         })
     }
@@ -410,6 +436,7 @@ impl Shared {
             model: row.model.as_deref().map(&mut *text),
             provider: row.provider.as_deref().map(&mut *text),
             run_id: row.run_id.as_deref().map(&mut *text),
+            turn: None,
             finish: row.finish.as_deref().map(&mut *text),
             service_tiers: ServiceTiers {
                 applied: row.service_tier_applied.as_deref().map(&mut *text),

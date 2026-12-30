@@ -37,10 +37,13 @@ use std::sync::Arc;
 use serde_json::{Map, Value};
 
 use crate::wire::consent::{
-    CHOICE_FEATURES, Card, Choice, FLEET_FEATURES, HOUR_FEATURES, grants_sign_in, with_sign_in,
+    CHOICE_FEATURES, Card, Choice, FLEET_FEATURES, HOUR_FEATURES, PROGRAM_INPUT_FEATURES,
+    grants_sign_in, with_sign_in,
 };
 use crate::wire::vault_approval::Duration;
-use crate::wire::vault_cards::{FleetUse, VaultCard, names_hour, names_sign_in};
+use crate::wire::vault_cards::{
+    FleetUse, VaultCard, names_hour, names_program_input, names_sign_in,
+};
 
 pub mod decline;
 pub mod local;
@@ -52,6 +55,8 @@ pub mod readback;
 mod decline_tests;
 #[cfg(test)]
 mod local_tests;
+#[cfg(test)]
+mod program_input_tests;
 #[cfg(test)]
 mod readback_tests;
 #[cfg(test)]
@@ -230,6 +235,7 @@ pub struct Filing {
     /// Its yes also covers signing in with a saved login, as far as that can
     /// be read of a card that may be unreadable.
     signs_in: bool,
+    program_input: bool,
     hour: bool,
 }
 
@@ -242,6 +248,7 @@ impl Filing {
         marked.then(|| {
             Arc::new(Self {
                 signs_in: grants_sign_in(&card["grant"]) || names_sign_in(card),
+                program_input: names_program_input(card),
                 hour: crate::grant_review::offers_hour(&card["grant"]) || names_hour(card),
                 members: KEPT
                     .iter()
@@ -284,6 +291,8 @@ impl Filing {
             &HOUR_FEATURES
         } else if self.offers_choice() {
             &CHOICE_FEATURES
+        } else if self.program_input && allow_enabled() {
+            &PROGRAM_INPUT_FEATURES
         } else {
             &FLEET_FEATURES
         };

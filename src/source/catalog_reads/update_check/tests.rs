@@ -43,8 +43,10 @@ impl Desktop {
     fn with_run(run: Run) -> Self {
         let mut app = App::with_clock(Default::default(), None, run, run.clock_with(true, || 0));
         *app.data.updates = Some(crate::panes::settings::UpdatesSource {
+            opening: None,
             facts: Updates {
                 checked_at: None,
+                own: Default::default(),
                 computer: Section::Checking,
                 catalog: Section::Checking,
             },
@@ -1209,9 +1211,48 @@ fn partial_reply() -> Value {
 /// come from the Catalog.
 fn catalog_only(facts: &Updates) -> Updates {
     Updates {
+        own: Default::default(),
         computer: Section::Unavailable,
         ..facts.clone()
     }
+}
+
+#[test]
+fn software_updates_from_a_failed_check_keep_the_previous_list() {
+    use alfonso_core::panes::settings::updates::{Action, RESTART};
+
+    let mut d = Desktop::new();
+    assert!(crate::source::catalog_reads::refresh_updates(&mut d.app));
+    let prior = d.facts().computer();
+    assert_eq!(prior.rows.len(), 1);
+
+    let mut report: Value = serde_json::from_str(include_str!(
+        "../../../../fixtures/updates-v1/ck-index-stale.json"
+    ))
+    .unwrap();
+    report["app"]["restart_needed"] = json!(true);
+    report["app"]["staged"] = json!({
+        "version": "1.2.4", "sha256": "ab", "verified_at_ms": 1,
+    });
+    d.app.data.software.0 = Report::Snapshot(Arc::new(subc_client_rs::UpdatesStatus::new(
+        Some(serde_json::from_value(report).unwrap()),
+        false,
+    )));
+    assert!(crate::source::catalog_reads::refresh_updates(&mut d.app));
+    let facts = d.facts();
+    let shown = facts.computer();
+    assert_eq!(
+        shown.rows[0].title.as_deref(),
+        Some("Alfonso 1.2.4 is ready")
+    );
+    assert_eq!(
+        shown.rows[0].action,
+        Some((RESTART, Action::RestartAlfonso))
+    );
+    assert_eq!(shown.rows[1..], prior.rows);
+    assert_eq!(shown.all, prior.all);
+    assert!(facts.title_entry());
+    assert_eq!(facts.restarts_into(), Some("1.2.4"));
 }
 
 /// A verified check that couldn't reach every registry offers the update

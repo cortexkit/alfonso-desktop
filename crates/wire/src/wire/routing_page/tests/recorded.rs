@@ -16,8 +16,8 @@ const PAID_CHOICE: &str = fixture!("route-settings-page-v1.1/paid-choice.json");
 const NEW_COMPUTER: &str = fixture!("route-settings-page-v1.4/page.json");
 const CLASSIFICATION: &str = fixture!("route-settings-page-v1.5/page.json");
 const CLASSIFICATION_SIMULATION: &str = fixture!("route-settings-page-v1.5/simulate.json");
-const LATER: &str = fixture!("route-settings-page-v1.6-pretag/page.json");
-const LATER_SIMULATION: &str = fixture!("route-settings-page-v1.6-pretag/simulate.json");
+const LATER: &str = fixture!("route-settings-page-v1.6/page.json");
+const LATER_SIMULATION: &str = fixture!("route-settings-page-v1.6/simulate.json");
 const REFUSALS: &str = fixture!("route-settings-page-v1.1/refusals.json");
 
 #[derive(serde::Deserialize)]

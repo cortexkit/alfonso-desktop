@@ -358,6 +358,8 @@ pub enum Recovery {
     /// The dialog that makes a key, over the page. A window that already shows
     /// a dialog for the key comes forward instead.
     NewKey,
+    /// The same dialog without leaving the pane that offered it.
+    NewKeyHere,
 }
 
 /// What of Computers the person gets.
@@ -384,6 +386,9 @@ pub fn go(s: &mut App, to: Go, tx: &mut Tx) {
         Go::Recovery {
             on: Recovery::NewKey,
         } => sign_ins::recovery::open_new_key(s, tx),
+        Go::Recovery {
+            on: Recovery::NewKeyHere,
+        } => sign_ins::recovery::open_new_key_here(s, tx),
         Go::Computers {
             on: Computers::List,
         } => computers::open_list(s, tx),

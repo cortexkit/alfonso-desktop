@@ -159,7 +159,7 @@ fn every_recorded_case_replays_from_the_start_the_app_sends() {
 #[test]
 fn the_vault_names_the_new_account_even_when_the_saved_one_is_unknown() {
     let cases: Value =
-        serde_json::from_str(fixture!("login-account-change-v1-pretag/cases.json")).unwrap();
+        serde_json::from_str(fixture!("login-account-change-v1.1/cases.json")).unwrap();
     for name in ["other_account", "saved_account_unknown"] {
         let case = &cases[name];
         let mut route = before(case);

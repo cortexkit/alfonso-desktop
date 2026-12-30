@@ -22,11 +22,19 @@ pub(super) enum Preview {
     Fleet,
     /// A fleet-mode list in a pane narrow enough for its rows to stack.
     FleetNarrow,
+    Reports,
 }
 
 pub(crate) const SCENES: &[crate::Scene] = &[
     ("story-rest", |s| show(s, Preview::Rest)),
     ("story-opened", |s| show(s, Preview::Opened)),
+    ("secrets-edit-opened", super::edit_scenes::opened),
+    ("secrets-edit-websites", super::edit_scenes::websites),
+    ("secrets-edit-replace", super::edit_scenes::replacement),
+    ("secrets-edit-awaits", super::edit_scenes::awaits),
+    ("secrets-edit-behind", super::edit_scenes::behind),
+    ("secrets-edit-refused", super::edit_scenes::refused),
+    ("secrets-edit-long", super::edit_scenes::long),
     ("story-add-key", |s| show(s, Preview::AddKey)),
     ("secrets-service-key-too-short", key_too_short_scene),
     ("secrets-service-key-unusable-refused", key_refused_scene),
@@ -71,6 +79,16 @@ pub(crate) const SCENES: &[crate::Scene] = &[
     }),
     ("secrets-fleet-elsewhere", super::fleet_scenes::elsewhere),
     ("secrets-fleet-removing", super::fleet_scenes::removing),
+    ("secrets-reported", super::reported_scenes::list),
+    (
+        "secrets-reported-question",
+        super::reported_scenes::question,
+    ),
+    ("secrets-reported-waiting", super::reported_scenes::waiting),
+    (
+        "secrets-reported-incomplete",
+        super::reported_scenes::incomplete,
+    ),
     (
         "secrets-fleet-catching-up",
         super::fleet_scenes::catching_up,
@@ -307,7 +325,7 @@ pub(in crate::panes::sign_ins) fn show_with_conflict(s: &mut App, name: &str, co
     });
 }
 
-fn show_rows(s: &mut App, preview: Preview, change: impl FnOnce(&mut Vec<Value>)) {
+pub(super) fn show_rows(s: &mut App, preview: Preview, change: impl FnOnce(&mut Vec<Value>)) {
     s.windows.scene_mut().gate.look_only();
     s.show_view_keyed(super::super::TITLE);
     *s.windows.scene_mut().rail_open = false;

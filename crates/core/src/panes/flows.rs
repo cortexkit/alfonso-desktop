@@ -10,8 +10,8 @@ use std::time::{Duration, Instant};
 use crate::gate::Operation;
 use crate::model::{Model, ago_phrase, clock, day};
 use crate::wire::flows::{
-    Audience, FirstAttempt, Flow, Flows, InstallHold, Keeper, KeyNeeded, Name, Overview, Run,
-    Scope, Standing, Toggle,
+    Audience, FirstAttempt, Flow, Flows, InstallHold, Keeper, KeyNeeded, Name, OverReason,
+    Overview, Run, Scope, Standing, Toggle,
 };
 use crate::wire::health::ModuleNames;
 
@@ -58,6 +58,20 @@ pub const ARMED_FOR: Duration = Duration::from_secs(5);
 /// Said under a persona flow's Turn off or Turn on when Prefrontal refused
 /// the change or its list couldn't be read again after it.
 pub const SWITCH_REFUSED: &str = "This automation can’t be turned off here.";
+
+fn over_words(flow: &Flow) -> Option<&str> {
+    Some(match flow.over_reason.as_ref()? {
+        OverReason::ReminderSkippedByUndo => {
+            "This reminder came due while a restored copy of the data was in use. \
+             It may already have been sent, so it wasn’t sent again."
+        }
+        OverReason::AutomationSkippedByUndo => {
+            "This automation came due while a restored copy of the data was in use. \
+             It may already have run, so it wasn’t run again."
+        }
+        OverReason::Other(message) => message,
+    })
+}
 
 /// A reminder can run once when resumed late. An empty run history does not
 /// prove that it will: a previous run can have left the history already.
@@ -456,6 +470,7 @@ pub enum Section<'a> {
         words: String,
     },
     Facts(Vec<Fact>),
+    OverReason(&'a str),
     Notice(Notice<'a>),
     /// A caption over one sentence naming operations or destinations.
     Text {
@@ -743,6 +758,7 @@ pub fn details_over<'a>(
         }
     }
     sections.push(Section::Facts(facts));
+    sections.extend(over_words(flow).map(Section::OverReason));
     sections.extend(do_there);
     match full {
         None => sections.push(Section::Notice(Notice::Reading)),
@@ -1196,6 +1212,7 @@ mod tests {
             title: "F".into(),
             purpose: String::new(),
             state: state.into(),
+            over_reason: None,
             trigger: String::new(),
             version: Some(1),
             owner: owner.map(str::to_string),

@@ -20,6 +20,31 @@ fn sample(file: &[u8]) -> Value {
     serde_json::from_slice(file).expect("a pinned sample")
 }
 
+#[test]
+fn plexus_0123_overview_still_reads_with_github_app_installation_states() {
+    for bytes in [
+        fixture_bytes!("plexus-0.1.23-pretag/connections-app-v1/overview-github-app-held.json")
+            .as_slice(),
+        fixture_bytes!("plexus-0.1.23-pretag/connections-app-v1/overview-github-app-ended.json")
+            .as_slice(),
+    ] {
+        let mut body = sample(bytes);
+        let overview = decode_overview(bytes).unwrap();
+        assert_eq!(Some(overview.digest.as_str()), body["digest"].as_str());
+        assert!(overview.connections_complete);
+        assert!(overview.connections.is_empty());
+        assert!(overview.bots.is_empty());
+        // Desktop gets the repository's standing from github.coverage. A new
+        // installation status in the overview must not make the read fail.
+        body["github_app"]["status"] = json!("future_status");
+        let wrapped = json!({"result": body});
+        assert_eq!(
+            decode_overview(wrapped.to_string().as_bytes()).unwrap(),
+            overview
+        );
+    }
+}
+
 /// A recorded error frame's body, as the client hands it over.
 fn refusal(frame: &Value) -> CallError {
     assert_eq!(frame["type"], "Error", "the sample is an error frame");

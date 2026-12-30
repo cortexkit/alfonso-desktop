@@ -282,18 +282,18 @@ fn the_account_area_does_not_imply_that_the_computers_were_read() {
         list: None,
         desktop: Some(_),
         ..
-    } = view(&held, desktop)
+    } = view(&held, desktop, &[])
     else {
         panic!("the account area must not turn an unread list into an empty one");
     };
     assert!(matches!(
-        view(&held, None::<()>),
+        view(&held, None::<()>, &[]),
         View::Notice(Notice::Reading)
     ));
 
     held.apply_read(Err("The computers can’t be reached.".into()));
     assert!(matches!(
-        view(&held, desktop),
+        view(&held, desktop, &[]),
         View::Column {
             message: Some(Notice::Failed("The computers can’t be reached.")),
             ..
@@ -309,7 +309,7 @@ fn the_account_area_does_not_imply_that_the_computers_were_read() {
     )));
     held.apply_read(Err("The computers can’t be reached.".into()));
     assert!(matches!(
-        view(&held, desktop),
+        view(&held, desktop, &[]),
         View::Column {
             message: Some(Notice::Empty),
             ..
@@ -318,7 +318,7 @@ fn the_account_area_does_not_imply_that_the_computers_were_read() {
 }
 
 #[test]
-fn computers_relay_is_short_in_the_row_and_full_inside() {
+fn computers_relay_is_short_when_closed_and_full_in_the_open_heading() {
     let candidate = computer("Test VM", "paired");
     let relay = device("established", Some("relay"));
     let closed = card(
@@ -332,7 +332,7 @@ fn computers_relay_is_short_in_the_row_and_full_inside() {
     );
     assert_eq!(
         closed.summary, "Linux · Connected",
-        "the relay belongs in the opened facts, not the row"
+        "a closed row keeps its compact summary"
     );
     assert!(closed.detail.is_none());
     let opened = card(
@@ -346,26 +346,23 @@ fn computers_relay_is_short_in_the_row_and_full_inside() {
     );
     assert_eq!(
         opened.summary,
-        "Linux · Connected · Its Fonsos show in this app"
+        "Linux · Connected through the relay · Its Fonsos show in this app"
     );
     let detail = opened.detail.unwrap();
     assert_eq!(detail.connection, "Through the relay");
     assert_eq!(
         detail.sharing_caption.as_deref(),
-        Some("What Test VM may do on mac-garden")
+        Some("What Test VM may do here")
     );
-    assert_eq!(detail.permissions[0].1.label, "Add phones to mac-garden");
-    assert_eq!(
-        detail.permissions[1].1.label,
-        "Add desktop apps to mac-garden"
-    );
+    assert_eq!(detail.permissions[0].1.label, "Add phones");
+    assert_eq!(detail.permissions[1].1.label, "Add desktop apps");
     assert_eq!(
         detail
             .buttons
             .iter()
             .map(|button| button.label.as_str())
             .collect::<Vec<_>>(),
-        ["Add a phone or app to Test VM", "Unpair Test VM"]
+        ["Add a phone or app to Test VM", "Unpair…"]
     );
     let direct = device("established", None);
     assert_eq!(
@@ -432,7 +429,7 @@ fn a_row_says_that_a_computer_which_is_back_needs_to_be_paired_again() {
 #[test]
 fn callosum_recordings_the_returned_computer_explains_why_to_pair_again() {
     let vectors: serde_json::Value =
-        serde_json::from_str(fixture!("devices-computer-returned-v1-pretag/cases.json")).unwrap();
+        serde_json::from_str(fixture!("devices-computer-returned-v1/cases.json")).unwrap();
     let reply = serde_json::to_vec(&vectors["cases"][0]["reply"]).unwrap();
     let (inventory, skipped) = crate::wire::computers::inventory(&reply).unwrap();
     assert!(skipped.is_empty());
@@ -730,10 +727,6 @@ fn every_open_computer_row_button_names_an_operation_or_opens_a_step() {
                         ("callosum.unpair", id)
                     );
                 }
-                _ => panic!(
-                    "{}: button {:?} has no gate operation or step",
-                    candidate.name, button.label
-                ),
             }
         }
         assert_eq!(
@@ -763,18 +756,16 @@ fn every_open_computer_row_button_names_an_operation_or_opens_a_step() {
 }
 
 #[test]
-fn computers_closed_row_has_no_number_action_for_the_gate() {
+fn no_number_changes_what_a_computer_may_do() {
     use actions::{ActionKey, action_key};
     let state = crate::wire::remote_pairing::RemotePairing::default();
     for key in ["1", "2", "3", "4", "5", "6", "7", "8", "9"] {
-        assert!(
-            action_key(key, false, None, &state).is_none(),
-            "closed computer row offered a switch action for {key}"
-        );
-        assert!(matches!(
-            action_key(key, true, None, &state),
-            Some(ActionKey::Switch(_))
-        ));
+        for open in [false, true] {
+            assert!(
+                action_key(key, open, None, &state).is_none(),
+                "{key} acts with the row open: {open}"
+            );
+        }
     }
     assert!(action_key("u", true, None, &state).is_none());
     for key in ["u", "a", "enter", "escape", "r", "m", "n", "c"] {

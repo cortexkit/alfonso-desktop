@@ -78,7 +78,7 @@ impl State {
     pub(super) fn ask_about_account(&mut self, message: Option<&str>) -> bool {
         let Some(question) = self
             .panel()
-            .filter(|panel| !panel.replaces_account)
+            .filter(|panel| !panel.replaces_account && !panel.mail)
             .and_then(|panel| self.still_saved(panel))
             .map(|row| words::account_question(self.account_of(row)).with_message(message))
         else {

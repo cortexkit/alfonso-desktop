@@ -130,7 +130,7 @@ fn a_late_source_read_is_clean_but_does_not_absorb_a_typed_fork_title() {
 #[test]
 fn taking_a_newer_base_counts_as_a_change() {
     let fixture: Value = serde_json::from_str(include_str!(
-        "../../../../../../fixtures/persona-authoring-v1.6/save-ops.json"
+        "../../../../../../fixtures/persona-authoring-v1.7/save-ops.json"
     ))
     .unwrap();
     let reply = &fixture["samples"]["read-renewed"]["reply"];

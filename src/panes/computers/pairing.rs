@@ -233,32 +233,39 @@ pub(super) fn strip(
             .find(|button| button.strong)
             .map(|button| format!("computers-{pane}-pairing-{}", control_name(button.action))),
     };
-    let strip = strip_sheet(p).children(parts.into_iter().map(|part| match part {
-        Part::Title(words) => strip_title(words, p),
-        Part::Code(code) => {
-            let label = cards::desktop::code_label(&code);
-            text(code)
-                .font(TextStyle::new(28., SEMIBOLD).lh(32.).tracking(0.08).mono())
-                .color(p.ink)
+    let strip = strip_sheet(p).children(parts.into_iter().map(|part| {
+        match part {
+            Part::Title(words) => strip_title(words, p),
+            Part::Code(code) => {
+                let label = cards::desktop::code_label(&code);
+                text(code)
+                    .font(TextStyle::new(28., SEMIBOLD).lh(32.).tracking(0.08).mono())
+                    .color(p.ink)
+                    .role("label")
+                    .label(label)
+                    .nowrap()
+            }
+            Part::Line(words) => strip_words(words, p.ink_2),
+            Part::PeerStillPaired(words) => strip_words(words.clone(), p.ink_2)
+                .key("peer-still-paired")
                 .role("label")
-                .label(label)
-                .nowrap()
+                .label(words)
+                .live_region(rune::LiveRegion::Polite),
+            Part::List(listed) => strip_list(listed, p),
+            Part::Refusal(words) => {
+                let ink = p.write_failure(&words);
+                line(words, 12., REGULAR, ink).min_w(0.).wrap_anywhere()
+            }
+            Part::Command(command) => command_with_copy(
+                s,
+                pane,
+                command,
+                place.clone(),
+                Some(rules::COPY_COMMAND_KEY),
+            ),
+            Part::Tick { label, ticked } => tick_row(pane, id, label, ticked, enabled, p),
+            Part::Buttons(buttons) => buttons_row(pane, id, &under, buttons, narrow, enabled, p),
         }
-        Part::Line(words) => strip_words(words, p.ink_2),
-        Part::List(listed) => strip_list(listed, p),
-        Part::Refusal(words) => {
-            let ink = p.write_failure(&words);
-            line(words, 12., REGULAR, ink).min_w(0.).wrap_anywhere()
-        }
-        Part::Command(command) => command_with_copy(
-            s,
-            pane,
-            command,
-            place.clone(),
-            Some(rules::COPY_COMMAND_KEY),
-        ),
-        Part::Tick { label, ticked } => tick_row(pane, id, label, ticked, enabled, p),
-        Part::Buttons(buttons) => buttons_row(pane, id, &under, buttons, narrow, enabled, p),
     }));
     // Both measure what they hold, and an element can be measured for one.
     let el = col().min_w(0.).shrink().child(showing.on(strip));

@@ -61,9 +61,8 @@ impl PresenceWatchMode {
     }
 }
 
-fn peer_announces_results(_session: &OriginSession) -> bool {
-    // The next client library can ask the authenticated session for this feature.
-    false
+fn peer_announces_results(session: &OriginSession) -> bool {
+    session.peer_announces_presence_result()
 }
 
 pub(super) struct Opened {

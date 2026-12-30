@@ -897,9 +897,7 @@ impl Data {
         // Its stored steps were read from the computer it left; a read still
         // on its way from there was closed with its binding.
         if self.stored_steps.of_agent(agent) {
-            Shown::apply(&mut self.stored_steps, |history| {
-                history.retain(|held, _, _| held != agent)
-            });
+            Shown::apply(&mut self.stored_steps, |history| history.forget(agent));
         }
 
         for key in &keys {

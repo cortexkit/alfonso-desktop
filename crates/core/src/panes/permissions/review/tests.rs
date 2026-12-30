@@ -52,7 +52,7 @@ const HERE: RemovalScope = RemovalScope::ThisComputer;
 #[test]
 fn one_target_names_that_computer_and_the_exact_actions_that_end() {
     let cases: Value = serde_json::from_slice(include_bytes!(
-        "../../../../../../fixtures/permissions-github-links-v1-pretag/cases.json"
+        "../../../../../../fixtures/permissions-github-links-v1/cases.json"
     ))
     .unwrap();
     let mut grants = cases[0]["reply"]["result"]["grants"]

@@ -29,6 +29,7 @@ use super::vault_cards::{
     ApprovalOutcome, ApprovalReply, ApprovalRequest, ConfirmationRefusal, VaultCard,
 };
 use crate::approvals_under_way::{self, Entry, Stage, UnderWay};
+use crate::fleet_secret_card::{Action, Filing};
 use crate::vault_access_view;
 
 /// Where an allowed card has got to.
@@ -93,6 +94,186 @@ impl Stopped {
     }
 }
 
+/// What the card's computer says about an approval whose reply was lost.
+#[derive(Debug, PartialEq, Eq)]
+pub enum StatusOutcome {
+    Pending,
+    Allowed,
+    Closed(String),
+    Unknown,
+}
+
+/// A get must use the same features and identify the same filing as the
+/// answer, even when it goes over a later connection to this computer.
+#[derive(Clone, Debug)]
+pub struct StatusTarget {
+    id: String,
+    round: u64,
+    kind: Option<String>,
+    choice: String,
+    features: &'static [&'static str],
+    fleet: Option<Box<Filing>>,
+}
+
+impl StatusTarget {
+    fn ordinary(card: &Card, choice: &str) -> Self {
+        Self {
+            id: card.id.clone(),
+            round: card.round,
+            kind: Some(card.kind.clone()),
+            choice: choice.to_owned(),
+            features: super::consent::vault_features(card).unwrap_or_default(),
+            fleet: None,
+        }
+    }
+
+    pub(crate) fn fleet(id: &str, round: Option<u64>, filing: &Filing, duration: Duration) -> Self {
+        Self {
+            id: id.into(),
+            round: round.unwrap_or_default(),
+            kind: None,
+            choice: filing.choice_id(Action::Allow, duration).into(),
+            features: filing.answer_features(),
+            fleet: Some(Box::new(filing.clone())),
+        }
+    }
+
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    pub fn round(&self) -> u64 {
+        self.round
+    }
+
+    pub fn is_fleet(&self) -> bool {
+        self.fleet.is_some()
+    }
+
+    pub fn matches(&self, card: &Card) -> bool {
+        card.id == self.id
+            && card.round == self.round
+            && self.kind.as_ref().is_none_or(|kind| *kind == card.kind)
+            && card.fleet.as_deref() == self.fleet.as_deref()
+    }
+
+    pub(crate) fn same_filing(&self, other: &Self) -> bool {
+        self.id == other.id && self.round == other.round && self.fleet == other.fleet
+    }
+
+    pub fn matches_fleet(&self, target: &crate::fleet_secret_card::readback::Target) -> bool {
+        target.card() == self.id
+            && self
+                .fleet
+                .as_deref()
+                .is_some_and(|filing| target.is(filing))
+    }
+
+    pub fn params(&self) -> Value {
+        serde_json::json!({"elicitationId": self.id, "clientFeatures": self.features})
+    }
+
+    pub fn outcome(&self, body: &[u8]) -> StatusOutcome {
+        super::consent::get_answer(body, &self.id, &self.choice, |card| self.matches(card))
+            .unwrap_or(StatusOutcome::Unknown)
+    }
+}
+
+/// The one status read of an uncertain answer, and at most one more if its
+/// connection was missing. A new press starts with a new status, so no old
+/// reply can settle it, even for the same card and round.
+#[derive(Debug)]
+pub struct Status {
+    target: StatusTarget,
+    attempt: StatusAttempt,
+}
+
+#[derive(Debug)]
+enum StatusAttempt {
+    Due,
+    Offline(Option<u64>),
+    Reading {
+        serial: u64,
+        epoch: u64,
+        retry: bool,
+    },
+    Done(StatusOutcome),
+}
+
+impl Status {
+    pub fn new(target: StatusTarget) -> Self {
+        Self {
+            target,
+            attempt: StatusAttempt::Due,
+        }
+    }
+
+    pub fn target(&self) -> &StatusTarget {
+        &self.target
+    }
+
+    pub fn due(&self, epoch: Option<u64>) -> bool {
+        match self.attempt {
+            StatusAttempt::Due => true,
+            StatusAttempt::Offline(previous) => epoch.is_some() && epoch != previous,
+            StatusAttempt::Reading { .. } | StatusAttempt::Done(_) => false,
+        }
+    }
+
+    pub fn begin(&mut self, serial: u64, epoch: Option<u64>) -> bool {
+        if !self.due(epoch) {
+            return false;
+        }
+        let retry = matches!(self.attempt, StatusAttempt::Offline(_));
+        self.attempt = match epoch {
+            Some(epoch) => StatusAttempt::Reading {
+                serial,
+                epoch,
+                retry,
+            },
+            None => StatusAttempt::Offline(None),
+        };
+        epoch.is_some()
+    }
+
+    pub fn reading(&self, token: u64) -> bool {
+        matches!(self.attempt, StatusAttempt::Reading { serial, .. } if serial == token)
+    }
+
+    pub fn finish(&mut self, serial: u64, epoch: Option<u64>, body: Option<&[u8]>) {
+        let StatusAttempt::Reading {
+            serial: held,
+            epoch: sent,
+            retry,
+        } = self.attempt
+        else {
+            return;
+        };
+        if held != serial {
+            return;
+        }
+        self.attempt = if epoch == Some(sent) {
+            StatusAttempt::Done(
+                body.map_or(StatusOutcome::Unknown, |body| self.target.outcome(body)),
+            )
+        } else if retry {
+            StatusAttempt::Done(StatusOutcome::Unknown)
+        } else {
+            StatusAttempt::Offline(Some(sent))
+        };
+    }
+
+    pub fn outcome(&self) -> Option<&StatusOutcome> {
+        match &self.attempt {
+            StatusAttempt::Done(outcome) => Some(outcome),
+            StatusAttempt::Offline(_) | StatusAttempt::Reading { retry: true, .. } => {
+                Some(&StatusOutcome::Unknown)
+            }
+            StatusAttempt::Due | StatusAttempt::Reading { .. } => None,
+        }
+    }
+}
+
 /// One press of Allow, frozen.
 #[derive(Clone, Debug)]
 pub struct VaultAnswer {
@@ -104,6 +285,7 @@ pub struct VaultAnswer {
     vault: ApprovalRequest,
     vault_body: Vec<u8>,
     answer: Vec<u8>,
+    status_target: StatusTarget,
     step: Step,
     /// The vault may have had this request before, so nothing short of its
     /// own reply to it proves that it granted nothing.
@@ -242,6 +424,7 @@ impl VaultAnswer {
             vault: vault_request,
             vault_body,
             answer,
+            status_target: StatusTarget::ordinary(card, choice),
             step: Step::Vault,
             again: false,
             entry,
@@ -319,6 +502,10 @@ impl VaultAnswer {
         &self.choice
     }
 
+    pub fn status(&self) -> Status {
+        Status::new(self.status_target.clone())
+    }
+
     pub fn step(&self) -> Step {
         self.step
     }
@@ -342,6 +529,8 @@ impl VaultAnswer {
 
     /// Runs the grant over a connection, from the vault request or card
     /// answer it last reached, without rebuilding either request.
+    /// The list and watch tell Approvals which recovery cards the app can
+    /// handle, so adding those features would only change the retained answer.
     pub async fn send_to(&mut self, consumer: &SubcConsumer) -> Result<Answered, Stopped> {
         self.send_wire(|op, body| async move {
             let (target, identity, _) = super::request(op, &Value::Null);
@@ -689,11 +878,7 @@ pub fn envelopes_built() -> usize {
 /// once the person has confirmed on this computer; recording the card's answer
 /// after it asks nobody.
 fn options(op: Op) -> CallOptions {
-    if op == Op::ConsentAnswer {
-        super::call_options()
-    } else {
-        super::confirmation_options()
-    }
+    super::operation_options(op, super::call_options(), Some(false))
 }
 
 pub fn vault_refusal(op: Op, refusal: &subc_protocol::ErrorBody) -> String {
@@ -807,6 +992,84 @@ mod tests {
 
     fn listed(name: &str) -> Card {
         card(&sample(name)["reply"]["result"]["records"][0]).unwrap()
+    }
+
+    #[test]
+    fn vault_status_reads_recorded_operator_outcomes() {
+        let answered = fixture_bytes!("sealed-text-v1.1/desktop-read-back-reply.json");
+        let withdrawn: Value =
+            serde_json::from_str(fixture!("consent-sign-in-v1/closed-without-reason.json"))
+                .unwrap();
+        let expired: Value =
+            serde_json::from_str(fixture!("phone-ordinary-cards-v1.4/consent.json")).unwrap();
+        let expired = expired["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|step| {
+                step["route"] == "phone"
+                    && step["request"]["method"] == "consent.get"
+                    && step["reply"]["result"]["state"] == "expired"
+            })
+            .unwrap();
+        let matches = |body: &[u8], choice| {
+            let card = super::super::consent::card_from_bytes(body).unwrap();
+            StatusTarget::ordinary(&card, choice).outcome(body)
+        };
+        assert_eq!(matches(answered, "allow_once"), StatusOutcome::Allowed);
+        assert_eq!(
+            matches(answered, "another-allow"),
+            StatusOutcome::Closed("This approval was already answered with “Allow once”.".into())
+        );
+        assert_eq!(
+            matches(
+                &serde_json::to_vec(&withdrawn["apps_get"]["local_desktop"]["reply"]).unwrap(),
+                "allow_once"
+            ),
+            StatusOutcome::Closed("The Fonso withdrew this approval.".into())
+        );
+        assert_eq!(
+            matches(
+                &serde_json::to_vec(&expired["reply"]).unwrap(),
+                "allow_once"
+            ),
+            StatusOutcome::Closed("This approval expired before the answer.".into())
+        );
+        let original = super::super::consent::card_from_bytes(answered).unwrap();
+        let mut later = original.clone();
+        later.round += 1;
+        assert_eq!(
+            StatusTarget::ordinary(&later, "allow_once").outcome(answered),
+            StatusOutcome::Unknown
+        );
+    }
+
+    #[test]
+    fn vault_status_needs_a_new_connection_after_a_read_found_none() {
+        let mut status = Status::new(StatusTarget::ordinary(&listed("secret-use-list"), "allow"));
+        assert!(status.begin(1, Some(4)));
+        assert!(!status.begin(2, Some(4)));
+        status.finish(1, None, None);
+        assert_eq!(status.outcome(), Some(&StatusOutcome::Unknown));
+        assert!(!status.due(None));
+        assert!(!status.due(Some(4)));
+        assert!(status.begin(2, Some(5)));
+        status.finish(1, Some(5), None);
+        assert!(
+            status.reading(2),
+            "late completion does not spend the new read"
+        );
+        status.finish(2, None, None);
+        assert_eq!(status.outcome(), Some(&StatusOutcome::Unknown));
+        assert!(!status.due(Some(6)), "only one read after reconnecting");
+
+        let mut status = Status::new(StatusTarget::ordinary(&listed("secret-use-list"), "allow"));
+        assert!(status.begin(3, Some(4)));
+        status.finish(3, Some(4), None);
+        assert!(
+            !status.due(Some(5)),
+            "an ordinary read failure doesn't get another read"
+        );
     }
 
     /// The issue time Cingulate's sample answer used, read back from its

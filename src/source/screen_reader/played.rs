@@ -61,6 +61,14 @@ pub(crate) fn questions(rt: &Runtime<App>) -> Vec<String> {
         .collect()
 }
 
+pub(crate) fn announced(rt: &Runtime<App>, words: &str) -> bool {
+    rt.state
+        .screen_reader
+        .recorded
+        .as_ref()
+        .is_some_and(|recorder| recorder.announced.iter().any(|said| said == words))
+}
+
 /// The person answers the newest question.
 pub(crate) fn answer(rt: &mut Runtime<App>, yes: bool) {
     let now = crate::gate::now(&rt.state);

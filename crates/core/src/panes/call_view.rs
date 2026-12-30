@@ -16,6 +16,7 @@ use crate::{
 
 pub mod aft;
 mod archive;
+pub mod file_open;
 mod other;
 pub mod page;
 mod prefrontal;

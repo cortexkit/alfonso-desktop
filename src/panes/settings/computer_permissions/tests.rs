@@ -13,6 +13,7 @@ use crate::source::permission_setup::tests::{
     answer, calls, checked, go_to, listed as unread, on_page, only, window,
 };
 use crate::source::permission_setup::{Answer, Call};
+use crate::ui::scale::S2;
 
 const SIZE: (f32, f32) = (1280., 800.);
 
@@ -221,6 +222,28 @@ fn the_keyboard_opens_a_row_and_presses_its_buttons() {
     for key in [&on, &finder] {
         assert!(element(&rt, key).unwrap().disabled, "{key}");
     }
+}
+
+#[test]
+fn computer_permissions_turn_on_asks_for_the_permission_shown() {
+    let mut rt = window(SIZE);
+    on_page(&mut rt);
+    rt.update(|s, _| {
+        s.data.permission_setup.show_requests();
+        *s.windows.first_mut().gate = alfonso_core::gate::Gate::settled(crate::gate::now(s));
+    });
+    settle(&mut rt, 3);
+    let on = format!("{}-calendars-open", row_key(pane(&rt), Feature::Calendar));
+    let button = element(&rt, &on).unwrap();
+    assert_eq!(button.label.as_deref(), Some("Turn on…, Calendars"));
+    assert!(calls(&mut rt).is_empty());
+    hit(&mut rt, &on);
+    let (Call::Request(_, row), _) = only(&mut rt) else {
+        panic!("the button did not ask macOS")
+    };
+    assert_eq!(row.feature.as_str(), "calendar");
+    assert_eq!(row.permission.as_str(), "calendars");
+    assert!(element(&rt, &on).unwrap().disabled);
 }
 
 /// A page that is open when its rows go stays, with one line that says why,

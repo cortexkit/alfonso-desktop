@@ -52,12 +52,53 @@ fn the_word_list_request_and_its_pack_read_as_colliculus_sends_them() {
     assert_eq!(full["request"]["params"], pack_params("example-agent"));
     let pack = pack(&body(&full)).unwrap();
     assert_eq!(pack.audio, Audio::MayLeave);
-    // The terms go back to Colliculus as they came, in its order.
+    // The cache keeps the service's order; any ranking is for one recording.
     assert_eq!(
         Value::Array(pack.terms.clone()),
         full["answer"]["result"]["terms"]
     );
-    assert_eq!(pack.words(), ["example-agent", "example-colleague"]);
+    assert!(pack.bias_remote);
+    assert_eq!(
+        pack.version.as_deref(),
+        full["answer"]["result"]["version"].as_str()
+    );
+}
+
+#[test]
+fn a_short_spelling_reply_can_only_confirm_the_same_terms_and_privacy() {
+    let full = sample(fixture!(
+        "spelling-hints-v1-pretag/desktop-voice-message-context_full.json"
+    ));
+    let unchanged = sample(fixture!(
+        "spelling-hints-v1-pretag/phone-voice-message-context_unchanged.json"
+    ));
+    let previous = refreshed(&body(&full), None).unwrap();
+    assert_eq!(previous.terms[0]["text"], "Fonso");
+    assert!(previous.bias_remote);
+    assert_eq!(
+        refresh_params("example-agent", Some(&previous)),
+        unchanged["request"]["params"]
+    );
+    assert_eq!(
+        refreshed(&body(&unchanged), Some(previous.clone())),
+        Some(previous.clone())
+    );
+    assert_eq!(refreshed(&body(&unchanged), Some(pack_sample())), None);
+    assert_eq!(refreshed(&body(&unchanged), None), None);
+
+    let mut changed = sample(fixture!(
+        "spelling-hints-v1-pretag/local-speech-v1-context_for_agent_online_first.json"
+    ));
+    changed["answer"]["result"]["privacy"]["transcribe"]
+        .as_object_mut()
+        .unwrap()
+        .remove("bias_remote");
+    let changed = refreshed(&body(&changed), Some(previous.clone())).unwrap();
+    assert!(
+        !changed.bias_remote,
+        "omitting permission cannot authorize online hints"
+    );
+    assert_ne!(changed.version, previous.version);
 }
 
 #[test]
@@ -172,6 +213,8 @@ fn a_submit_names_the_alfonso_the_decision_and_copies_the_word_list_as_is() {
         bytes: wav.len(),
         sha256: &digest,
         terms: &terms,
+        bias_required: true,
+        bias_remote: true,
     });
     assert_eq!(params, submit["request"]["params"]);
     let submitted: Submitted = decode(&body(&submit)).unwrap();
@@ -193,6 +236,8 @@ fn a_submit_without_an_alfonso_or_a_word_list_leaves_both_out() {
         bytes: 53,
         sha256: audio["sha256"].as_str().unwrap(),
         terms: &[],
+        bias_required: false,
+        bias_remote: false,
     });
     assert_eq!(params, large["request"]["params"]);
 }
@@ -226,6 +271,8 @@ fn refused_submits_say_whether_any_engine_could_take_the_recording() {
         bytes: 52,
         sha256: &sha256(&recording()),
         terms: &[],
+        bias_required: false,
+        bias_remote: false,
     });
     assert_eq!(params, unknown["request"]["params"]);
 }
@@ -640,6 +687,57 @@ fn a_recording_a_model_on_this_computer_couldnt_take_goes_to_the_next_engine_all
         ..wanted
     };
     assert_eq!(first_sent, route_params(&without_exclude));
+
+    // It is the same recording and hint list. Only the engine and its
+    // permission to receive the hints can change on the second try.
+    let terms = [json!({"text":"Occipital","weight":1.0})];
+    let first_job = Job {
+        agent: Some("example-agent"),
+        client_job_id: "first-job",
+        decision: here,
+        object_id: "first-upload",
+        bytes: wanted.input_bytes,
+        sha256: "example-digest",
+        terms: &terms,
+        bias_required: wanted.bias,
+        bias_remote: false,
+    };
+    let again = Job {
+        decision: online,
+        ..first_job
+    };
+    let first_params = submit_params(&first_job);
+    assert_eq!(first_params["input"]["bias"]["terms"], json!(terms));
+    assert!(submit_params(&again)["input"].get("bias").is_none());
+    let allowed = Job {
+        bias_remote: true,
+        ..again
+    };
+    let second_params = submit_params(&allowed);
+    assert_eq!(
+        second_params["input"]["bias"],
+        first_params["input"]["bias"]
+    );
+    assert_eq!(
+        second_params["input"]["audio"],
+        first_params["input"]["audio"]
+    );
+    let unstamped = Decision {
+        module: None,
+        ..online.clone()
+    };
+    for unknown in [
+        Job {
+            decision: &unstamped,
+            ..allowed
+        },
+        Job {
+            bias_required: false,
+            ..allowed
+        },
+    ] {
+        assert!(submit_params(&unknown)["input"].get("bias").is_none());
+    }
 
     // Kept on the person's own devices, nothing else is asked for.
     let (kept, only) = picked(fixture!(

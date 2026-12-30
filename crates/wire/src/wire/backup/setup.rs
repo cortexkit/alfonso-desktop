@@ -200,6 +200,8 @@ pub struct First {
     pub since_ms: Option<i64>,
 }
 
+/// What the service charges, and the account's credit. No page shows it yet:
+/// what a month of backups costs isn't settled.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Offer {
     pub currency: String,

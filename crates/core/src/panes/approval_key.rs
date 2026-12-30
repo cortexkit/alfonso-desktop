@@ -647,6 +647,35 @@ pub fn here_row(h: &Here) -> Row {
     }
 }
 
+pub const HERE_WAITING: &str = "Not allowed yet. Until then, approvals you give here don’t count.";
+pub const HERE_REMOVED: &str = "Not allowed. Approvals you give here don’t count.";
+
+/// Connected Devices can have registered our key without the service having
+/// allowed it to approve. The approver list can refine On, but no other setup state.
+pub fn here_row_with_approver(h: &Here, own: Option<&super::computers::approvers::Own>) -> Row {
+    use super::computers::approvers::{NOT_VERIFIED, OwnStatus, VERIFYING};
+
+    let mut row = here_row(h);
+    if h.state == LocalState::On
+        && row.action == RowAction::TurnOff
+        && let Some(own) = own
+    {
+        row.tone = Tone::Warn;
+        row.status = match own.status {
+            OwnStatus::Waiting => HERE_WAITING,
+            OwnStatus::Removed => HERE_REMOVED,
+            OwnStatus::Verifying => VERIFYING,
+            OwnStatus::NotVerified => NOT_VERIFIED,
+        }
+        .into();
+        if own.status == OwnStatus::Verifying {
+            row.action = RowAction::Busy;
+            row.button.clear();
+        }
+    }
+    row
+}
+
 /// A paired computer still accepts this desktop's other approvals but no
 /// longer its permission approvals, with the same key: Set up again renews
 /// them.

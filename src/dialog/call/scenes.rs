@@ -27,8 +27,9 @@ use crate::{
 };
 
 pub(super) mod aft;
-mod built;
+pub(super) mod built;
 mod file;
+pub(super) mod file_open;
 pub(super) mod prefrontal;
 pub(super) mod rest;
 pub(crate) mod shells;
@@ -69,6 +70,7 @@ pub(crate) const FOLD_SCENES: &[crate::Scene] = &[
     ),
 ];
 pub(crate) use file::FILE_SCENES;
+pub(crate) use file_open::SCENES as OPEN_FILE_SCENES;
 pub(crate) use twins::SCENES as TWIN_SCENES;
 
 fn show_read_picture_page(s: &mut App) {
@@ -460,7 +462,7 @@ pub(super) fn template(source: &str) -> Template {
     serde_json::from_value(template).expect("page template")
 }
 
-fn evaluate(source: &str, input: Value, records: Value) -> Tree {
+pub(super) fn evaluate(source: &str, input: Value, records: Value) -> Tree {
     tool_display::evaluate(&template(source), input, records, Vec::new(), 0, "UTC")
         .expect("the scene has a drawable template")
 }

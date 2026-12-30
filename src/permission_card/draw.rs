@@ -128,6 +128,16 @@ pub(super) fn card(card: &Card, cx: &mut Cx<App>, palette: &crate::palette::Pale
         } else {
             tile(card, &colours)
         });
+    if card.guide == rules::Guide::Listed {
+        return body
+            .children(
+                (!card.changed).then(|| {
+                    line(rules::TURN_ON, LINE, REGULAR, LEFT, LISTED_BASE).color(colours.ink)
+                }),
+            )
+            .child(line(rules::DONE, LAST, REGULAR, LEFT, LAST_BASE).color(colours.ink_2))
+            .child(close(&colours));
+    }
     if card.guide != rules::Guide::List {
         let body = if card.changed {
             body

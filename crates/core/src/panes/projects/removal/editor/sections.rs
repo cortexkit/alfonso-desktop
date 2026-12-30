@@ -220,9 +220,7 @@ pub(super) fn refusal(selection: &Selection, control: &Control) -> Problem {
     match control {
         Control::Group { computer, group } => match selection.selectable(computer, *group) {
             Err(problem) => problem,
-            Ok(()) if find(selection, computer, *group).is_some_and(|g| empty(g.counts)) => {
-                Problem::NoItems
-            }
+            Ok(()) if find(selection, computer, *group).is_some_and(empty) => Problem::NoItems,
             // A shared half while both halves share one checkbox.
             Ok(()) => Problem::UnknownGroup,
         },
@@ -341,7 +339,7 @@ fn local(selection: &Selection, computer: &str, now_ms: u64) -> Result<Vec<Row>,
             ),
         ] {
             if let Some(group) = chats.groups().iter().find(|g| g.id == id)
-                && !empty(group.counts)
+                && !empty(group)
             {
                 rows.push(choice(selection, computer, group));
                 any = true;
@@ -355,12 +353,18 @@ fn local(selection: &Selection, computer: &str, now_ms: u64) -> Result<Vec<Row>,
             }
         }
         if any {
-            rows.push(Row::Records(dependent(selection, computer, now_ms)?));
+            let records = dependent(selection, computer, now_ms)?;
+            // A heading with nothing under it says nothing.
+            let bare = matches!(&records, Records::Counted { choices, notice: None, .. }
+                if choices.is_empty());
+            if !bare {
+                rows.push(Row::Records(records));
+            }
         }
     }
     if let Some(magic) = review(selection, computer, Owner::MagicContext) {
         for group in magic.groups().iter().filter(|g| g.scope == Scope::Local) {
-            if !empty(group.counts) {
+            if !empty(group) {
                 rows.push(choice(selection, computer, group));
             }
             rows.extend(unsynced(group, None).map(Row::Warning));
@@ -409,8 +413,8 @@ fn choice(selection: &Selection, computer: &str, group: &Group) -> Row {
 }
 
 /// Quick sessions, worker chats, memories, saved answers and notes get the
-/// app's own short words around the service's count. Any other group keeps
-/// the service's label.
+/// app's own short words around the service's count. Any other group, or one
+/// whose rows have no count, keeps the service's label.
 fn text(group: &Group) -> String {
     match (group.id, group.counts) {
         (GroupId::QuickSessions, Counts::Chats { chats }) => {
@@ -423,43 +427,32 @@ fn text(group: &Group) -> String {
         (_, Counts::Memories { memories, .. }) if memories != 0 => {
             number(memories, "memory", "memories")
         }
-        (_, Counts::Answers { answers, .. }) => number(answers, "saved answer", "saved answers"),
-        (_, Counts::Notes { notes }) => number(notes, "note", "notes"),
+        (_, Counts::Answers { answers, .. }) if answers != 0 => {
+            number(answers, "saved answer", "saved answers")
+        }
+        (_, Counts::Notes { notes }) if notes != 0 => number(notes, "note", "notes"),
         _ => group.label.clone(),
     }
 }
 
-/// A group with nothing in it has no checkbox.
-fn empty(counts: Counts) -> bool {
-    match counts {
+/// A group with nothing to delete has no checkbox: a shared one, which is
+/// listed even when empty, or a local one whose items all wait to be synced and
+/// so will stay. Any other local group has rows to delete, although its counts
+/// may all be zero, because Magic Context counts only what a person would
+/// recognise.
+fn empty(group: &Group) -> bool {
+    match group.counts {
         Counts::Chats { chats } => chats == 0,
         Counts::Memories {
-            memories,
-            observations,
-            ..
-        } => memories == 0 && observations == 0,
-        Counts::Answers { answers, .. } => answers == 0,
-        Counts::ChatSummaries {
-            chats,
-            notes_in_chats,
-            summaries,
-        } => chats == 0 && notes_in_chats == 0 && summaries == 0,
-        Counts::Notes { notes } => notes == 0,
-        Counts::Records {
-            answer_candidates,
-            docs_proposals,
-            indexed_commits,
-            keeper_rows,
-            task_runs,
-        } => [
-            answer_candidates,
-            docs_proposals,
-            indexed_commits,
-            keeper_rows,
-            task_runs,
-        ]
-        .iter()
-        .all(|&n| n == 0),
+            memories: 0,
+            observations: 0,
+            not_synced,
+        }
+        | Counts::Answers {
+            answers: 0,
+            not_synced,
+        } => group.scope == Scope::Shared || not_synced.is_some(),
+        _ => false,
     }
 }
 

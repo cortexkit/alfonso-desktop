@@ -5,9 +5,6 @@
 //! The answer and the steps are the app's ([`crate::source::Data`]'s
 //! `own_bots`), so closing the sheet loses nothing and stops nothing, and a
 //! second window shows the same.
-//!
-//! No press here reaches outside the app yet: no page opens and no program
-//! starts. A press that would do so changes at most what the sheet shows.
 
 use alfonso_core::model::Agent;
 use alfonso_core::panes::own_bot::{self as rules, Bot, Choice, Mark, Pick, Run, RunButton};
@@ -16,6 +13,7 @@ use rune::{Color, Cursor, El, Key, KeyEvent, Mods, TextEdit, TextStyle, Tx, col,
 use super::details::window::Content;
 use super::{BODY_TAB, Dialog, Foot, FootAction, SURFACE, Weight, foot_action};
 use crate::icons;
+use crate::source::own_bot::{self as source, Action, Intent};
 use crate::state::{App, InWindow, Which, WindowId};
 use crate::ui::scale::{
     BODY, CONTROL_REGULAR, RADIUS_CARD, RADIUS_CONTROL, S2, S4, S8, S10, S12, S16, TEXT, TITLE,
@@ -23,6 +21,8 @@ use crate::ui::scale::{
 use crate::ui::tick::round_mark;
 use crate::ui::{MEDIUM, icon};
 
+#[cfg(test)]
+mod live_tests;
 pub(crate) mod scenes;
 #[cfg(test)]
 mod tests;
@@ -58,6 +58,7 @@ const fn button_key(button: RunButton) -> &'static str {
         RunButton::StartAgain => "own-bot-start-again",
         RunButton::Continue => "own-bot-go-on",
         RunButton::TryAgain => "own-bot-try-again",
+        RunButton::OpenUpdates => "own-bot-updates",
     }
 }
 
@@ -83,8 +84,12 @@ pub(super) fn opening(s: &mut App, agent: &str) -> Option<Opened> {
     }
     if bot.run.is_none() {
         bot.run = bot.standing.as_ref().and_then(Run::resumed);
+        bot.run_slug = bot.connection.as_ref().and_then(|row| row.slug.clone());
     }
     let typed = TextEdit::new(bot.question.typed.clone());
+    if bot.run.is_none() {
+        source::question(s);
+    }
     Some(Opened { original, typed })
 }
 
@@ -98,6 +103,32 @@ fn opened(s: &App, which: impl Which) -> Option<&Opened> {
         Dialog::Details(opened) => opened.own_bot(),
         _ => None,
     }
+}
+
+pub(crate) fn shown_agent(s: &App, which: impl Which, covered: bool) -> Option<&str> {
+    fn sheet(dialog: &Dialog) -> Option<&Opened> {
+        match dialog {
+            Dialog::Details(details) => details.own_bot(),
+            _ => None,
+        }
+    }
+    let window = s.windows.get(which);
+    window
+        .dialog
+        .as_ref()
+        .and_then(sheet)
+        .or_else(|| {
+            if covered {
+                window
+                    .covered_dialogs
+                    .iter()
+                    .rev()
+                    .find_map(|(dialog, _)| sheet(dialog))
+            } else {
+                None
+            }
+        })
+        .map(|opened| opened.original.id.as_str())
 }
 
 fn opened_mut(s: &mut App, window: WindowId) -> Option<&mut Opened> {
@@ -122,7 +153,7 @@ pub(super) fn draw(s: &InWindow, opened: &Opened) -> Content {
     let known = Bot::default();
     let bot = s.data.own_bots.bots.get(&agent.id).unwrap_or(&known);
     let (body, foot) = match &bot.run {
-        Some(run) => steps(s, run, &agent.name, bot.login.as_deref()),
+        Some(run) => steps(s, &agent.id, bot, run, &agent.name),
         None => question(s, opened, bot),
     };
     Content {
@@ -171,6 +202,7 @@ fn question(s: &InWindow, opened: &Opened, bot: &Bot) -> (El, Foot) {
     let p = &s.palette;
     let accounts = &s.data.own_bots.accounts;
     let choices = bot.question.choices(accounts);
+    let intent = question_intent(s, &opened.original.id, bot);
     let count = choices.len();
     // The keyboard starts on what is picked, so Return goes on from there.
     let first = choices.iter().position(|choice| choice.picked).unwrap_or(0);
@@ -208,6 +240,11 @@ fn question(s: &InWindow, opened: &Opened, bot: &Bot) -> (El, Foot) {
                 )
                 .child(words(bot.question.terms(accounts), TEXT, p.ink_3)),
         );
+    let enabled = if s.sample() {
+        bot.question.owner(accounts).is_some()
+    } else {
+        intent.is_some()
+    };
     let mut foot = Foot::new([]);
     foot.cancel = true;
     if bot.question.mistyped(accounts) {
@@ -221,8 +258,8 @@ fn question(s: &InWindow, opened: &Opened, bot: &Bot) -> (El, Foot) {
             CONTINUE,
             rules::CONTINUE_ON_GITHUB,
             Weight::Primary,
-            bot.question.owner(accounts).is_some(),
-            go_on,
+            enabled,
+            move |s, tx| go_on(s, intent.as_ref(), tx),
         ),
     ];
     (body, foot)
@@ -231,6 +268,7 @@ fn question(s: &InWindow, opened: &Opened, bot: &Bot) -> (El, Foot) {
 /// One account to pick; the row for an organization by its name has the field
 /// for that name beside it.
 fn choice_row(s: &InWindow, opened: &Opened, at: usize, choice: Choice, first: bool) -> El {
+    let intent = bot(s, s.id()).and_then(|bot| question_intent(s, &opened.original.id, bot));
     let p = &s.palette;
     let typed = choice.pick == Pick::Typed;
     let field = typed.then(|| {
@@ -290,7 +328,7 @@ fn choice_row(s: &InWindow, opened: &Opened, at: usize, choice: Choice, first: b
                 return true;
             }
             if picked {
-                go_on(s, tx);
+                go_on(s, intent.as_ref(), tx);
             } else {
                 pick(s, at, returned.clone(), tx);
             }
@@ -316,6 +354,7 @@ fn choice_row(s: &InWindow, opened: &Opened, at: usize, choice: Choice, first: b
 
 fn field(s: &InWindow, opened: &Opened, choice: &Choice) -> El {
     let window = s.id();
+    let intent = bot(s, window).and_then(|bot| question_intent(s, &opened.original.id, bot));
     let p = &s.palette;
     rune::text_input(&opened.typed, BODY)
         .key(FIELD)
@@ -373,7 +412,7 @@ fn field(s: &InWindow, opened: &Opened, choice: &Choice) -> El {
                 return false;
             }
             if !tx.key_repeat() {
-                go_on(s, tx);
+                go_on(s, intent.as_ref(), tx);
             }
             true
         })
@@ -437,8 +476,21 @@ fn arrow(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     true
 }
 
-/// Continue on GitHub: from the question to the first step.
-fn go_on(s: &mut App, tx: &mut Tx) {
+fn question_intent(s: &App, agent: &str, bot: &Bot) -> Option<Intent> {
+    if bot.run.is_some() || !matches!(bot.standing, Some(rules::Standing::NoBot { .. })) {
+        return None;
+    }
+    let accounts = &s.data.own_bots.accounts;
+    let owner = bot.question.owner(accounts)?;
+    Some(Intent::new(
+        agent,
+        bot,
+        Action::Create(owner, accounts.own.clone()),
+    ))
+}
+
+/// Continue on GitHub: authorizes one new setup for the selected owner.
+fn go_on(s: &mut App, drawn: Option<&Intent>, tx: &mut Tx) {
     if tx.key_repeat() {
         return;
     }
@@ -448,6 +500,15 @@ fn go_on(s: &mut App, tx: &mut Tx) {
     if !ready {
         return;
     }
+    if !s.sample() {
+        let current = opened(s, tx.window_key())
+            .and_then(|sheet| question_intent(s, &sheet.original.id, bot(s, tx.window_key())?));
+        if let Some(intent) = drawn.filter(|drawn| current.as_ref() == Some(*drawn)) {
+            source::perform(s, intent, CONTINUE, tx);
+        }
+        return;
+    }
+    // Sample windows can show the next drawing without running the helper.
     if let Some(bot) = bot_mut(s, tx.window_key()) {
         let run = Run::new();
         to_button(&run, tx);
@@ -466,8 +527,62 @@ fn to_button(run: &Run, tx: &mut Tx) {
     crate::ui::focus_when_shown(tx, to);
 }
 
-fn press(s: &mut App, button: RunButton, tx: &mut Tx) {
+fn step_intent(s: &App, agent: &str, bot: &Bot, button: RunButton) -> Option<Intent> {
+    let run = bot.run.as_ref()?;
+    if !run.buttons().contains(&button) {
+        return None;
+    }
+    let accounts = &s.data.own_bots.accounts;
+    let action = match button {
+        RunButton::Continue if !source::running(s, agent) => {
+            Action::Continue(source::slug(bot)?.into())
+        }
+        RunButton::StartAgain if !source::running(s, agent) => {
+            Action::Restart(bot.question.owner(accounts)?, accounts.own.clone())
+        }
+        RunButton::OpenPageAgain if source::has_page(s, agent) => Action::Reopen(run.at),
+        RunButton::ShowRequest | RunButton::ShowRequestAgain => {
+            Action::Approval(source::card(s, agent, bot)?)
+        }
+        RunButton::OpenThatPage => Action::AppsPage,
+        RunButton::OpenUpdates => Action::Updates,
+        _ => return None,
+    };
+    Some(Intent::new(agent, bot, action))
+}
+
+fn ask_owner_again(s: &mut App, tx: &mut Tx) {
+    if let Some(bot) = bot_mut(s, tx.window_key()) {
+        bot.run = None;
+        bot.run_slug = None;
+        source::question(s);
+        tx.instant();
+    }
+}
+
+fn press(s: &mut App, button: RunButton, drawn: Option<&Intent>, tx: &mut Tx) {
     if tx.key_repeat() {
+        return;
+    }
+    if !bot(s, tx.window_key())
+        .and_then(|bot| bot.run.as_ref())
+        .is_some_and(|run| run.buttons().contains(&button))
+    {
+        return;
+    }
+    if !s.sample() {
+        let current = opened(s, tx.window_key())
+            .and_then(|sheet| step_intent(s, &sheet.original.id, bot(s, tx.window_key())?, button));
+        if current.as_ref() != drawn {
+            return;
+        }
+        if let Some(intent) = drawn {
+            source::perform(s, intent, button_key(button), tx);
+        } else if matches!(button, RunButton::TryAgain | RunButton::StartAgain) {
+            ask_owner_again(s, tx);
+        } else if matches!(button, RunButton::Done | RunButton::Close) {
+            leave(s, tx);
+        }
         return;
     }
     match button {
@@ -486,7 +601,8 @@ fn press(s: &mut App, button: RunButton, tx: &mut Tx) {
         RunButton::OpenPageAgain
         | RunButton::OpenThatPage
         | RunButton::ShowRequest
-        | RunButton::ShowRequestAgain => {}
+        | RunButton::ShowRequestAgain
+        | RunButton::OpenUpdates => {}
     }
 }
 
@@ -502,12 +618,18 @@ pub(super) fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let Some(button) = button else {
         return false;
     };
-    press(s, button, tx);
+    if !s.sample() && !matches!(button, RunButton::Done | RunButton::Close) {
+        return false;
+    }
+    press(s, button, None, tx);
     true
 }
 
-fn steps(s: &InWindow, run: &Run, name: &str, login: Option<&str>) -> (El, Foot) {
-    let lines = run.steps(name, login).into_iter().enumerate();
+fn steps(s: &InWindow, agent: &str, bot: &Bot, run: &Run, name: &str) -> (El, Foot) {
+    let lines = run
+        .steps(name, bot.login.as_deref())
+        .into_iter()
+        .enumerate();
     let body = col()
         .key(STEPS)
         .role("list")
@@ -516,13 +638,13 @@ fn steps(s: &InWindow, run: &Run, name: &str, login: Option<&str>) -> (El, Foot)
         .px(INSET)
         .pt(S16)
         .pb(S4)
-        .children(lines.map(|(at, step)| step_row(s, at, step)));
+        .children(lines.map(|(at, step)| step_row(s, agent, bot, at, step)));
     let mut foot = Foot::new([]);
     foot.note = run.goes_on(name);
     (body, foot)
 }
 
-fn step_row(s: &InWindow, at: usize, step: rules::StepLine) -> El {
+fn step_row(s: &InWindow, agent: &str, bot: &Bot, at: usize, step: rules::StepLine) -> El {
     let p = &s.palette;
     let spoken = step.spoken();
     let style = if step.mark == Mark::Now {
@@ -540,6 +662,13 @@ fn step_row(s: &InWindow, at: usize, step: rules::StepLine) -> El {
     };
     let main = step.buttons.last().copied();
     let buttons = step.buttons.into_iter().map(|one| {
+        let intent = step_intent(s, agent, bot, one);
+        let enabled = s.sample()
+            || intent.is_some()
+            || matches!(
+                one,
+                RunButton::Done | RunButton::Close | RunButton::StartAgain | RunButton::TryAgain
+            );
         let weight = if Some(one) == main && one.main() {
             Weight::Primary
         } else {
@@ -550,13 +679,13 @@ fn step_row(s: &InWindow, at: usize, step: rules::StepLine) -> El {
             button_key(one),
             one.label(),
             weight,
-            true,
+            enabled,
             move |s, tx| {
-                press(s, one, tx);
+                press(s, one, intent.as_ref(), tx);
             },
         )
         .into_control();
-        if Some(one) == main {
+        if Some(one) == main && enabled {
             control.autofocus()
         } else {
             control

@@ -29,6 +29,19 @@ fn stop_replies_confirm_the_named_run_or_give_a_refusal() {
         ),
         Some(StopReply::Accepted)
     );
+    for (recording, expected) in [
+        (
+            fixture!("ck-upgrade-run-v1/too_late.json"),
+            StopReply::TooLate,
+        ),
+        (
+            fixture!("ck-upgrade-run-v1/already_ended.json"),
+            StopReply::AlreadyEnded,
+        ),
+    ] {
+        assert_eq!(read_stop(recording.as_bytes(), id), Some(expected));
+        assert_eq!(read_stop(recording.as_bytes(), "another"), None);
+    }
     for (code, cause, text, reply) in [
         (
             "too_late",
@@ -87,7 +100,10 @@ fn stop_permission_is_optional_on_all_stream_lines_and_in_the_running_record() {
         assert_eq!(state.can_stop, expected);
     }
     let last = fixture!("ck-upgrade-run-v1/last-running.json");
-    assert!(!read_last(last.as_bytes()).unwrap().can_stop);
+    assert!(read_last(last.as_bytes()).unwrap().can_stop);
+    let mut older: Value = serde_json::from_str(last).unwrap();
+    older["run"].as_object_mut().unwrap().remove("can_stop");
+    assert!(!read_last(older.to_string().as_bytes()).unwrap().can_stop);
     let running = br#"{"schema":"ck.upgrade.last/v1","app_placement":null,"run":{"state":"running","run_id":"r-1","can_stop":true}}"#;
     assert!(read_last(running).unwrap().can_stop);
     let stopped = br#"{"schema":"ck.upgrade.last/v1","app_placement":null,"run":{"state":"failed","run_id":"r-1","can_stop":false,"result":"stopped","error":{"code":"stopped","sentence":"The update was stopped. Nothing was changed."}}}"#;
@@ -96,6 +112,13 @@ fn stop_permission_is_optional_on_all_stream_lines_and_in_the_running_record() {
     assert_eq!(last.result, Some(Outcome::Stopped));
     assert_eq!(
         last.sentence.as_deref(),
+        Some("The update was stopped. Nothing was changed.")
+    );
+    let recorded = read_last(fixture!("ck-upgrade-run-v1/last-stopped.json").as_bytes()).unwrap();
+    assert!(!recorded.can_stop);
+    assert_eq!(recorded.result, Some(Outcome::Stopped));
+    assert_eq!(
+        recorded.sentence.as_deref(),
         Some("The update was stopped. Nothing was changed.")
     );
 
@@ -339,7 +362,7 @@ fn upgrade_reads_every_line_of_the_tagged_samples() {
         .filter(|path| path.extension().is_some_and(|kind| kind == "jsonl"))
         .collect();
     paths.sort();
-    assert_eq!(paths.len(), 37, "{folder}");
+    assert_eq!(paths.len(), 42, "{folder}");
     for path in paths {
         let name = path.file_name().unwrap().to_str().unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
@@ -395,7 +418,7 @@ fn every_tagged_upgrade_document_reads() {
         .filter(|name| name.ends_with(".json"))
         .collect();
     names.sort();
-    assert_eq!(names.len(), 27);
+    assert_eq!(names.len(), 30);
     for name in names {
         let bytes = std::fs::read(format!("{folder}/{name}"))
             .unwrap_or_else(|error| panic!("{name}: {error}"));
@@ -423,6 +446,17 @@ fn every_tagged_upgrade_document_reads() {
                 Some(RECOVERY_NEEDED),
                 "{name}"
             );
+        } else if name == "too_late.json" || name == "already_ended.json" {
+            let expected = if name == "too_late.json" {
+                StopReply::TooLate
+            } else {
+                StopReply::AlreadyEnded
+            };
+            assert_eq!(
+                read_stop(&bytes, "20261222T160000Z-4f9a"),
+                Some(expected),
+                "{name}"
+            );
         } else if name == "running.json" {
             // Bare `ck --json upgrade` has no `plan` member; Alfonso reads
             // plans from `--dry-run` and runs from `--stream`/`--follow`.
@@ -433,6 +467,7 @@ fn every_tagged_upgrade_document_reads() {
                 Some("upgrade_running"),
                 "{name}"
             );
+            assert_eq!(answer["error"]["can_stop"].as_bool(), Some(true));
         } else {
             panic!("unclassified upgrade document {name}");
         }

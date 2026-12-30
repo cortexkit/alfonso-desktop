@@ -165,14 +165,20 @@ fn listed(s: &App, page: &Opened) -> [Option<Vec<(String, bool)>>; 2] {
         .and_then(|agent| s.data.configurations.of(agent));
     let place = plugin_place(s, page);
     let services = plugin_read(held, place.as_ref()).0.list.map(|list| {
-        let on = |one: &plugin_access::Access| one.state == plugin_access::State::Granted;
+        let on = |one: &plugin_access::Access| {
+            one.state == plugin_access::State::Granted
+                && super::mail_limit::for_row(s, page, &one.package).is_none()
+        };
         list.iter()
             .map(|one| (one.package.clone(), on(one)))
             .collect()
     });
     let place = ability_place(s, page);
     let own = ability_read(s, page, place.as_ref()).0.list.map(|list| {
-        let on = |one: &ability_access::Ability| one.state == ability_access::State::Granted;
+        let on = |one: &ability_access::Ability| {
+            one.state == ability_access::State::Granted
+                && super::mail_limit::for_row(s, page, &one.ability).is_none()
+        };
         list.iter()
             .map(|one| (one.ability.clone(), on(one)))
             .collect()
@@ -272,9 +278,24 @@ fn groups(s: &App, page: &Opened) -> [Group; 2] {
         }
     }
     let place_now = ability_place(s, page);
-    let (read, at) = ability_read(s, page, place_now.as_ref());
+    let (mut read, at) = ability_read(s, page, place_now.as_ref());
+    let visible = if s.data.mail.available() {
+        read.list.map(|rows| {
+            rows.iter()
+                .filter(|row| row.ability != super::LEGACY_MAIL)
+                .cloned()
+                .collect::<Vec<_>>()
+        })
+    } else {
+        None
+    };
+    if let Some(visible) = &visible {
+        read.list = Some(visible);
+    }
     let draft = page.abilities_over(place_now.as_ref().map(|place| &place.at));
-    let shown = ability_rules::section(&read, draft);
+    let apple = alfonso_core::wire::mail::APPLE_MAIL;
+    let off = super::mail_limit::for_row(s, page, apple).map(|_| apple);
+    let shown = ability_rules::section_with_off(&read, draft, off);
     let mut own = Group {
         kind: Kind::Own,
         heading: shown.heading,
@@ -286,6 +307,11 @@ fn groups(s: &App, page: &Opened) -> [Group; 2] {
     match (shown.body, at) {
         (AbilityBody::Rows(mut rows), Some(at)) => {
             rows.sort_by_key(|row| place(&own_order, &row.ability));
+            if off.is_some()
+                && let Some(mail) = rows.iter_mut().find(|row| row.ability == apple)
+            {
+                mail.title = "Apple Mail".into();
+            }
             own.rows = rows
                 .into_iter()
                 .map(|row| Row::Own(Box::new(row)))
@@ -582,9 +608,15 @@ fn draw_row(s: &InWindow, page: &Opened, row_of: &Row, at: &AccessAt) -> El {
     let p = &s.palette;
     let id = row_of.id();
     let key = |part: &str| key_of(at, &id, part);
-    let (check, checkable) = row_of.check();
+    let limit = super::mail_limit::for_row(s, page, &id.1);
+    let (check, checkable) = limit
+        .as_ref()
+        .map_or_else(|| row_of.check(), |limit| (Check::Off, limit.opens));
+    let title_of_row = row_of.title();
     let open = page.list.open.contains(&id);
-    let fill = if row_of.refused().is_some() {
+    let fill = if limit.is_some() {
+        p.sheet
+    } else if row_of.refused().is_some() {
         p.danger.alpha(0.08)
     } else if row_of.changed() {
         p.picked_wash
@@ -593,22 +625,43 @@ fn draw_row(s: &InWindow, page: &Opened, row_of: &Row, at: &AccessAt) -> El {
     };
     let switch = {
         let (id, drawn) = (id.clone(), at.clone());
-        crate::ui::kit::switch(
+        let back = key("check");
+        let mail = limit.is_some();
+        let description = limit.as_ref().map(|limit| limit.words.clone());
+        let switch = crate::ui::kit::switch(
             s,
-            row_of.title(),
+            title_of_row,
             check == Check::On,
             checkable,
-            move |s, tx| match id.0 {
-                Kind::Service => toggle_plugin(s, &id.1, &drawn, tx),
-                Kind::Own => toggle_ability(s, &id.1, &drawn, tx),
+            move |s, tx| {
+                if mail {
+                    super::mail_limit::open(s, &id.1, &back, tx);
+                } else {
+                    match id.0 {
+                        Kind::Service => toggle_plugin(s, &id.1, &drawn, tx),
+                        Kind::Own => toggle_ability(s, &id.1, &drawn, tx),
+                    }
+                }
             },
-        )
+        );
+        match description {
+            Some(words) => switch.description(words),
+            None => switch,
+        }
         .key(key("check"))
         .tab_index(BODY_TAB)
         .keyboard_focus_only()
         .press_on_return()
     };
-    let under = under(s, row_of, at, open);
+    let under = limit.as_ref().map_or_else(
+        || under(s, row_of, at, open),
+        |limit| Under {
+            words: Some(limit.words.clone()),
+            ink: p.ink_3,
+            outcome: !limit.opens,
+            leads: false,
+        },
+    );
     let repeats_access =
         matches!(row_of, Row::Own(own) if under.words.as_deref() == Some(own.may.as_str()));
     let said = under.words.clone().map(|words| {
@@ -630,9 +683,9 @@ fn draw_row(s: &InWindow, page: &Opened, row_of: &Row, at: &AccessAt) -> El {
         .shrink()
         .gap(1.)
         .child(if check == Check::Greyed {
-            title(s, row_of.title()).color(p.ink_3)
+            title(s, title_of_row).color(p.ink_3)
         } else {
-            title(s, row_of.title())
+            title(s, title_of_row)
         })
         .children(said);
     let pressed = {
@@ -674,7 +727,7 @@ fn draw_row(s: &InWindow, page: &Opened, row_of: &Row, at: &AccessAt) -> El {
             .center()
             .radius(RADIUS_CHIP)
             .role("button")
-            .label(words_of::more_about(row_of.title()))
+            .label(words_of::more_about(title_of_row))
             .expanded(open)
             .focusable(true)
             .tab_index(BODY_TAB)
@@ -722,13 +775,13 @@ fn draw_row(s: &InWindow, page: &Opened, row_of: &Row, at: &AccessAt) -> El {
     } else {
         head.h(DETAILS_LIST_ROW)
     };
-    let head = if row_of.changed() {
+    let head = if limit.is_none() && row_of.changed() {
         marked(s, head, DETAILS_LIST_ROW / 2.)
     } else {
         head
     };
     let help = match row_of {
-        Row::Own(own) if own.refused.is_some() && *at == AccessAt::Here => {
+        Row::Own(own) if limit.is_none() && own.refused.is_some() && *at == AccessAt::Here => {
             super::mail_access::buttons(s, page, &own.ability)
         }
         _ => None,
@@ -744,7 +797,8 @@ fn draw_row(s: &InWindow, page: &Opened, row_of: &Row, at: &AccessAt) -> El {
             .gap(S4)
             .children(match row_of {
                 Row::Service(service) => about_service(s, service, at),
-                Row::Own(own) => about_own(s, page, own, at, repeats_access),
+                Row::Own(own) if limit.is_none() => about_own(s, page, own, at, repeats_access),
+                Row::Own(_) => vec![],
             })
     });
     col()

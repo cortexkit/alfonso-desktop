@@ -30,6 +30,11 @@ use alfonso_core::wire::recovery::WORD_COUNT;
 use alfonso_core::wire::recovery::import::{self as wire, FileBytes, PasskeyFile};
 use rune::{Cursor, El, FileDialogOptions, TextEdit, Tx, col, text, text_input};
 
+mod transfer;
+
+#[cfg(test)]
+pub(crate) use transfer::press_drawn;
+
 use super::passkey_file::named_file;
 use super::recovery_key::{WIDTH, allowed, button, notice, para};
 use super::{BODY_TAB, Dialog, Foot, Frame, Ground, Head, Weight, foot_action};
@@ -79,6 +84,8 @@ pub struct Opened {
     /// this one's.
     pub(crate) attempt: u64,
     picker_problem: Option<&'static str>,
+    transfer_choice: transfer::Choice,
+    start_id: Option<String>,
 }
 
 impl Opened {
@@ -99,6 +106,9 @@ impl Drop for Opened {
 /// the key `target`.
 pub(crate) fn open(s: &mut App, which: impl Which, target: Target) {
     open_on(s, which, target, Step::choose());
+    if page::transfer::enabled(s) {
+        page::transfer::refresh(s);
+    }
 }
 
 /// Opens the dialog over the window `which` on `step`, as a scene draws it.
@@ -117,6 +127,8 @@ pub(crate) fn open_on(s: &mut App, which: impl Which, target: Target, step: Step
             view: None,
             attempt: 0,
             picker_problem: None,
+            transfer_choice: transfer::Choice::default(),
+            start_id: None,
         })),
     );
 }
@@ -158,11 +170,13 @@ pub(super) fn passkey_offered(s: &App) -> bool {
 }
 
 /// The first step's cards, the picked one ringed.
-fn sources(s: &App, picked: Source) -> El {
-    radio_cards(
+fn sources(s: &App, picked: Option<Source>, enabled: bool) -> El {
+    let choices = Source::offered(passkey_offered(s));
+    cards(
         s,
-        Source::offered(passkey_offered(s)),
+        choices,
         picked,
+        enabled,
         |source| (format!("{SOURCE}-{}", source_key(source)), source.words()),
         pick,
     )
@@ -173,6 +187,17 @@ pub(super) fn radio_cards<T: Copy + Eq + 'static>(
     s: &App,
     choices: &[T],
     picked: T,
+    label: impl Fn(T) -> (String, (&'static str, &'static str)),
+    pick: impl Fn(&mut App, T, &mut Tx) + Copy + 'static,
+) -> El {
+    cards(s, choices, Some(picked), true, label, pick)
+}
+
+fn cards<T: Copy + Eq + 'static>(
+    s: &App,
+    choices: &[T],
+    picked: Option<T>,
+    enabled: bool,
     label: impl Fn(T) -> (String, (&'static str, &'static str)),
     pick: impl Fn(&mut App, T, &mut Tx) + Copy + 'static,
 ) -> El {
@@ -189,14 +214,16 @@ pub(super) fn radio_cards<T: Copy + Eq + 'static>(
                     key,
                     label,
                     detail: &detail,
-                    mark: choice_card::Mark::Radio(source == picked),
-                    current: source == picked,
+                    mark: choice_card::Mark::Radio(Some(source) == picked),
+                    current: Some(source) == picked,
                     aside: None,
                     note: None,
                     danger: false,
                 },
                 move |s, tx| pick(s, source, tx),
             )
+            .disabled(!enabled)
+            .focusable(enabled)
         }))
 }
 
@@ -309,26 +336,35 @@ pub(super) fn draw(s: &InWindow, opened: &Opened) -> Frame {
     let step = &opened.step;
     let title = match step {
         Step::Choose { source, .. } => {
+            if transfer::progress(s, &mut body, &mut foot) {
+                return frame(s, words::TITLE, body, foot);
+            }
             if opened.target.joining {
                 body.push(para(s, words::CHOOSE_NEW_BODY).key(LEAD));
             } else {
                 body.push(para(s, words::CHOOSE_BODY).key(LEAD));
                 body.push(para(s, words::OLD_WORDS).key(OLD_WORDS));
             }
-            body.push(sources(s, *source).key(SOURCE));
+            let chooser = transfer::Chooser::new(s, opened);
+            chooser.draw(s, &mut body);
+            body.push(
+                sources(
+                    s,
+                    chooser.selected().is_none().then_some(*source),
+                    !chooser.checking,
+                )
+                .key(SOURCE),
+            );
             body.extend(
                 opened
                     .picker_problem
                     .map(|line| notice(s, line, false).key(NOTICE)),
             );
             foot.cancel = true;
-            foot.actions.push(button(
-                s,
-                CONTINUE,
-                words::CONTINUE,
-                step.ready(),
-                choice_made,
-            ));
+            if chooser.checking {
+                foot.note = Some(transfer::rules::CHECKING.into());
+            }
+            foot.actions.push(chooser.continue_button(s, opened));
             words::TITLE
         }
         Step::Give {
@@ -399,6 +435,10 @@ pub(super) fn draw(s: &InWindow, opened: &Opened) -> Frame {
             words::DONE_TITLE
         }
     };
+    frame(s, title, body, foot)
+}
+
+fn frame(s: &InWindow, title: &'static str, body: Vec<El>, foot: Foot) -> Frame {
     Frame {
         width: WIDTH,
         label: title.into(),
@@ -418,10 +458,15 @@ pub(super) fn draw(s: &InWindow, opened: &Opened) -> Frame {
 
 /// A card on the first step.
 fn pick(s: &mut App, source: Source, tx: &mut Tx) {
+    if page::transfer::visible(s).is_some_and(|state| state.checking() || state.attempt().is_some())
+    {
+        return;
+    }
     let window = s.windows.id_of(tx.window_key());
     if let Some(opened) = opened_mut(s, window) {
         opened.step.pick(source);
         opened.picker_problem = None;
+        opened.transfer_choice = transfer::Choice::Manual;
     }
     tx.instant();
 }
@@ -431,6 +476,12 @@ fn pick(s: &mut App, source: Source, tx: &mut Tx) {
 fn choice_made(s: &mut App, tx: &mut Tx) {
     let window = s.windows.id_of(tx.window_key());
     if tx.key_repeat() {
+        return;
+    }
+    if opened_in(s, window).is_some_and(|opened| {
+        let chooser = transfer::Chooser::new(s, opened);
+        chooser.checking || chooser.selected().is_some()
+    }) {
         return;
     }
     let file_source = matches!(

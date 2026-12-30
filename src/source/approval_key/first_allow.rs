@@ -718,7 +718,11 @@ fn answering(s: &App, chain: &Chain) -> bool {
             rules.under_way(id) == Some(RoundState::Checking)
         }),
         Surface::Limit(owner) => shared::first_signing(s, *owner),
-        Surface::Row(_) | Surface::Dialog(_) => false,
+        Surface::Row(_)
+        | Surface::Dialog(_)
+        | Surface::CatalogReview(_)
+        | Surface::ConnectionRule(_)
+        | Surface::PermissionConfirm(_) => false,
     }
 }
 
@@ -748,7 +752,11 @@ fn ended(s: &mut App, window: WindowId, surface: &Surface, serial: u64, end: End
             crate::panes::ask_dialog::first_allow_ended(s, window, id, serial, words)
         }
         Surface::Limit(owner) => shared::first_ended(s, *owner, words),
-        Surface::Row(_) | Surface::Dialog(_) => {}
+        Surface::Row(_)
+        | Surface::Dialog(_)
+        | Surface::CatalogReview(_)
+        | Surface::ConnectionRule(_)
+        | Surface::PermissionConfirm(_) => {}
     }
     let keys = &mut s.data.approval_keys;
     keys.grant.read_started();

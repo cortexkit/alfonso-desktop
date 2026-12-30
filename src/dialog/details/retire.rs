@@ -48,9 +48,9 @@ pub(super) fn holder_pair(s: &App, opened: &Opened) -> Option<Pair> {
 
 /// The Retire row's control: the shared rule for an Alfonso a paired
 /// computer holds, the row's own rule otherwise.
-pub(super) fn row_control(s: &App, opened: &Opened) -> Control {
-    remote::control(s, opened, Action::OpenRetire, &Subject::default())
-        .unwrap_or_else(|| super::elsewhere::control(s, opened, Change::Retire))
+pub(super) fn row_control(s: &App, agent: &str) -> Control {
+    remote::control_for(s, agent, Action::OpenRetire, &Subject::default())
+        .unwrap_or_else(|| super::elsewhere::holder_control(s, agent, Change::Retire))
 }
 
 /// The control of the hold on a paired holder's confirmation: that

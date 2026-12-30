@@ -16,11 +16,12 @@ use std::rc::Rc;
 use alfonso_core::approval_registration::Ticket;
 use alfonso_core::panes::approval_key::{self as words, Row, RowAction, Tone};
 use alfonso_core::panes::computers::LOCAL_ROW;
+use alfonso_core::panes::computers::approvers::{Action, Own, OwnStatus};
 use alfonso_core::spoken;
 use rune::{El, TextStyle, Tx, col, row, text};
 
 use super::{Control, control, control_if};
-use crate::source::approval_key::owner::{RowPress, row_observer};
+use crate::source::approval_key::owner::{RowPress, here_approver, row_observer};
 use crate::state::{App, InWindow, WindowId};
 use crate::ui::action::Size;
 use crate::ui::scale::{META, S6, S8, S10, TEXT, TITLE};
@@ -44,6 +45,10 @@ fn turn_off_key(pane: u64, computer: &str) -> String {
     format!("computers-{pane}-approvals-turn-off-{computer}")
 }
 
+fn allow_key(pane: u64) -> String {
+    format!("computers-{pane}-approvals-allow")
+}
+
 /// The column holding the row's name and state line. Its width says whether
 /// a typed confirmation's summary can be shown whole.
 pub(super) fn words_key(pane: u64, computer: &str) -> String {
@@ -57,6 +62,7 @@ struct Captured {
     retry: Option<RowPress>,
     cancel: Option<RowPress>,
     turn_off: Option<RowPress>,
+    own: Option<Own>,
 }
 
 /// A typed confirmation that the approvals row in one pane owns but
@@ -148,18 +154,28 @@ pub(super) fn section(
         computer,
         &caption,
         words::ROW_LABEL,
-        (shown, vault),
+        Face {
+            shown,
+            vault,
+            own: None,
+        },
         room,
     )
 }
 
 /// This computer's own row, independent of the list of paired computers.
-pub(super) fn here_section(s: &InWindow, pane: u64, room: Option<f32>) -> Option<El> {
+pub(super) fn here_section(s: &InWindow, pane: u64, room: Option<f32>, narrow: bool) -> Option<El> {
     let keys = &s.data.approval_keys;
     let view = keys.here_view();
-    let shown = match row_observer(s, s.id(), LOCAL_ROW, pane) {
-        Some(observer) => observer.row(),
-        None => words::here_row(&view.here(keys.system)),
+    let (shown, own) = match row_observer(s, s.id(), LOCAL_ROW, pane) {
+        Some(observer) => (observer.row(), None),
+        None => {
+            let own = here_approver(s);
+            (
+                words::here_row_with_approver(&view.here(keys.system), own.as_ref()),
+                own,
+            )
+        }
     };
     let own = draw(
         s,
@@ -167,13 +183,39 @@ pub(super) fn here_section(s: &InWindow, pane: u64, room: Option<f32>) -> Option
         LOCAL_ROW,
         HERE_CAPTION,
         words::HERE_ROW_LABEL,
-        (shown, None),
+        Face {
+            shown,
+            vault: None,
+            own,
+        },
         room,
     )?;
-    Some(match settings_waiting(s, pane) {
-        Some(waiting) => col().min_w(0.).gap(S8).child(own).child(waiting),
-        None => own,
-    })
+    Some(
+        col()
+            .min_w(0.)
+            .gap(S8)
+            .child(own)
+            .children(super::approvers::draw(s, pane, narrow))
+            .children(settings_waiting(s, pane)),
+    )
+}
+
+/// Own approvals precede the device list in Tab order when there is a
+/// decision for this copy's key. Other states keep the usual row controls.
+pub(super) fn own_controls(s: &App, window: WindowId, pane: u64) -> Vec<(String, String)> {
+    let Some(own) = here_approver(s).filter(|_| row_observer(s, window, LOCAL_ROW, pane).is_none())
+    else {
+        return Vec::new();
+    };
+    let place = words_key(pane, LOCAL_ROW);
+    let mut keys = Vec::new();
+    if own.allow.is_some() {
+        keys.push((allow_key(pane), place.clone()));
+    }
+    if own.status != OwnStatus::Verifying {
+        keys.push((button_key(pane, LOCAL_ROW), place));
+    }
+    keys
 }
 
 /// The key of Review… beside the shared settings that wait.
@@ -240,7 +282,7 @@ fn shows_whole(summary: &str, room: f32) -> bool {
     rune::text::measure(summary, &[], TEXT, Some(0.)).0 <= room
 }
 
-fn styled(words: impl Into<String>, style: TextStyle, colour: rune::Color) -> El {
+pub(super) fn styled(words: impl Into<String>, style: TextStyle, colour: rune::Color) -> El {
     text(words.into()).font(style).color(colour)
 }
 
@@ -267,6 +309,7 @@ fn hold(
     computer: &str,
     shown: &Row,
     room: Option<f32>,
+    own: Option<Own>,
 ) -> Option<(Bound, Rc<Captured>)> {
     let which = s.id();
     // A typed confirmation's Confirm acts only once its whole summary has
@@ -288,6 +331,7 @@ fn hold(
         turn_off: shown
             .turn_off
             .then(|| RowPress::capture(s, which, computer, pane, Some(RowAction::TurnOff))),
+        own,
     };
     let (revision, captured) = {
         let held = s.window().panes.computers.panes.get(&pane)?;
@@ -315,7 +359,7 @@ pub(super) fn bind(
     room: Option<f32>,
 ) -> Option<Bound> {
     let shown = shown_row(s, s.id(), pane, computer, name)?;
-    let (bound, _) = hold(s, pane, computer, &shown, room)?;
+    let (bound, _) = hold(s, pane, computer, &shown, room, None)?;
     Some(Bound {
         whole: bound.whole || !is_typed(&shown),
         ..bound
@@ -343,6 +387,7 @@ pub(super) fn press_shown(s: &mut App, pane: u64, computer: &str, cancel: bool, 
         pane,
         // A row has a Cancel only beside a typed confirmation's Confirm.
         confirm: !cancel && captured.cancel.is_some(),
+        own_turn_off: false,
     };
     press(s, &place, drawn, tx);
 }
@@ -350,13 +395,19 @@ pub(super) fn press_shown(s: &mut App, pane: u64, computer: &str, cancel: bool, 
 /// The row: its caption, then its name and state line beside its controls
 /// (a quiet Turn off, Cancel, then the main button), then any refusal and
 /// note beneath.
+struct Face {
+    shown: Row,
+    vault: Option<words::VaultRow>,
+    own: Option<Own>,
+}
+
 fn draw(
     s: &InWindow,
     pane: u64,
     computer: &str,
     caption: &str,
     label: &str,
-    (shown, vault): (Row, Option<words::VaultRow>),
+    Face { shown, vault, own }: Face,
     room: Option<f32>,
 ) -> Option<El> {
     let p = &s.palette;
@@ -366,7 +417,7 @@ fn draw(
         Tone::Warn => p.page_warning,
     };
     let typed = is_typed(&shown);
-    let (Bound { revision, whole }, captured) = hold(s, pane, computer, &shown, room)?;
+    let (Bound { revision, whole }, captured) = hold(s, pane, computer, &shown, room, own)?;
     // While something is under way, or a typed confirmation can't be shown
     // whole, the button is shown but takes no focus and no press; while
     // things are being checked there is none at all.
@@ -380,6 +431,7 @@ fn draw(
                 key: button_key(pane, computer),
                 pane,
                 confirm: action == RowAction::Confirm,
+                own_turn_off: computer == LOCAL_ROW && action == RowAction::TurnOff,
             },
             &captured,
             |captured| Some(&captured.button),
@@ -404,6 +456,7 @@ fn draw(
                 key: cancel_key(pane, computer),
                 pane,
                 confirm: false,
+                own_turn_off: false,
             },
             &captured,
             |captured| captured.cancel.as_ref(),
@@ -416,6 +469,7 @@ fn draw(
                 key: turn_off_key(pane, computer),
                 pane,
                 confirm: false,
+                own_turn_off: false,
             },
             &captured,
             |captured| captured.turn_off.as_ref(),
@@ -426,21 +480,63 @@ fn draw(
             sentences::Language::English,
         ))
     });
-    let controls = (button.is_some() || cancel.is_some() || turn_off.is_some()).then(|| {
-        row()
-            .gap(S8)
-            .center_y()
-            .children(turn_off)
-            .children(cancel)
-            .children(button)
-    });
+    let allow = captured
+        .own
+        .as_ref()
+        .and_then(|own| own.allow.as_ref())
+        .map(|_| {
+            let captured = Rc::clone(&captured);
+            let key = allow_key(pane);
+            let control_key = key.clone();
+            let action = Action::Allow.label();
+            control(action, &Control::Plain, Size::Compact, p)
+                .key(key)
+                .label(spoken::about(action, label, sentences::Language::English))
+                .on_press(move |s: &mut App, tx: &mut Tx| {
+                    let window = s.windows.id_of(tx.window_key());
+                    if super::approvers::shown(s, tx, pane)
+                        && s.windows.get(window).dialog.is_none()
+                        && row_observer(s, window, LOCAL_ROW, pane).is_none()
+                        && here_approver(s) == captured.own
+                        && let Some(press) =
+                            captured.own.as_ref().and_then(|own| own.allow.as_ref())
+                    {
+                        crate::source::approvers::decide(s, &control_key, press, tx);
+                    }
+                })
+        });
+    let controls = (allow.is_some() || button.is_some() || cancel.is_some() || turn_off.is_some())
+        .then(|| {
+            row()
+                .gap(S8)
+                .center_y()
+                .children(allow)
+                .children(turn_off)
+                .children(cancel)
+                .children(button)
+        });
     // A summary is wrapped only at its words, so a word too wide for the
     // row shows as a misfit above rather than being broken.
+    let own_label = (computer == LOCAL_ROW).then(|| format!("{label}. {}", shown.status));
     let status = styled(shown.status, TEXT, tone);
     let status = if typed {
         status.wrap()
     } else {
         status.wrap_anywhere()
+    };
+    let words_column = col()
+        .key(words_key(pane, computer))
+        .w(0.)
+        .grow(1.)
+        .min_w(WORDS_LEAST);
+    let title = styled(label, TITLE, p.ink).wrap_anywhere();
+    let words_column = match own_label {
+        Some(spoken) => words_column
+            .role("group")
+            .label(spoken)
+            .child(title.a11y_hidden())
+            .child(status.a11y_hidden()),
+        None => words_column.child(title).child(status),
     };
     Some(
         col()
@@ -458,15 +554,7 @@ fn draw(
                     .flex_wrap()
                     .gap(S10)
                     .center_y()
-                    .child(
-                        col()
-                            .key(words_key(pane, computer))
-                            .w(0.)
-                            .grow(1.)
-                            .min_w(WORDS_LEAST)
-                            .child(styled(label, TITLE, p.ink).wrap_anywhere())
-                            .child(status),
-                    )
+                    .child(words_column)
                     .children(controls),
             )
             .children(shown.refusal.map(|refusal| {
@@ -518,6 +606,7 @@ fn draw(
                                 key: format!("computers-{pane}-vault-retry-{computer}"),
                                 pane,
                                 confirm: false,
+                                own_turn_off: false,
                             },
                             &captured,
                             |captured| captured.retry.as_ref(),
@@ -543,6 +632,7 @@ struct Place {
     key: String,
     pane: u64,
     confirm: bool,
+    own_turn_off: bool,
 }
 
 /// `look` drawn where `bound` says, pressing the control `pick` takes from
@@ -556,7 +646,9 @@ fn live(
     let captured = Rc::clone(captured);
     look.key(bound.key.clone())
         .on_press(move |s: &mut App, tx: &mut Tx| {
-            if let Some(drawn) = pick(&captured) {
+            if (!bound.own_turn_off || here_approver(s) == captured.own)
+                && let Some(drawn) = pick(&captured)
+            {
                 press(s, &bound, drawn, tx);
             }
         })

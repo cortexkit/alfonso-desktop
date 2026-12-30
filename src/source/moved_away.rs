@@ -26,6 +26,10 @@ use crate::shown::{Change, Shown, ShownBy};
 use crate::state::App;
 
 impl Data {
+    pub(crate) fn archived_place(&self, agent: &str) -> Option<&alfonso_core::model::Place> {
+        self.place_of(agent).filter(|place| place.is_archived())
+    }
+
     /// A receiver can already see a Fonso whose old computer still holds the
     /// chat. That is not a request to connect back to the old computer.
     pub(crate) fn arriving(&self, agent: &str) -> Option<&alfonso_core::model::Moving> {

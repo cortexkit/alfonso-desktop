@@ -135,11 +135,11 @@ fn a_message_that_waited_can_end_the_same_way() {
 fn a_recorded_start_refusal_keeps_its_reason_without_any_detail() {
     for (recording, expected) in [
         (
-            fixture!("chat-list-queued-refusals-v1-pretag/provider-not-signed-in.json"),
+            fixture!("chat-list-queued-refusals-v1/provider-not-signed-in.json"),
             ModelEnd::NotSignedIn,
         ),
         (
-            fixture!("chat-list-queued-refusals-v1-pretag/model-unknown.json"),
+            fixture!("chat-list-queued-refusals-v1/model-unknown.json"),
             ModelEnd::Unknown,
         ),
     ] {

@@ -25,6 +25,11 @@ pub const CHANGED: &str = "This request changed while you had it open. Please lo
 pub const CHANGED_BEFORE_ANSWER: &str =
     "This request changed before your answer arrived, so nothing was decided. Please look again.";
 
+/// The page of a card that its requester withdrew and that nothing replaced.
+/// "Answered or ended" would leave open whether somebody decided it.
+pub const WITHDRAWN: &str =
+    "This request ended without an answer. If it\u{2019}s still needed, a new one comes for it.";
+
 /// Where the person's own answer to the open card stands.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Answer {

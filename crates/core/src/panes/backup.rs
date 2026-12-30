@@ -38,6 +38,7 @@ use crate::computer_labels::{Called, Machines};
 pub use crate::sizes::size;
 use crate::sizes::{tenths, unit_of};
 use crate::times::{day_words, days_from, local};
+pub mod contents;
 pub use crate::times::{duration, taken_at, when};
 use crate::wire::backup::{
     ChildKind, Computer, Entry, EntryKind, Outcome, Overview, PointKind, PointState, RestorePoint,
@@ -56,7 +57,7 @@ const KEPT_RULE: &str = "the newest 7 of each computer stay, older ones 7 days";
 /// What the restore dialog says under the folder.
 pub const DIALOG_SAYS: &str = concat!(
     "The files go into this folder. Nothing outside it changes, and CortexKit goes on with the \
-     data it has. Restore asks you to ",
+     data it has. This computer asks you to ",
     crate::panes::computer_check::verify_its_you!(mid),
     " first."
 );
@@ -184,6 +185,7 @@ pub struct Head {
     pub tone: Tone,
     pub paused: bool,
     pub notice: Option<String>,
+    pub last_saved: Option<String>,
     /// Under the notice: the pause hasn't stopped the backup that runs yet.
     pub stopping: Option<&'static str>,
 }
@@ -267,11 +269,17 @@ pub fn head(overview: &Overview, now: i64, zone: Zone) -> Head {
             Running::Uploading => "Stopping the upload…",
             Running::Other => "Stopping the backup…",
         });
+    let last_saved = notice
+        .as_ref()
+        .and(overview.last_saved_at)
+        .and_then(|ms| local(ms, zone))
+        .map(|at| format!("Last saved {}", at.format("%A %H:%M")));
     Head {
         line,
         tone,
         paused,
         notice,
+        last_saved,
         stopping,
     }
 }
@@ -333,7 +341,8 @@ pub struct Storage {
 pub const OLDER_UNREAD: &str = "The older restore points couldn\u{2019}t be read.";
 pub const TRY_AGAIN: &str = "Try again";
 
-const DASH: &str = "\u{2014}";
+/// A figure that Backup and Restore did not supply.
+pub const DASH: &str = "\u{2014}";
 
 const DAY: i64 = 86_400_000;
 
@@ -812,6 +821,9 @@ pub fn entry_name(
     module_name: impl Fn(&str) -> Option<String>,
 ) -> (String, Option<String>) {
     let id = entry.entry.as_str();
+    if entry.kind == EntryKind::Settings {
+        return ("Settings".into(), None);
+    }
     if entry.kind == EntryKind::ModuleDatabase {
         let named = module_name(id).or_else(|| {
             let module = id.split(['/', ':']).find(|part| !part.is_empty())?;

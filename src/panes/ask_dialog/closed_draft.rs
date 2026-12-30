@@ -151,6 +151,12 @@ fn is_form(s: &App, ask: &str) -> bool {
         })
 }
 
+/// Whether the question's box of ask `ask` holds something to send: words, a
+/// quote, or a picture, which can say everything by itself.
+pub(super) fn question_holds(s: &App, ask: &str) -> bool {
+    !held(s, ask, Slot::Question).is_empty()
+}
+
 /// What `slot` of ask `ask` holds now.
 fn held(s: &App, ask: &str, slot: Slot) -> Holds {
     let state = &s.panes.ask_dialog;

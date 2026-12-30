@@ -58,6 +58,9 @@ pub struct Opened {
     /// What the Settings rows of the window's command list were made from
     /// ([`settings_inputs`]); none for any other list.
     settings_inputs: Option<([u64; 3], settings::Listed)>,
+    /// Whose details the search offers, and the reviews it can open now.
+    details_agent: Option<String>,
+    detail_reviews: Vec<Row>,
     /// One review per kind, shared by every time offered for it.
     holds: Vec<crate::source::dnd_writes::Reviewed>,
     /// New Alfonso's steps, while the list shows one of them: its rows are
@@ -222,6 +225,8 @@ impl Opened {
             height: 0.,
             chat_commands: None,
             settings_inputs: None,
+            details_agent: None,
+            detail_reviews: Vec::new(),
             holds: Vec::new(),
             flow: None,
             returning: false,
@@ -364,6 +369,15 @@ fn opened(s: &App, which: impl Which) -> Option<&Opened> {
 /// Whether window `which` shows the command list.
 pub(crate) fn is_open(s: &App, which: impl Which) -> bool {
     opened(s, which).is_some()
+}
+
+/// Keeps the holder's offers through the frame between choosing a command and
+/// opening its review, so a paired Fonso's controls can be checked again.
+pub(crate) fn review_agent(s: &App, which: crate::state::WindowId) -> Option<&str> {
+    match s.windows.get(which).pending_command.as_ref() {
+        Some((Pending::Command(Action::Retire(agent) | Action::Archive(agent)), _)) => Some(agent),
+        _ => opened(s, which)?.details_agent.as_deref(),
+    }
 }
 
 fn opened_mut(s: &mut App, which: impl Which) -> Option<&mut Opened> {
@@ -604,6 +618,7 @@ pub fn open(s: &mut App, which: impl Which) {
     let mut list = Opened::with_choices(COMMANDS, "Type a command, a Fonso or a view", full, brief);
     list.settings_inputs = Some(settings_inputs(s));
     if let Some(shown) = s.model.agent(agent) {
+        list.details_agent = Some(shown.id.clone());
         list.holds.extend(
             alfonso_core::dnd::HoldKind::ALL
                 .map(|kind| crate::source::dnd_writes::Reviewed::new(&s.data, shown, kind)),
@@ -620,12 +635,9 @@ pub fn open(s: &mut App, which: impl Which) {
     sync_window_choices(s, which);
 }
 
-/// Brings an open command list up to date. Three of its parts can change
-/// while it is open: the commands of the chat in focus, which are not there
-/// until that chat's commands were read once, the Approvals entry,
-/// which is offered only while a card waits, and the modules' Settings
-/// rows, which the Remote Builds rule can hide or bring back. Returns
-/// whether the list changed.
+/// Updates the parts of an open list that depend on answers: chat commands,
+/// the Approvals entry, the modules' Settings rows, and the reviews the
+/// focused Fonso's details would offer. Returns whether the list changed.
 pub(crate) fn sync_window_choices(s: &mut App, which: impl Which) -> bool {
     let Some(list) = opened(s, which).filter(|list| list.name == COMMANDS) else {
         return false;
@@ -652,6 +664,8 @@ pub(crate) fn sync_window_choices(s: &mut App, which: impl Which) -> bool {
             .any(|row| matches!(row.action, Pending::Approvals))
     });
     let chat_changed = list.chat_commands != section;
+    let detail_reviews = detail_reviews(s, list.details_agent.as_deref());
+    let reviews_changed = list.detail_reviews != detail_reviews;
     // The Settings rows are built again only once what they are made from
     // changed, and replaced only when that changed the rows.
     let inputs = settings_inputs(s);
@@ -662,7 +676,7 @@ pub(crate) fn sync_window_choices(s: &mut App, which: impl Which) -> bool {
             .find(|section| section.title == Some("App"))
             .is_some_and(|app| settings_rows(&app.entries) != settings_rows(settings))
     });
-    if !chat_changed && approvals == had_approvals && settings.is_none() {
+    if !chat_changed && !reviews_changed && approvals == had_approvals && settings.is_none() {
         if stale
             && let Some(Dialog::Commands(list)) =
                 crate::shown::Shown::quiet(&mut s.windows.get_mut(which).dialog)
@@ -674,7 +688,24 @@ pub(crate) fn sync_window_choices(s: &mut App, which: impl Which) -> bool {
     }
     let list = opened_mut(s, which).expect("the open command list");
     list.settings_inputs = Some(inputs);
-    let only_settings = !chat_changed && approvals == had_approvals;
+    let keep_pick = !chat_changed && approvals == had_approvals;
+    if reviews_changed
+        && let Some(fonsos) = list
+            .full
+            .iter_mut()
+            .find(|section| section.title == Some("Fonsos"))
+    {
+        fonsos.entries.retain(|row| {
+            !matches!(
+                row.action,
+                Pending::Command(Action::Retire(_) | Action::Archive(_))
+            )
+        });
+        fonsos
+            .entries
+            .extend(detail_reviews.iter().cloned().map(Choice::from));
+        list.detail_reviews = detail_reviews;
+    }
     if let Some(settings) = settings
         && let Some(app) = list
             .full
@@ -713,7 +744,7 @@ pub(crate) fn sync_window_choices(s: &mut App, which: impl Which) -> bool {
         }
     }
     list.chat_commands = section;
-    if only_settings {
+    if keep_pick {
         list.refresh_keeping_pick();
     } else {
         list.refresh();
@@ -722,6 +753,21 @@ pub(crate) fn sync_window_choices(s: &mut App, which: impl Which) -> bool {
         s.windows.get_mut(which).palette_previews.get_mut().clear();
     }
     true
+}
+
+fn detail_reviews(s: &App, agent: Option<&str>) -> Vec<Row> {
+    use crate::dialog::details;
+    let Some(agent) = agent.and_then(|id| s.agent(id)) else {
+        return Vec::new();
+    };
+    let mut rows = Vec::new();
+    if details::offers_retirement(s, &agent.id) {
+        rows.push(rules::retire_row(agent));
+    }
+    if details::offers_archive(s, &agent.id) {
+        rows.push(rules::archive_row(agent));
+    }
+    rows
 }
 
 /// The versions of what the Settings rows are made from: the modules and
@@ -766,36 +812,36 @@ fn settings_choices(s: &App) -> Vec<Choice> {
 /// Whether the command list offers a row for Settings' `page` now. A
 /// module's page is withheld while the Remote Builds rule hides the module
 /// or leaves it nothing to show ([`crate::panes::settings::command_offers`]).
-/// The answer's deadline is checked on the wall clock first, as a press can
-/// come after it but before the poll that notices it.
-fn settings_offered(s: &mut App, page: &Page) -> bool {
+fn settings_offered(s: &App, page: &Page) -> bool {
     let Page::Module(module) = page else {
         return *page == Page::Appearance
             || crate::panes::settings::own_commands(s)
                 .iter()
                 .any(|(offered, _)| offered == page);
     };
-    crate::source::settings_reads::Driver::remote_builds_proof_for_press(s);
     crate::panes::settings::command_offers(s, module)
 }
 
-/// The Remote Builds answer what Settings shows of `page` is drawn with, as
-/// it stands after [`settings_offered`] checked the wall clock: none for a
-/// page that doesn't depend on that answer.
+/// The account a command was picked under, so it can still open the page
+/// while the same account's answer is read again.
 fn page_answer(s: &App, page: &Page) -> Option<u64> {
     match page {
-        Page::Module(module) => super::settings::drawn_proof(s, module),
+        Page::Module(module) => super::settings::drawn_account(s, module),
         _ => None,
     }
 }
 
-/// Whether a picked row opens a Settings page whose contents depend on the
-/// Remote Builds answer. Such a row is carried out only after the app's
+/// Whether a picked row depends on a service answer or on the Fonso's
+/// current holder and its offers. Such a row is carried out only after the app's
 /// poll has taken the answers and the account changes that arrived since
 /// it was picked ([`run_pending_after_arrivals`]), never by the poll's
 /// first pass, which runs before them.
 fn waits_for_answer(action: &Pending) -> bool {
     matches!(action, Pending::Settings(Page::Module(module), _) if super::settings::affected(module))
+        || matches!(
+            action,
+            Pending::Command(Action::Retire(_) | Action::Archive(_))
+        )
 }
 
 /// The words and page of each Settings row among `rows`, to tell whether
@@ -1106,18 +1152,14 @@ fn after_modal(s: &mut App, action: Pending, tx: &mut Tx) {
 }
 
 /// Runs a picked row on the poll after Rune committed the modal's removal,
-/// before the app's own poll takes what arrived. A Settings page whose
-/// contents depend on the Remote Builds answer waits for
-/// [`run_pending_after_arrivals`] instead.
+/// before the app's own poll takes what arrived. A row whose eligibility
+/// depends on those arrivals waits for [`run_pending_after_arrivals`] instead.
 pub fn run_pending(s: &mut App, tx: &mut Tx) -> bool {
     run_pending_in(s, tx, false)
 }
 
-/// Runs a picked Settings page whose contents depend on the Remote Builds
-/// answer, once the app's poll has taken the answers and account changes
-/// that arrived since it was picked. A denial or another account's answer
-/// already received by then is taken first, so the row cannot open the
-/// page under the answer it replaced.
+/// Runs a picked row whose eligibility depends on the replies and account
+/// changes the poll has taken since it was picked.
 pub(crate) fn run_pending_after_arrivals(s: &mut App, tx: &mut Tx) -> bool {
     run_pending_in(s, tx, true)
 }
@@ -1252,6 +1294,12 @@ fn run_pending_in(s: &mut App, tx: &mut Tx, after_arrivals: bool) -> bool {
         }
         Action::Computers => s.open_view_keyed(views::COMPUTERS_PLACE, tx),
         Action::Details(id) => crate::dialog::details::open(s, &id, tx),
+        Action::Retire(id) => {
+            if crate::dialog::details::offers_retirement(s, &id) {
+                crate::dialog::details::open_agent_retirement(s, &id, tx);
+            }
+        }
+        Action::Archive(id) => crate::dialog::details::open_agent_archive(s, &id, tx),
         Action::Hire(project) => crate::dialog::hire::open_project(s, &project, tx),
         Action::Alfonso(id) => {
             s.show_alfonso(&id, tx);

@@ -230,7 +230,7 @@ fn the_reported_local_consumer_corroborates_the_raw_record_when_registration_is_
     let runtime = daemon_runtime();
     let mut w = Window::new();
     let (bytes, original) = migration();
-    let params = list_params(None);
+    let params = here_only_params();
     let daemon = StatusService::with_lists(
         &runtime,
         json!({"registered": true, "fingerprint": w.approval, "registered_at_ms": 100}),

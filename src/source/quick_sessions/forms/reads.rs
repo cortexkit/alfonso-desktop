@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use alfonso_core::log_line;
 use alfonso_core::panes::details_dialog::harness::{self, Label, Offered, offered};
-use alfonso_core::panes::model_dialog::Offers;
+use alfonso_core::panes::model_dialog::{Offers, unchosen_effort};
 use alfonso_core::panes::paid_fold;
 use alfonso_core::panes::projects::{folders, groups, missing_folder_summary};
 use alfonso_core::panes::quick_sessions::{
@@ -117,6 +117,10 @@ impl Models {
     /// `model` as the Model field names it.
     pub(crate) fn label(&self, model: &Selection, names: &Names) -> Option<Label> {
         harness::label(&self.offered, self.at(model)?, names)
+    }
+
+    pub(crate) fn effort_note(&self, model: &Selection) -> Option<&'static str> {
+        unchosen_effort(model, &self.choices.models[self.at(model)?])
     }
 
     /// The provider of `model`, when another model offered reads the same.

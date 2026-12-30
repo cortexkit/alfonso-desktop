@@ -23,7 +23,8 @@ use super::*;
 use crate::{
     AskScene, ask_scene,
     screen_tests::{
-        click, labelled, physical_return, press_return, rect_of, settle, top_of, window_of,
+        click, labelled, physical_return, press_key, press_return, rect_of, settle, top_of,
+        window_of,
     },
 };
 
@@ -185,6 +186,38 @@ fn words(rt: &mut Runtime<App>, key: &str, text: &str) {
     point(rt, key);
     rt.paste_content(ClipboardContent::new(text));
     settle(rt, 2);
+}
+
+#[test]
+fn chat_removal_undo_restores_an_ask_photo_after_return_on_remove() {
+    let (mut rt, id) = window(AskScene::Plain, true);
+    words(&mut rt, OWN_WORDS, "My answer");
+    pasted(&mut rt);
+    picked(&mut rt, &id, ANSWER, 1);
+    rt.update(|_, tx| tx.focus("ask-answer-remove-photo-0", true));
+    press_key(&mut rt, rune::Key::Enter);
+    assert!(names(&rt, &id, ANSWER).is_empty());
+    rt.key(crate::test_support::shortcut('z'));
+    settle(&mut rt, 2);
+    assert_eq!(names(&rt, &id, ANSWER), ["Pasted image.png"]);
+    let mut redo = crate::test_support::shortcut('z');
+    redo.mods.shift = true;
+    rt.key(redo);
+    settle(&mut rt, 2);
+    assert!(names(&rt, &id, ANSWER).is_empty());
+}
+
+#[test]
+fn chat_removal_undo_restores_a_form_photo_from_its_text_field() {
+    let (mut rt, id) = window(AskScene::Form, true);
+    words(&mut rt, &parts::form_field(0), "The form's answer");
+    pasted(&mut rt);
+    picked(&mut rt, &id, ANSWER, 1);
+    point(&mut rt, "ask-answer-remove-photo-0");
+    assert!(names(&rt, &id, ANSWER).is_empty());
+    rt.key(crate::test_support::shortcut('z'));
+    settle(&mut rt, 2);
+    assert_eq!(names(&rt, &id, ANSWER), ["Pasted image.png"]);
 }
 
 #[test]
@@ -893,6 +926,40 @@ fn a_question_sent_while_its_photos_prepare_sends_nothing_and_says_why_under_its
 
     point(&mut rt, &format!("{QUESTION}-send"));
     assert_named(&log.borrow(), Op::CoreAskClarify, "question.png");
+}
+
+/// A picture can say everything by itself, so the question goes without a
+/// word, by the button and by Return, and its bubble holds no empty line.
+#[test]
+fn a_picture_alone_is_sent_as_a_question() {
+    let dir = Folder::new();
+    let (mut rt, _) = window(AskScene::Plain, true);
+    let log = record(&mut rt, Failure::None);
+    point(&mut rt, &format!("{QUESTION}-send"));
+    assert!(log.borrow().is_empty(), "an empty box sends nothing");
+    // A window of its own: two presses on one button at once are a double
+    // click, whose second press never sends.
+    for by_return in [false, true] {
+        let (mut rt, id) = window(AskScene::Plain, true);
+        let log = record(&mut rt, Failure::None);
+        dropped(&mut rt, QUESTION, vec![dir.photo("alone.png")]);
+        take(&mut rt, &id);
+        assert!(log.borrow().is_empty(), "nothing is sent without a press");
+        if by_return {
+            point(&mut rt, QUESTION);
+            physical_return(&mut rt);
+            settle(&mut rt, 3);
+        } else {
+            point(&mut rt, &format!("{QUESTION}-send"));
+        }
+        assert_named(&log.borrow(), Op::CoreAskClarify, "alone.png");
+        let calls = log.borrow();
+        let [_, Call::Send(_, params)] = calls.as_slice() else {
+            panic!("no send");
+        };
+        let params: Value = serde_json::from_slice(params).unwrap();
+        assert_eq!(params["requestText"], "");
+    }
 }
 
 #[test]

@@ -290,7 +290,7 @@ pub fn adopt_reply(reply: Result<Vec<u8>, CallError>) -> Outcome {
 /// computer's check, and given up sooner, an add the person is still
 /// confirming would be said to be lost.
 pub fn options() -> CallOptions {
-    crate::wire::confirmation_options()
+    crate::wire::operation_options(Op::ConnectionsAddMcp, crate::wire::call_options(), None)
 }
 
 /// The server Service Connections added.

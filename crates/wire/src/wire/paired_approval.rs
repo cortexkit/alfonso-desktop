@@ -40,11 +40,7 @@ impl Plan {
     /// How long the answer may take: this computer's Connected Devices asks
     /// the person before it vouches for a key to the paired computer.
     pub fn options(&self) -> CallOptions {
-        if self.op == Op::CallosumApprovalKeyConfirm {
-            super::confirmation_options()
-        } else {
-            super::call_options()
-        }
+        super::operation_options(self.op, super::call_options(), Some(true))
     }
 
     /// Get the request for the connection the caller will use. A local

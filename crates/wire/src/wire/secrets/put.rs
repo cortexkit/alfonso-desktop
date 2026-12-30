@@ -160,15 +160,8 @@ impl Put {
         }
 
         let fields = self.fields(&values.value, &values.user, &values.code);
-        let mut bytes = Zeroizing::new(Vec::with_capacity(fields.len()));
-        for field in fields.iter() {
-            bytes.extend_from_slice(&(field.len() as u64).to_le_bytes());
-            bytes.extend_from_slice(field.as_bytes());
-        }
+        let material = encode_material(&fields);
         drop(values);
-        let mut material = Zeroizing::new(String::with_capacity(bytes.len().div_ceil(3) * 4));
-        URL_SAFE_NO_PAD.encode_string(&bytes, &mut material);
-        drop(bytes);
 
         let op = Op::VaultOperator;
         let message = Envelope {
@@ -182,37 +175,15 @@ impl Put {
             },
         };
 
-        #[derive(Default)]
-        struct Size(usize);
-        impl std::io::Write for Size {
-            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-                self.0 += bytes.len();
-                Ok(bytes.len())
-            }
-            fn flush(&mut self) -> std::io::Result<()> {
-                Ok(())
-            }
-        }
-
-        // Avoid reallocating after any part of the material has been written.
-        let mut size = Size::default();
-        serde_json::to_writer(&mut size, &message).expect("fixed request fields encode");
-        let mut body = Zeroizing::new(Vec::with_capacity(size.0));
-        serde_json::to_writer(&mut *body, &message).expect("fixed request fields encode");
-        let (target, identity) = request_route(op);
-        (target, identity, PutBody(body))
+        sensitive_request(op, &message)
     }
 
     fn fields<'a>(&self, value: &'a str, user: &'a str, code: &'a str) -> Fields<'a> {
-        const TAG: &str = "ck-secret-deposit-plaintext/v1";
         let login = matches!(self.scope, PutScope::SiteLogin { .. });
-        Fields {
-            parts: if login {
-                [TAG, user, value, code]
-            } else {
-                [TAG, value, "", ""]
-            },
-            count: if login { 4 } else { 2 },
+        if login {
+            Fields::login(user, value, code)
+        } else {
+            Fields::key(value)
         }
     }
 
@@ -221,12 +192,61 @@ impl Put {
     }
 }
 
-struct Fields<'a> {
+pub(super) fn sensitive_request(op: Op, message: &impl Serialize) -> PutRequest {
+    #[derive(Default)]
+    struct Size(usize);
+    impl std::io::Write for Size {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0 += bytes.len();
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    // Avoid reallocating after any part of the material has been written.
+    let mut size = Size::default();
+    serde_json::to_writer(&mut size, message).expect("fixed request fields encode");
+    let mut body = Zeroizing::new(Vec::with_capacity(size.0));
+    serde_json::to_writer(&mut *body, message).expect("fixed request fields encode");
+    let (target, identity) = request_route(op);
+    (target, identity, PutBody(body))
+}
+
+pub(super) fn encode_material(fields: &Fields<'_>) -> Zeroizing<String> {
+    let mut bytes = Zeroizing::new(Vec::with_capacity(fields.len()));
+    for field in fields.iter() {
+        bytes.extend_from_slice(&(field.len() as u64).to_le_bytes());
+        bytes.extend_from_slice(field.as_bytes());
+    }
+    let mut material = Zeroizing::new(String::with_capacity(bytes.len().div_ceil(3) * 4));
+    URL_SAFE_NO_PAD.encode_string(&bytes, &mut material);
+    material
+}
+
+const MATERIAL_TAG: &str = "ck-secret-deposit-plaintext/v1";
+
+pub(super) struct Fields<'a> {
     parts: [&'a str; 4],
     count: usize,
 }
 
 impl<'a> Fields<'a> {
+    pub(super) fn login(user: &'a str, value: &'a str, code: &'a str) -> Self {
+        Self {
+            parts: [MATERIAL_TAG, user, value, code],
+            count: 4,
+        }
+    }
+
+    pub(super) fn key(value: &'a str) -> Self {
+        Self {
+            parts: [MATERIAL_TAG, value, "", ""],
+            count: 2,
+        }
+    }
+
     fn iter(&self) -> impl Iterator<Item = &'a str> {
         self.parts[..self.count].iter().copied()
     }

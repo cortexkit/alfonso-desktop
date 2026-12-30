@@ -13,18 +13,19 @@ use std::collections::HashSet;
 use alfonso_core::gate::{Operation, Press};
 use alfonso_core::panes::catalog::review::{Drawn, Held, Now, Reviewed};
 use alfonso_core::panes::computer_check;
-use alfonso_core::panes::lasting::{self as words, At, Blocked, Signs, Switched};
+use alfonso_core::panes::lasting::{self as words, At, Blocked, Presented, Signs};
 use alfonso_core::permission_sign::answer::NotPicked;
 use alfonso_core::permission_sign::permission::Known;
 use alfonso_core::permission_sign::review::{self as rules, Attempt, Current, Install, Picked};
 use alfonso_core::permission_sign::{Refusal, SignError};
 use alfonso_core::wire::projects::review as wire;
 
-use super::{INSTALL, Opened, with_review_in};
+use super::{INSTALL, Opened, SET_UP, with_review_in};
 use crate::dialog::Dialog;
 use crate::shown::Shown;
 use crate::source::approval_key::lasting::Asker;
 use crate::source::approval_key::presence_ui::authorize;
+use crate::source::approval_key::{local_setup, owner::Surface};
 use crate::source::catalog_reads::reviews as reads;
 use crate::state::{App, WindowId};
 
@@ -39,6 +40,11 @@ pub(super) struct Lasting {
     /// What the Install drawn last would sign. A press signs only this, and
     /// only while it is still so.
     drawn: std::cell::RefCell<Option<Install>>,
+    declaration: std::cell::Cell<u64>,
+    /// What Return on the dialog would do instead of Install.
+    pub(super) setup_drawn: local_setup::Drawn,
+    /// The comparison picture without a setup control.
+    pub(in crate::panes::catalog) scene_without_setup: bool,
     /// The press whose check of the person is open.
     checking: Option<Checking>,
     /// Why the last press came to nothing.
@@ -61,7 +67,7 @@ pub(super) enum Signing {
     /// What they sign is being prepared, or couldn't be.
     Waits,
     /// It can't be signed now, for the reason in these words.
-    Blocked(String),
+    Blocked(Blocked, Refusal),
     /// The person is being asked.
     Checking,
     Ready(Box<Install>),
@@ -81,25 +87,31 @@ impl Signing {
 
 /// Has what `opened` shows of its lasting permissions follow the review and
 /// the ticks as they stand.
-pub(super) fn follow(opened: &mut Opened) {
+pub(super) fn follow(signs_here: bool, opened: &mut Opened) {
     let Some(reviewed) = opened.dialog.reviewed() else {
         return;
     };
     let review = reviewed.review();
-    let lists: Vec<&str> = rules::lists(review).collect();
+    let lists: Vec<&str> = rules::lists(review).filter(|_| signs_here).collect();
     if !opened.signs.is_sample() {
         let same = |signs: &Signs| signs.is_for(lists.iter().copied());
-        if lists.is_empty() || !alfonso_core::permission_sign::offered() {
+        if lists.is_empty() {
             if opened.signs.get().is_some() {
-                opened.signs = Switched::default();
-                opened.lasting = Lasting::default();
+                opened.signs = Presented::default();
+                opened.lasting = Lasting {
+                    declaration: opened.lasting.declaration.clone(),
+                    ..Lasting::default()
+                };
             }
             return;
         }
         if !opened.signs.get().is_some_and(same) {
             let lists = lists.iter().map(|list| (*list).to_owned());
-            opened.signs = Switched::real(Signs::new(lists));
-            opened.lasting = Lasting::default();
+            opened.signs = Presented::real(Signs::new(lists));
+            opened.lasting = Lasting {
+                declaration: opened.lasting.declaration.clone(),
+                ..Lasting::default()
+            };
         }
     }
     let sample = opened.signs.is_sample();
@@ -204,6 +216,9 @@ fn signs_now(s: &App, opened: &Opened, now_ms: i64) -> Result<Install, Refusal> 
 }
 
 pub(super) fn signing(s: &App, opened: &Opened) -> Signing {
+    if !opened.signs.is_sample() && !s.data.signs_shared_permissions() {
+        return Signing::Nothing;
+    }
     let Some(signs) = opened.signs.get().filter(|signs| signs.signs()) else {
         return Signing::Nothing;
     };
@@ -211,6 +226,14 @@ pub(super) fn signing(s: &App, opened: &Opened) -> Signing {
         return Signing::Waits;
     }
     if opened.signs.is_sample() {
+        if opened.lasting.scene_without_setup || local_setup::scene_blocked(s) {
+            return Signing::Blocked(
+                Blocked::NotSetUp {
+                    once_sets_up: false,
+                },
+                Refusal::NoKey,
+            );
+        }
         return Signing::Sample;
     }
     if opened.lasting.checking.is_some() {
@@ -229,15 +252,56 @@ pub(super) fn signing(s: &App, opened: &Opened) -> Signing {
                 key: s.lasting_key_at(None),
             };
             match Blocked::before(why, &at) {
-                Some(blocked) => Signing::Blocked(blocked.words().to_owned()),
+                Some(blocked) => Signing::Blocked(blocked, why),
                 None => Signing::Waits,
             }
         }
     }
 }
 
+pub(super) fn setup(
+    s: &App,
+    window: WindowId,
+    opened: &Opened,
+    signing: &Signing,
+) -> Option<local_setup::Offer> {
+    if opened.dialog.opening().operation != super::Operation::Add
+        || super::remote::fingerprint(&opened.dialog).is_some()
+        || opened.lasting.scene_without_setup
+        || !matches!(signing, Signing::Blocked(_, Refusal::NoKey))
+    {
+        return None;
+    }
+    let seat = local_setup::seat(window, Surface::CatalogReview(opened.opening_id()), SET_UP);
+    local_setup::offer(s, &seat)
+}
+
+pub(super) fn setup_pressed(s: &mut App, id: u64, step: &local_setup::Step, tx: &mut rune::Tx) {
+    let window = s.windows.id_of(tx.window_key());
+    let Some(opened) = super::opened(s, window).filter(|opened| opened.opening_id() == id) else {
+        return;
+    };
+    if super::shown(s, opened).0.confirm.is_some()
+        && setup(s, window, opened, &signing(s, opened))
+            .and_then(|offer| offer.step)
+            .as_ref()
+            == Some(step)
+    {
+        local_setup::pressed(
+            s,
+            local_setup::seat(window, Surface::CatalogReview(id), SET_UP),
+            step,
+            tx,
+        );
+    }
+}
+
 /// Keeps, for a press, what the Install of this draw would sign.
-pub(super) fn keep_drawn(opened: &Opened, signing: &Signing) {
+pub(super) fn keep_drawn(s: &App, opened: &Opened, signing: &Signing) {
+    opened
+        .lasting
+        .declaration
+        .set(s.data.approval_keys.settings.features().revision);
     let drawn = match signing {
         Signing::Ready(install) => Some((**install).clone()),
         _ => None,
@@ -247,11 +311,15 @@ pub(super) fn keep_drawn(opened: &Opened, signing: &Signing) {
     }
 }
 
+pub(super) fn same_declaration(s: &App, opened: &Opened) -> bool {
+    opened.lasting.declaration.get() == s.data.approval_keys.settings.features().revision
+}
+
 /// Beside Install, why it can't sign now, or why the last press came to
 /// nothing.
 pub(super) fn note(opened: &Opened, signing: &Signing) -> Option<String> {
     match signing {
-        Signing::Blocked(why) => Some(why.clone()),
+        Signing::Blocked(why, _) => Some(why.words().to_owned()),
         _ => opened.lasting.note.clone(),
     }
 }
@@ -377,6 +445,13 @@ pub(super) fn poll(s: &mut App, window: WindowId, held: &HashSet<u64>) -> bool {
         return changed;
     };
     let id = opened.opening_id();
+    if !s.data.signs_shared_permissions() {
+        drop(reads::take_picked(s, id));
+        drop(
+            s.lasting_signed(|asker| matches!(asker, Asker::Review { id: own, .. } if *own == id)),
+        );
+        return changed;
+    }
     if let Some(number) = opened.lasting.due
         && let Some(reviewed) = opened.dialog.reviewed()
     {

@@ -8,7 +8,7 @@ use serde_json::json;
 
 fn sample(name: &str) -> Value {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../fixtures/paid-extras-v1-pretag")
+        .join("../../fixtures/paid-extras-v1")
         .join(format!("{name}.json"));
     serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
 }

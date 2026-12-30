@@ -22,6 +22,7 @@ fn entry(id: &str, at: i64) -> Entry {
         details: Vec::new(),
         refused: Vec::new(),
         answer: "Allowed once".into(),
+        answer_label: None,
         standing: false,
         picked: Vec::new(),
         answered_by: AnsweredBy::default(),

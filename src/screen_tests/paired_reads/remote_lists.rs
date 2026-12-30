@@ -31,7 +31,7 @@ fn hiring_computer() -> Arc<Recorder> {
         Op::CoreAgentPersonaChoices,
     ]);
     let hosts = json_of(include_str!(
-        "../../../fixtures/chat-hosts-v1-pretag/all-ready.json"
+        "../../../fixtures/chat-hosts-v1/all-ready.json"
     ));
     shed.reply(Op::CoreChatHosts.name(), bytes(&json!({"result":hosts})));
     shed

@@ -123,7 +123,7 @@ const CONTROLS: &[&str] = &[
     "chat-take-back",
     "worker-control",
     "ask-answer",
-    DECLINE,
+    CARD_ANSWER,
     "ask-clarify",
     "ask-dismiss",
     "ask-form",
@@ -159,6 +159,9 @@ pub(crate) struct Checks {
     /// The refused press of this window came from a row of a menu, which has
     /// closed since ([`picked_from_menu`]).
     from_menu: Option<WindowId>,
+    /// The control that received the assistive activation. A Click from
+    /// accessibility need not give the clicked control keyboard focus.
+    pressed: Option<(WindowId, String)>,
     /// Only the notice waits for the window to come back, never permission
     /// to send. A password prompt can still have focus when the check ends.
     owed: Option<(WindowId, Missed)>,
@@ -260,9 +263,10 @@ enum Continuation {
     Again {
         operations: Vec<Operation>,
         from_menu: bool,
+        focus: Option<String>,
     },
     Commit(Commit),
-    Decline(Commit),
+    CardAnswer(u64, Commit),
     ModelPick(alfonso_core::gate::ModelPick, PickModelCommit),
     Grant(GrantPress),
     GrantSetup(Box<GrantControl>),
@@ -356,6 +360,33 @@ impl Drop for Prompt {
 }
 
 impl Checks {
+    pub(crate) fn pressed(&mut self, window: WindowId, control: &str) {
+        self.pressed = Some((window, control.to_owned()));
+    }
+
+    fn take_pressed(&mut self, window: WindowId) -> Option<String> {
+        if self
+            .pressed
+            .as_ref()
+            .is_some_and(|(owner, _)| *owner == window)
+        {
+            self.pressed.take().map(|(_, key)| key)
+        } else {
+            None
+        }
+    }
+
+    fn cancel_changed(&mut self) {
+        if let Some(pending) = self.pending.take()
+            && matches!(
+                pending.commit,
+                Continuation::CardAnswer(..) | Continuation::Grant(_)
+            )
+        {
+            self.owed = Some((pending.window, Missed::RequestChanged));
+        }
+    }
+
     /// The window `window` became active at `at`, or stopped being. Another
     /// window becoming active ends the check. The window that was pressed
     /// coming back sets one timer, for when the gate's dwell ends, never
@@ -375,7 +406,7 @@ impl Checks {
         };
         if pending.window != window {
             if active {
-                self.pending = None;
+                self.cancel_changed();
             }
             return;
         }
@@ -409,7 +440,7 @@ impl Checks {
             self.confirmed = None;
         }
         if self.pending.as_ref().is_some_and(|p| p.window == window) {
-            self.pending = None;
+            self.cancel_changed();
         }
     }
 
@@ -637,13 +668,7 @@ fn sweep(s: &mut App, now: Instant) {
     };
     match verdict {
         Validity::Holds => {}
-        Validity::Stale => {
-            if let Some(pending) = s.screen_reader.pending.take()
-                && matches!(pending.commit, Continuation::Decline(_))
-            {
-                s.screen_reader.owed = Some((pending.window, Missed::DeclineChanged));
-            }
-        }
+        Validity::Stale => s.screen_reader.cancel_changed(),
         Validity::Expired => {
             if let Some(pending) = s.screen_reader.pending.take() {
                 s.screen_reader.owed = Some((pending.window, Missed::for_check(&pending)));
@@ -678,25 +703,44 @@ pub(crate) fn perform(
     );
 }
 
-const DECLINE: &str = "ask-decline";
+const CARD_ANSWER: &str = "approval-answer";
 
-/// The second activation on Decline. The confirmation stands for this
-/// exact decision, which the answer handler must still check before sending.
-pub(crate) fn decline(
+/// Keeps the final press on a card's answer. The answer handler spends the
+/// confirmation by its own route, which can include waiting for a paired
+/// computer's request to verify the person.
+pub(crate) fn card_answer(
     s: &mut App,
     tx: &mut Tx,
+    opening: u64,
     target: Target,
     answer: impl FnOnce(&mut App, &mut Tx) + 'static,
 ) {
+    let window = s.windows.id_of(tx.window_key());
+    let Some(operation) = (target.current)(s, window) else {
+        return;
+    };
+    if sight::withholds(s, window, &operation) {
+        return;
+    }
+    let Some(summary) = gate_words::sentence(&[operation], &super::gate_names::Names(s)) else {
+        return;
+    };
     checked(
         s,
         tx,
-        DECLINE,
-        "Decline the request".into(),
+        CARD_ANSWER,
+        summary,
         Press::Assistive,
         target,
-        Continuation::Decline(Box::new(answer)),
+        Continuation::CardAnswer(opening, Box::new(answer)),
     );
+}
+
+pub(crate) fn answering_card(s: &App, window: WindowId, opening: u64) -> bool {
+    s.screen_reader.pending.as_ref().is_some_and(|pending| {
+        pending.window == window
+            && matches!(&pending.commit, Continuation::CardAnswer(held, _) if *held == opening)
+    })
 }
 
 /// Names the Fonso and selection without describing the internal destination.
@@ -752,12 +796,14 @@ fn checked(
     if !counts(s, tx, window, press, now) {
         return;
     }
-    if hardware(
-        press,
-        tx.assistive_press(),
-        tx.press_point().is_some(),
-        tx.physical_key().is_some(),
-    ) {
+    if s.confirmed(window, &operation, press)
+        || hardware(
+            press,
+            tx.assistive_press(),
+            tx.press_point().is_some(),
+            tx.physical_key().is_some(),
+        )
+    {
         // The person's own press ends any check still waiting, so a later
         // answer to it can neither pass the gate nor send.
         s.screen_reader.pending = None;
@@ -814,7 +860,7 @@ fn open(
         }
         Continuation::Again { .. }
         | Continuation::Commit(_)
-        | Continuation::Decline(_)
+        | Continuation::CardAnswer(..)
         | Continuation::ModelPick(..)
         | Continuation::GrantSetup(_) => None,
     };
@@ -871,13 +917,14 @@ fn admit_and_continue(
         Continuation::Again {
             operations,
             from_menu,
-        } => return press_again(s, tx, window, operations, from_menu),
+            focus,
+        } => return press_again(s, tx, window, operations, from_menu, focus),
         Continuation::Commit(commit) => {
             if admit(s, window, control, operation, press) {
                 commit(s, tx);
             }
         }
-        Continuation::Decline(answer) => answer(s, tx),
+        Continuation::CardAnswer(_, answer) => answer(s, tx),
         Continuation::ModelPick(pick, commit) => {
             if let Some(token) = s.authorizes_model_pick_press(window, pick, press) {
                 #[cfg(test)]
@@ -905,6 +952,7 @@ fn press_again(
     window: WindowId,
     operations: Vec<Operation>,
     from_menu: bool,
+    focus: Option<String>,
 ) {
     let epoch = epoch(s);
     let now = gate::now(s);
@@ -918,6 +966,9 @@ fn press_again(
         shows: Shows::now(s, window, !from_menu),
         from_menu,
     });
+    if let Some(focus) = focus {
+        tx.focus(focus, true);
+    }
     speak(s, tx, CONFIRMED);
 }
 
@@ -927,10 +978,16 @@ fn ask_about_refused(s: &mut App, tx: &mut Tx, window: WindowId) -> bool {
     #[cfg(debug_assertions)]
     check_words(s, window);
     let from_menu = s.screen_reader.from_menu.take() == Some(window);
+    let pressed = s.screen_reader.take_pressed(window);
     if !s.windows.get(window).gate.wants_confirmation() {
         return false;
     }
     let operations = s.windows.get_mut(window).gate.take_unconfirmed();
+    let focus = if from_menu {
+        None
+    } else {
+        pressed.or_else(|| tx.focused().map(str::to_owned))
+    };
     let (Some(first), Some(summary)) = (
         operations.first().cloned(),
         gate_words::sentence(&operations, &super::gate_names::Names(s)),
@@ -940,7 +997,7 @@ fn ask_about_refused(s: &mut App, tx: &mut Tx, window: WindowId) -> bool {
     };
     #[cfg(test)]
     if s.screen_reader.agrees {
-        press_again(s, tx, window, operations, from_menu);
+        press_again(s, tx, window, operations, from_menu, focus);
         return true;
     }
     let (dialog, asked) = (open_dialog(s, window), first.clone());
@@ -960,6 +1017,7 @@ fn ask_about_refused(s: &mut App, tx: &mut Tx, window: WindowId) -> bool {
         Continuation::Again {
             operations,
             from_menu,
+            focus,
         },
     );
     true
@@ -1228,7 +1286,7 @@ enum Missed {
     Cancelled,
     Unavailable,
     Send,
-    DeclineChanged,
+    RequestChanged,
 }
 
 impl Missed {
@@ -1241,18 +1299,18 @@ impl Missed {
     }
 
     fn can_speak(self, s: &App, owner: WindowId) -> bool {
-        !matches!(self, Self::Send | Self::DeclineChanged) || *s.windows.get(owner).window_active
+        !matches!(self, Self::Send | Self::RequestChanged) || *s.windows.get(owner).window_active
     }
 
     fn speak(self, s: &mut App, tx: &mut Tx) {
-        if self == Self::DeclineChanged {
-            return announce(s, tx, "The request changed. Nothing was sent.");
+        if self == Self::RequestChanged {
+            return announce(s, tx, "This request changed. Read it again.");
         }
         let words = match self {
             Self::Send => NOT_SENT,
             Self::Cancelled => CANCELLED,
             Self::Unavailable => UNAVAILABLE,
-            Self::DeclineChanged => unreachable!(),
+            Self::RequestChanged => unreachable!(),
         };
         speak(s, tx, words);
     }

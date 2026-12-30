@@ -10,7 +10,7 @@ use subc_client_rs::{
 };
 
 use crate::permission_card::Guide;
-use crate::wire::permission_setup::{Gone, Reading, VerifiedRow, takes_file};
+use crate::wire::permission_setup::{Gone, Pair, Reading, VerifiedRow, takes_file};
 
 mod hints;
 pub mod local_network;
@@ -19,8 +19,8 @@ pub use hints::test_support;
 pub use hints::{CLOSE, Hint, Hints, SET_UP};
 
 pub const TITLE: &str = "Computer permissions";
-/// The line under the title. It says once, for every row, who decides and
-/// where the person changes it.
+/// What the page is about, for the search of Settings. The page itself
+/// doesn't say it: each row that needs something has the button.
 pub const ABOUT: &str = "macOS decides these. You change them in System Settings.";
 pub const CHECK_AGAIN: &str = "Check again";
 pub const OPEN_SETTINGS: &str = "Open System Settings";
@@ -266,6 +266,15 @@ impl State {
         }
     }
 
+    /// Whether what the permission is for helps here. Where macOS allows it
+    /// already, or nothing can be done on the page, the words only take room.
+    fn wants_words(self) -> bool {
+        !matches!(
+            self,
+            Self::Allowed | Self::AfterRestart | Self::CantBeChecked | Self::CantBeSetUp
+        )
+    }
+
     /// Whether System Settings is where the person goes on from here.
     fn leads_to_settings(self) -> bool {
         matches!(self, Self::Off | Self::CheckedWhenUsed | Self::NotKnown)
@@ -279,12 +288,15 @@ pub struct Line {
     pub permission: PermissionSetupPermission,
     /// Its name in System Settings.
     pub name: &'static str,
+    /// What it is for, while the person may have to decide on it.
     pub sentence: Option<&'static str>,
     pub state: State,
     /// What the state means, where the word alone doesn't say.
     pub note: Option<String>,
     /// What the way to System Settings acts on. None where there is none.
     pub press: Option<VerifiedRow>,
+    /// The button asks macOS through the program before opening Settings.
+    pub asks_macos: bool,
     /// Whether the last press on this permission did nothing.
     pub failed: bool,
 }
@@ -327,6 +339,36 @@ pub struct Presses {
     pub unverified: Vec<VerifiedRow>,
     /// The row whose press last did nothing.
     pub failed: Option<VerifiedRow>,
+    /// Try the new request until the connection says it doesn't offer it.
+    pub may_request: bool,
+    /// What a request learned that a status check may not be able to read.
+    pub requested: Vec<Requested>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Requested {
+    pub row: VerifiedRow,
+    pub answer: PermissionStatusRow,
+    /// Reads already on their way when this answer arrived aren't newer.
+    pub after_read: u64,
+}
+
+impl Presses {
+    pub fn take_read(&mut self, serial: u64, reading: &Reading) {
+        self.requested.retain(|requested| {
+            let Some((module, row)) = reading.rows().find(|(module, row)| {
+                VerifiedRow::of(module, row).as_ref() == Some(&requested.row)
+            }) else {
+                return false;
+            };
+            // Some macOS permissions always say unknown in a status read,
+            // even after the program got a definite answer by asking.
+            serial <= requested.after_read
+                || !reading
+                    .answer(module, row)
+                    .is_some_and(|answer| answer.state != PermissionStatusState::Unknown)
+        });
+    }
 }
 
 /// The page's rows for what `reading` holds, on macOS `version`. A feature
@@ -336,6 +378,32 @@ pub fn rows(reading: &Reading, presses: &Presses, version: (i64, i64)) -> Vec<Ro
         .into_iter()
         .filter_map(|feature| row(feature, reading, presses, version))
         .collect()
+}
+
+/// Why some rows have no state or no button: Subconscious couldn't verify the
+/// installed program. Said once above the rows, since they are all one
+/// program's.
+pub fn unverified(rows: &[Row]) -> Option<&'static str> {
+    let any = |state| {
+        rows.iter()
+            .flat_map(|row| &row.lines)
+            .any(|line| line.state == state)
+    };
+    if any(State::CantBeSetUp) {
+        Some(concat!(
+            "CortexKit couldn\u{2019}t verify ",
+            crate::module_name!(CEREBELLUM),
+            " on this Mac. Run the check on the CortexKit page."
+        ))
+    } else if any(State::CantBeChecked) {
+        Some(concat!(
+            "CortexKit couldn\u{2019}t verify ",
+            crate::module_name!(CEREBELLUM),
+            " on this Mac. That\u{2019}s normal for a development build."
+        ))
+    } else {
+        None
+    }
 }
 
 fn row(feature: Feature, reading: &Reading, presses: &Presses, version: (i64, i64)) -> Option<Row> {
@@ -360,8 +428,16 @@ fn row(feature: Feature, reading: &Reading, presses: &Presses, version: (i64, i6
             continue;
         }
         let verified = VerifiedRow::of(module, row).filter(|row| !presses.unverified.contains(row));
+        let asked = verified.as_ref().and_then(|row| {
+            presses
+                .requested
+                .iter()
+                .find(|requested| &requested.row == row)
+        });
+        let pair = verified.as_ref().and_then(Pair::of);
+        let answer = asked.map(|asked| &asked.answer).or(answer);
         let source = Source {
-            state: if reading.was_checked() {
+            state: if reading.was_checked() || asked.is_some() {
                 let answered = State::answered(row.permission, answer);
                 match answered {
                     State::Allowed | State::AfterRestart => answered,
@@ -375,6 +451,7 @@ fn row(feature: Feature, reading: &Reading, presses: &Presses, version: (i64, i6
                 State::Checking
             },
             listed: reading.name_of(row.program),
+            registered: asked.is_some() && pair == Some(Pair::Screen),
             verified,
         };
         let guide = Guide::for_row(row.feature, row.permission, version);
@@ -423,6 +500,7 @@ struct Source<'a> {
     state: State,
     /// What macOS's lists call the program, where the check could tell.
     listed: Option<&'a str>,
+    registered: bool,
     verified: Option<VerifiedRow>,
 }
 
@@ -438,13 +516,24 @@ fn line(
     // The row the state came from, which is the one a press must act on.
     let source = sources.into_iter().find(|source| source.state == state);
     let listed = source.as_ref().and_then(|source| source.listed);
+    let registered = source.as_ref().is_some_and(|source| source.registered);
+    let asks_macos = presses.may_request
+        && matches!(
+            state,
+            State::Off | State::NotAsked | State::CheckedWhenUsed | State::NotKnown
+        )
+        && source
+            .as_ref()
+            .and_then(|source| source.verified.as_ref())
+            .and_then(Pair::of)
+            .is_some();
     let press = source
-        .filter(|_| state.leads_to_settings())
+        .filter(|_| state.leads_to_settings() || asks_macos)
         .and_then(|source| source.verified);
     // A program with a switch to turn on is in the list already.
     let finder = press
         .clone()
-        .filter(|_| takes_file(permission) && guide != Guide::Monitoring)
+        .filter(|_| !registered && takes_file(permission) && guide != Guide::Monitoring)
         .map(|press| Finder {
             // Never a name that may not be the one that stands there.
             words: format!(
@@ -469,36 +558,22 @@ fn line(
                 "Messages contains your conversations. The AddressBook folder adds contact names.",
             ),
             Guide::Control => Some(
-                "Computer Use needs control of the whole Mac so it can stop when you take over. This also gives the app access to all your data.",
+                "This gives Browser and Computer Use control of your Mac and access to all your data. macOS has no smaller permission that works. Your Fonsos don’t get it: they can still use only what you allow in Alfonso.",
             ),
-            Guide::List | Guide::Monitoring => sentence(permission),
-        },
+            Guide::List | Guide::Listed | Guide::Monitoring => sentence(permission),
+        }
+        .filter(|_| state.wants_words()),
         state,
         note: match state {
             State::AfterRestart => Some(
                 "Browser and Computer Use restarts by itself when no Fonso is using it.".into(),
             ),
             State::NotAvailable => Some("CortexKit couldn’t check this permission.".into()),
-            State::CantBeChecked => Some(
-                concat!(
-                    "CortexKit couldn\u{2019}t verify ",
-                    crate::module_name!(CEREBELLUM),
-                    " on this Mac. That\u{2019}s normal for a development build."
-                )
-                .into(),
-            ),
-            State::CantBeSetUp => Some(
-                concat!(
-                    "CortexKit couldn\u{2019}t verify ",
-                    crate::module_name!(CEREBELLUM),
-                    " on this Mac. Run the check on the CortexKit page."
-                )
-                .into(),
-            ),
             _ => None,
         },
         failed: press.is_some() && press == presses.failed,
         press,
+        asks_macos,
     };
     (line, finder)
 }

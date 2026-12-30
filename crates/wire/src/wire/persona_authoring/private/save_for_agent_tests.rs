@@ -7,7 +7,7 @@ use crate::wire::{Op, agent_configuration, agent_details::Apply};
 
 fn samples() -> Value {
     let vectors: Value = serde_json::from_str(include_str!(
-        "../../../../../../fixtures/persona-authoring-v1.6/save-for-agent.json"
+        "../../../../../../fixtures/persona-authoring-v1.7/save-for-agent.json"
     ))
     .unwrap();
     vectors["samples"].clone()

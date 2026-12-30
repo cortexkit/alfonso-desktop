@@ -21,6 +21,7 @@ mod aft_read_side;
 mod diff;
 mod file_actions;
 mod file_content;
+mod file_open;
 mod heads;
 mod list;
 mod one_draw;

@@ -29,7 +29,7 @@ mod tests {
     #[test]
     fn the_card_comes_and_goes_with_what_the_service_says() {
         let cases: serde_json::Value =
-            serde_json::from_str(fixture!("devices-identity-in-use-v1-pretag/cases.json")).unwrap();
+            serde_json::from_str(fixture!("devices-identity-in-use-v1/cases.json")).unwrap();
         let mut reply = cases["cases"][0]["reply"].clone();
         let read = |reply: &serde_json::Value| {
             DeviceEvent::Snapshot(inventory(&serde_json::to_vec(reply).unwrap()).unwrap().0)

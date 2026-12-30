@@ -1,10 +1,12 @@
 //! The Computers pane: this computer, the account's computers, and paired phones and apps.
 
+pub mod account_only;
 /// Unpairing and changing what a paired computer may use.
 pub mod actions;
 /// Putting this computer into the account the app is in.
 pub mod add_here;
 pub mod add_phone;
+pub mod approvers;
 /// Deleting the CortexKit account from this app.
 pub mod deletion;
 /// The app's account area and its pairing with other computers.
@@ -25,12 +27,16 @@ pub mod one_step;
 pub mod onward;
 /// Pairing this computer with another computer of the account, in its row.
 pub mod pairing;
+pub mod programs;
 /// Choosing, adding and confirming a phone or desktop app on another computer.
 pub mod remote;
 /// Removing a lost computer or phone from the account.
 pub mod removal;
 /// Renaming this computer from its row.
 pub mod rename;
+pub mod shared_permissions;
+/// Starting this computer with a new identity.
+pub mod start_anew;
 /// Taking the app itself along when this computer is paired with another.
 pub mod together;
 /// Unpairing a computer together with the phones and apps it added here.
@@ -69,7 +75,7 @@ impl<'a> Notice<'a> {
             Self::WaitingForAccount => {
                 "Your other computers show here once this computer is in your account."
             }
-            Self::Empty => "No other computers on this account.",
+            Self::Empty => "No other computer is connected yet.",
         }
     }
 
@@ -85,12 +91,12 @@ impl<'a> Notice<'a> {
 }
 
 /// The notice, if any, for the account list the app has read so far.
-fn notice(held: &Computers) -> Option<Notice<'_>> {
+fn notice<'a>(held: &'a Computers, account_only: &[account_only::Row]) -> Option<Notice<'a>> {
     match &held.read {
         None => Some(Notice::Reading),
         Some(Err(words)) => Some(Notice::Failed(words)),
         Some(Ok(list)) if list.registry != "synced" => Some(Notice::WaitingForAccount),
-        Some(Ok(list)) if list.devices.is_empty() => Some(Notice::Empty),
+        Some(Ok(list)) if list.devices.is_empty() && account_only.is_empty() => Some(Notice::Empty),
         Some(Ok(_)) => None,
     }
 }
@@ -111,12 +117,17 @@ pub enum View<'a, D> {
 }
 
 /// The facts that can be shown even if one of the reads hasn't answered yet.
-pub fn view<D>(held: &Computers, desktop: Option<D>) -> View<'_, D> {
-    let message = notice(held);
+pub fn view<'a, D>(
+    held: &'a Computers,
+    desktop: Option<D>,
+    account_only: &[account_only::Row],
+) -> View<'a, D> {
+    let message = notice(held, account_only);
     let local = this_computer(held);
     let list = held.read.as_ref().and_then(|list| list.as_ref().ok());
     if local.is_none()
         && desktop.is_none()
+        && account_only.is_empty()
         && let Some(message) = message
     {
         View::Notice(message)
@@ -606,7 +617,6 @@ pub struct Detail {
 pub enum RowAction {
     Add,
     Unpair,
-    Remove,
 }
 
 pub struct RowButton {
@@ -642,14 +652,15 @@ pub fn card(
         "unavailable" => ("Removed from the account".into(), Mark::Removed),
         other => (other.replace('_', " "), Mark::Unpaired),
     };
-    let summary_status = match status.as_str() {
-        "Connected through the relay" => "Connected",
-        other => other,
-    };
     let suffix = if has_link {
         " · Its Fonsos show in this app"
     } else {
         ""
+    };
+    let summary_status = if !open && status == "Connected through the relay" {
+        "Connected"
+    } else {
+        &status
     };
     let summary = format!(
         "{} · {summary_status}{suffix}",
@@ -667,11 +678,10 @@ pub fn card(
             .and_then(|d| d.shares.as_ref())
             .into_iter()
             .flatten()
-            .enumerate()
-            .map(|(index, share)| (share.clone(), share_switch(share, index, false)))
+            .map(|share| (share.clone(), share_switch(share, false)))
             .collect();
-        let permissions = if paired {
-            permission_switches(device, switches.len(), false, local)
+        let permissions = if paired && device.is_some() {
+            permission_switches(device, false, local)
         } else {
             Vec::new()
         };
@@ -684,7 +694,7 @@ pub fn card(
                     enabled: true,
                 },
                 RowButton {
-                    label: format!("Unpair {}", computer.name),
+                    label: "Unpair…".into(),
                     action: RowAction::Unpair,
                     cap: None,
                     enabled: true,
@@ -703,7 +713,7 @@ pub fn card(
             version: None,
             pairing_id: grouped(&computer.fingerprint),
             sharing_caption: (!switches.is_empty() || !permissions.is_empty())
-                .then(|| format!("What {} may do on {local}", computer.name)),
+                .then(|| format!("What {} may do here", computer.name)),
             switches,
             permissions,
             buttons,
@@ -731,7 +741,7 @@ pub enum SwitchTone {
     Review,
 }
 
-/// One switch on the picked computer's card, including its action and keyboard hint.
+/// One switch on the picked computer's card, including its action.
 pub struct Switch {
     /// What the switch is about.
     pub label: String,
@@ -742,12 +752,6 @@ pub struct Switch {
     pub action: &'static str,
     /// Whether that button is pressed or held.
     pub control: Control,
-    /// The key that does the same, shown beside the button.
-    pub key: Option<String>,
-}
-
-fn switch_key(index: usize) -> Option<String> {
-    (index < 9).then(|| (index + 1).to_string())
 }
 
 /// Whether a press turns a share on: off shares and on shares needing review both turn on.
@@ -756,7 +760,7 @@ pub fn turns_on(share: &Share) -> bool {
 }
 
 /// A module's sharing switch in the order the computer reported it.
-pub fn share_switch(share: &Share, index: usize, changing: bool) -> Switch {
+pub fn share_switch(share: &Share, changing: bool) -> Switch {
     let (status, tone) = match (share.enabled, share.needs_review) {
         (true, true) => ("On · needs review", SwitchTone::Review),
         (true, false) => ("On", SwitchTone::On),
@@ -769,12 +773,16 @@ pub fn share_switch(share: &Share, index: usize, changing: bool) -> Switch {
         (false, false, _) => ("Turn on", Control::Primary),
     };
     Switch {
-        label: share.label.clone(),
+        label: if matches!(share.module.as_str(), "claustrum" | "ckcred") && share.share == "vault"
+        {
+            "Use sign-ins and secrets".into()
+        } else {
+            share.label.clone()
+        },
         status,
         tone,
         action,
         control,
-        key: switch_key(index),
     }
 }
 
@@ -793,9 +801,8 @@ pub fn allowed(device: Option<&Device>) -> (bool, bool) {
 /// The add-phone and add-app switches, after the computer's sharing switches.
 pub fn permission_switches(
     device: Option<&Device>,
-    first: usize,
     changing: bool,
-    local: &str,
+    _local: &str,
 ) -> Vec<(Class, Switch)> {
     let (phone, app) = allowed(device);
     [
@@ -803,8 +810,7 @@ pub fn permission_switches(
         (Class::App, app, "Add desktop apps"),
     ]
     .into_iter()
-    .enumerate()
-    .map(|(offset, (class, on, label))| {
+    .map(|(class, on, label)| {
         let (status, tone) = if on {
             ("On", SwitchTone::On)
         } else {
@@ -820,12 +826,11 @@ pub fn permission_switches(
         (
             class,
             Switch {
-                label: format!("{label} to {local}"),
+                label: label.into(),
                 status,
                 tone,
                 action,
                 control,
-                key: switch_key(first + offset),
             },
         )
     })

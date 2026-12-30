@@ -473,10 +473,10 @@ fn field(s: &App, pane: u64, asks: Asks) -> El {
     row()
         .key(format!("{name}-box"))
         // The field comes some time after the press that leads to it. Until it
-        // has the keyboard, what the person types are the list's keys, and
-        // digits there turn a computer's switches. It takes the keyboard only
-        // from its own pane, so nothing is taken from somebody who has gone on
-        // elsewhere, or from another window that shows the same step.
+        // has the keyboard, what the person types are the list's keys. It
+        // takes the keyboard only from its own pane, so nothing is taken from
+        // somebody who has gone on elsewhere, or from another window that
+        // shows the same step.
         .on_mount(move |_: &mut App, tx: &mut Tx| {
             if tx.focus_within(&pane_key(pane)) {
                 crate::ui::focus_when_shown(tx, own.clone());

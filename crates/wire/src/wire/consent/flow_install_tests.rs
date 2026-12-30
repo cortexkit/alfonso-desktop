@@ -213,7 +213,7 @@ fn the_older_feed_omits_only_the_fleet_request_including_its_removal() {
     }
     assert!(LIST_FEATURES.contains(&feature));
     assert!(
-        watch_params(None, false)["clientFeatures"]
+        watch_params(None, Features::default())["clientFeatures"]
             .as_array()
             .unwrap()
             .iter()

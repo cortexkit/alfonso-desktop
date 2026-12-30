@@ -49,6 +49,7 @@ fn list_request(list: &Value) -> Value {
         json!("last-read-permissions"),
         json!("incomplete-permissions"),
         json!("permissions-went-back"),
+        json!("permissions-sign"),
     ]);
     asks
 }
@@ -296,8 +297,8 @@ fn writes(recorder: &Recorder, method: &str) -> Vec<Value> {
 /// A cold start: a paired computer that shares only its list and the
 /// revoke, with nothing held, no form and nothing owed. Nothing is read
 /// until a window wants the list; then that computer alone is read, with
-/// the pinned email request, and one press passes the gate for exactly that computer and row and sends the pinned revoke
-/// once.
+/// the pinned email request. One press passes the gate for exactly that
+/// computer and row and sends the ordinary revoke once.
 #[test]
 fn a_computer_sharing_only_its_list_and_revoke_is_listed_and_revoked_through_the_gate() {
     let list = recorded("list");
@@ -324,6 +325,7 @@ fn a_computer_sharing_only_its_list_and_revoke_is_listed_and_revoked_through_the
         })
     );
     let row = rig.row(WORKSHOP_BOX, "gmail-exact");
+    assert!(row.shared.is_none() && !row.waiting);
     crate::gate::take_authorized();
     assert!(rig.revoke(WORKSHOP_BOX, &row));
     let passed = crate::gate::take_authorized();
@@ -474,7 +476,7 @@ fn a_row_cached_from_an_earlier_link_sends_nothing_until_a_fresh_list_on_the_new
     assert_eq!(lists(&again).len(), 1);
     assert_eq!(
         lists(&again)[0],
-        json!({"clientFeatures": ["email-scope", "email-scope-replies", "last-read-permissions", "incomplete-permissions", "permissions-went-back"]}),
+        json!({"clientFeatures": ["email-scope", "email-scope-replies", "last-read-permissions", "incomplete-permissions", "permissions-went-back", "permissions-sign"]}),
         "a new link's read asks for the whole list"
     );
     assert!(!current(&rig.rt.state, WORKSHOP_BOX));
@@ -563,7 +565,7 @@ fn two_computers_with_coincident_ids_stay_apart() {
     assert_eq!(
         lists(&again),
         [
-            json!({"clientFeatures": ["email-scope", "email-scope-replies", "last-read-permissions", "incomplete-permissions", "permissions-went-back"]})
+            json!({"clientFeatures": ["email-scope", "email-scope-replies", "last-read-permissions", "incomplete-permissions", "permissions-went-back", "permissions-sign"]})
         ]
     );
     assert!(rig.revoke(SHED_BOX, &shed_row));

@@ -339,6 +339,24 @@ impl Rules {
         })
     }
 
+    /// What the last answer over this pairing says, even while a newer
+    /// status request is out. Unknown and failed reads make no assertion.
+    pub fn last_permission(&self, computer: &str) -> Option<Permission> {
+        let record = self.records.get(computer)?;
+        Some(match &record.fleet {
+            Fleet::Unread => Permission::Reading,
+            Fleet::Failed => Permission::CheckFailed,
+            Fleet::Unconfirmed(Write::Setup) => Permission::SetupUnconfirmed,
+            Fleet::Unconfirmed(Write::TurnOff) => Permission::TurnOffUnconfirmed,
+            Fleet::Unconfirmed(Write::SetupAgain) => Permission::Unverified,
+            Fleet::Read {
+                key,
+                eligibility,
+                device,
+            } => self.read_permission(key.as_deref(), *eligibility, *device),
+        })
+    }
+
     fn read_permission(
         &self,
         key: Option<&str>,

@@ -12,6 +12,11 @@ use crate::wire::transcript::{Message, Part};
 
 pub use alfonso_chat::files::{is_picture, is_video};
 
+pub mod removals;
+mod restore;
+pub use restore::Restore;
+use restore::count_note;
+
 /// What the paperclip in a message box does.
 pub const ATTACH: &str = "Attach files";
 
@@ -95,6 +100,10 @@ impl Target<'_> {
     }
 }
 
+pub fn quick_file_refusal(name: &str) -> String {
+    format!("{name} \u{b7} the model can\u{2019}t take this file")
+}
+
 /// The kinds of content the computer's clipboard holds, before the paste.
 #[derive(Default)]
 pub struct Clipboard {
@@ -150,6 +159,7 @@ struct Waiting {
     id: u64,
     name: String,
     stage: Stage,
+    source: removals::Source,
 }
 
 enum Stage {
@@ -176,6 +186,7 @@ pub struct ChatFiles {
     pub lost: Vec<SavedFile>,
     /// Why a file was left out, until the next file change or send.
     pub note: Option<String>,
+    pub removals: removals::History,
     /// The files that aren't ready, in the order they were added.
     waiting: Vec<Waiting>,
     /// The number of the last place that was given.
@@ -219,10 +230,15 @@ impl ChatFiles {
         self.waiting.iter().map(|file| (file.id, &*file.name))
     }
 
-    fn wait_for(&mut self, name: String, stage: Stage) -> u64 {
+    fn wait_for(&mut self, name: String, stage: Stage, source: removals::Source) -> u64 {
         self.last_place += 1;
         let id = self.last_place;
-        self.waiting.push(Waiting { id, name, stage });
+        self.waiting.push(Waiting {
+            id,
+            name,
+            stage,
+            source,
+        });
         id
     }
 
@@ -231,9 +247,15 @@ impl ChatFiles {
     /// the files' order.
     pub fn begin_reading(&mut self, paths: &[PathBuf]) -> Vec<u64> {
         let batch = self.last_place + 1;
-        let names = paths.iter().map(|path| file_name(path, "file"));
-        names
-            .map(|name| self.wait_for(name, Stage::Reading { batch, read: None }))
+        paths
+            .iter()
+            .map(|path| {
+                self.wait_for(
+                    file_name(path, "file"),
+                    Stage::Reading { batch, read: None },
+                    removals::Source::Path(path.clone()),
+                )
+            })
             .collect()
     }
 
@@ -337,14 +359,7 @@ impl ChatFiles {
     /// Keeps what fits in the image and other file counts, including files
     /// preparing in earlier batches. Each kept file holds a place in the tray.
     pub fn reserve(&mut self, files: Vec<Added>, bounds: Bounds) -> (Vec<Added>, Reserved) {
-        let staged = self.staged.iter();
-        let kinds = staged.map(|file| file.mime.starts_with("image/"));
-        let kinds = kinds.chain(self.waiting.iter().filter_map(|held| match held.stage {
-            Stage::Reading { .. } => None,
-            Stage::Preparing { image } => Some(image),
-        }));
-        let (images, others): (Vec<bool>, Vec<bool>) = kinds.partition(|image| *image);
-        let (mut images, mut others) = (images.len(), others.len());
+        let (mut images, mut others) = self.occupied();
         let mut left_out = [0usize; 2];
         let mut take = Vec::new();
         let mut places = Vec::new();
@@ -362,30 +377,38 @@ impl ChatFiles {
             } else {
                 images += usize::from(image);
                 others += usize::from(!image);
-                places.push(self.wait_for(file.0.clone(), Stage::Preparing { image }));
+                let source = match &file.2 {
+                    Some(path) => removals::Source::Path(path.clone()),
+                    None => removals::Source::Paste {
+                        name: file.0.clone(),
+                        bytes: file.1.as_slice().into(),
+                    },
+                };
+                places.push(self.wait_for(file.0.clone(), Stage::Preparing { image }, source));
                 take.push(file);
             }
         }
-        let different = bounds.images != bounds.other_files;
-        let notes = [
-            (bounds.images, if different { "images" } else { "files" }),
-            (
-                bounds.other_files,
-                if different { "other files" } else { "files" },
-            ),
-        ]
-        .into_iter()
-        .zip(left_out)
-        .filter(|(_, n)| *n > 0)
-        .map(|((limit, kind), n)| {
-            format!(
-                "A message carries up to {limit} {kind}, so {n} {} left out.",
-                if n == 1 { "was" } else { "were" }
-            )
-        });
+        let notes = [true, false]
+            .into_iter()
+            .zip(left_out)
+            .filter(|(_, n)| *n > 0)
+            .map(|(image, n)| count_note(bounds, image, n));
         let said: Vec<_> = self.note.take().into_iter().chain(notes).collect();
         self.note = (!said.is_empty()).then(|| said.join(" "));
         (take, Reserved(places))
+    }
+
+    fn occupied(&self) -> (usize, usize) {
+        self.staged
+            .iter()
+            .map(|file| file.mime.starts_with("image/"))
+            .chain(self.waiting.iter().filter_map(|held| match held.stage {
+                Stage::Reading { .. } => None,
+                Stage::Preparing { image } => Some(image),
+            }))
+            .fold((0, 0), |(images, others), image| {
+                (images + usize::from(image), others + usize::from(!image))
+            })
     }
 
     /// Releases the places held by a batch and returns its staged files, still
@@ -454,6 +477,7 @@ impl ChatFiles {
     pub fn sent(&mut self) {
         self.staged.clear();
         self.note = None;
+        self.removals.clear();
     }
 }
 

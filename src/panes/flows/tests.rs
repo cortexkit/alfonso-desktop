@@ -685,6 +685,68 @@ fn flows_show_removed_only_on_request_and_scroll_for_the_next_page() {
 }
 
 #[test]
+fn flows_show_undo_skip_reasons_in_history_and_details() {
+    use crate::source::flow_reads::Demand;
+    for (sample, words) in [
+        (
+            include_str!("../../../fixtures/flows-causes-v1-pretag4/phone-undo-reminder.json"),
+            "This reminder came due while a restored copy of the data was in use. It may already have been sent, so it wasn’t sent again.",
+        ),
+        (
+            include_str!("../../../fixtures/flows-causes-v1-pretag4/phone-undo-automation.json"),
+            "This automation came due while a restored copy of the data was in use. It may already have run, so it wasn’t run again.",
+        ),
+    ] {
+        let reply: Value = serde_json::from_str(sample).unwrap();
+        let id = reply["details"]["flow_id"].as_str().unwrap();
+        let mut rt = window_of((1440., 1100.));
+        rt.update(|s, _| {
+            pinned_place(s);
+            s.data.flows.apply_list(
+                None,
+                flows::overview(&json!({"removed_count":1,"flows":[]})),
+            );
+        });
+        let pane = pane_id(&rt, Component::Flows);
+        press_control(&mut rt, &format!("flows-{pane}-removed"));
+        let (scope, page) = Demand::visible(&rt.state, crate::state::FIRST)
+            .begin_removed(&mut rt.state.data.flows)
+            .expect("Show requests the history");
+        let overview = serde_json::to_vec(&json!({"result": reply["overview"]})).unwrap();
+        rt.update(|s, _| {
+            s.data
+                .flows
+                .removed
+                .get_mut(&scope)
+                .unwrap()
+                .apply(page, flows::overview_reply(&overview));
+        });
+        let count = |rt: &Runtime<App>| {
+            rt.elements()
+                .iter()
+                .filter(|e| !e.exiting && e.text.as_deref() == Some(words))
+                .count()
+        };
+        until(&mut rt, |rt| count(rt) == 1);
+        in_list(&rt, words);
+        press_control(
+            &mut rt,
+            &format!("flow-{pane}{}", rules::flow_key(None, id)),
+        );
+        until(&mut rt, |rt| count(rt) == 2);
+        rt.update(|s, _| {
+            s.data
+                .flows
+                .apply_details(id.to_owned(), flows::details(&reply["details"]))
+        });
+        until(&mut rt, |rt| {
+            top_of(rt, "Exercises the history of a one-time template instance.").is_some()
+        });
+        assert_eq!(count(&rt), 2);
+    }
+}
+
+#[test]
 fn flow_panes_show_unread_failure_and_answered_empty_separately() {
     const FAILED: &str = "Automations doesn’t share flows with this app yet.";
     let mut rt = window_of((900., 700.));

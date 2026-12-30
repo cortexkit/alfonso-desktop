@@ -115,7 +115,10 @@ pub(super) fn foot(s: &InWindow, pane: u64, key: &DraftKey) -> Option<El> {
     let reads = Driver::level_reads(&s.data);
     // A draft with a change in a hidden row can't be reviewed in part, so
     // Review… keeps its place and words but doesn't act.
-    let waiting = review.available_visible(state, reads, key, owner, shows);
+    let strict = Driver::review_visibility(&s.data, key);
+    let waiting = review.available_visible(state, reads, key, owner, strict);
+    let checking = shows.draft_edits_visible(state, key) && !strict.draft_edits_visible(state, key);
+    let replaced = checking && Driver::remote_builds_draft_replaced(&s.data, key);
     let waiting_notice = match &waiting {
         // The page already offers Read again. There is no outstanding
         // read to wait for when the two answers did not make a pair.
@@ -178,6 +181,10 @@ pub(super) fn foot(s: &InWindow, pane: u64, key: &DraftKey) -> Option<El> {
         })
     } else if let Some(why) = held_back {
         Some(plain(why, p))
+    } else if replaced {
+        Some(plain(settings_rules::routing_page::words::STALE, p))
+    } else if checking {
+        Some(muted(settings_rules::MODULE_READING, p))
     } else if let Some(why) = waiting_notice.as_deref() {
         Some(if matches!(waiting, Err(rules::Waiting::RereadFailed)) {
             // The read that would show the settings saved now failed: the
@@ -245,9 +252,9 @@ pub(super) fn foot(s: &InWindow, pane: u64, key: &DraftKey) -> Option<El> {
     // page's authority.
     let unbound = matches!(key.part, DraftPart::PersonalProject(_)) && page_press.is_none();
     let editable = editable && !unbound;
-    // Both presses act only with the Remote Builds answer they were drawn
-    // with: one begun or queued before that answer was lost or replaced,
-    // even if it has been given again since, does nothing.
+    // Discard edits the draft only. Review also needs the live check it
+    // showed, not another check that came after the press began.
+    let account = super::drawn_account(s, &key.module_id);
     let proof = super::drawn_proof(s, &key.module_id);
     let pinned = super::affected(&key.module_id);
     Some(
@@ -265,7 +272,7 @@ pub(super) fn foot(s: &InWindow, pane: u64, key: &DraftKey) -> Option<El> {
                         p,
                     ),
                     DISCARD,
-                    move |s: &mut App, tx| discard_drawn(s, pane, &discard, proof, tx),
+                    move |s: &mut App, tx| discard_drawn(s, pane, &discard, account, tx),
                 );
                 super::pinned_button(s, pinned, DISCARD, control)
             }))
@@ -307,7 +314,7 @@ pub(super) fn foot(s: &InWindow, pane: u64, key: &DraftKey) -> Option<El> {
                             Driver::level_reads(&s.data),
                             &request,
                             Driver::owner(s, window),
-                            super::visibility(s),
+                            Driver::review_visibility(&s.data, &request),
                         );
                         // A review or comparison this window has under way
                         // only opens again; anything else asks for a plan,
@@ -328,7 +335,7 @@ pub(super) fn foot(s: &InWindow, pane: u64, key: &DraftKey) -> Option<El> {
                         }
                     },
                 );
-                super::pinned_button(s, pinned, REVIEW, control)
+                super::pinned_review_button(s, pinned, REVIEW, control)
             })),
     )
 }
@@ -337,9 +344,8 @@ pub(super) fn foot(s: &InWindow, pane: u64, key: &DraftKey) -> Option<El> {
 pub(super) const SUMMARY: &str = "settings-edits-summary";
 
 /// The press of a foot's Discard drawn with the Remote Builds answer
-/// `drawn`. A press queued before that answer was lost, even one given
-/// again since, discards nothing; otherwise the existing owner and lock
-/// checks decide.
+/// `drawn`. A press from a different account discards nothing; otherwise
+/// the existing owner and lock checks decide.
 pub(super) fn discard_drawn(
     s: &mut App,
     pane: u64,
@@ -347,7 +353,7 @@ pub(super) fn discard_drawn(
     drawn: Option<u64>,
     tx: &mut rune::Tx,
 ) {
-    if super::pressed_proof(s, &discard.key().module_id) != drawn {
+    if super::drawn_account(s, &discard.key().module_id) != drawn {
         return;
     }
     if Driver::discard_pressed(s, tx.window_key(), discard) {
@@ -571,7 +577,6 @@ fn focus_issue(s: &mut App, pane: u64, group: String, path: &str, tx: &mut rune:
         return;
     };
     // A link drawn before the Remote Builds rule hid its row reveals nothing.
-    super::settle_proof(s, &key.module_id);
     if !super::visibility(s).edit_allowed(&key.module_id, path) {
         return;
     }

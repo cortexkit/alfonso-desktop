@@ -222,6 +222,7 @@ fn recorded_package_review_opening() {
             &mut rt,
             Updates {
                 checked_at: None,
+                own: Default::default(),
                 computer: Section::Known(Computer::default()),
                 catalog: Section::Known(updates),
             },

@@ -1,0 +1,14 @@
+[
+  {
+    "path": "fixtures/folder-choice-v1/cards.json",
+    "category": "home-path",
+    "sha256": "404a8ee6bff6d7be768830818ea7be718e933a16ebd21ecc97d35d99fdad0d1b",
+    "reason": "Approvals' folder-choice preview was recorded in a scratch store with invented names, paths, and device identities, as stated in the producer's README."
+  },
+  {
+    "path": "fixtures/folder-choice-v1/refusals.json",
+    "category": "home-path",
+    "sha256": "a3a373f37b1befcb8465e7385a1b1c5d48cf1aeaa235d0b1c03fd793401449b9",
+    "reason": "Approvals' folder-choice preview was recorded in a scratch store with invented names, paths, and device identities, as stated in the producer's README."
+  }
+]

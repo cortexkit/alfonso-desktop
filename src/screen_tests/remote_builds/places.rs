@@ -225,13 +225,10 @@ fn only_a_positive_answer_shows_the_three_places() {
     }
 }
 
-/// Losing the answer while the group is shown, with a value typed into it
-/// and the keyboard in its field, leaves the group out at once. The typed
-/// value stays in the draft and on the foot's count; Review can't be
-/// pressed, Discard can, and typing on reaches nothing hidden. The answer
-/// given again brings the rows back with the value as typed.
+/// A listing refresh leaves the open field, keyboard and draft alone, but
+/// Review cannot plan from the last answer while the new check is pending.
 #[test]
-fn losing_the_answer_while_shown_withholds_the_places_and_keeps_the_typed_value() {
+fn rereading_keeps_the_field_focused_and_editable_but_refuses_review() {
     let mut rt = fleet(Page::Module(AFT.into()));
     let watch = grant(&mut rt);
     wait_for(&mut rt, |rt| control(rt, LIMIT));
@@ -239,30 +236,25 @@ fn losing_the_answer_while_shown_withholds_the_places_and_keeps_the_typed_value(
     type_over(&mut rt, &field, "7");
     let typed = Some(EditAction::Set(json!(7)));
     assert_eq!(change(&rt, AFT, LIMIT), typed);
-    assert_eq!(focused(&rt), Some(field));
+    assert_eq!(focused(&rt), Some(field.clone()));
 
     rt.update(|s, _| watch.end(&mut s.data));
-    wait_for(&mut rt, |rt| !control(rt, LIMIT));
-    assert!(
-        focused(&rt).is_none_or(|key| !key.contains("/remote_exec/")),
-        "{:?}",
-        focused(&rt)
-    );
-    push(&mut rt, Key::Text("9".into()));
-    assert_eq!(
-        change(&rt, AFT, LIMIT),
-        typed,
-        "typing reaches nothing hidden"
-    );
+    wait_for(&mut rt, |rt| disabled(rt, REVIEW));
+    assert_eq!(proof(&rt), None);
+    assert_eq!(focused(&rt), Some(field.clone()));
+    type_over(&mut rt, &field, "9");
+    let typed = Some(EditAction::Set(json!(9)));
+    assert_eq!(change(&rt, AFT, LIMIT), typed);
     let held = draft(&rt, AFT).expect("the draft stays");
     assert_eq!(
         text_of(&rt, SUMMARY),
         Some(unsaved(&rt, AFT, held.held().len()))
     );
     assert!(disabled(&rt, REVIEW) && !disabled(&rt, DISCARD));
-    assert_shown(&rt, false, "lost");
-    assert_reached(&mut rt, false, "lost");
-    assert_eq!(change(&rt, AFT, LIMIT), typed);
+    assert_shown(&rt, true, "checking");
+    assert!(shows(&rt, alfonso_core::panes::settings::MODULE_READING));
+    rt.update(|s, _| Driver::review_level(s, FIRST, &key(AFT)));
+    assert!(plans(&rt).is_empty());
 
     rt.update(|s, _| watch.relist(&mut s.data));
     answer(&mut rt, positive(ACCOUNT, START));
@@ -276,7 +268,7 @@ fn losing_the_answer_while_shown_withholds_the_places_and_keeps_the_typed_value(
 /// AFT read with nothing but the group has no page without the answer, as
 /// a module whose settings are empty has none: it is not listed, has no
 /// command, and the window draws Appearance while keeping AFT as its page.
-/// The answer brings the page back; losing it again takes it away.
+/// A positive answer opens the page, and only a denial hides it again.
 #[test]
 fn an_aft_schema_of_only_the_group_has_no_page_until_the_answer() {
     let mut rt = fleet(Page::Module(AFT.into()));
@@ -298,13 +290,13 @@ fn an_aft_schema_of_only_the_group_has_no_page_until_the_answer() {
     assert!(command_rows(&rt).contains(&label));
     close_dialog(&mut rt);
 
-    rt.update(|s, _| watch.end(&mut s.data));
+    deny(&mut rt, &watch);
     wait_for(&mut rt, |rt| !in_list(rt, AFT));
     assert_eq!(drawn_page(&rt), Page::Appearance);
     assert_eq!(own_page(&rt), Page::Module(AFT.into()));
 }
 
-/// The group's list has a page of its own, which closes with the answer:
+/// The group's list has a page of its own, which closes on a denial:
 /// the window draws Appearance and keeps the list's page, which comes back
 /// with the answer.
 #[test]
@@ -316,7 +308,7 @@ fn a_page_inside_the_group_closes_with_the_answer_and_returns_with_it() {
     wait_for(&mut rt, |rt| shows(rt, "Remote worker names"));
     assert_eq!(drawn_page(&rt), workers);
 
-    rt.update(|s, _| watch.end(&mut s.data));
+    deny(&mut rt, &watch);
     wait_for(&mut rt, |rt| drawn_page(rt) == Page::Appearance);
     settle(&mut rt, 3);
     assert_eq!(own_page(&rt), workers);

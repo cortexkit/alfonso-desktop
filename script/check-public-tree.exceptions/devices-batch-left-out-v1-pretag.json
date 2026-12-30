@@ -1,8 +1,0 @@
-[
-  {
-    "path": "fixtures/devices-batch-left-out-v1-pretag/cases.json",
-    "category": "ip",
-    "sha256": "3d0bbc1407d308b87f7ae6e17b440c6591925d5bda9feee1490e9ea59e99559a",
-    "reason": "Connected Devices production-handler samples use a synthetic LAN endpoint for the test computer."
-  }
-]

@@ -14,7 +14,7 @@ use super::{
     registration::{ApprovalPublicKey, BuildError, ConfirmRefusal, ConfirmationToken, RemoveReply},
     reply_or_error, safe_time,
 };
-use crate::wire::{Op, call_options, confirmation_options, conn::Conn};
+use crate::wire::{Op, call_options, conn::Conn, operation_options};
 
 /// A request for this computer's own Connected Devices. Like a paired
 /// [`super::Plan`], it may contain a confirmation token, so it is not
@@ -38,10 +38,7 @@ impl LocalPlan {
     /// How long the answer may take: a signature waits for the person, and so
     /// does letting this app use a key to approve here.
     pub fn options(&self) -> CallOptions {
-        match self.op {
-            Op::VaultApproverSign | Op::CallosumLocalApprovalKeyRegister => confirmation_options(),
-            _ => call_options(),
-        }
+        operation_options(self.op, call_options(), None)
     }
 
     #[cfg(any(test, feature = "test-support"))]

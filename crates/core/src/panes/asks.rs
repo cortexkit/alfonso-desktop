@@ -382,6 +382,65 @@ mod tests {
     use crate::model::ThreadEntry;
 
     #[test]
+    fn recorded_parked_question_is_open_and_shows_its_note() {
+        let recording: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../fixtures/ask-open-again-v1/list-after-parking.json"
+        ))
+        .unwrap();
+        let (pending, errors) =
+            crate::wire::asks::pending(&serde_json::to_vec(&recording["reply"]).unwrap()).unwrap();
+        assert!(errors.is_empty());
+        let mut model = Model::sample(0);
+        model.asks = pending
+            .into_iter()
+            .map(|row| {
+                let mut ask = row.ask;
+                ask.agent = row.asker_agent.unwrap();
+                ask
+            })
+            .collect();
+        let agent = "<asker-agent>";
+        let closed: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../fixtures/ask-open-again-v1/closed-list.json"
+        ))
+        .unwrap();
+        let (page, errors) =
+            crate::wire::details::details(&serde_json::to_vec(&closed["reply"]).unwrap()).unwrap();
+        assert!(errors.is_empty());
+        model.closed_asks.insert(agent.into(), page.closed_asks);
+        let lists = lists(&model, agent);
+        assert!(
+            lists
+                .closed
+                .unwrap()
+                .iter()
+                .any(|row| row.id == "ask-open-again-answered")
+        );
+        assert!(
+            !lists
+                .closed
+                .unwrap()
+                .iter()
+                .any(|row| row.id == "ask-open-again-park")
+        );
+        let ask = lists
+            .open
+            .iter()
+            .find(|ask| ask.id == "ask-open-again-park")
+            .unwrap();
+        let card = ask_card(
+            ask,
+            None,
+            (&Thread::Quiet, FileNews::default()),
+            false,
+            true,
+            0,
+        );
+        assert_eq!(card.kept, Some("Parked for later"));
+        assert_eq!(card.note.as_deref(), Some("Your note: After review"));
+    }
+
+    #[test]
     fn only_height_selects_the_strip_and_the_first_frame_is_full() {
         assert!(!None::<[f32; 2]>.is_some_and(|[_, height]| is_strip(height)));
         assert!(is_strip(91.99));

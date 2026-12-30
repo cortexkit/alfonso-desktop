@@ -613,6 +613,7 @@ fn a_local_review_opened_before_this_computer_is_named_forms_its_visit_on_the_sa
         w.rt.update(|s, _| {
             install_local(s, &daemon);
             report(s, epoch);
+            s.data.approval_keys.settings.test_account(true);
             s.panes.computers.account.key_for_test = Some(AccountKey::Gone);
             s.data.computers.inventory.as_mut().unwrap().fingerprint = None;
             display(s, None, vec![decode(&card(ID))]);

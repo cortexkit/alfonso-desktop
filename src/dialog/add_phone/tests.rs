@@ -245,7 +245,7 @@ fn arrive(rt: &mut Runtime<App>, event: Event) {
 /// Hands the window one of the states Callosum recorded, as its watch does.
 fn notice(rt: &mut Runtime<App>, id: &str) {
     let set: Value = serde_json::from_str(include_str!(
-        "../../../fixtures/pairing-qr-watch-v3-pretag/events.json"
+        "../../../fixtures/pairing-qr-watch-v3/events.json"
     ))
     .unwrap();
     let case = set["cases"]
@@ -268,7 +268,7 @@ fn granted() -> Answer {
 /// One of Callosum's recorded replies to `pairing_qr_confirm`, byte for byte.
 fn recorded_confirm(id: &str) -> Vec<u8> {
     let set: Value = serde_json::from_str(include_str!(
-        "../../../fixtures/pairing-qr-watch-v3-pretag/confirm.json"
+        "../../../fixtures/pairing-qr-watch-v3/confirm.json"
     ))
     .unwrap();
     let case = set["cases"]
@@ -706,7 +706,7 @@ fn the_codes_text_is_nowhere_but_in_its_picture() {
 #[test]
 fn only_an_already_paired_claim_says_it_is_already_paired() {
     let set: Value = serde_json::from_str(include_str!(
-        "../../../fixtures/pairing-qr-watch-v3-pretag/events.json"
+        "../../../fixtures/pairing-qr-watch-v3/events.json"
     ))
     .unwrap();
     let mut claimed = Vec::new();

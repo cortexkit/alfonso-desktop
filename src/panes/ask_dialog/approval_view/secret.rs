@@ -2,7 +2,9 @@
 //! where the key goes. Every fact the vault's statement carries is then a row
 //! of its own; the card only repeats what the rows say in full.
 
-use alfonso_core::vault_view::{AgentLine, COMPUTER, ISSUED_BY, ItemView, Place, PlaceKind};
+use alfonso_core::vault_view::{
+    AgentLine, COMPUTER, ISSUED_BY, ItemView, Place, PlaceKind, ProgramInputView,
+};
 use rune::{Align, El, Icon, col, el, row, text};
 
 use super::super::vault_home;
@@ -46,20 +48,20 @@ pub(super) fn path(s: &App, index: usize, item: &ItemView) -> Option<El> {
         None => part(
             s,
             mark(&icons::LOCK, p.ink_2),
-            text(VAULT.to_owned()),
+            path_words(VAULT),
             "Asks for itself",
         ),
     });
     parts.push(part(
         s,
         mark(glyph, p.link_ink),
-        text(key.to_owned()).key(format!("vault-secret-{index}")),
+        path_words(key).key(format!("vault-secret-{index}")),
         kind,
     ));
     parts.push(part(
         s,
         site(s, place),
-        text(place.name.clone()),
+        path_words(&place.name),
         &place.under,
     ));
     let last = parts.len() - 1;
@@ -131,7 +133,12 @@ fn who(s: &App, line: &AgentLine) -> El {
         .as_deref()
         .or(known.map(|agent| agent.project.as_str()))
         .unwrap_or_default();
-    part(s, mark, text(line.text.clone()), under)
+    part(s, mark, path_words(&line.text), under)
+}
+
+fn path_words(value: &str) -> El {
+    super::spoken::line(value);
+    text(value.to_owned())
 }
 
 /// The mark of the place. A website shows its icon only when the app already
@@ -174,7 +181,6 @@ fn arrow(s: &App) -> El {
 /// request, whom it covers, what it lets them do and where it holds are the
 /// record's.
 pub(super) fn facts(s: &App, opened: &Opened, item: &ItemView) -> El {
-    let p = &s.palette;
     let picked = opened
         .picked_record(s)
         .filter(|picked| item.records.contains(picked));
@@ -238,6 +244,59 @@ pub(super) fn facts(s: &App, opened: &Opened, item: &ItemView) -> El {
         let claims: Vec<&str> = item.claims.iter().map(String::as_str).collect();
         rows.push(fact(s, &icons::USER, "In its words", &claims, false));
     }
+    ruled_facts(s, rows)
+}
+
+/// A separate text element starts a fresh bidirectional paragraph for each
+/// argument. A right-to-left argument must not move either of its neighbours.
+pub(super) fn program_facts(
+    s: &App,
+    index: usize,
+    item: &ItemView,
+    program: &ProgramInputView,
+) -> El {
+    let p = &s.palette;
+    let arguments = if program.arguments.is_empty() {
+        vec!["none"]
+    } else {
+        program.arguments.iter().map(String::as_str).collect()
+    };
+    let mut rows = vec![
+        code_fact(
+            s,
+            "Program",
+            &program.paths.iter().map(String::as_str).collect::<Vec<_>>(),
+        )
+        .key(format!("program-input-paths-{index}")),
+        code_fact(s, "Arguments", &arguments).key(format!("program-input-arguments-{index}")),
+    ];
+    for (label, glyph) in [
+        ("Folder", &icons::FOLDER),
+        (COMPUTER, &icons::MONITOR),
+        (ISSUED_BY, &icons::SHIELD_CHECK),
+    ] {
+        if let Some((_, value)) = item.rows.iter().find(|(title, _)| title == label) {
+            rows.push(fact(s, glyph, label, &[value], label == "Folder"));
+        }
+    }
+    if !item.claims.is_empty() {
+        let claims: Vec<_> = item.claims.iter().map(String::as_str).collect();
+        rows.push(fact(s, &icons::USER, "In its words", &claims, false));
+    }
+    col()
+        .w_full()
+        .min_w(0.)
+        .gap(S10)
+        .children(
+            item.use_lines
+                .iter()
+                .map(|line| words(s, line, BODY, p.ink_2)),
+        )
+        .child(ruled_facts(s, rows))
+}
+
+fn ruled_facts(s: &App, rows: Vec<El>) -> El {
+    let p = &s.palette;
     let count = rows.len();
     col()
         .w_full()
@@ -255,6 +314,36 @@ pub(super) fn facts(s: &App, opened: &Opened, item: &ItemView) -> El {
 fn fact(s: &App, glyph: &'static Icon, title: &str, lines: &[&str], mono: bool) -> El {
     let p = &s.palette;
     let face = if mono { CODE } else { BODY };
+    super::spoken::fact(title, &lines.join("; "));
+    fact_value(
+        s,
+        glyph,
+        title,
+        super::spoken::without(|| {
+            col().children(lines.iter().map(|line| words(s, line, face, p.ink)))
+        }),
+    )
+}
+
+fn code_fact(s: &App, title: &str, lines: &[&str]) -> El {
+    let p = &s.palette;
+    super::spoken::fact(title, &lines.join("\n"));
+    let code = col()
+        .padding(S6)
+        .radius(RADIUS_CARD)
+        .fill(p.sheet)
+        .border(1., p.rule)
+        .border_layout()
+        .children(
+            lines
+                .iter()
+                .map(|line| super::spoken::without(|| words(s, line, CODE, p.ink))),
+        );
+    fact_value(s, &icons::SQUARE_TERMINAL, title, code)
+}
+
+fn fact_value(s: &App, glyph: &'static Icon, title: &str, value: El) -> El {
+    let p = &s.palette;
     row()
         .w_full()
         .min_w(0.)
@@ -275,13 +364,7 @@ fn fact(s: &App, glyph: &'static Icon, title: &str, lines: &[&str], mono: bool) 
                         .nowrap(),
                 ),
         )
-        .child(
-            col()
-                .w(0.)
-                .grow(1.)
-                .min_w(0.)
-                .children(lines.iter().map(|line| words(s, line, face, p.ink))),
-        )
+        .child(value.w(0.).grow(1.).min_w(0.))
 }
 
 /// Why the request is safe to read calmly: the Fonso never holds the secret.

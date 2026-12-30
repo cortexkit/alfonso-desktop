@@ -17,6 +17,7 @@ mod choices;
 mod cutoffs;
 mod dropped;
 mod keys;
+mod lasting_ready;
 mod lost;
 mod paired_settings;
 mod retained;

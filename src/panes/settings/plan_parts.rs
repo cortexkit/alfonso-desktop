@@ -7,6 +7,7 @@
 use alfonso_core::panes::settings::plan_parts::{self as rules, Told};
 use rune::{El, TextStyle, col, row, text};
 
+use crate::panes::ask_dialog::approval_view::spoken;
 use crate::state::App;
 use crate::ui::icon;
 use crate::ui::scale::{
@@ -19,6 +20,7 @@ use crate::ui::scale::{
 pub(crate) fn cards(s: &App, told: &Told) -> Vec<El> {
     let p = &s.palette;
     let line = |words: &str, style: TextStyle, ink| {
+        spoken::line(words);
         text(words.to_owned())
             .font(style)
             .color(ink)
@@ -50,6 +52,7 @@ pub(crate) fn cards(s: &App, told: &Told) -> Vec<El> {
         cards.push(boxed(s, first).key("settings-plan-first"));
     }
     if let Some(own) = &told.own {
+        spoken::line(rules::OWN_SETTINGS);
         let spoken = own.lines.iter().map(String::as_str);
         let spoken = spoken.chain(own.notes.iter().copied());
         let lines = item("settings-plan-own".into(), spoken)
@@ -65,6 +68,7 @@ pub(crate) fn cards(s: &App, told: &Told) -> Vec<El> {
     if told.files.is_empty() {
         cards.extend(affected());
     } else {
+        spoken::line(rules::FILES);
         let rows = told.files.iter().enumerate().map(|(at, file)| {
             let spoken = [&*file.module, &*file.says, &*file.place];
             item(format!("settings-plan-file-{at}"), spoken)

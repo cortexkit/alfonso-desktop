@@ -146,7 +146,7 @@ fn button(shown: Button, armed: bool, pane: u64, p: &Palette) -> El {
 }
 
 /// How far the hold on `target`'s button is, if it is held now.
-fn held(s: &InWindow, target: &Access) -> Option<f32> {
+pub(super) fn held(s: &InWindow, target: &Access) -> Option<f32> {
     let key = target.key();
     s.windows.get(s.id()).holds.progress(&key).or_else(|| {
         s.panes

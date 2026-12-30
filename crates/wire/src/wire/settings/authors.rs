@@ -125,6 +125,23 @@ impl Attribution {
             .map(|row| self.with_writers(row))
     }
 
+    /// Attribution for the program review identifies the writer but does not
+    /// quote a command that might itself contain unrevealed option values.
+    pub fn program_writers(&self) -> Option<Writers> {
+        let (file, writers) = self.service_file()?;
+        let authors = writers
+            .cloned()
+            .map(|mut writer| {
+                writer.description = None;
+                writer
+            })
+            .collect();
+        Some(Writers {
+            authors,
+            others: file.others,
+        })
+    }
+
     fn with_writers<'a>(
         &'a self,
         row: &'a File,

@@ -114,6 +114,8 @@ pub struct Sent {
     pub state: SendState,
     /// The wire details of a final refusal, for the doctor rather than the chat.
     refusal: Option<Box<Refusal>>,
+    /// An account reset or causes that explain a refusal without changing it.
+    evidence: Option<refusal::Evidence>,
     /// When Try again may send it again, in milliseconds since the epoch,
     /// after a temporary refusal from the runner.
     /// The app never sends it again by itself: the person does, from then.
@@ -140,6 +142,9 @@ pub struct Sent {
     /// An earlier try may have arrived. A later try that fails can't prove
     /// it didn't, so the message still reads as one that may have arrived.
     uncertain: bool,
+    /// The chat did not recognise an unanswered send. Even then a repeat
+    /// needs the original ID to still be within the service's memory.
+    repeat_after_lost: bool,
     /// Set while a press on Send again makes again a placement Occipital
     /// refused because the computer couldn't write in the chat's project
     /// folder ([`Outbox::resume_placement`]): the words the message showed
@@ -205,6 +210,16 @@ impl Sent {
         );
         self.earlier_ids.push(std::mem::replace(&mut self.id, new));
         self.listed = Listed::default();
+        self.repeat_after_lost = false;
+        self.evidence = None;
+    }
+
+    fn late_repeat(&self, now: i64) -> bool {
+        // The shared outbox leaves an hour for clock differences in the
+        // service's 48-hour ID retention. The original send time is a lower
+        // bound on when the computer could first have seen this ID.
+        const REPEAT_FOR_MS: i64 = 47 * 60 * 60 * 1_000;
+        (self.uncertain || self.repeat_after_lost) && now >= self.at.saturating_add(REPEAT_FOR_MS)
     }
 
     pub fn to_computer(mut self, computer: Option<&str>, binding: Option<u64>) -> Self {
@@ -260,6 +275,10 @@ impl Sent {
 
     pub fn refusal(&self) -> Option<&Refusal> {
         self.refusal.as_deref()
+    }
+
+    fn cached_account(&self) -> Option<&str> {
+        self.evidence.as_ref()?.cached_account.as_deref()
     }
 
     /// What can be ruled out even before any upload names are known.
@@ -334,6 +353,7 @@ impl Sent {
             at: 0,
             state,
             refusal: None,
+            evidence: None,
             not_before: None,
             renew: false,
             promote: Promote::Not,
@@ -343,6 +363,7 @@ impl Sent {
             waiting: None,
             model_list: None,
             uncertain: false,
+            repeat_after_lost: false,
             missing: Vec::new(),
             resuming: None,
             listed: Listed::default(),
@@ -607,7 +628,9 @@ impl Outbox {
             .sent
             .iter_mut()
             .find(|sent| sent.id == id && !sent.session.is_empty())?;
-        let retried = !(sent.replacement.is_some() && sent.goes_as_new())
+        let retried = sent.cached_account().is_none()
+            && !sent.is_listed_retry()
+            && !(sent.replacement.is_some() && sent.goes_as_new())
             && !sent.waiting(now_ms)
             && sent.missing.is_empty()
             && matches!(
@@ -636,6 +659,8 @@ impl Outbox {
             sent.id = new_id();
             sent.earlier_ids.clear();
             sent.listed = Listed::default();
+            sent.repeat_after_lost = false;
+            sent.evidence = None;
             sent.at = now_ms();
             sent.uploads = vec![Upload::NotDone; sent.files.len()];
             log_line!("message {id} goes again as {}, a new message", sent.id);
@@ -860,7 +885,8 @@ impl Outbox {
         if uploads.len() == sent.files.len() {
             sent.uploads = uploads;
         }
-        if sent.replacement.is_some() && state == SendState::Unconfirmed {
+        if sent.replacement.is_some() && !sent.is_listed_retry() && state == SendState::Unconfirmed
+        {
             // No retry is offered after a conflicting claim or a receipt
             // the service cannot prove, including after an app restart.
             sent.replacement = None;
@@ -868,13 +894,14 @@ impl Outbox {
         if !sent.went_as(&went_as) {
             sent.renamed(went_as);
         }
-        sent.state =
-            if (sent.uncertain || sent.listed.had_entry()) && state == SendState::CheckFailed {
-                // This reply accounts for one attempt, not the lost one.
-                SendState::Unconfirmed
-            } else {
-                state
-            };
+        sent.state = if (sent.uncertain || sent.repeat_after_lost || sent.listed.had_entry())
+            && state == SendState::CheckFailed
+        {
+            // This reply accounts for one attempt, not the lost one.
+            SendState::Unconfirmed
+        } else {
+            state
+        };
         sent.resuming = None;
         sent.listed.went_again();
         // A try that failed after one that may have arrived can't prove the
@@ -885,8 +912,14 @@ impl Outbox {
             sent.state = SendState::Unknown(reason.clone());
         }
         sent.uncertain |= matches!(sent.state, SendState::Unknown(_));
-        sent.refusal = refusal;
-        sent.not_before = wait.map(|wait| now + wait.as_millis() as i64);
+        sent.evidence = refusal
+            .as_deref()
+            .and_then(|refusal| refusal.evidence.clone());
+        sent.refusal = refusal.filter(|refusal| refusal.diagnostic());
+        // A replay of an old refusal supplies no new time to send again.
+        if sent.cached_account().is_none() {
+            sent.not_before = wait.map(|wait| now + wait.as_millis() as i64);
+        }
         sent.renew = renew;
         sent.model_list = for_now.as_ref().and_then(|refused| refused.model_list);
         self.finish_attempt(index, holder_changed);
@@ -920,6 +953,7 @@ fn end_queued(sent: &mut Sent, entry: &QueuedSend, now: i64) -> Option<Duration>
     // This is a terminal observation of the replacement itself. A future
     // retry must name this message, never its predecessor.
     sent.replacement = None;
+    sent.evidence = refusal::Evidence::queued(entry, sent);
     let id = &sent.id;
     if [entry.runner_code.as_deref(), entry.reason.as_deref()].contains(&Some(CHECK_UNAVAILABLE)) {
         // A refused list entry can also come from a turn that started.
@@ -1058,6 +1092,7 @@ pub fn new_sent(
         at: now,
         state: SendState::Sending,
         refusal: None,
+        evidence: None,
         not_before: None,
         renew: false,
         promote: Promote::Not,
@@ -1067,6 +1102,7 @@ pub fn new_sent(
         waiting: None,
         model_list: None,
         uncertain: false,
+        repeat_after_lost: false,
         missing: Vec::new(),
         resuming: None,
         listed: Listed::default(),
@@ -1097,6 +1133,7 @@ pub fn refused(agent: &str, text: String, files: Vec<Staged>, reason: &str, now:
         at: now,
         state: SendState::NotSent(reason.to_string()),
         refusal: None,
+        evidence: None,
         not_before: None,
         renew: false,
         promote: Promote::Not,
@@ -1106,6 +1143,7 @@ pub fn refused(agent: &str, text: String, files: Vec<Staged>, reason: &str, now:
         waiting: None,
         model_list: None,
         uncertain: false,
+        repeat_after_lost: false,
         missing: Vec::new(),
         resuming: None,
         listed: Listed::default(),
@@ -2082,6 +2120,19 @@ pub async fn deliver_with_limit<Kept: Future<Output = ()>>(
         {
             return upload_stopped(failed, uploads);
         }
+        if sent.late_repeat(now()) {
+            return Delivery {
+                state: SendState::Unconfirmed,
+                refusal: None,
+                uploads,
+                id: sent.id.clone(),
+                wait: None,
+                renew: false,
+                holder_changed: false,
+                unreachable: false,
+                for_now: None,
+            };
+        }
         let result = match send(&sent.id, &uploads).await {
             Ok(result) => result,
             Err(over) => return too_long(over, uploads, sent.id.clone()),
@@ -2151,10 +2202,28 @@ fn delivered(
     let holder_changed = matches!(&result, Err(CallError::Module(body))
         if body.code == "session_held_elsewhere"
             && body.detail.as_ref().and_then(|d| d.get("holder")?.as_str()).is_some_and(|id| !id.is_empty()));
+    let evidence = match &result {
+        Ok(bytes) => super::decode::<Value>(bytes)
+            .ok()
+            .filter(|receipt| receipt["ok"] == false)
+            .and_then(|receipt| refusal::Evidence::receipt(&receipt, sent)),
+        Err(CallError::Module(refusal)) => refusal
+            .detail
+            .as_ref()
+            .and_then(|detail| refusal::Evidence::from_refusal(detail, sent)),
+        _ => None,
+    };
+    let cached = evidence
+        .as_ref()
+        .is_some_and(|evidence| evidence.cached_account.is_some());
     let mut refusal = None;
     let state = send_outcome(result, sent.attachment_model.as_deref(), |reply| {
         refusal = Refusal::received(reply, sent, now).map(Box::new);
     });
+    if let Some(evidence) = evidence {
+        let refusal = refusal.get_or_insert_with(|| Box::new(Refusal::status(sent, now)));
+        refusal.evidence = Some(evidence);
+    }
     Delivery {
         for_now: for_now.filter(|_| matches!(state, SendState::TryLater(_))),
         state,
@@ -2162,7 +2231,7 @@ fn delivered(
         uploads,
         id,
         wait,
-        renew,
+        renew: renew && !cached,
         holder_changed,
         unreachable,
     }
@@ -2549,6 +2618,7 @@ mod tests {
             at: 0,
             state: SendState::Sending,
             refusal: None,
+            evidence: None,
             not_before: None,
             renew: false,
             promote: Promote::Not,
@@ -2558,6 +2628,7 @@ mod tests {
             waiting: None,
             model_list: None,
             uncertain: false,
+            repeat_after_lost: false,
             missing: Vec::new(),
             resuming: None,
             listed: Listed::default(),

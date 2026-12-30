@@ -75,6 +75,7 @@ pub(crate) mod analytics_reads;
 pub(crate) mod answer_history;
 pub(crate) mod app_update;
 pub(crate) mod approval_key;
+pub(crate) mod approvers;
 pub(crate) mod archive;
 pub(crate) mod archive_fleet;
 pub(crate) mod artifact_reads;
@@ -129,6 +130,7 @@ pub(crate) mod import049;
 pub(crate) mod link_origin;
 pub(crate) mod links;
 pub(crate) mod magic_context;
+pub mod mail;
 pub(crate) mod main_computer;
 mod map_reads;
 pub(crate) mod media_approvals;
@@ -136,7 +138,9 @@ pub(crate) mod model_lists;
 pub(crate) mod model_name_reads;
 mod module_catalog;
 pub(crate) mod moved_away;
+mod notice_read_all;
 pub(crate) mod one_step;
+pub(crate) mod own_bot;
 mod owner_lookups;
 pub(crate) mod paired_plans;
 pub(crate) mod permission_reads;
@@ -170,6 +174,7 @@ pub(crate) mod settings_reads;
 pub(crate) mod settings_safety;
 pub(crate) mod settings_waiting;
 pub(crate) mod setup;
+pub(crate) mod shared_permissions;
 pub(crate) mod shells;
 pub(crate) mod site_icons;
 pub(crate) mod software_updates;
@@ -177,8 +182,10 @@ pub(crate) mod speech_models;
 pub(crate) mod spending_reads;
 pub(crate) mod stack;
 pub(crate) mod start;
+pub(crate) mod start_anew;
 pub(crate) mod stats_reads;
 pub(crate) mod status_page;
+mod step_feed;
 mod subjects;
 #[cfg(test)]
 tests_in! { source: mod tests; }
@@ -227,11 +234,13 @@ pub struct Data {
     pub places: ShownBy<String, Places>,
     pub this_computer: Shown<Option<String>>,
     pub steps: Shown<Steps>,
+    step_feed: step_feed::Local,
     pub stored_steps: Shown<history::History>,
     /// The step feeds of the paired computers that hold an Alfonso whose
     /// Cache pane is in sight.
     pub(crate) remote_steps: Shown<cache_history::Feeds>,
     cache_notices: ShownBy<String, HashMap<String, String>>,
+    cache_forms: ShownBy<String, HashMap<String, cache_history::Form>>,
     cache_history_answers: Vec<cache_history::Answer>,
     /// The Alfonsos whose newest stored steps couldn't be read, and when each
     /// goes again.
@@ -253,6 +262,7 @@ pub struct Data {
     pub(crate) review_moves: Shown<review_moves::ReviewMoves>,
     /// The account list and the inventory of this computer's paired devices.
     pub computers: Shown<alfonso_core::wire::computers::Computers>,
+    pub(crate) approvers: Shown<alfonso_core::panes::computers::approvers::List>,
     /// What each computer was called at the last look, in a cell of its own:
     /// nearly every pane names a computer, and only a name that changes may
     /// have them all drawn again, not each read of the list. Read
@@ -390,6 +400,8 @@ pub struct Data {
     /// from the account: the one move this app started, until its end is put
     /// away.
     pub(crate) hub_move: Shown<alfonso_core::panes::computers::hub_move::Held>,
+    pub(crate) start_anew: Shown<alfonso_core::panes::computers::start_anew::Held>,
+    pub(crate) shared_permissions: Shown<alfonso_core::panes::computers::shared_permissions::Held>,
     /// Each window's Runs tab in Analytics, as the Spending Tracker last
     /// read it, and the watch those windows share.
     pub(crate) runs_tab: ShownBy<crate::state::WindowId, runs_tab::Held>,
@@ -465,6 +477,7 @@ pub struct Data {
     #[cfg(test)]
     pub(crate) permission_calls: Option<permission_reads::ListCalls>,
     pub details: ShownBy<String, AgentDetails>,
+    pub mail: mail::Data,
     pub(crate) agent_dialogs: Shown<agent_dialogs::Inbox>,
     /// What the runners of the chats in sight offer, and which of those chats
     /// are set to a model that can't be used.
@@ -500,12 +513,14 @@ pub struct Data {
     pub(crate) detail_pages: Shown<agent_reads::Pages>,
     pub notices: Shown<Notices>,
     /// Refused notice actions and the showing of the panel they belong to.
-    pub notice_failures: Shown<Vec<(u64, String)>>,
+    pub notice_failures: Shown<Vec<(crate::state::WindowId, u64, String)>>,
+    pub notices_reading_all: Shown<bool>,
     pub genomes: Shown<Genomes>,
     pub(crate) rendered_avatars: Vec<crate::creatures::Finished>,
     pub health: Shown<Health>,
     pub(crate) status_page: status_page::Driver,
     pub(crate) module_names: Shown<ModuleNames>,
+    pub(crate) device_removal: Shown<computer_removal::Store>,
     pub(crate) doctor: Shown<Option<doctor::Read>>,
     pub(crate) doctor_talk: Shown<Option<alfonso_core::panes::doctor::talk::Column>>,
     /// The setup run the setup sheet shows, started from Settings.
@@ -681,6 +696,7 @@ impl Data {
             stored_steps,
             remote_steps,
             cache_notices,
+            cache_forms,
             quotas,
             saved_resets,
             analytics,
@@ -691,6 +707,7 @@ impl Data {
             reviews,
             review_moves,
             computers,
+            approvers,
             computer_names,
             moved_away,
             device_access,
@@ -739,6 +756,8 @@ impl Data {
             hub_commands,
             main_computer,
             hub_move,
+            start_anew,
+            shared_permissions,
             runs_tab,
             spending,
             media_check,
@@ -793,9 +812,11 @@ impl Data {
             detail_pages,
             notices,
             notice_failures,
+            notices_reading_all,
             genomes,
             health,
             module_names,
+            device_removal,
             doctor,
             doctor_talk,
             setup,
@@ -880,9 +901,11 @@ impl Data {
             places: Places::default().into(),
             this_computer: None.into(),
             steps: Steps::default().into(),
+            step_feed: step_feed::Local::default(),
             stored_steps: history::History::default().into(),
             remote_steps: Default::default(),
             cache_notices: Default::default(),
+            cache_forms: Default::default(),
             cache_history_answers: Vec::new(),
             cache_history_again: Default::default(),
             #[cfg(test)]
@@ -897,6 +920,7 @@ impl Data {
             reviews: Default::default(),
             review_moves: Default::default(),
             computers: Default::default(),
+            approvers: Default::default(),
             computer_names: Default::default(),
             computer_id_reads: Default::default(),
             moved_away: Default::default(),
@@ -952,6 +976,8 @@ impl Data {
             hub_commands: Default::default(),
             main_computer: Default::default(),
             hub_move: Default::default(),
+            start_anew: Default::default(),
+            shared_permissions: Default::default(),
             runs_tab: Default::default(),
             spending: Default::default(),
             media_check: Default::default(),
@@ -996,6 +1022,7 @@ impl Data {
             #[cfg(test)]
             permission_calls: None,
             details: AgentDetails::default().into(),
+            mail: Default::default(),
             agent_dialogs: agent_dialogs::Inbox::default().into(),
             model_lists: Default::default(),
             programs: Default::default(),
@@ -1012,11 +1039,13 @@ impl Data {
             detail_pages: Default::default(),
             notices: Notices::default().into(),
             notice_failures: Vec::new().into(),
+            notices_reading_all: false.into(),
             genomes: Genomes::default().into(),
             rendered_avatars: Vec::new(),
             health: Health::default().into(),
             status_page: status_page::Driver::default(),
             module_names: Default::default(),
+            device_removal: Default::default(),
             doctor: Default::default(),
             doctor_talk: Default::default(),
             setup: Default::default(),
@@ -1335,6 +1364,11 @@ pub(crate) struct VaultHomeReply {
 
 /// How far the press got, with the frozen requests it can continue from.
 pub enum VaultReply {
+    Status {
+        serial: u64,
+        body: Option<Vec<u8>>,
+        connected: bool,
+    },
     Returned(Box<VaultAnswer>, Result<Answered, Stopped>),
     Interrupted {
         id: String,
@@ -1420,6 +1454,7 @@ pub struct NoticeCalls {
     pub actions: Vec<(alfonso_core::wire::Op, serde_json::Value)>,
     pub older: Vec<String>,
     pub refuse: Option<String>,
+    pub read_all: Vec<i64>,
 }
 
 #[cfg(test)]
@@ -1532,8 +1567,19 @@ impl Data {
         &mut self,
         read: Result<Vec<health::SupervisorHealthEntry>, String>,
     ) {
+        self.update_health(|held| held.apply_entries(read));
+    }
+
+    pub(crate) fn apply_health_reports(
+        &mut self,
+        read: Result<Vec<health::SupervisorHealthReport>, String>,
+    ) {
+        self.update_health(|held| held.apply_reports(read));
+    }
+
+    fn update_health(&mut self, apply: impl FnOnce(&mut health::Health) -> bool) {
         Shown::apply(&mut self.health, |held| {
-            let changed = held.apply_entries(read);
+            let changed = apply(held);
             held.settle(crate::state::now_ms()) || changed
         });
     }
@@ -1554,7 +1600,7 @@ impl Data {
                 let credit_changed =
                     ready && held.set_shared_credit_history(names.shared_credit_history());
                 let origin_changed = ready && held.set_separates_usage(names.analytics_origin());
-                if restarted && !credit_changed && !origin_changed {
+                if restarted {
                     held.reports.tracker_restarted();
                 }
                 credit_changed || origin_changed
@@ -2081,14 +2127,21 @@ impl Live {
         if origin.place.fingerprint() != data.approvals.computer_of(request.id()) {
             return false;
         }
+        if origin.place.fingerprint().is_none()
+            && request.is_lasting()
+            && !data.signs_shared_permissions()
+        {
+            return false;
+        }
         let Some(write) = self.write_for_ask(data, request.id()) else {
             return false;
         };
         let out = self.out.clone();
+        let features = data.approval_declarations();
         self.runtime.spawn(async move {
             let sent = request.clone();
             let result = tokio::spawn(async move {
-                alfonso_core::wire::consent::send_answer_classified(&write, &sent).await
+                alfonso_core::wire::consent::send_answer_classified(&write, &sent, features).await
             })
             .await
             .unwrap_or_else(|error| {
@@ -2123,13 +2176,20 @@ impl Live {
         let Some(write) = self.write_for_ask(data, &id) else {
             return false;
         };
-        let settings = data.approval_keys.settings.asked();
+        let features = data.approval_keys.settings.features();
         let out = self.out.clone();
         self.runtime.spawn(async move {
             let result =
-                alfonso_core::wire::consent::recheck_answer(write.conn(), &id, settings).await;
+                alfonso_core::wire::consent::recheck_answer(write.conn(), &id, features).await;
             let at = write.conn().paired_fingerprint().map(str::to_owned);
             out.change_at(move |data, now| {
+                let result = if at.is_none()
+                    && data.approval_keys.settings.features().revision != features.revision
+                {
+                    Err(no_notice_link())
+                } else {
+                    result
+                };
                 let result = result.map(|(card, clock)| {
                     Shown::apply(&mut data.approvals, |held| {
                         held.learn_clock(at.as_deref(), clock, now)
@@ -2209,6 +2269,46 @@ impl Live {
         });
     }
 
+    pub(crate) fn vault_status_epoch(&self, data: &Data) -> Option<u64> {
+        let epoch = self.consumer.get()?.current_epoch();
+        (epoch != 0 && data.sign_ins_transport_epoch == Some(epoch)).then_some(epoch)
+    }
+
+    /// Reads only the card, over the local connection that claimed the read.
+    /// A reply over a superseding connection isn't evidence for that read.
+    pub(crate) fn read_vault_status(
+        &self,
+        epoch: u64,
+        serial: u64,
+        params: serde_json::Value,
+    ) -> bool {
+        let Some(consumer) = self.consumer.get().cloned() else {
+            return false;
+        };
+        let out = self.out.clone();
+        self.runtime.spawn(async move {
+            let body = if consumer.current_epoch() == epoch {
+                let (target, identity, body) =
+                    alfonso_core::wire::request(alfonso_core::wire::Op::ConsentGet, &params);
+                consumer
+                    .call(target, identity, body, alfonso_core::wire::call_options())
+                    .await
+                    .ok()
+            } else {
+                None
+            };
+            let connected = consumer.current_epoch() == epoch;
+            out.change(move |data| {
+                data.vault_replies.push(VaultReply::Status {
+                    serial,
+                    body,
+                    connected,
+                });
+            });
+        });
+        true
+    }
+
     /// Hands a fleet card's `commit`, the one the filing `key` has
     /// on its way, to this computer's vault, exactly once: never again on
     /// a busy or lost reply. The raw result lands for the ask dialog. False
@@ -2221,24 +2321,12 @@ impl Live {
         let Some(consumer) = self.consumer.get().cloned() else {
             return false;
         };
-        let request = commit.request();
-        let (target, identity, body) = alfonso_core::wire::request(request.op, &request.params);
         let out = self.out.clone();
         self.runtime.spawn(async move {
-            // The vault asks the person to confirm before it answers.
-            let call = tokio::spawn(async move {
-                commit.written().await;
-                let reply = consumer
-                    .call(
-                        target,
-                        identity,
-                        body,
-                        alfonso_core::wire::full_read_options(),
-                    )
-                    .await;
-                commit.returned(&reply);
-                reply
-            });
+            let call = tokio::spawn(commit.send(|op, params, options| async move {
+                let (target, identity, body) = alfonso_core::wire::request(op, &params);
+                consumer.call(target, identity, body, options).await
+            }));
             let reply = call
                 .await
                 .unwrap_or_else(|error| Err(CallError::OutcomeUnknown(error.to_string().into())));
@@ -2336,7 +2424,7 @@ impl Live {
         data: &mut Data,
         computer: Option<&str>,
         binding: u64,
-        params: serde_json::Value,
+        mut params: serde_json::Value,
         serial: u64,
     ) -> bool {
         let write = match computer {
@@ -2348,6 +2436,8 @@ impl Live {
         let Some(write) = write else {
             return false;
         };
+        data.approval_declarations()
+            .add_recovery(write.conn(), &mut params);
         let out = self.out.clone();
         self.runtime.spawn(async move {
             let reply = tokio::spawn(async move {
@@ -2371,7 +2461,12 @@ impl Live {
 
     /// Sends one notice action after a press authorizes it. A successful
     /// reply acknowledges the action; its body isn't needed.
-    pub fn send_notice(&self, showing: u64, action: NoticeAction) -> Result<(), String> {
+    pub fn send_notice(
+        &self,
+        window: crate::state::WindowId,
+        showing: u64,
+        action: NoticeAction,
+    ) -> Result<(), String> {
         let consumer = self.consumer.get().ok_or_else(no_notice_link)?.clone();
         let out = self.out.clone();
         self.runtime.spawn(async move {
@@ -2389,10 +2484,13 @@ impl Live {
                 .unwrap_or_else(|error| Err(CallError::OutcomeUnknown(error.to_string().into())));
             out.change(move |data| match result {
                 Ok(_) => data.notices.took(&action),
-                Err(CallError::Module(refused)) => data
-                    .notice_failures
-                    .push((showing, user_notices::action_refusal(action.op(), &refused))),
+                Err(CallError::Module(refused)) => data.notice_failures.push((
+                    window,
+                    showing,
+                    user_notices::action_refusal(action.op(), &refused),
+                )),
                 Err(error) => data.notice_failures.push((
+                    window,
                     showing,
                     format!(
                         "{} Try again.",
@@ -2573,7 +2671,7 @@ impl Live {
             let delivery = tokio::spawn(async move {
                 if sent.replacing().is_some() {
                     // A retry can withdraw the original on every other device.
-                    // Require a durable copy of both ids and all the file bytes.
+                    // Require both ids on disk before asking Chat Views to retry.
                     let saved = match kept {
                         Some(write) => write.saved_before_request().await,
                         None => false,
@@ -2698,6 +2796,8 @@ impl Live {
             crate::poll_log::arrival(change.producer, || (change.apply)(data, received));
             #[cfg(not(any(feature = "tooling", test)))]
             (change.apply)(data, received);
+            start_anew::observe(data);
+            shared_permissions::observe(data);
             arrived(data);
             any = true;
         }
@@ -2984,7 +3084,7 @@ fn follow(consumer: Arc<SubcConsumer>, out: &Out) {
     tokio::spawn(async move {
         loop {
             let read = health::read(reader.clone()).await;
-            if !to.change(move |data| data.apply_health(read)) {
+            if !to.change(move |data| data.apply_health_reports(read)) {
                 return;
             }
             tokio::time::sleep(HEALTH_EVERY).await;
@@ -3035,7 +3135,6 @@ fn follow(consumer: Arc<SubcConsumer>, out: &Out) {
             tokio::time::sleep(pause).await;
         }
     });
-    feeds::follow_steps(consumer, out);
 }
 
 impl Data {

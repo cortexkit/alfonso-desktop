@@ -366,7 +366,11 @@ pub(super) fn draw(s: &InWindow, view: &Opened, baseline: &str) -> El {
 // A file that isn't Markdown still uses the document reader's plain comparison.
 fn other_text(s: &App, old: &str, new: &str) -> El {
     let p = &s.palette;
-    markdown_changes::lines(old, new).map_or_else(
+    let (old, new) = (
+        rules::without_embedded_data(old),
+        rules::without_embedded_data(new),
+    );
+    markdown_changes::lines(&old, &new).map_or_else(
         || say(rules::NOT_COMPARABLE, p),
         |lines| {
             col().w_full().children(lines.into_iter().map(|line| {

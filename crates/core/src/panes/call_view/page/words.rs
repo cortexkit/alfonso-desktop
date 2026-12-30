@@ -11,11 +11,13 @@ use crate::panes::call_dialog::page::{TreeValue, prop};
 
 /// What a page's link, row or match group opens. Only these can be opened;
 /// any other id, such as a memory's, keeps its words and offers nothing.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Destination {
     Ask(String),
     Artifact(String),
     Work(String),
+    /// A file address needs the call's computer and root before it can open.
+    File(String),
     /// The thread with another agent, by that agent's id.
     Peer(String),
     /// A shell the agent ran, by its task id.
@@ -23,10 +25,13 @@ pub enum Destination {
 }
 
 impl Destination {
-    /// What `id` names, by the ids an OpenItem takes: an ask, artifact or
-    /// work item id as a link to it is checked, `peer:` and an agent id, or
-    /// `shell:` and a task id. Nothing is guessed from other text.
+    /// What `id` names: a link recognized by `links::target`, `peer:` and an agent id,
+    /// `shell:` and a task id, or `file:` and a raw path. Nothing is
+    /// guessed from other text.
     pub fn of(id: &str) -> Option<Self> {
+        if let Some(path) = id.strip_prefix("file:") {
+            return (!path.is_empty()).then(|| Self::File(path.into()));
+        }
         match links::target(id) {
             links::Target::Ask(id) => return Some(Self::Ask(id)),
             links::Target::Artifact(id) => return Some(Self::Artifact(id)),
@@ -49,9 +54,8 @@ impl Destination {
         None
     }
 
-    /// Whether the app can open this destination at all: an ask, an
-    /// artifact or a work item. An agent's thread or a shell keeps its
-    /// words but offers no control, as an OpenItem naming one does.
+    /// Whether the generic page control can open this destination. A
+    /// file needs its own control to check the call's computer and root.
     pub fn openable(&self) -> bool {
         matches!(self, Self::Ask(_) | Self::Artifact(_) | Self::Work(_))
     }
@@ -60,6 +64,7 @@ impl Destination {
     pub fn id(&self) -> String {
         match self {
             Self::Ask(id) | Self::Artifact(id) | Self::Work(id) => id.clone(),
+            Self::File(path) => format!("file:{path}"),
             Self::Peer(agent) => format!("peer:{agent}"),
             Self::Shell(task) => format!("shell:{task}"),
         }

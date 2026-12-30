@@ -19,6 +19,7 @@ use crate::{
 
 pub(super) fn draw(
     s: &App,
+    window: crate::state::WindowId,
     pane: u64,
     entry: &Entry,
     destination: &str,
@@ -28,12 +29,9 @@ pub(super) fn draw(
     let now = s.fleet_model().now;
     let name = &entry.name;
     let mut details = column()
-        .child(fact(
-            s,
-            "Used on",
-            destination.strip_prefix("Used on ").unwrap_or(destination),
-        ))
+        .child(super::edit::view::used_on(s, window, entry, destination))
         .children(rules::location(entry).map(|location| fact(s, "Key goes", &location)))
+        .children(super::edit::view::key_fact(s, window, entry))
         .children(no_access.map(|words| note(s, words)));
     let asked = match &page.question {
         Some(Question::Delete {
@@ -81,7 +79,7 @@ pub(super) fn draw(
                             entry
                                 .flow_grants
                                 .get(i.saturating_sub(entry.grants.len()))
-                                .map_or_else(rune::el, |grant| flow(s, grant, now))
+                                .map_or_else(rune::el, |grant| flow(s, entry, grant, now))
                         }
                     },
                 )
@@ -128,7 +126,7 @@ pub(super) fn draw(
                     },
                     Weight::Plain,
                     Size::Compact,
-                    !(page.busy || page.waits() || page.add.is_some()),
+                    !(page.busy || page.waits() || page.fills_in()),
                     move |s: &mut App, tx: &mut Tx| preview(s, &entry, tx),
                 )
                 .key(DELETE),
@@ -210,8 +208,16 @@ pub(super) fn mark(s: &mut App, entry: &Entry, keep: bool, control: &str, tx: &m
 }
 
 pub(super) fn fact(s: &App, label: &str, value: &str) -> El {
-    row()
-        .min_w(0.)
+    fact_with(s, label, value, None)
+}
+
+pub(super) fn fact_with(s: &App, label: &str, value: &str, control: Option<El>) -> El {
+    let row = if control.is_some() {
+        row().center_y()
+    } else {
+        row()
+    };
+    row.min_w(0.)
         .gap(S8)
         .child(note(s, label).w(100.).shrink())
         .child(
@@ -221,6 +227,7 @@ pub(super) fn fact(s: &App, label: &str, value: &str) -> El {
                 .shrink()
                 .wrap_anywhere(),
         )
+        .children(control)
 }
 
 fn holder(s: &App, grant: &Grant) -> String {
@@ -250,6 +257,10 @@ fn ordinary(s: &App, entry: &Entry, grant: &Grant, now: i64) -> El {
     let page = &s.panes.sign_ins.secrets;
     let who = holder(s, grant);
     let timing = rules::timing(grant, now);
+    let coverage = grant
+        .covers
+        .as_ref()
+        .and_then(|covers| rules::edit::coverage(covers, Some(entry)));
     let spoken = revoke_name(&entry.name, &who, &timing, None);
     let entry = entry.clone();
     let grant = grant.clone();
@@ -270,7 +281,10 @@ fn ordinary(s: &App, entry: &Entry, grant: &Grant, now: i64) -> El {
         .gap(S8)
         .center_y()
         .justify_between()
-        .child(grant_words(s, &who, &timing, face))
+        .child(
+            grant_words(s, &who, &timing, face)
+                .children(coverage.as_deref().map(|words| note(s, words))),
+        )
         .children(eligible.then(|| {
             let control = id.clone();
             command(
@@ -278,7 +292,7 @@ fn ordinary(s: &App, entry: &Entry, grant: &Grant, now: i64) -> El {
                 "Revoke",
                 Weight::Plain,
                 Size::Compact,
-                !(page.busy || page.waits() || page.add.is_some() || page.question.is_some()),
+                !(page.busy || page.waits() || page.fills_in() || page.question.is_some()),
                 move |s: &mut App, tx: &mut Tx| ask_revoke(s, &control, &entry, &grant, tx),
             )
             .key(id)
@@ -286,19 +300,26 @@ fn ordinary(s: &App, entry: &Entry, grant: &Grant, now: i64) -> El {
         }))
 }
 
-fn flow(s: &App, grant: &FlowGrant, now: i64) -> El {
+fn flow(s: &App, entry: &Entry, grant: &FlowGrant, now: i64) -> El {
+    let coverage = grant
+        .covers
+        .as_ref()
+        .and_then(|covers| rules::edit::coverage(covers, Some(entry)));
     row()
         .w_full()
         .min_w(0.)
         .gap(S8)
         .center_y()
         .justify_between()
-        .child(grant_words(
-            s,
-            &rules::flow_holder(grant),
-            &rules::flow_timing(grant, now),
-            None,
-        ))
+        .child(
+            grant_words(
+                s,
+                &rules::flow_holder(grant),
+                &rules::flow_timing(grant, now),
+                None,
+            )
+            .children(coverage.as_deref().map(|words| note(s, words))),
+        )
         .child(open_flow(s, &grant.flow))
 }
 
@@ -312,7 +333,7 @@ pub(super) fn open_flow(s: &App, flow: &alfonso_core::wire::secrets::Flow) -> El
         "Open the automation",
         Weight::Plain,
         Size::Compact,
-        !(page.busy || page.waits() || page.add.is_some()),
+        !(page.busy || page.waits() || page.fills_in()),
         move |s: &mut App, tx: &mut Tx| {
             if s.windows.get(tx.window_key()).gate.looks_only() {
                 return;

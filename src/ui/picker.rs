@@ -25,7 +25,7 @@ use rune::{
 
 use crate::icons;
 use crate::panes::LINE_HEIGHT;
-use crate::state::{App, Which, WindowId};
+use crate::state::{App, InWindow, Which, WindowId};
 use crate::ui::scale::{CAPTION, META, PICKER_VALUE, RADIUS_CONTROL, S4, S6, S8, S10, S12, TITLE};
 use crate::ui::{REGULAR, avatar, icon, label};
 
@@ -61,6 +61,8 @@ pub(crate) enum Lead {
     /// A mark, such as the group of people on a row that stands for every
     /// Alfonso.
     Mark(&'static Icon),
+    /// A mark drawn in the window's palette, with its source spoken before the row.
+    Picture(&'static str, fn(&InWindow, f32) -> El),
     /// A named group, or one choice indented under it. A match can appear
     /// without its group, so keep its parent in the search and spoken name.
     Named {
@@ -136,6 +138,16 @@ pub(crate) const FONSOS: Words = Words {
 
 type Pick = Rc<dyn Fn(&mut App, usize, &mut Tx)>;
 
+#[derive(Default)]
+pub(crate) struct End {
+    pub id: String,
+    pub words: Option<String>,
+    pub avatar: Option<String>,
+    pub reason: Option<String>,
+    pub disabled: bool,
+    pub dim: bool,
+}
+
 /// An open picker: the button it hangs under, its rows as they were when it
 /// opened, and the typing and highlight that narrow them.
 pub(crate) struct Opened {
@@ -156,6 +168,10 @@ pub(crate) struct Opened {
     /// Changes whenever `shown` does, so the scrolling list knows its rows'
     /// keys changed.
     version: u64,
+    ends: Vec<End>,
+    fixed_order: bool,
+    last_action: bool,
+    note: Option<String>,
 }
 
 impl Opened {
@@ -181,6 +197,10 @@ impl Opened {
             pickable: Vec::new(),
             highlight: Highlight::opened(picked),
             version: 0,
+            ends: Vec::new(),
+            fixed_order: false,
+            last_action: false,
+            note: None,
         };
         opened.narrow("");
         opened
@@ -198,15 +218,61 @@ impl Opened {
         self
     }
 
+    pub(crate) fn address_rows(mut self, ends: Vec<End>, note: Option<String>) -> Self {
+        self.ends = ends;
+        self.fixed_order = true;
+        self.last_action = true;
+        self.note = note;
+        self.narrow("");
+        self
+    }
+
+    fn disabled(&self, index: usize) -> bool {
+        self.rows[index].mark.is_some() || self.ends.get(index).is_some_and(|end| end.disabled)
+    }
+
+    fn reason(&self, index: usize) -> Option<&str> {
+        self.ends.get(index)?.reason.as_deref()
+    }
+
+    fn caption(&self, row: Option<usize>) -> Option<&str> {
+        row.and_then(|row| self.reason(row))
+            .or(self.note.as_deref())
+    }
+
     fn narrow(&mut self, query: &str) {
         let labels: Vec<_> = self.rows.iter().map(Row::searched).collect();
-        self.shown = rules::matches(&labels, query);
+        let last = self.last_action.then(|| self.rows.len().saturating_sub(1));
+        self.shown = if self.fixed_order {
+            let query = query.trim().to_ascii_lowercase();
+            labels
+                .iter()
+                .enumerate()
+                .filter(|(index, label)| {
+                    Some(*index) != last && label.to_ascii_lowercase().contains(&query)
+                })
+                .map(|(index, _)| index)
+                .chain(last)
+                .collect()
+        } else {
+            rules::matches(&labels, query)
+        };
         self.pickable = self
             .shown
             .iter()
             .copied()
-            .filter(|&row| self.rows[row].mark.is_none())
+            .filter(|&row| !self.disabled(row) || self.reason(row).is_some())
             .collect();
+        if self.last_action
+            && query.trim().is_empty()
+            && let Some(picked) = self.picked.filter(|picked| self.shown.contains(picked))
+        {
+            // An assigned address is checked but can't start a new review.
+            // Leave it highlighted on opening, just as when it is picked.
+            if !self.pickable.contains(&picked) {
+                self.pickable.push(picked);
+            }
+        }
         self.version += 1;
     }
 }
@@ -273,7 +339,17 @@ pub(crate) fn refresh(
     {
         next.version = old.version;
         next.narrow(&held.edit.text);
-        next.highlight = old.highlight.refreshed(&next.pickable, locate);
+        next.highlight = old.highlight.refreshed(&next.pickable, |index| {
+            if old.last_action && next.last_action {
+                if index + 1 == old.rows.len() {
+                    return next.rows.len().checked_sub(1);
+                }
+                let id = &old.ends.get(index)?.id;
+                next.ends.iter().position(|row| row.id == *id)
+            } else {
+                locate(index)
+            }
+        });
         let current = next.highlight.row(&next.pickable);
         held.opened = Some(next);
         tx.instant();
@@ -311,18 +387,27 @@ fn close(s: &mut App, tx: &mut Tx, give_back: bool) {
 
 fn choose(s: &mut App, row: usize, tx: &mut Tx) {
     // A marked row is never picked, whatever reached it.
-    let Some(pick) = s
+    let Some((pick, stay)) = s
         .windows
         .get(tx.window_key())
         .picker
         .opened
         .as_ref()
-        .filter(|opened| opened.pickable.contains(&row))
-        .map(|opened| opened.pick.clone())
+        .filter(|opened| opened.pickable.contains(&row) && !opened.disabled(row))
+        .map(|opened| {
+            (
+                opened.pick.clone(),
+                opened.last_action && row + 1 == opened.rows.len(),
+            )
+        })
     else {
         return;
     };
-    close(s, tx, true);
+    // The address picker's last row opens another window. Keep the query
+    // and highlight here so returning to this window returns to the list.
+    if !stay {
+        close(s, tx, true);
+    }
     pick(s, row, tx);
 }
 
@@ -439,7 +524,7 @@ pub(crate) fn button(
     let image = match lead {
         Some(Lead::Mark(mark)) => Some(icon(mark, 15., p.ink_2)),
         Some(Lead::Creature(id)) => s.agent(&id).map(|agent| avatar(s, agent, 16.)),
-        Some(Lead::Named { .. } | Lead::Plain { .. }) | None => None,
+        Some(Lead::Picture(..) | Lead::Named { .. } | Lead::Plain { .. }) | None => None,
     };
     let style = if marked {
         PICKER_VALUE
@@ -542,6 +627,7 @@ pub(crate) fn draw(s: &App, window: WindowId, cx: &Cx<App>, layer: &mut Vec<El>)
         .child(icon(&icons::SEARCH, 14., p.ink_3).a11y_hidden())
         .child(field);
     let count = opened.shown.len();
+    let no_addresses = opened.last_action && count == 1 && !held.edit.text.trim().is_empty();
     // A group heading and wrapped project names need their actual height.
     // Let a short group size itself; keep the same cap when the whole
     // registry would be too large to build at once.
@@ -633,7 +719,26 @@ pub(crate) fn draw(s: &App, window: WindowId, cx: &Cx<App>, layer: &mut Vec<El>)
         })
         .child(search)
         .child(el().w_full().h(1.).fill(p.rule))
-        .child(list);
+        .children(no_addresses.then(|| {
+            label(words.none, crate::ui::scale::BODY.size, REGULAR, p.ink_3)
+                .role("status")
+                .px(S12)
+                .py(S10)
+        }))
+        .child(list)
+        .children(
+            opened
+                .caption(opened.highlight.row(&opened.pickable))
+                .map(|words| {
+                    text(words.to_owned())
+                        .font(META)
+                        .color(p.ink_3)
+                        .wrap()
+                        .role("status")
+                        .px(S12)
+                        .pb(S8)
+                }),
+        );
     if held.scene_focus {
         panel = panel.on_layout_tx(|s: &mut App, _, tx| {
             if s.windows.get(tx.window_key()).picker.scene_focus {
@@ -678,6 +783,7 @@ fn draw_row(s: &App, window: WindowId, at: usize) -> El {
     let lead = match &choice.lead {
         Lead::Creature(id) => s.agent(id).map(|agent| avatar(s, agent, LEAD)),
         Lead::Mark(mark) => Some(icon(mark, 14., p.ink_3)),
+        Lead::Picture(_, draw) => Some(draw(&InWindow::new(s, window), LEAD)),
         Lead::Named { .. } | Lead::Plain { .. } => None,
     };
     let full = choice.full_name();
@@ -689,6 +795,7 @@ fn draw_row(s: &App, window: WindowId, at: usize) -> El {
             format!("{kind}: {full}"),
         ),
         Lead::Plain { .. } => (false, None, choice.label.clone()),
+        Lead::Picture(source, _) => (true, None, format!("{source}: {}", choice.label)),
         _ => (true, None, choice.label.clone()),
     };
     let visible = if filtering {
@@ -697,6 +804,15 @@ fn draw_row(s: &App, window: WindowId, at: usize) -> El {
         choice.label.as_str()
     };
     let grouped = matches!(choice.lead, Lead::Named { .. });
+    let tail = opened.ends.get(index);
+    let spoken = match tail.and_then(|end| end.reason.as_ref().or(end.words.as_ref())) {
+        Some(end) => format!("{spoken}, {end}"),
+        None => spoken,
+    };
+    let disabled = opened.disabled(index);
+    let dim = tail.is_some_and(|end| end.dim);
+    let lead = lead.map(|one| if dim { one.opacity(0.5) } else { one });
+    let last = opened.last_action && index + 1 == opened.rows.len();
     let base = row()
         .key(row_key(index))
         .role("option")
@@ -705,6 +821,7 @@ fn draw_row(s: &App, window: WindowId, at: usize) -> El {
             None => spoken,
         })
         .checked(picked)
+        .aria_disabled(disabled)
         .position_in_set(at + 1, opened.shown.len())
         .focusable(true)
         .tab_index(-1)
@@ -744,7 +861,12 @@ fn draw_row(s: &App, window: WindowId, at: usize) -> El {
         }
     };
     let with_heading = |row: El| {
-        if grouped
+        if last {
+            col()
+                .w_full()
+                .child(el().w_full().h(1.).fill(p.rule))
+                .child(row)
+        } else if grouped
             && !filtering
             && index > 0
             && !matches!(opened.rows[index - 1].lead, Lead::Named { .. })
@@ -792,50 +914,71 @@ fn draw_row(s: &App, window: WindowId, at: usize) -> El {
     // never select the new row through the replacement picker's callback.
     let drawn = Rc::clone(&opened.pick);
     with_heading(
-        base.cursor(Cursor::Pointer)
-            .on_pointer_move_local(move |s: &mut App, _, tx| {
-                // Every pointer move over the row checks whether it is already
-                // the highlighted one; only a move onto a different row changes
-                // the highlight, so moving within a row writes nothing.
-                let elsewhere = s
-                    .windows
-                    .get(tx.window_key())
-                    .picker
-                    .opened
-                    .as_ref()
-                    .is_some_and(|opened| opened.highlight.row(&opened.pickable) != Some(index));
-                if elsewhere
-                    && let Some(opened) = &mut s.windows.get_mut(tx.window_key()).picker.opened
-                {
-                    opened.highlight = Highlight::hovered(index);
-                    tx.instant();
-                }
-            })
-            .on_press(move |s: &mut App, tx: &mut Tx| {
-                if s.windows
-                    .get(window)
-                    .picker
-                    .opened
-                    .as_ref()
-                    .is_some_and(|now| Rc::ptr_eq(&drawn, &now.pick))
-                {
-                    choose(s, index, tx);
-                }
-            })
-            .child(match &choice.line {
-                Some(line) => col().grow(1.).min_w(0.).shrink().child(name(p.ink)).child(
-                    label(line, MARK_TEXT, REGULAR, p.ink_3)
-                        .min_w(0.)
-                        .shrink()
-                        .truncate(),
-                ),
-                None => name(p.ink).grow(1.),
-            })
-            .children(
-                kind.filter(|_| !picked)
-                    .map(|name| text(name).font(META).color(p.ink_3).a11y_hidden()),
-            )
-            .children(picked.then(|| icon(&icons::CHECK, 14., p.ink_2).a11y_hidden())),
+        base.cursor(if disabled {
+            Cursor::Default
+        } else {
+            Cursor::Pointer
+        })
+        .on_pointer_move_local(move |s: &mut App, _, tx| {
+            // Every pointer move over the row checks whether it is already
+            // the highlighted one; only a move onto a different row changes
+            // the highlight, so moving within a row writes nothing.
+            let elsewhere = s
+                .windows
+                .get(tx.window_key())
+                .picker
+                .opened
+                .as_ref()
+                .is_some_and(|opened| {
+                    opened.pickable.contains(&index)
+                        && opened.highlight.row(&opened.pickable) != Some(index)
+                });
+            if elsewhere && let Some(opened) = &mut s.windows.get_mut(tx.window_key()).picker.opened
+            {
+                opened.highlight = Highlight::hovered(index);
+                tx.instant();
+            }
+        })
+        .on_press(move |s: &mut App, tx: &mut Tx| {
+            if s.windows
+                .get(window)
+                .picker
+                .opened
+                .as_ref()
+                .is_some_and(|now| Rc::ptr_eq(&drawn, &now.pick))
+            {
+                choose(s, index, tx);
+            }
+        })
+        .child(match &choice.line {
+            Some(line) => col().grow(1.).min_w(0.).shrink().child(name(p.ink)).child(
+                label(line, MARK_TEXT, REGULAR, p.ink_3)
+                    .min_w(0.)
+                    .shrink()
+                    .truncate(),
+            ),
+            None => name(if dim { p.ink_3 } else { p.ink }).grow(1.),
+        })
+        .children(
+            tail.and_then(|end| end.avatar.as_deref())
+                .and_then(|id| s.agent(id))
+                .map(|agent| avatar(s, agent, LEAD).a11y_hidden().shrink_by(0.)),
+        )
+        .children(tail.and_then(|end| end.words.as_ref()).map(|words| {
+            text(words.clone())
+                .font(META)
+                .color(p.ink_3)
+                .max_w(126.)
+                .min_w(0.)
+                .shrink()
+                .truncate()
+                .a11y_hidden()
+        }))
+        .children(
+            kind.filter(|_| !picked)
+                .map(|name| text(name).font(META).color(p.ink_3).a11y_hidden()),
+        )
+        .children(picked.then(|| icon(&icons::CHECK, 14., p.ink_2).a11y_hidden())),
     )
 }
 

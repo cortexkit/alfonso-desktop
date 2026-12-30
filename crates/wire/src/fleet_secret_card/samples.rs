@@ -23,9 +23,9 @@ pub const V18: &str = "secret-use-fleet-statements-v1.8";
 pub const V19: &str = "secret-use-fleet-statements-v1.9";
 
 /// The Approvals 0.87.0 recordings of an hour from the yes.
-pub const HOUR: &str = "secret-hour-v1-pretag";
+pub const HOUR: &str = "secret-hour-v1";
 
-pub const DAY: &str = "secret-card-day-v1-pretag";
+pub const DAY: &str = "secret-card-day-v1";
 
 /// A pending Approvals record around the vault's recorded filing. The fixture
 /// records the filing, not Approvals' own wrapper or assigned card id.

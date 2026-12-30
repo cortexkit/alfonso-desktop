@@ -84,13 +84,13 @@ fn served(request: &alfonso_core::wire::Request) -> Option<Result<Vec<u8>, CallE
 
 /// The modules of this computer, with Service Connections among them, which
 /// lists the question only when `prepares`.
-fn modules(prepares: bool) -> ModuleNames {
+fn modules(prepares: bool, version: Option<&str>) -> ModuleNames {
     let mut operations = vec![json!({"name": "rules.add", "kind": "mutate"})];
     if prepares {
         operations.push(json!({"name": "rules.prepare", "kind": "query"}));
     }
     let catalog = json!({"generation": 1, "modules": [{
-        "module_id": "plexus", "control_ops": [],
+        "module_id": "plexus", "module_version": version, "control_ops": [],
         "roles": [{
             "role": "management_surface", "operations": operations,
             "config_schema": {}, "observability": [], "identity_scope": [],
@@ -102,12 +102,12 @@ fn modules(prepares: bool) -> ModuleNames {
 struct Page {
     rt: Runtime<App>,
     checks: Arc<AtomicUsize>,
-    _on: words::Offered,
 }
 
 struct Setup {
-    on: bool,
+    joined: bool,
     prepares: bool,
+    version: Option<&'static str>,
     /// Whether this desktop's approval key is registered on this computer.
     key: bool,
     outcome: CheckOutcome,
@@ -118,8 +118,9 @@ struct Setup {
 impl Default for Setup {
     fn default() -> Self {
         Self {
-            on: true,
+            joined: true,
             prepares: true,
+            version: None,
             key: true,
             outcome: CheckOutcome::Approved,
             says: Says::Permission,
@@ -132,7 +133,6 @@ impl Page {
     /// The dialog with Add a rule open: the first Fonso may use Inspect, a
     /// tool that names no target.
     fn open(setup: Setup) -> Self {
-        let on = words::offer_for_tests(setup.on);
         let checks = Arc::new(AtomicUsize::new(0));
         SERVICE.with_borrow_mut(|service| {
             *service = Service {
@@ -148,8 +148,10 @@ impl Page {
             s.model.source = alfonso_core::model::Source::Live;
             s.data.sign_ins_transport_epoch = Some(EPOCH);
             s.test_page_key(EPOCH, setup.outcome, setup.key, asked);
+            s.data.approval_keys.settings.test_account(setup.joined);
             s.computer_calls = Some(Computer::default());
-            s.data.apply_module_names(modules(setup.prepares));
+            s.data
+                .apply_module_names(modules(setup.prepares, setup.version));
             let mut overview: Value = serde_json::from_str(include_str!(
                 "../../../../fixtures/connections-app-v1.4/overview.json"
             ))
@@ -172,18 +174,14 @@ impl Page {
                 .is_some_and(|form| form.what == "inspect" && form.who.is_some())
         });
         let _ = crate::gate::take_authorized();
-        Self {
-            rt,
-            checks,
-            _on: on,
-        }
+        Self { rt, checks }
     }
 
     fn says(&self, words: &str) -> bool {
         shows(&self.rt, words)
     }
 
-    /// The sentence of what would be signed.
+    /// What Add rule says to a screen reader for the chosen Fonso and action.
     fn sentence(&self) -> String {
         let window = self.rt.state.windows.first_id();
         let form = opened(&self.rt.state, window)
@@ -195,7 +193,7 @@ impl Page {
             panic!("one Fonso")
         };
         let name = &self.rt.state.agent(agent).unwrap().name;
-        format!("{name} may always use {} with Test Mail.", form.what)
+        format!("{name} may use Inspect.")
     }
 
     fn waits_for(&mut self, words: &str) {
@@ -280,8 +278,12 @@ fn one_press_is_one_check_one_signed_rule_and_one_publishing_call() {
     let sentence = page.sentence();
     let before = rect_of(&page.rt, ADD).unwrap();
     assert!(!page.says(EVERYWHERE), "nothing is said before an answer");
-    page.waits_for(&sentence);
-    assert!(page.says(EVERYWHERE));
+    page.waits_for(EVERYWHERE);
+    assert_eq!(
+        super::description(&page.rt, rules::ADD_RULE).as_deref(),
+        Some(sentence.as_str())
+    );
+    assert!(!page.says(&sentence));
     assert_eq!(rect_of(&page.rt, ADD), Some(before), "nothing moved");
     assert_eq!(asked("rules.prepare"), [page.plain()]);
 
@@ -402,6 +404,10 @@ fn try_again_sends_the_very_same_without_another_check() {
         page.press();
         page.check();
         assert!(page.says(says) && page.says(TRY_AGAIN), "{says}");
+        assert_eq!(
+            super::description(&page.rt, TRY_AGAIN),
+            Some(page.sentence())
+        );
         assert_eq!(page.counts(), [1, 1, 0], "nothing to publish yet");
         settle(&mut page.rt);
         assert_eq!(page.counts(), [1, 1, 0], "nothing goes by itself");
@@ -460,7 +466,13 @@ fn what_doesnt_count_any_more_is_asked_and_pressed_again() {
     page.press();
     page.check();
     page.waits_for(CHANGED);
-    page.waits_for(&sentence);
+    wait(&mut page.rt, "the form was prepared again", |_| {
+        asked("rules.prepare").len() == 2
+    });
+    assert_eq!(
+        super::description(&page.rt, rules::ADD_RULE).as_deref(),
+        Some(sentence.as_str())
+    );
     assert_eq!(asked("rules.prepare").len(), 2);
     assert_eq!(page.counts(), [1, 1, 0]);
     assert_eq!(page.check(), 0, "it waits for a press");
@@ -527,14 +539,9 @@ fn without_something_to_sign_the_rule_goes_as_today() {
         says,
         ..Setup::default()
     };
-    let no_key = Setup {
-        key: false,
-        ..Setup::default()
-    };
     for (at, (setup, says)) in [
         (of(Says::Reply(stays)), Some(None)),
         (of(Says::Reply(until)), Some(from)),
-        (no_key, Some(None)),
         (of(Says::Reply(only)), None),
         (of(Says::Reply(refusal("unknown_method", false))), None),
         (of(Says::Reply(other)), None),
@@ -572,35 +579,104 @@ fn without_something_to_sign_the_rule_goes_as_today() {
 }
 
 #[test]
-fn nothing_is_asked_while_it_is_off_unknown_or_no_allow() {
+fn set_up_for_a_prepared_rule_does_not_add_it() {
+    use alfonso_core::panes::approval_key::SET_UP_APPROVALS;
+
+    let mut page = Page::open(Setup {
+        key: false,
+        ..Setup::default()
+    });
+    let before = rect_of(&page.rt, super::super::SURFACE);
+    page.waits_for(SET_UP_APPROVALS);
+    assert_eq!(rect_of(&page.rt, super::super::SURFACE), before);
+    assert!(page.says(rules::APPROVALS_NOT_SET_UP));
+    assert!(rect_of(&page.rt, ADD).is_none());
+    press(&mut page.rt, super::super::SET_UP);
+    settle(&mut page.rt);
+    assert_eq!(kinds(), ["approval_key.local_setup"]);
+    assert_eq!(page.counts(), [0, 0, 0]);
+    assert!(page.form_open());
+}
+
+#[test]
+fn older_service_connections_keeps_the_plain_allow_form() {
     let asks = |page: &mut Page| {
         for _ in 0..90 {
             page.rt.frame(1. / 60.);
         }
         asked("rules.prepare").len()
     };
-    let mut off = Page::open(Setup {
-        on: false,
-        ..Setup::default()
-    });
-    assert_eq!(asks(&mut off), 0);
-    assert!(rect_of(&off.rt, BLOCK).is_none(), "and nothing is drawn");
-    let plain = off.plain();
-    off.press();
-    assert_eq!(kinds(), ["rules.add"]);
-    assert_eq!(asked("rules.add"), [plain]);
-    drop(off);
-
     let mut older = Page::open(Setup {
         prepares: false,
         ..Setup::default()
     });
     assert_eq!(asks(&mut older), 0);
-    assert!(rect_of(&older.rt, BLOCK).is_some(), "its room is kept");
+    assert!(rect_of(&older.rt, BLOCK).is_none());
+    let plain = older.plain();
+    older.press();
+    assert_eq!(kinds(), ["rules.add"]);
+    assert_eq!(asked("rules.add"), [plain]);
+    assert_eq!(older.check(), 0);
     drop(older);
 
     let mut deny = Page::open(Setup::default());
     (deny.rt).update(|s, tx| super::super::pick_effect(s, 1, tx));
     assert_eq!(asks(&mut deny), 0);
-    assert!(rect_of(&deny.rt, BLOCK).is_none());
+    assert!(
+        !deny.says(EVERYWHERE),
+        "the reserved line is empty for a denial"
+    );
+}
+
+#[test]
+fn a_rule_is_added_here_without_preparing_when_alfonso_has_not_joined() {
+    let mut page = Page::open(Setup {
+        joined: false,
+        ..Setup::default()
+    });
+    page.stands_still();
+    let plain = page.plain();
+    assert!(rect_of(&page.rt, BLOCK).is_none());
+    page.press();
+    assert_eq!(page.counts(), [0, 1, 0]);
+    assert_eq!(kinds(), ["rules.add"]);
+    assert_eq!(asked("rules.add"), [plain]);
+}
+
+#[test]
+fn a_service_that_can_prepare_reserves_one_line_regardless_of_reported_version() {
+    for version in [Some("0.1.20"), Some("0.1.21"), None] {
+        let mut page = Page::open(Setup {
+            version,
+            says: Says::Reply(samples::recorded("prepare-only-this-computer")["reply"].clone()),
+            ..Setup::default()
+        });
+        wait(&mut page.rt, "the form is asked about", |_| {
+            asked("rules.prepare").len() == 1
+        });
+        page.stands_still();
+        assert!(rect_of(&page.rt, BLOCK).is_some(), "{version:?}");
+        assert!(!page.says(EVERYWHERE));
+    }
+
+    // A reply with a valid record still decides what the press can sign.
+    let mut backport = Page::open(Setup {
+        version: Some("0.1.20"),
+        ..Setup::default()
+    });
+    wait(&mut backport.rt, "the shared rule is drawn", |rt| {
+        shows(rt, EVERYWHERE)
+    });
+    let before = rect_of(&backport.rt, super::super::SURFACE);
+    backport
+        .rt
+        .update(|s, tx| super::super::pick_effect(s, 1, tx));
+    backport.rt.frame(0.);
+    assert_eq!(rect_of(&backport.rt, super::super::SURFACE), before);
+    backport
+        .rt
+        .update(|s, tx| super::super::pick_effect(s, 0, tx));
+    backport.waits_for(EVERYWHERE);
+    backport.press();
+    assert_eq!(kinds(), ["rules.add_for_all"]);
 }

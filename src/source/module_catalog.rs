@@ -226,6 +226,16 @@ pub(super) fn approval_connection_changed(data: &mut Data, epoch: Option<u64>) {
 }
 
 impl Data {
+    #[cfg(test)]
+    pub(super) fn set_local_vault_catalog_for_test(&mut self, epoch: u64, catalog: &CatalogList) {
+        self.listed(
+            epoch,
+            catalog,
+            approval_listing(catalog),
+            Report::advance(&Arc::default()),
+        );
+    }
+
     /// Keeps what `catalog`, read on the connection numbered `epoch`, says
     /// of the services that approve requests and hold the keys, unless
     /// another connection is in use by now.
@@ -245,6 +255,7 @@ impl Data {
         Shown::apply(&mut self.local_vault, |held| {
             held.observe(epoch, Some(catalog))
         });
+        self.settings_cards_declared();
         // Only the next request depends on it, so nothing is drawn again.
         let held = Shown::quiet(&mut self.cloud_catalog);
         held.shared_lists = shared_lists_served(catalog);
@@ -364,6 +375,7 @@ pub(super) async fn follow_offers(
         returned = true;
         let asks = again.is_some();
         if !out.change(move |data| {
+            data.step_feed.offer = None;
             apply_app_confirm_advertisement(data, None);
             removal_review::forget_served(data);
             super::quick_sessions::readiness::forget_served(data);
@@ -490,12 +502,16 @@ fn publish(
         return None;
     }
     let names = ModuleNames::from_catalog(&catalog);
+    let compact_steps = alfonso_core::wire::steps::current::local_offer(&catalog);
     let advertised = desktop_account::deletion::confirmation_advertised(&catalog);
     let listing = approval_listing(&catalog);
     let personas = Offers::from_catalog(&catalog);
     let for_fonso = alfonso_core::panes::persona_for_fonso::Method::from_catalog(&catalog);
     let removal = Served::from_catalog(&catalog);
     let phones = add_phone::served(&catalog);
+    let removes_devices = alfonso_core::wire::device_removal::offered(&catalog);
+    let offers_approvers = alfonso_core::wire::approvers::offered(&catalog.subc_ops);
+    let keeps_key_checklists = alfonso_core::wire::device_removal::copies::offered(&catalog);
     let introduces = alfonso_core::panes::computers::introductions::served(&catalog);
     let second = alfonso_core::panes::lasting::second_key_served(&catalog);
     let import = super::import049::Offers::of(&catalog);
@@ -504,6 +520,10 @@ fn publish(
     let published = catalog.clone();
     if !out.change(move |data| {
         data.restored_catalog(epoch, names, advertised);
+        super::mail::catalog(data, epoch, &catalog);
+        if data.sign_ins_transport_epoch == Some(epoch) {
+            data.step_feed.offer = Some((epoch, compact_steps));
+        }
         super::persona_list::observe_offers(data, personas);
         if data.sign_ins_transport_epoch == Some(epoch) {
             super::persona_list::observe_for_fonso(data, for_fonso);
@@ -516,6 +536,9 @@ fn publish(
             .is_none_or(|held| held == epoch)
         {
             super::phone_code::observe(data, phones);
+            super::computer_removal::offer(data, removes_devices.then_some(epoch));
+            super::approvers::offer(data, offers_approvers.then_some(epoch));
+            super::computer_removal::vault_offer(data, keeps_key_checklists.then_some(epoch));
             super::computer_actions::observe_introductions(data, introduces.then_some(epoch));
             // While the list is only read again, the last one stands, so a
             // card's words don't change with every module that restarts.
@@ -545,6 +568,7 @@ fn retire(out: &Out, reports: &Arc<AtomicU64>, local_reviews: &operator_local::O
     local_reviews.clear();
     out.change(|data| {
         operator_local::clear(data);
+        super::approvers::offer(data, None);
         suspend_providers(data, false);
     });
 }

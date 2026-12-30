@@ -110,6 +110,56 @@ fn model_ask(card: Card, paired: Option<(&str, Option<&str>)>) -> Ask {
 }
 
 #[test]
+fn program_input_approval_names_the_run_in_the_list_and_notice() {
+    let vectors: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../fixtures/secret-program-input-v1/routes.json"
+    ))
+    .unwrap();
+    let card = card(&vectors["local-desktop"]["get"]["reply"]["result"]);
+    for paired in [
+        None,
+        Some(("11111111111111111111111111111111", Some("Studio"))),
+    ] {
+        let ask = model_ask(card.clone(), paired);
+        let title = "A Fonso wants to run restic with “restic-repo”";
+        assert_eq!(ask.q, title);
+        let (notice, warning) = crate::notify::ask_words(
+            &ask,
+            &crate::notify::Why::Asked,
+            &crate::model::Model::sample(0),
+            Some(&card),
+            paired.and_then(|(_, name)| name),
+        );
+        assert_eq!(notice, title);
+        assert_eq!(
+            warning,
+            "restic gets “restic-repo” itself. CortexKit can’t check what it does with it."
+        );
+    }
+}
+
+/// The line under the buttons names one of them, so both use the same words.
+#[test]
+fn program_input_approval_says_what_no_answer_does_in_its_buttons_words() {
+    let _on = crate::fleet_secret_card::switched_for_tests(true);
+    let vectors: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../fixtures/secret-program-input-v1/routes.json"
+    ))
+    .unwrap();
+    let card = card(&vectors["local-desktop"]["get"]["reply"]["result"]);
+    let ask = crate::live::tests_approval(&card);
+    let choices = grants::VaultChoices::at(&ask, card.created_at);
+    let shown = sheet_of(&card, &ask, &choices, None, None);
+    let decline = shown.foot.ordinary.last().unwrap();
+    assert!(matches!(decline.effect, sheet::Effect::Decline));
+    assert_eq!(decline.label, "Don’t allow");
+    assert_eq!(
+        shown.foot.no_answer.as_deref(),
+        Some("If you don't answer: Don’t allow")
+    );
+}
+
+#[test]
 fn a_fleet_card_names_the_computer_holding_it_then_the_one_that_filed_it() {
     // An API key's card: two rows, on this computer or a paired one,
     // named or not yet.

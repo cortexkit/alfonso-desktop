@@ -134,7 +134,7 @@ pub(super) fn of(s: &InWindow, opened: &Opened, agent: &Agent) -> Option<Inner> 
                 back,
             }
         }
-        Page::Rows | Page::Rename(_) | Page::Avatar(_) | Page::Purpose(_) => return None,
+        Page::Rows | Page::Identity(_) | Page::Purpose(_) => return None,
     })
 }
 

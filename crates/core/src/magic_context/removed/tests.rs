@@ -11,10 +11,7 @@ const DAY: i64 = 24 * 60 * 60 * 1000;
 /// Magic Context's own recording: a project with a note alone, one that was
 /// removed and one that exists.
 fn recorded() -> Vec<StoredProject> {
-    answered(fixture!(
-        "mc-app-read-projects-v1-pretag/projects-list.json"
-    ))
-    .projects
+    answered(fixture!("mc-app-read-projects-v1/projects-list.json")).projects
 }
 
 fn answered(recording: &str) -> StoredProjects {
@@ -202,14 +199,10 @@ fn a_version_without_the_list_shows_nothing_and_a_failed_read_keeps_it() {
 /// doesn't make it a removed one.
 #[test]
 fn a_persons_own_project_never_counts_as_removed() {
-    let marked = || {
-        answered(fixture!(
-            "mc-app-read-projects-v2-pretag/projects-list.json"
-        ))
-    };
+    let marked = || answered(fixture!("mc-app-read-projects-v2/projects-list.json"));
     let unchecked = || {
         answered(fixture!(
-            "mc-app-read-projects-v2-pretag/projects-list-unchecked.json"
+            "mc-app-read-projects-v2/projects-list-unchecked.json"
         ))
     };
     let list = existing(&["pj-sample"]);

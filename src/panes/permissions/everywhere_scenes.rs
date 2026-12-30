@@ -10,7 +10,7 @@
 //! no service prepares anything for a picture. Nothing is signed or sent.
 
 use alfonso_core::panes::approval_key::DECLINED_APPROVAL;
-use alfonso_core::panes::lasting::{Computers, Sentence, Switched, Who};
+use alfonso_core::panes::lasting::{Computers, Sentence, Who};
 use alfonso_core::panes::permissions::everywhere::asked::{Asked, Shown};
 use alfonso_core::panes::permissions::everywhere::{Asks, Everywhere, RowId};
 use rune::Tx;
@@ -24,6 +24,7 @@ use crate::views::Component;
 
 pub(crate) const SCENES: &[crate::Scene] = &[
     ("permission-everywhere-page", page),
+    ("permission-everywhere-and-local", everywhere_and_local),
     ("permission-everywhere-page-long", page_long),
     ("permission-everywhere-waiting", four),
     ("permission-everywhere-confirm", confirm_one),
@@ -63,6 +64,7 @@ struct Entry<'a> {
 enum Stands {
     /// Counts on both computers.
     Counts,
+    Here,
     /// Given on the laptop; this computer still asks for the check.
     Waits,
     No,
@@ -211,6 +213,10 @@ fn row(entry: &Entry<'_>, agent: &dyn Fn(&str) -> String) -> Value {
         "scope_label": entry.scope,
         "subject_label": entry.subject,
     });
+    if entry.stands == Stands::Here {
+        row.as_object_mut().unwrap().remove("fleet");
+        return row;
+    }
     let id = if entry.stands == Stands::No {
         "deny_id"
     } else {
@@ -218,7 +224,7 @@ fn row(entry: &Entry<'_>, agent: &dyn Fn(&str) -> String) -> Value {
     };
     row["fleet"][id] = digits(entry.id, 32).into();
     match entry.stands {
-        Stands::Counts => {}
+        Stands::Counts | Stands::Here => {}
         Stands::Waits => row["waiting"] = json!({"reason": "needs_check"}),
         Stands::No => {
             row["effect"] = "deny".into();
@@ -308,16 +314,27 @@ fn show(s: &mut App, entries: &[Entry<'_>]) {
         .filter_map(|entry| Some((row_id(entry), entry.service?.to_owned())))
         .collect();
     let page = &mut s.windows.scene_mut().panes.permissions;
-    page.everywhere = Switched::sample(Everywhere {
+    page.everywhere = Everywhere {
         computer: None,
         services,
-    });
+    };
     page.signed = signed(entries, &agent);
 }
 
 /// One that waits, a "no", and a permission it stops.
 pub(super) fn page(s: &mut App) {
     show(s, &PAGE);
+}
+
+fn everywhere_and_local(s: &mut App) {
+    let mail = Entry {
+        id: "marble-mail",
+        holder: MARBLE.holder,
+        scope: "to press@example.com",
+        stands: Stands::Here,
+        ..STOPPED
+    };
+    show(s, &[MARBLE, mail]);
 }
 
 /// The same with long words in every place a name goes.

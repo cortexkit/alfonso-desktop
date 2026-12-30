@@ -636,6 +636,174 @@ fn a_script_driven_chat_opens_no_picker() {
 }
 
 #[test]
+fn chat_removal_undo_restores_a_pasted_picture_after_its_remove_button_and_sends_it() {
+    let (mut rt, agent) = chat();
+    rt.update(|s, _| s.chat_sends = Some(Vec::new()));
+    focus(&mut rt, &agent);
+    rt.paste_content(ClipboardContent::new("").with_image(image()));
+    after_read(&mut rt, |s| names(s, &agent).len() == 1);
+    let photo = rt.state.composer(&agent).unwrap().files.staged[0].clone();
+    let remove = square_of(&rt, &photo.name).unwrap();
+    click(&mut rt, remove);
+    assert!(names(&rt.state, &agent).is_empty());
+
+    undo_key(&mut rt, false);
+    assert_eq!(names(&rt.state, &agent), [photo.name.as_str()]);
+    assert!(rect_of(&rt, "open-staged-0").is_some());
+    press_text(&mut rt, "Look at this");
+    physical_return(&mut rt);
+    assert_eq!(sends(&rt).len(), 1);
+    assert_eq!(sends(&rt)[0].text, "Look at this");
+    assert_eq!(sends(&rt)[0].files[0].name, photo.name);
+}
+
+pub(super) fn undo_key(rt: &mut Runtime<App>, redo: bool) {
+    let mut key = crate::test_support::shortcut('z');
+    key.mods.shift = redo;
+    rt.key(key);
+    settle(rt, 2);
+}
+
+#[test]
+fn chat_removal_undo_restores_two_files_in_place_after_backspace() {
+    let (mut rt, agent) = chat();
+    let id = agent.clone();
+    rt.update(move |s, _| {
+        for name in ["one.txt", "two.txt", "three.txt"] {
+            stage(s, &id, name);
+        }
+    });
+    settle(&mut rt, 2);
+    let middle = square_of(&rt, "two.txt").unwrap();
+    click(&mut rt, middle);
+    press_key(&mut rt, Key::Backspace);
+    assert_eq!(names(&rt.state, &agent), ["one.txt"]);
+    undo_key(&mut rt, false);
+    assert_eq!(names(&rt.state, &agent), ["one.txt", "three.txt"]);
+    undo_key(&mut rt, false);
+    assert_eq!(
+        names(&rt.state, &agent),
+        ["one.txt", "two.txt", "three.txt"]
+    );
+    undo_key(&mut rt, true);
+    assert_eq!(names(&rt.state, &agent), ["one.txt", "three.txt"]);
+    if cfg!(target_os = "macos") {
+        undo_key(&mut rt, true);
+    } else {
+        rt.key(crate::test_support::shortcut('y'));
+        settle(&mut rt, 2);
+    }
+    assert_eq!(names(&rt.state, &agent), ["one.txt"]);
+}
+
+#[test]
+fn chat_removal_undo_alternates_with_native_typing_history() {
+    let (mut rt, agent) = chat();
+    let id = agent.clone();
+    rt.update(move |s, _| stage(s, &id, "one.txt"));
+    focus(&mut rt, &agent);
+    press_text(&mut rt, "before");
+    let remove = square_of(&rt, "one.txt").unwrap();
+    click(&mut rt, remove);
+    press_text(&mut rt, " after");
+    let words = |rt: &Runtime<App>| rt.state.composer(&agent).unwrap().draft.text.clone();
+    assert_eq!(words(&rt), "before after");
+    undo_key(&mut rt, false);
+    assert_eq!(words(&rt), "before");
+    assert!(names(&rt.state, &agent).is_empty());
+    undo_key(&mut rt, false);
+    assert_eq!(words(&rt), "before");
+    assert_eq!(names(&rt.state, &agent), ["one.txt"]);
+    undo_key(&mut rt, false);
+    assert_eq!(words(&rt), "");
+    assert_eq!(names(&rt.state, &agent), ["one.txt"]);
+    undo_key(&mut rt, true);
+    assert_eq!(words(&rt), "before");
+    assert_eq!(names(&rt.state, &agent), ["one.txt"]);
+    undo_key(&mut rt, true);
+    assert_eq!(words(&rt), "before");
+    assert!(names(&rt.state, &agent).is_empty());
+    undo_key(&mut rt, true);
+    assert_eq!(words(&rt), "before after");
+}
+
+#[test]
+fn chat_removal_undo_reads_the_path_again_instead_of_accepting_the_old_result() {
+    let (mut rt, agent) = dropped(&["STRUCTURE.md"]);
+    let remove = square_of(&rt, "STRUCTURE.md").unwrap();
+    click(&mut rt, remove);
+    undo_key(&mut rt, false);
+    assert!(square_of(&rt, "STRUCTURE.md").is_some());
+    work_ends(&mut rt, 0);
+    assert!(
+        names(&rt.state, &agent).is_empty(),
+        "the removed file's read finished late"
+    );
+    work_ends(&mut rt, 0);
+    after_read(&mut rt, |s| names(s, &agent) == ["STRUCTURE.md"]);
+    undo_key(&mut rt, true);
+    assert!(names(&rt.state, &agent).is_empty());
+}
+
+#[test]
+fn chat_removal_undo_prepares_an_unfinished_paste_from_its_original_bytes() {
+    let (mut rt, agent) = chat();
+    rt.update(|s, _| s.chat_files.hold_work_back());
+    focus(&mut rt, &agent);
+    rt.paste_content(ClipboardContent::new("").with_image(image()));
+    settle(&mut rt, 2);
+    let remove = square_of(&rt, "Pasted image.png").unwrap();
+    click(&mut rt, remove);
+    undo_key(&mut rt, false);
+    assert!(square_of(&rt, "Pasted image.png").is_some());
+    work_ends(&mut rt, 0);
+    assert!(names(&rt.state, &agent).is_empty());
+    work_ends(&mut rt, 0);
+    after_read(&mut rt, |s| names(s, &agent) == ["Pasted image.png"]);
+    assert!(rect_of(&rt, "open-staged-0").is_some());
+}
+
+#[test]
+fn chat_removal_undo_keeps_a_refused_restore_until_there_is_room() {
+    let (mut rt, agent) = chat();
+    let key = rt.state.data.chat_of(&agent).unwrap();
+    rt.update(move |s, _| {
+        s.data.chat_says(
+            &key,
+            serde_json::json!({"attachments": {"maxFiles": 4, "maxImages": 1}}),
+        );
+    });
+    focus(&mut rt, &agent);
+    let paste = || ClipboardContent::new("").with_image(image());
+    rt.paste_content(paste());
+    after_read(&mut rt, |s| names(s, &agent).len() == 1);
+    let original = rt.state.composer(&agent).unwrap().files.staged[0]
+        .bytes
+        .clone();
+    press_key(&mut rt, Key::Backspace);
+    rt.paste_content(paste());
+    after_read(&mut rt, |s| names(s, &agent).len() == 1);
+    undo_key(&mut rt, false);
+    assert!(top_of(&rt, "A message carries up to 1 images, so 1 was left out.").is_some());
+    assert!(!Arc::ptr_eq(
+        &original,
+        &rt.state.composer(&agent).unwrap().files.staged[0].bytes
+    ));
+    // The limit can change independently of the person's undo history.
+    let key = rt.state.data.chat_of(&agent).unwrap();
+    rt.update(move |s, _| {
+        s.data.chat_says(
+            &key,
+            serde_json::json!({"attachments": {"maxFiles": 4, "maxImages": 2}}),
+        );
+    });
+    undo_key(&mut rt, false);
+    let files = &rt.state.composer(&agent).unwrap().files.staged;
+    assert_eq!(files.len(), 2);
+    assert!(Arc::ptr_eq(&original, &files[0].bytes));
+}
+
+#[test]
 fn a_pasted_picture_is_a_tile_and_a_paste_with_text_stays_text() {
     let (mut rt, agent) = chat();
     focus(&mut rt, &agent);
@@ -1181,7 +1349,7 @@ fn removing_a_staged_chat_picture_does_not_open_it() {
 }
 
 #[test]
-fn a_draft_keeps_its_photo_across_alfonsos_and_removal_releases_it() {
+fn chat_removal_undo_keeps_the_preview_until_sending_forgets_the_removal() {
     let (mut rt, agent) = chat();
     focus(&mut rt, &agent);
     rt.paste_content(ClipboardContent::new("").with_image(image()));
@@ -1200,11 +1368,20 @@ fn a_draft_keeps_its_photo_across_alfonsos_and_removal_releases_it() {
     rt.update(move |s, _| s.show_alone(other));
     settle(&mut rt, 2);
     assert!(rect_of(&rt, "staged-0").is_none());
-    rt.update(move |s, _| s.show_alone(agent));
+    let owner = agent.clone();
+    rt.update(move |s, _| s.show_alone(owner));
     settle(&mut rt, 2);
     let remove = labelled(&rt, "Remove Pasted image.png").unwrap();
     click(&mut rt, remove);
-    // The draft lets the file go after the poll looked for unused pictures.
+    settle(&mut rt, 2);
+    assert!(bytes.upgrade().is_some());
+    assert!(rt.state.chat_files.picture(image).is_some());
+    rt.update(|s, _| s.chat_sends = Some(Vec::new()));
+    press_text(&mut rt, "No picture");
+    physical_return(&mut rt);
+    undo_key(&mut rt, false);
+    assert!(names(&rt.state, &agent).is_empty());
+    // The draft lets the preview go after the poll looked for unused pictures.
     settle(&mut rt, 2);
     assert!(bytes.upgrade().is_none());
     assert!(rt.state.chat_files.picture(image).is_none());

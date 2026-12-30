@@ -2,8 +2,8 @@
 //! all of the person's computers.
 //!
 //! While the form is filled in, Service Connections is asked what the person
-//! would sign for it. Where there is something, its sentences stand in a block
-//! above the buttons, and the press on Add signs exactly those. Where there is
+//! would sign for it. Where there is something, the form says where the rule
+//! counts, and the press on Add signs the prepared records. Where there is
 //! nothing, or no answer yet, Add goes as it did without this. The rules here
 //! decide when to ask, which answer still counts, what the block says and what
 //! follows from each step; the dialog makes the calls.
@@ -18,58 +18,12 @@ use crate::permission_sign::publish::Publication;
 use crate::permission_sign::rules::{Answer, Wanted};
 use crate::wire::connection_rules::Refusal;
 
-/// Whether an "Allow" added here can count on all of the person's computers.
-/// Read it only through [`offered`].
-pub const OFFERED: bool = crate::permission_sign::OFFERED;
-
-/// [`OFFERED`], or what a test or a picture set for its own thread.
-pub fn offered() -> bool {
-    SWITCHED.get().unwrap_or(OFFERED)
-}
-
-thread_local! {
-    /// What a test or a picture set in place of [`OFFERED`].
-    static SWITCHED: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
-}
-
-/// Has [`offered`] answer yes on this thread from now on, for a picture: it
-/// is drawn by a program that ends with it.
-pub fn offer_for_picture() {
-    SWITCHED.set(Some(true));
-}
-
-/// Has [`offered`] answer `on` on this thread until the returned scope is
-/// dropped, by the end of a test or by a panic unwinding through it.
-#[cfg(any(test, feature = "test-support"))]
-pub fn offer_for_tests(on: bool) -> Offered {
-    Offered {
-        before: SWITCHED.replace(Some(on)),
-        _thread: std::marker::PhantomData,
-    }
-}
-
-/// See [`offer_for_tests`]. It can't leave its thread, since what it sets is
-/// that thread's alone.
-#[cfg(any(test, feature = "test-support"))]
-#[must_use = "the switch is set only while the scope is held"]
-pub struct Offered {
-    before: Option<bool>,
-    _thread: std::marker::PhantomData<*const ()>,
-}
-
-#[cfg(any(test, feature = "test-support"))]
-impl Drop for Offered {
-    fn drop(&mut self) {
-        SWITCHED.set(self.before);
-    }
-}
-
 /// How long the form has to stand unchanged before it is asked about, so that
 /// typing an address isn't a question for each letter.
 pub const PAUSE: Duration = Duration::from_millis(400);
 
-/// Under the sentences of what a press would sign.
-pub const EVERYWHERE: &str = "Counts on all your computers.";
+/// Where a shared rule counts when not every computer can be named.
+pub const EVERYWHERE: &str = "On all your computers \u{b7} Until you remove it";
 /// Where the person has other computers and the rule doesn't reach them.
 pub const HERE_ONLY: &str = "Counts on this computer only.";
 

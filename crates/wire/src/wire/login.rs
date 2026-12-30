@@ -474,8 +474,8 @@ pub enum Event {
         /// either way, so a count that can't be read counts as none.
         #[serde(default, deserialize_with = "count_or_none")]
         automations_waiting: u64,
-        /// Only sent when the person lets automations go on with the new
-        /// key. An absent or unreadable count does not change the result.
+        /// How many automations go on with the new key. The key is still saved
+        /// if the vault omits the count or sends one the app cannot read.
         #[serde(default, deserialize_with = "count_or_none")]
         automations_kept: u64,
     },
@@ -569,12 +569,17 @@ mod tests {
     fn other_computers_replacement_samples_distinguish_kept_and_waiting() {
         for (body, kept, waiting) in [
             (
-                fixture!("key-replace-done-v1-pretag/confirmed-replacement.json"),
+                fixture!("key-replace-kept-v1-pretag/login-replacement.json"),
                 1,
                 0,
             ),
             (
-                fixture!("key-replace-done-v1-pretag/unavailable-replacement.json"),
+                fixture!("key-replace-done-v1/confirmed-replacement.json"),
+                1,
+                0,
+            ),
+            (
+                fixture!("key-replace-done-v1/unavailable-replacement.json"),
                 0,
                 1,
             ),

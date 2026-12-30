@@ -386,7 +386,7 @@ fn computers_unpaired_hub_card_offers_pairing_with_the_hub() {
 #[test]
 fn computers_unpaired_hub_card_goes_by_the_reason() {
     let cases: Value =
-        serde_json::from_str(fixture!("hub-conflicts-v1.3-pretag/cases-v1.3.json")).unwrap();
+        serde_json::from_str(fixture!("hub-conflicts-v1.3/cases-v1.3.json")).unwrap();
     let card = |reason: Option<&str>| {
         let bytes = serde_json::to_vec(&cases["never_paired"]).unwrap();
         let mut held = inventory(&bytes).unwrap().0;

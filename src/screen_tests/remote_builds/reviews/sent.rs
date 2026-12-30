@@ -19,7 +19,7 @@ use alfonso_core::wire::settings::Show;
 
 use super::*;
 use crate::dialog::Dialog;
-use crate::dialog::settings_review::REVISE;
+use crate::dialog::settings_review::{CARD, REVISE};
 use crate::source::settings_reads::{take_level_apply, take_schema, take_shows};
 
 /// The group's own words in a review: its title, which a change's trail
@@ -31,12 +31,12 @@ const SWITCH_COMPARED: &str =
     "Allow remote runs. Now saved: Off, Default. Your draft: On, Set here";
 const LOCAL_COMPARED: &str = "Local remote limit. Now saved: 1, Default. Your draft: 5, Set here";
 
-/// Everything the window draws or a screen reader hears that names the
-/// group.
-fn hidden_said(rt: &Runtime<App>) -> Vec<String> {
+/// What the review itself draws or speaks about the group. The Settings
+/// page can still show it behind the review while the check is renewed.
+pub(super) fn hidden_said(rt: &Runtime<App>) -> Vec<String> {
     rt.elements()
         .into_iter()
-        .filter(|element| !element.exiting)
+        .filter(|element| !element.exiting && element.path.split('/').any(|part| part == CARD))
         .flat_map(|element| [element.text, element.label])
         .flatten()
         .filter(|said| HIDDEN.iter().any(|hidden| said.contains(hidden)))
@@ -45,9 +45,11 @@ fn hidden_said(rt: &Runtime<App>) -> Vec<String> {
 
 /// Whether a screen reader hears `words` as one element's whole label.
 fn spoken(rt: &Runtime<App>, words: &str) -> bool {
-    rt.elements()
-        .iter()
-        .any(|element| !element.exiting && element.label.as_deref() == Some(words))
+    rt.elements().iter().any(|element| {
+        !element.exiting
+            && element.path.split('/').any(|part| part == CARD)
+            && element.label.as_deref() == Some(words)
+    })
 }
 
 /// AFT's switch turned on beside its local limit, each with its value

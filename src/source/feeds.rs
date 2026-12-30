@@ -15,17 +15,22 @@ pub(super) fn follow_approvals(consumer: Arc<SubcConsumer>, out: &Out) {
     // Nothing on this computer's list waits on the order its deliveries
     // and answers' replies arrived in, so it keeps an order of its own.
     let received = consent::Received::default();
-    let (asks, settings) = tokio::sync::watch::channel(false);
+    let (asks, settings) = tokio::sync::watch::channel(consent::Features::default());
     out.change(move |data| data.settings_cards_follow(asks));
     tokio::spawn(consent::watch_here(
         Conn::Here(consumer),
         received,
         settings,
-        move |delivery| {
+        move |delivery, requested| {
             let owner = owner.clone();
             out.change(move |data| {
                 let alive = owner.upgrade().map(|consumer| consumer.current_epoch());
-                data.apply_approvals_here(delivery, alive);
+                let full = delivery.is_full_list()
+                    && delivery.epoch() == alive
+                    && data.sign_ins_transport_epoch == alive;
+                if data.approval_keys.settings.accepts_list(requested, full) {
+                    data.apply_approvals_here(delivery, alive);
+                }
             })
         },
     ));
@@ -62,12 +67,6 @@ impl Data {
             |held| held.apply_watch_delivery_at(None, issuer, generation, delivery),
         );
     }
-}
-
-pub(super) fn follow_steps(consumer: Arc<SubcConsumer>, out: &Out) {
-    let (tx, rx) = mpsc::unbounded_channel();
-    tokio::spawn(steps::follower(Conn::Here(consumer), tx));
-    out.forward(rx, Data::receive_step);
 }
 
 impl Data {

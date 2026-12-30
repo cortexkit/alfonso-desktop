@@ -10,13 +10,16 @@ use alfonso_core::panes::backup::{self as rules, export as exports};
 use alfonso_core::wire::backup::Place;
 
 use super::jobs::{self, Button as JobButton};
-use super::{boxes, cannot_ask, draw, own, point_of, recovery, removal};
+use super::{Rows, boxes, cannot_ask, dialog, draw, own, point_of, recovery, removal, rows};
 use alfonso_desktop::panes::stops::Stop;
 use alfonso_desktop::state::InWindow;
 
 pub(crate) fn of(s: &InWindow, pane: u64) -> Vec<Stop> {
     // While backup is being set up, Tab is Rune's and goes to every control.
-    if own(s, s.id()).replacement.is_some() || super::shows_setup(s, s.id()) {
+    if own(s, s.id()).replacement.is_some()
+        || super::shows_setup(s, s.id())
+        || !super::page_ready(s)
+    {
         return Vec::new();
     }
     let button = |name: &str| Stop::new(format!("backup-{pane}-{name}"));
@@ -44,7 +47,13 @@ pub(crate) fn of(s: &InWindow, pane: u64) -> Vec<Stop> {
     if on {
         stops.extend(limit(s, pane));
     }
-    stops.extend(removal::stops(s, pane));
+    let compact = own(s, s.id())
+        .open
+        .as_ref()
+        .is_some_and(|place| place.entry.is_none());
+    if !compact {
+        stops.extend(removal::stops(s, pane));
+    }
     let moving = held.recovery.as_ref().is_some_and(|moving| moving.out);
     if recovery::face(s)
         .button
@@ -53,6 +62,9 @@ pub(crate) fn of(s: &InWindow, pane: u64) -> Vec<Stop> {
         stops.push(button("recovery"));
     }
     stops.extend(recovery::set_up(s, pane).map(Stop::new));
+    if compact {
+        stops.extend(removal::stops(s, pane));
+    }
     stops
 }
 
@@ -155,6 +167,22 @@ fn opened(s: &InWindow, pane: u64, place: &Place) -> Vec<Stop> {
     let Some(point) = point_of(s, s.id(), place).filter(|_| boxes::at_top(place)) else {
         return Vec::new();
     };
+    let parts = own(s, s.id()).module_parts;
+    let rows = rows(s, place, parts);
+    if let Rows::Parts(parts) = rows {
+        if place.manifest_id.is_none() || s.data.backup.changed_points.contains(place) {
+            return Vec::new();
+        }
+        return (0..parts.len())
+            .map(|at| {
+                Stop::in_list(
+                    dialog::row_button(pane, at),
+                    format!("backup-{pane}-parts-list"),
+                    format!("backup-parts-{at}"),
+                )
+            })
+            .collect();
+    }
     let mut stops = Vec::new();
     if exports::offered(point) {
         stops.push(Stop::new(boxes::export_key(pane)));
@@ -183,6 +211,13 @@ fn opened(s: &InWindow, pane: u64, place: &Place) -> Vec<Stop> {
             stops.push(Stop::new(confirm));
         }
         stops.push(button("box-close"));
+    }
+    if matches!(rows, Rows::Entries(entries) if !entries.parts.is_empty()) {
+        stops.push(Stop::in_list(
+            format!("backup-{pane}-contents"),
+            format!("backup-{pane}-entry-list"),
+            "backup-entry-0".into(),
+        ));
     }
     stops
 }

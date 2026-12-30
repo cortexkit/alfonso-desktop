@@ -101,6 +101,7 @@ fn install_updates_source(s: &mut App) {
         s,
         Updates {
             checked_at: None,
+            own: Default::default(),
             computer: Section::Checking,
             catalog: Section::Checking,
         },

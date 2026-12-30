@@ -31,7 +31,7 @@ pub(crate) const SCENES: &[Scene] = &[
     ("analytics-budgets-credit", |s| {
         stage(s, Sample::InPeriod);
         let recorded: Value = serde_json::from_str(include_str!(
-            "../../../fixtures/paid-extras-v1-pretag/fleet-budget-status.json"
+            "../../../fixtures/paid-extras-v1/fleet-budget-status.json"
         ))
         .unwrap();
         let (status, _) =
@@ -237,7 +237,7 @@ fn reply(sample: Sample) -> Value {
         }
         Sample::UnreadComputer => {
             include_str!(
-                "../../../fixtures/budget-fleet-v1.6-pretag/status-unreadable-computer.reply.json"
+                "../../../fixtures/budget-fleet-v1.6/status-unreadable-computer.reply.json"
             )
         }
         Sample::InPeriod

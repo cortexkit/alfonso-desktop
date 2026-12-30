@@ -68,6 +68,27 @@ pub struct Operation {
 }
 
 impl Operation {
+    /// Ask macOS about exactly the permission and installed process shown.
+    pub fn permission_request(
+        row: &crate::wire::permission_setup::VerifiedRow,
+        epoch: u64,
+    ) -> Self {
+        Self {
+            kind: crate::wire::Op::PermissionRequest.name(),
+            target: row.request_scope(epoch),
+            choice: row.permission.as_str().to_owned(),
+        }
+    }
+
+    /// End only the wait the question showed, even if the same part waits again.
+    pub fn drain_now(run: &str, part: &str, module: &str, seq: u64, attempt: u64) -> Self {
+        Self {
+            kind: crate::wire::Op::SupervisorDrainNow.name(),
+            target: module.to_owned(),
+            choice: format!("{}:{run}:{seq}:{attempt}:{part}", run.len()),
+        }
+    }
+
     /// A persona override changes one package for one agent, not the shared package.
     pub fn persona_flow(agent: &str, package: &str, clear: bool) -> Self {
         Self {
@@ -104,6 +125,7 @@ const CARD_ANSWERS: &[&str] = &[
     "grant.answer",
     "approval_key.first_allow",
     "vault_card.allow",
+    "recovery_transfer.allow",
     "fleet_secret_card.allow",
     "settings_card.approve",
     "lasting_card.allow",

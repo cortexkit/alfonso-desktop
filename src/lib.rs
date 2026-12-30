@@ -348,6 +348,17 @@ fn root(s: &state::InWindow, body: El, layer: Vec<El>) -> El {
     }
 }
 
+const APPROVALS_KEY: char = 'P';
+
+fn approvals_shortcut_label() -> String {
+    let command = if cfg!(target_os = "macos") {
+        "Command"
+    } else {
+        "Ctrl"
+    };
+    format!("{command}+Shift+{APPROVALS_KEY}")
+}
+
 /// Keys no focused control took. `Key::Command` is the platform's shortcut
 /// key with a character: Command on macOS, Ctrl elsewhere.
 fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
@@ -418,7 +429,7 @@ fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
                 notices_panel::toggle(s, tx);
             }
         }
-        Key::Command('p' | 'P') if ev.mods.shift => {
+        Key::Command(key) if ev.mods.shift && key.eq_ignore_ascii_case(&APPROVALS_KEY) => {
             if !tx.key_repeat() {
                 approvals_panel::toggle(s, true, tx);
             }
@@ -665,7 +676,13 @@ fn window_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     if !covered && ev.key == Key::Tab && !mods.cmd && !mods.alt && !mods.ctrl && !mods.logo {
-        if in_message_box(s, tx)
+        let window = s.windows.get(tx.window_key());
+        // The Fonso rail has controls before and after the list. When it
+        // already holds focus, let Rune walk them instead of jumping to a pane.
+        if (*window.rail_open && !window.quick_sessions.sessions && window.rail_split.keyboard)
+            || in_message_box(s, tx)
+            // Review and the editor take Tab locally, before pane navigation.
+            || (!mods.shift && chat::approval::has_focus(tx))
             || s.view_of(tx.window_key()).template_name() == panes::sign_ins::TITLE
             // The place steps through its own controls, as Sign-ins does.
             || s.view_of(tx.window_key()).template_name() == alfonso_core::panes::projects::TITLE
@@ -712,6 +729,11 @@ fn window_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         // buttons, which Tab moves through before it goes on.
         if let Some((pane, views::Component::Computers)) = current.map(|at| panes[at])
             && panes::computers::tab_key(s, pane, mods.shift, tx)
+        {
+            return true;
+        }
+        if let Some((pane, views::Component::Chat)) = current.map(|at| panes[at])
+            && chat::archived::tab_key(s, pane, mods.shift, tx)
         {
             return true;
         }
@@ -1336,6 +1358,7 @@ const SCENES: &[Scene] = &[
         dialog::agent_scenes::stop(s, dialog::agent_scenes::Stop::Failed)
     }),
     ("work-older-campaigns", panes::work::scenes::campaigns),
+    ("work-waits-for-model", panes::work::scenes::model_wait),
     ("work-older-failed", panes::work::scenes::failed),
     ("work-older-long", panes::work::scenes::long),
     ("work-worker-endings", dialog::work::scene::endings_list),
@@ -1715,6 +1738,12 @@ const SCENES: &[Scene] = &[
     ("chat-refused-doctor-narrow", |s| {
         chat::scenes::refusal(s, chat::scenes::Refusal::DoctorNarrow)
     }),
+    ("chat-refused-service-cause", |s| {
+        chat::scenes::refusal(s, chat::scenes::Refusal::ServiceCause)
+    }),
+    ("chat-refused-account-reset", |s| {
+        chat::scenes::refusal(s, chat::scenes::Refusal::AccountReset)
+    }),
     // A message Occipital didn't take, for each way that can go.
     ("chat-unsent-unreachable", |s| {
         chat::scenes::unsent(s, chat::scenes::Unsent::Unreachable)
@@ -1781,6 +1810,7 @@ const SCENES: &[Scene] = &[
         chat::scenes::ring(s, chat::scenes::Ring::File)
     }),
     ("chat-arrival-cards", chat::scenes::cards::all),
+    ("chat-incoming-mail", chat::scenes::cards::mail),
     ("words-flow", |s| {
         chat::scenes::cards::picture(s, chat::scenes::cards::Card::Flow)
     }),
@@ -1814,6 +1844,15 @@ const SCENES: &[Scene] = &[
         chat::scenes::paired(s, chat::scenes::Paired::Workshop)
     }),
     ("focus-paired", chat::scenes::focus_paired),
+    ("chat-archived-here", |s| {
+        chat::scenes::archived::scene(s, chat::scenes::archived::FilePlace::Here)
+    }),
+    ("chat-archived-elsewhere", |s| {
+        chat::scenes::archived::scene(s, chat::scenes::archived::FilePlace::Elsewhere)
+    }),
+    ("chat-archived-no-file", |s| {
+        chat::scenes::archived::scene(s, chat::scenes::archived::FilePlace::NoFile)
+    }),
     ("focus-moved-away", |s| {
         chat::scenes::moved_away(s, chat::scenes::Destination::NotLinked)
     }),
@@ -2177,6 +2216,12 @@ const SCENES: &[Scene] = &[
         workspace_scene(s);
         rail::panel::scene_filter(s);
     }),
+    ("rail-filter-summary", rail::filter_scenes::open),
+    ("rail-filter-waiting", rail::filter_scenes::waiting),
+    ("rail-filter-collapsed", rail::filter_scenes::collapsed),
+    ("rail-filter-no-matches", rail::filter_scenes::no_matches),
+    ("rail-filter-dark", rail::filter_scenes::dark),
+    ("rail-filter-focus", rail::filter_scenes::focused),
     ("notices", |s| {
         notices_panel::scene(s, notices_panel::Scene::Rest)
     }),
@@ -2568,6 +2613,9 @@ const SCENES: &[Scene] = &[
     ("projects-removal-service-refused", |s| {
         panes::projects::removal_stop(s, "refused")
     }),
+    ("projects-removal-blocked", |s| {
+        panes::projects::removal_stop(s, "blocked")
+    }),
     ("projects-many", |s| panes::projects::scene(s, "many")),
     ("projects-cards", |s| panes::projects::scene(s, "cards")),
     ("projects-cards-search", |s| {
@@ -2615,6 +2663,9 @@ const SCENES: &[Scene] = &[
         source::magic_context::scene(s, "panes");
     }),
     ("computers-unpaired", panes::computers::unpaired_scene),
+    panes::computers::start_anew::scenes::CARD,
+    panes::computers::start_anew::scenes::QUESTION,
+    panes::computers::start_anew::scenes::AFTER,
     ("computers-live", |s| {
         live_device_approval_readings(s);
         live_permission_readings(s);

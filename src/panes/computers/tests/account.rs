@@ -1262,11 +1262,11 @@ fn what_this_app_needs_stands_first_in_a_paired_computers_row() {
         let button = at("Pair this app");
         let middle = |[_, y, _, h]: [f32; 4]| y + h / 2.;
         assert!((middle(needs) - middle(button)).abs() < 1., "one line");
-        let (head, next) = (at("Birch"), at("Connection"));
+        let (head, next) = (at("Birch"), at("Add a phone or app to Birch"));
         assert!(needs[1] >= head[1] + head[3]);
         assert!(next[1] >= needs[1] + needs[3]);
-        let last = at("Unpair Birch");
-        assert!(last[1] > next[1]);
+        let unpair = at("Unpair…");
+        assert_eq!(unpair[1], next[1]);
         // An app that can be paired is in the account already.
         assert!(top_of(&rt, "Join your account").is_none());
     }

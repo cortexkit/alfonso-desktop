@@ -1,8 +1,0 @@
-[
-  {
-    "path": "fixtures/login-account-change-v1-pretag/cases.json",
-    "category": "account-id",
-    "sha256": "bc75db829e47f7675f57c560698737e794a48e8010dda7439c668184c32acd5c",
-    "reason": "The invented Google accounts from the published login-account-change-v1 cases, with two more outcomes for missing account names"
-  }
-]

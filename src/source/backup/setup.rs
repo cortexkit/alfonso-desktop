@@ -17,7 +17,7 @@ use alfonso_core::panes::backup::attempt::{Call, Press, Read, Standing};
 use alfonso_core::panes::backup::setup::{self as rules, Setup};
 use alfonso_core::wire::backup::{self, Failure, Overview};
 use alfonso_core::wire::conn::{Conn, Write};
-use alfonso_core::wire::{REOPEN_AFTER, call_options, outbox, retry_wait};
+use alfonso_core::wire::{REOPEN_AFTER, call_options, operation_options, outbox, retry_wait};
 use subc_client_rs::{CallError, SubscribeOptions};
 use tokio::task::AbortHandle;
 
@@ -135,12 +135,13 @@ fn send(
     let out = live.out.clone();
     live.runtime.spawn(async move {
         let (op, params) = request;
+        let options = operation_options(op, call_options(), None);
         let result = if changes {
             Write::new(conn, Default::default())
-                .call(op, &params, call_options())
+                .call(op, &params, options)
                 .await
         } else {
-            conn.call(op, &params, call_options()).await
+            conn.call(op, &params, options).await
         };
         deliver(&out, answer(result));
     });

@@ -263,6 +263,18 @@ fn press(s: &mut App, check: Option<u64>, tx: &mut Tx) {
     go(s, hold);
 }
 
+/// A service can refuse this copy even when the daemon connection itself works.
+/// That refusal can offer the same installed-copy action without a failed link check.
+pub(crate) fn for_refused_device_removal(s: &mut App, control: &str, tx: &mut Tx) {
+    let window = s.windows.id_of(tx.window_key());
+    if rune::quitting() || leaving(s) || s.windows.get(window).gate.looks_only() {
+        return;
+    }
+    if s.allows(control, &Operation::open_installed(), tx) {
+        leave_by_itself(s, service_restart::Next::Ask, tx);
+    }
+}
+
 /// Has the installed copy opened for a press that was let through: `ck` is
 /// asked for a version that waits, and this copy quits on its answer.
 fn go(s: &mut App, hold: Hold) {

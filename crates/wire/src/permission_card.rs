@@ -22,6 +22,7 @@ pub const SIZE: (f64, f64) = (318., 194.);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Guide {
     List,
+    Listed,
     Control,
     MailFolders,
     MessageFolders,
@@ -85,16 +86,16 @@ impl Guide {
 
     pub fn size(self) -> (f64, f64) {
         match self {
-            Self::List => SIZE,
+            Self::List | Self::Listed => SIZE,
             Self::Monitoring => (SIZE.0, 222.),
-            Self::Control => (SIZE.0, 362.),
+            Self::Control => (SIZE.0, 352.),
             Self::MailFolders | Self::MessageFolders => (SIZE.0, 362.),
         }
     }
 
     pub fn steps(self) -> &'static [&'static str] {
         match self {
-            Self::List => &[],
+            Self::List | Self::Listed => &[],
             Self::MailFolders => &[
                 "In Files & Folders, select the app above. If it’s missing, press + to add it.",
                 "Under Access to Protected Folders, press +. Press ⇧⌘G and enter ~/Library/Mail.",
@@ -112,10 +113,9 @@ impl Guide {
                 "If macOS asks, choose Later. The app restarts when no Fonso is using it.",
             ],
             Self::Control => &[
-                "If the app isn’t listed, press +. Look under Recently Requested or use Choose App…",
-                "Choose Apps limits control to those apps. Computer Use needs to know when you take over in any app.",
-                "Override System Protections gives the app control of your Mac and access to all your data.",
-                "Review all five warnings. Confirm only if you agree. You can cancel and leave Computer Use off.",
+                "If the app isn’t listed, press + and choose it under Recently Requested.",
+                "Choose Override System Protections. “Choose Apps” isn’t enough, because Computer Use has to notice in every app when you take over.",
+                "macOS shows five warnings about what the app could do. Your Fonsos can still use only what you allow in Alfonso. Confirm the warnings, or cancel and leave Computer Use off.",
             ],
         }
     }

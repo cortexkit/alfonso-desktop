@@ -31,6 +31,9 @@ pub(crate) fn button_key(pane: u64) -> String {
 /// box, or while the notice stands there, its button. Without a button the
 /// pane has the keyboard, for the keys of the chat's list.
 pub(crate) fn keyboard_key(s: &App, pane: u64, agent: &str) -> String {
+    if let Some(place) = s.data.archived_place(agent) {
+        return super::archived::main_key(s, pane, place);
+    }
     match s.data.moved_away(agent) {
         None => words_key(pane, agent),
         Some(away) if away.offers_computers() => button_key(pane),
@@ -44,7 +47,7 @@ pub(crate) fn keep_keyboard(s: &App, tx: &mut Tx) {
     let window = s.windows.id_of(tx.window_key());
     if let Some((pane, _)) = super::shortcuts::typing_in(s, tx) {
         if let Some(agent) = agent_of(s, window, pane)
-            && s.data.moved_away(&agent).is_some()
+            && (s.data.archived_place(&agent).is_some() || s.data.moved_away(&agent).is_some())
         {
             crate::ui::focus_when_shown(tx, keyboard_key(s, pane, &agent));
         }
@@ -54,14 +57,28 @@ pub(crate) fn keep_keyboard(s: &App, tx: &mut Tx) {
         return;
     };
     for (pane, component) in s.view_of(window).root.panes() {
-        if component == Component::Chat
-            && focused == button_key(pane)
-            && let Some(agent) = agent_of(s, window, pane)
+        if component != Component::Chat {
+            continue;
+        }
+        let Some(agent) = agent_of(s, window, pane) else {
+            continue;
+        };
+        let archived = s.data.archived_place(&agent);
+        let left_archive = archived.is_none()
+            && [
+                super::archived::fleet_key(pane),
+                super::archived::bring_key(pane),
+                super::archived::copy_key(pane),
+            ]
+            .contains(&focused);
+        let lost_bring = focused == super::archived::bring_key(pane)
+            && archived.is_some_and(|place| super::archived::main_key(s, pane, place) != focused);
+        let left_away = focused == button_key(pane)
             && !s
                 .data
                 .moved_away(&agent)
-                .is_some_and(MovedAway::offers_computers)
-        {
+                .is_some_and(MovedAway::offers_computers);
+        if left_archive || lost_bring || left_away {
             crate::ui::focus_when_shown(tx, keyboard_key(s, pane, &agent));
         }
     }

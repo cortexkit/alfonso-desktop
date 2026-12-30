@@ -60,7 +60,9 @@ pub(in super::super) fn tabs(s: &App, _: u64, secrets: bool) -> El {
 }
 
 pub(super) fn computer(s: &App) -> &str {
-    if s.panes.sign_ins.secrets.preview.is_some() {
+    if s.panes.sign_ins.secrets.preview.is_some()
+        && s.panes.sign_ins.secrets.preview != Some(super::scenes::Preview::Reports)
+    {
         return "Studio";
     }
     s.data.this_label().unwrap_or("this computer")
@@ -83,12 +85,13 @@ pub(in super::super) fn draw(s: &crate::state::InWindow, pane: u64) -> El {
         add_button(
             s,
             rules::ADD,
-            !(page.add.is_some() || page.busy || page.waits()),
+            !(page.fills_in() || page.busy || page.waits()),
             form::start,
         )
         .key(ADD_KEY)
     });
     let mut body = super::super::page(s, pane, true, add);
+    body = body.children(crate::panes::computers::removal::keys_lines(s));
     if page.preview == Some(super::scenes::Preview::FleetNarrow) {
         // The picture of a narrow pane, drawn in a wide window.
         body = body.max_w(560.);
@@ -153,7 +156,7 @@ pub(in super::super) fn draw(s: &crate::state::InWindow, pane: u64) -> El {
                     },
                 ));
             }
-            if page.busy && page.asks_person {
+            if page.busy && page.asks_person && page.edit.is_none() {
                 body = body.child(note(s, alfonso_core::panes::computer_check::WAITING));
             } else if let Some(notice) = &page.notice {
                 body = body.child(note(s, notice));
@@ -169,7 +172,9 @@ pub(in super::super) fn draw(s: &crate::state::InWindow, pane: u64) -> El {
                 };
                 body = body.child(note(s, &words)).child(retry(s));
             }
-            let elsewhere = page.book.lists_there() || !page.book.elsewhere("").is_empty();
+            let elsewhere = page.book.lists_there()
+                || page.book.has_reports()
+                || !page.book.elsewhere("").is_empty();
             if page
                 .book
                 .rows
@@ -182,8 +187,8 @@ pub(in super::super) fn draw(s: &crate::state::InWindow, pane: u64) -> El {
                 body = body.child(form::draw(s, add, computer));
             }
             body = body.child(match page.book.rows.as_deref() {
-                Some([]) if !elsewhere => note(s, rules::EMPTY),
-                // Only other computers hold secrets: say so, then list them.
+                Some([]) if !elsewhere && !page.book.reports_incomplete() => note(s, rules::EMPTY),
+                // There may still be rows or a note about other computers.
                 Some([]) => col()
                     .w_full()
                     .min_w(0.)
@@ -212,6 +217,7 @@ pub(super) fn viewport_key(pane: u64) -> String {
 pub(super) fn show_question(s: &App, tx: &mut Tx) {
     let control = match &s.panes.sign_ins.secrets.question {
         Some(Question::DeleteThere { review, .. }) => review.control(),
+        Some(Question::RevokeReport(review)) => review.control(),
         _ => CONFIRM.to_owned(),
     };
     crate::ui::focus(tx, &control);
@@ -257,6 +263,19 @@ fn search(s: &App) -> El {
 }
 
 enum Row {
+    ReportsIncomplete {
+        standalone: bool,
+    },
+    ReportHeading {
+        computer: String,
+        heading: String,
+        waiting: Option<String>,
+    },
+    Report {
+        first: bool,
+        row: Box<rules::fleet::ReportRow>,
+        last: bool,
+    },
     Group(Kind),
     Item {
         name: String,
@@ -292,7 +311,10 @@ fn inventory(s: &crate::state::InWindow, pane: u64, entries: &[Entry]) -> El {
     let there = page
         .book
         .there(&page.search.text, &|computer| there::owner(s, computer));
-    if groups.is_empty() && there.is_empty() && away.is_empty() {
+    let reports = super::reported::groups(s);
+    let incomplete = page.book.reports_incomplete();
+    if groups.is_empty() && there.is_empty() && away.is_empty() && reports.is_empty() && !incomplete
+    {
         return note(
             s,
             &format!("No secrets match “{}”", page.search.text.trim()),
@@ -339,6 +361,24 @@ fn inventory(s: &crate::state::InWindow, pane: u64, entries: &[Entry]) -> El {
             },
         ))
     });
+    let report_status = incomplete.then_some(Row::ReportsIncomplete {
+        standalone: reports.is_empty(),
+    });
+    let report_rows = reports.into_iter().flat_map(|(computer, heading, group)| {
+        let len = group.len();
+        let title = Row::ReportHeading {
+            computer,
+            heading,
+            waiting: rules::fleet::waiting_note(&group),
+        };
+        std::iter::once(title).chain(group.into_iter().enumerate().map(move |(index, row)| {
+            Row::Report {
+                first: index == 0,
+                row: Box::new(row),
+                last: index + 1 == len,
+            }
+        }))
+    });
     let rows = Rc::new(
         groups
             .into_iter()
@@ -354,6 +394,8 @@ fn inventory(s: &crate::state::InWindow, pane: u64, entries: &[Entry]) -> El {
             })
             .chain(there_rows)
             .chain(away_rows)
+            .chain(report_status)
+            .chain(report_rows)
             .collect::<Vec<_>>(),
     );
     let keys = Rc::clone(&rows);
@@ -375,6 +417,15 @@ fn inventory(s: &crate::state::InWindow, pane: u64, entries: &[Entry]) -> El {
                     format!("secrets-{pane}-there-{}", there::id(computer, name)).into()
                 }
                 Row::Elsewhere => format!("secrets-{pane}-group-elsewhere").into(),
+                Row::ReportsIncomplete { .. } => {
+                    format!("secrets-{pane}-reports-incomplete").into()
+                }
+                Row::ReportHeading { computer, .. } => {
+                    format!("secrets-{pane}-reports-{computer}").into()
+                }
+                Row::Report { row, .. } => {
+                    format!("secrets-{pane}-report-{}", row.report.reference()).into()
+                }
                 Row::Away { name, .. } => format!("secrets-{pane}-away-{name}").into(),
             },
             move |s: &App, i| match &rows[i] {
@@ -388,6 +439,30 @@ fn inventory(s: &crate::state::InWindow, pane: u64, entries: &[Entry]) -> El {
                     last,
                 } => there::card(s, window, pane, (computer, name), owner, [*first, *last]),
                 Row::Elsewhere => group_heading(s, rules::fleet::ONLY_ELSEWHERE, i),
+                Row::ReportsIncomplete { standalone } => col()
+                    .min_w(0.)
+                    .w_full()
+                    .children(
+                        standalone.then(|| group_heading(s, rules::fleet::REPORTS_HEADING, i)),
+                    )
+                    .child(note(s, rules::fleet::REPORTS_INCOMPLETE))
+                    .pt(if !standalone && i > 0 {
+                        GROUP_ABOVE
+                    } else {
+                        0.
+                    }),
+                Row::ReportHeading {
+                    heading, waiting, ..
+                } => col()
+                    .min_w(0.)
+                    .w_full()
+                    .child(group_heading(s, heading, i).wrap_anywhere())
+                    .child(note(s, rules::fleet::REPORT_NOTE))
+                    .children(waiting.as_deref().map(|words| note(s, words)))
+                    .pb(S8),
+                Row::Report { first, row, last } => {
+                    super::reported::row(s, window, pane, row, *first, *last)
+                }
                 Row::Away { name, first, last } => away_card(s, pane, name, *first, *last),
                 Row::Item { name, first, last } => s
                     .panes
@@ -395,7 +470,7 @@ fn inventory(s: &crate::state::InWindow, pane: u64, entries: &[Entry]) -> El {
                     .secrets
                     .book
                     .entry(name)
-                    .map_or_else(el, |entry| card(s, pane, entry, *first, *last)),
+                    .map_or_else(el, |entry| card(s, window, pane, entry, *first, *last)),
             },
         )
         .virtual_overscan(0.5, 0.25)
@@ -530,15 +605,23 @@ pub(super) fn tile(s: &App, kind: Kind, mark: Option<Color>, site: Option<Image>
 }
 
 fn can_disclose(page: &Page) -> bool {
-    !page.busy && !matches!(page.question, Some(Question::Store(_)))
+    !page.busy && page.edit.is_none() && !matches!(page.question, Some(Question::Store(_)))
 }
 
 /// What stands under the secret's name on its row, if the vault says anything
 /// of it that does.
 fn state_line(s: &App, entry: &Entry) -> Option<rules::StateLine> {
-    rules::state_line(entry, &|member| {
+    let old = rules::state_line(entry, &|member| {
         super::fleet::computer_name(s, member).map(str::to_owned)
-    })
+    });
+    if let Some(words) = super::edit::sync_line(s, entry) {
+        Some(rules::StateLine {
+            words,
+            warns: entry.edit.awaits.is_some(),
+        })
+    } else {
+        old
+    }
 }
 
 /// Whether the row says itself why the secret can't be used.
@@ -546,7 +629,14 @@ pub(super) fn warned(s: &App, entry: &Entry) -> bool {
     state_line(s, entry).is_some_and(|line| line.warns)
 }
 
-fn card(s: &App, pane: u64, entry: &Entry, first: bool, last: bool) -> El {
+fn card(
+    s: &App,
+    window: crate::state::WindowId,
+    pane: u64,
+    entry: &Entry,
+    first: bool,
+    last: bool,
+) -> El {
     let p = &s.palette;
     let name = entry.name.clone();
     let page = &s.panes.sign_ins.secrets;
@@ -630,7 +720,8 @@ fn card(s: &App, pane: u64, entry: &Entry, first: bool, last: bool) -> El {
     // A secret kept on this computer alone says so before who may use it.
     let kept = kept.then(|| crate::panes::sign_ins::this_computer_only::mark(s));
     let title = title(s, &name);
-    let detail = opened.then(|| super::detail::draw(s, pane, entry, &destination, no_access));
+    let detail =
+        opened.then(|| super::detail::draw(s, window, pane, entry, &destination, no_access));
     let destination = show_destination.then(|| {
         line(&destination, 12.5, REGULAR, p.ink_3)
             .min_w(0.)

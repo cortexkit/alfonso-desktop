@@ -224,9 +224,17 @@ fn the_version_keys_leave_note_writing_alone_and_c_comments_on_a_selection() {
     });
 }
 
-/// A revised picture the person saw an earlier version of, as the ask's
-/// only attachment.
 fn revised_picture(embedded: bool) -> Runtime<App> {
+    revised(
+        embedded,
+        "image/png",
+        [scenes::picture(), scenes::picture()],
+    )
+}
+
+/// A revised file of the type `file_type` that the person saw an earlier version
+/// of, as the ask's only attachment.
+fn revised(embedded: bool, file_type: &str, versions: [Vec<u8>; 2]) -> Runtime<App> {
     use alfonso_core::{model::Attached, panes::document::attachment_at};
     let mut rt = window_of((1400., 960.));
     rt.update(|s, tx| {
@@ -240,14 +248,15 @@ fn revised_picture(embedded: bool) -> Runtime<App> {
         else {
             unreachable!("a stored file")
         };
-        *mime = Some("image/png".into());
+        *mime = Some(file_type.into());
         *source_path = None;
         let document = attachment_at(held, 0).expect("stored attachment");
-        for key in [scenes::OLD_REVISION, scenes::NEW_REVISION] {
-            s.documents.samples.insert(
-                key.into(),
-                super::Reply::Stored(None, scenes::content("image/png", scenes::picture())),
-            );
+        for (key, bytes) in [scenes::OLD_REVISION, scenes::NEW_REVISION]
+            .into_iter()
+            .zip(versions)
+        {
+            let stored = super::Reply::Stored(None, scenes::content(file_type, bytes));
+            s.documents.samples.insert(key.into(), stored);
         }
         if embedded {
             ask_dialog::open(s, crate::dialog::one_holder::By::Press(tx), &ask);
@@ -297,6 +306,52 @@ fn a_revised_picture_opens_as_the_picture_and_offers_no_changes() {
             matches!(&active(&rt.state, crate::state::FIRST).unwrap().document, super::Document::Attachment { artifact, .. } if artifact == scenes::OLD_REVISION),
             "the earlier picture opens from its chip"
         );
+    }
+}
+
+/// A person reads a page as the page. What changed in its HTML is for its
+/// source, and its embedded pictures aren't spelled out there.
+#[test]
+fn a_revised_page_opens_as_the_page_and_shows_its_changes_only_in_its_source() {
+    let html = |price: &str, picture: &str| {
+        let data = picture.repeat(4096);
+        format!("<!doctype html>\n<p>{price}</p>\n<img src=\"data:image/png;base64,{data}\">\n")
+            .into_bytes()
+    };
+    let compares = |rt: &Runtime<App>| {
+        let view = active(&rt.state, crate::state::FIRST).unwrap();
+        view.compare_from.is_some()
+    };
+    let says = |rt: &Runtime<App>, words: &str| {
+        let shown = rt.elements().into_iter().filter(|element| !element.exiting);
+        shown
+            .filter_map(|element| element.text)
+            .any(|text| text.contains(words))
+    };
+    for embedded in [false, true] {
+        let mut rt = revised(
+            embedded,
+            "text/html",
+            [html("A month costs $1.", "A"), html("No price yet.", "B")],
+        );
+        assert!(!compares(&rt), "opened on its changes ({embedded})");
+        assert!(rect_of(&rt, "reader-version-0").is_some());
+        assert!(rect_of(&rt, "reader-changes-since").is_none());
+        letter(&mut rt, "c");
+        assert!(!compares(&rt), "c compared the pages' HTML ({embedded})");
+
+        press(&mut rt, "document-face-Source");
+        press(&mut rt, "reader-changes-since");
+        settle(&mut rt, 4);
+        assert!(compares(&rt));
+        assert!(says(&rt, "\u{2212} <p>A month costs $1.</p>"));
+        assert!(says(&rt, "+ <p>No price yet.</p>"));
+        assert!(says(&rt, "base64,\u{2026}(3 KB, "));
+        assert!(!says(&rt, &"A".repeat(300)) && !says(&rt, &"B".repeat(300)));
+
+        press(&mut rt, "document-face-Page");
+        assert!(!compares(&rt), "the page itself shows no changes");
+        assert!(rect_of(&rt, "reader-changes-since").is_none());
     }
 }
 

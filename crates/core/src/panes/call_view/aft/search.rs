@@ -71,7 +71,7 @@ fn search(call: &Call<'_>, kind: Search) -> Option<View> {
     req.extra(&mut view, PARAMETERS, &[shown, "path", "include"]);
     let found = req.answer().and_then(|text| match kind {
         Search::Grep => grep_shape(text).or_else(|| grep_page(text)),
-        Search::Ranked => ranked_shape(text),
+        Search::Ranked => ranked_shape(text).or_else(|| ranked_snippets(text)),
         Search::Ast => None,
     });
     if let Some(found) = found {
@@ -180,6 +180,67 @@ fn ranked_shape(text: &str) -> Option<Found<'_>> {
     if matches < shown_lines(&files) || shown > total_files {
         return None;
     }
+    Some(Found {
+        files,
+        matches,
+        total_files,
+        notes: vec![summary],
+    })
+}
+
+/// A ranked query reported as `path:line [exact]` with an indented snippet.
+/// Require the tool's summary and status lines before taking a reply apart.
+fn ranked_snippets(text: &str) -> Option<Found<'_>> {
+    let (body, summary) = text.rsplit_once("\n\nFound ")?;
+    let mut footer = summary.lines();
+    let matches = number(footer.next()?.strip_suffix(" result(s).")?)?;
+    footer.next()?.strip_prefix("trigram: ")?;
+    footer.next()?.strip_prefix("semantic: ")?;
+    let mut rows: Vec<(&str, MatchLine)> = Vec::new();
+    for line in body.lines().filter(|line| !line.is_empty()) {
+        if let Some(snippet) = line.strip_prefix("      ") {
+            let (_, row) = rows.last_mut()?;
+            if !row.text.is_empty() {
+                row.text.push('\n');
+            }
+            row.text.push_str(snippet);
+            continue;
+        }
+        let (position, kind) = line.rsplit_once(" [")?;
+        if !matches!(kind, "exact]" | "semantic]" | "both]") {
+            return None;
+        }
+        let (path, line) = position.rsplit_once(':')?;
+        let number = number(line).filter(|n| *n != 0)?;
+        if path.is_empty() || path.trim() != path {
+            return None;
+        }
+        rows.push((
+            path,
+            MatchLine {
+                number,
+                text: String::new(),
+                spans: Vec::new(),
+            },
+        ));
+    }
+    if matches == 0 || matches != rows.len() as u64 {
+        return None;
+    }
+    let mut files: Vec<FileMatches> = Vec::new();
+    let mut seen = std::collections::BTreeMap::new();
+    for (path, line) in rows {
+        let at = *seen.entry(path).or_insert_with(|| {
+            let at = files.len();
+            files.push(FileMatches {
+                path: path.into(),
+                lines: Vec::new(),
+            });
+            at
+        });
+        files[at].lines.push(line);
+    }
+    let total_files = files.len() as u64;
     Some(Found {
         files,
         matches,

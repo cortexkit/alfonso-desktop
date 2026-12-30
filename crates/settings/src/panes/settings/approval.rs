@@ -864,29 +864,38 @@ impl Approval {
         let nothing_to_approve = files
             .change()
             .is_some_and(|change| change.plan.nothing_to_approve);
-        let changed = (!nothing_to_approve && !modules.is_empty()).then(|| {
-            let named: Vec<String> = modules
-                .iter()
-                .map(|module| file_change::module_name(state, names, module))
-                .collect();
-            let by = files
-                .change()
-                .and_then(|change| file_change::by(&change.origin.authors));
-            WaitingRow {
-                waits: Waits::Settings,
-                title: match settings.len() {
-                    0 => file_change::A_FILE.to_owned(),
-                    1 => "1 setting changed".to_owned(),
-                    n => format!("{n} settings changed"),
-                },
-                about: by
-                    .into_iter()
-                    .chain([named.join(", ")])
-                    .collect::<Vec<_>>()
-                    .join(" \u{b7} "),
-                review: files.change().is_some(),
-            }
-        });
+        let reviewed_programs = files.change().and_then(|change| change.program_title());
+        let changed = (!nothing_to_approve && (!modules.is_empty() || reviewed_programs.is_some()))
+            .then(|| {
+                let named: Vec<String> = modules
+                    .iter()
+                    .map(|module| file_change::module_name(state, names, module))
+                    .collect();
+                let by = files
+                    .change()
+                    .and_then(|change| file_change::by(&change.origin.authors));
+                let review = files.change().is_some();
+                WaitingRow {
+                    waits: Waits::Settings,
+                    title: reviewed_programs.map(str::to_owned).unwrap_or_else(|| {
+                        match settings.len() {
+                            0 => file_change::A_FILE.to_owned(),
+                            1 => "1 setting changed".to_owned(),
+                            n => format!("{n} settings changed"),
+                        }
+                    }),
+                    about: by
+                        .into_iter()
+                        .chain([named.join(", ")])
+                        .collect::<Vec<_>>()
+                        .join(" \u{b7} "),
+                    no_card: status
+                        .no_card_code
+                        .filter(|_| review)
+                        .map(file_change::no_card_sentence),
+                    review,
+                }
+            });
         // A plan made outside the app may have an identifier but no list of
         // files to review. Show that it is waiting without offering Review.
         let changed = changed.or_else(|| {
@@ -901,12 +910,18 @@ impl Approval {
                     n => format!("{n} changes to settings are waiting"),
                 },
                 about: NO_CARD.into(),
+                no_card: None,
                 review: false,
             })
         });
         let mut programs: Vec<WaitingRow> = status
             .waiting_programs
             .iter()
+            .filter(|program| {
+                !files
+                    .change()
+                    .is_some_and(|change| change.covers_program(&program.module_id))
+            })
             .map(|program| {
                 let name = file_change::module_name(state, names, &program.module_id);
                 let replaced = program.needs_approval();
@@ -924,6 +939,7 @@ impl Approval {
                         // sentence names the remedy, which is no approval.
                         program.message.clone()
                     },
+                    no_card: None,
                     review: replaced,
                 }
             })
@@ -1122,6 +1138,7 @@ pub struct WaitingRow {
     pub waits: Waits,
     pub title: String,
     pub about: String,
+    pub no_card: Option<&'static str>,
     /// Whether the row has a button that leads to its review.
     pub review: bool,
 }

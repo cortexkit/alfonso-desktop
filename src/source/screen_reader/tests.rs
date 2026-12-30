@@ -61,7 +61,7 @@ fn checked_writes_have_unique_names_across_panes_and_dialogs() {
         "chat-take-back",
         "worker-control",
         "ask-answer",
-        "ask-decline",
+        "approval-answer",
         "ask-clarify",
         "ask-dismiss",
         "ask-open-again",

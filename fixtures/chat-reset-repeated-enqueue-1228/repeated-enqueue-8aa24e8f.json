@@ -1,0 +1,16 @@
+{
+  "result": {
+    "code": "not_delivered",
+    "effectId": "app-5991cc6bfa215ca64271cc9096dd2d0b4f8c02db88a8b1f0b49b3cf468408671",
+    "ok": false,
+    "poolReset": {
+      "accounts": 3,
+      "limitWindow": "seven_day",
+      "resetsAtMs": 1900000300000
+    },
+    "reason": "routing_refused",
+    "retryAfterMs": 120000,
+    "runnerCode": "account_selection_refused",
+    "terminal": true
+  }
+}

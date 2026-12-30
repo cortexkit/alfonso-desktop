@@ -24,7 +24,7 @@ use crate::wire::model_names::Names;
 
 use super::details_dialog::Reading;
 use super::details_dialog::harness::{Label, Offered, label, model_words, offered};
-use super::model_dialog::chosen_model_words;
+use super::model_dialog::{chosen_model_words, unchosen_effort};
 use super::paid_fold;
 use super::private_personas::{self, Follow, Versions};
 
@@ -949,6 +949,14 @@ impl Form {
         let mut label = label(self.models(), self.listed_model(&model)?, names)?;
         label.name = chosen_model_words(label.name, &model);
         Some(label)
+    }
+
+    /// What the field says quietly when the selected model still has an
+    /// effort to pick, after applying any recommendation.
+    pub fn model_effort_note(&self) -> Option<&'static str> {
+        let selection = self.model()?;
+        let choice = &self.offers_listed()?.models[self.listed_model(&selection)?];
+        unchosen_effort(&selection, choice)
     }
 
     /// The harness whose models the window should read next, once.

@@ -98,7 +98,7 @@ fn a_revised_local_answer_replaces_the_first_even_at_the_same_time() {
         assert_eq!(line.this_computer, Some("This computer"));
         assert_eq!(line.machine_id, machine("a"));
         assert_eq!(line.answered_at, Some(1_700_000_000_012));
-        assert_eq!((line.word, line.reason), (word, reason));
+        assert_eq!((line.word, line.reason.as_deref()), (word, reason));
     }
 }
 
@@ -345,7 +345,11 @@ fn each_computer_line_names_it_and_its_answer_to_the_grant() {
             ("No confirmation yet", None),
         ]
     );
-    let reasons: Vec<Option<&str>> = card.computers.iter().map(|line| line.reason).collect();
+    let reasons: Vec<Option<&str>> = card
+        .computers
+        .iter()
+        .map(|line| line.reason.as_deref())
+        .collect();
     assert_eq!(
         reasons,
         [
@@ -365,6 +369,175 @@ fn each_computer_line_names_it_and_its_answer_to_the_grant() {
             ("No confirmation yet", None),
         ]
     );
+}
+
+#[test]
+fn recorded_fleet_grants_read_as_computer_lines() {
+    let vectors: Value = serde_json::from_str(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../fixtures/fleet-record-status-v1.3-pretag/cases.json"
+    )))
+    .unwrap();
+    let mut snapshots = 0;
+    for case in vectors["cases"].as_array().unwrap() {
+        for reply in case
+            .get("reply")
+            .into_iter()
+            .chain(case.pointer("/watch/notice"))
+        {
+            let record = &reply["records"][0];
+            if record["kind"] != "fleet-grant/v1" {
+                continue;
+            }
+            let targets = record["targets"].as_array().unwrap();
+            let mut projected = targets.clone();
+            for target in &mut projected {
+                let local = target["machine_id"] == machine("a");
+                target["this_computer"] = local.into();
+                target["name"] = if local { "My Computer" } else { "MacBook" }.into();
+                target["name_source"] = "paired".into();
+            }
+            let mut row = row("mixed-outcomes");
+            row["fleet"]["computers"] = projected.into();
+            let shown = card_of(&alone(row));
+            for (target, line) in targets.iter().zip(&shown.computers) {
+                let word = match target["state"].as_str().unwrap() {
+                    "pending" | "unconfirmed" => "No confirmation yet",
+                    "queued" => "Queued",
+                    "waiting" => "Waiting",
+                    "unverifiable" => "Can’t verify",
+                    "applied" => "Applied",
+                    "refused" => "Refused",
+                    "superseded" => "Superseded",
+                    "removed" => "Removed",
+                    other => panic!("unhandled recorded state {other}"),
+                };
+                assert_eq!(line.word, word, "{}", case["name"]);
+                if target["reason"] == "signer_unknown" {
+                    let reason = if line.this_computer.is_some() {
+                        "This computer doesn’t recognize who signed the approval."
+                    } else {
+                        "MacBook doesn’t recognize who signed the approval."
+                    };
+                    assert_eq!(line.reason.as_deref(), Some(reason), "{}", case["name"]);
+                }
+            }
+            snapshots += 1;
+        }
+    }
+    assert!(snapshots >= 20);
+}
+
+#[test]
+fn waiting_signer_names_the_computer_and_tracks_watch_changes() {
+    use crate::wire::setting_status::{RecordKey, RecordSet, TargetState};
+
+    let vectors: Value = serde_json::from_str(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../fixtures/fleet-record-status-v1.3-pretag/cases.json"
+    )))
+    .unwrap();
+    let cases = vectors["cases"].as_array().unwrap();
+    for (name, expected) in [
+        ("remote_signer_unknown", "Waiting"),
+        ("remote_signer_now_known", "No confirmation yet"),
+        ("remote_signer_unknown_again", "Waiting"),
+        ("remote_result_wins_over_signers", "Applied"),
+    ] {
+        let case = cases.iter().find(|case| case["name"] == name).unwrap();
+        let record = &case["request"]["params"]["records"][0];
+        let key = RecordKey::new(
+            record["id"].as_str().unwrap(),
+            record["digest"].as_str().unwrap(),
+        )
+        .unwrap();
+        let keys = RecordSet::new(vec![key.clone()]).unwrap();
+        for reply in [&case["reply"], &case["watch"]["notice"]] {
+            let snapshot = keys.decode(&serde_json::to_vec(reply).unwrap()).unwrap();
+            let answer = snapshot.record(&key).unwrap();
+            let target = &answer.targets[&machine("b")];
+            if expected == "Waiting" {
+                assert_eq!(target.state, TargetState::Waiting);
+                assert_eq!(target.reason.as_deref(), Some("signer_unknown"));
+            }
+            let mut row = row("mixed-outcomes");
+            let mut computers = reply["records"][0]["targets"].as_array().unwrap().clone();
+            computers[0]["name"] = "My Computer".into();
+            computers[0]["name_source"] = "paired".into();
+            computers[0]["this_computer"] = true.into();
+            computers[1]["name"] = "MacBook".into();
+            computers[1]["name_source"] = "paired".into();
+            row["fleet"]["computers"] = computers.into();
+            let shown = card_of(&alone(row));
+            let remote = &shown.computers[1];
+            assert_eq!(remote.word, expected, "{name}");
+            assert_eq!(
+                remote.reason.as_deref(),
+                (expected == "Waiting")
+                    .then_some("MacBook doesn’t recognize who signed the approval."),
+                "{name}"
+            );
+            assert_ne!(shown.confirmed, Some((2, 2)));
+        }
+    }
+
+    let mut row = row("mixed-outcomes");
+    for computer in row["fleet"]["computers"].as_array_mut().unwrap() {
+        computer["state"] = "waiting".into();
+        computer["reason"] = "signer_unknown".into();
+    }
+    let shown = card_of(&alone(row));
+    assert_eq!(
+        shown.computers[0].reason.as_deref(),
+        Some("This computer doesn’t recognize who signed the approval.")
+    );
+    assert_eq!(
+        shown.computers[1].reason.as_deref(),
+        Some("Juniper doesn’t recognize who signed the approval.")
+    );
+    assert_eq!(
+        shown.computers[2].reason.as_deref(),
+        Some("That computer doesn’t recognize who signed the approval.")
+    );
+    assert_eq!(shown.confirmed, Some((0, 3)));
+}
+
+#[test]
+fn a_reason_on_another_computers_row_names_that_computer() {
+    for (reason, named, unnamed) in [
+        (
+            "policy_denied",
+            "Juniper doesn’t allow this permission.",
+            "That computer doesn’t allow this permission.",
+        ),
+        (
+            "not_paired",
+            "Juniper isn’t paired with this computer.",
+            "That computer isn’t paired with this computer.",
+        ),
+        (
+            "key_unknown",
+            "Juniper’s answers can’t be checked here yet.",
+            "That computer’s answers can’t be checked here yet.",
+        ),
+        (
+            "guard_unavailable",
+            "Juniper can’t run the required check.",
+            "That computer can’t run the required check.",
+        ),
+    ] {
+        let mut row = row("mixed-outcomes");
+        for computer in row["fleet"]["computers"].as_array_mut().unwrap() {
+            computer["reason"] = reason.into();
+        }
+        let shown = card_of(&alone(row));
+        let under = |at: usize| shown.computers[at].reason.as_deref();
+        assert!(
+            under(0).is_some_and(|words| words.contains("his computer")),
+            "{reason}"
+        );
+        assert_eq!((under(1), under(2)), (Some(named), Some(unnamed)));
+    }
 }
 
 #[test]

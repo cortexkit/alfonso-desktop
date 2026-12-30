@@ -13,12 +13,11 @@ const PHONE: &str = "4bb06f8e4e3a7715d201d573d0aa4237";
 const NOW: i64 = 1_792_500_000_000;
 
 fn recorded_set() -> Value {
-    serde_json::from_str(fixture!("pairing-qr-watch-v3-pretag/events.json")).unwrap()
+    serde_json::from_str(fixture!("pairing-qr-watch-v3/events.json")).unwrap()
 }
 
 fn recorded_confirm_cases() -> Vec<Value> {
-    let set: Value =
-        serde_json::from_str(fixture!("pairing-qr-watch-v3-pretag/confirm.json")).unwrap();
+    let set: Value = serde_json::from_str(fixture!("pairing-qr-watch-v3/confirm.json")).unwrap();
     set["cases"].as_array().unwrap().clone()
 }
 

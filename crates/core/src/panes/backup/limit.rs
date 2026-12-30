@@ -44,7 +44,7 @@ pub enum Typed {
     Refused(String),
 }
 
-pub fn typed(words: &str, limit: Option<u64>, used: Option<u64>) -> Typed {
+pub fn typed(words: &str, limit: Option<u64>, used: Option<u64>, maximum: Option<u64>) -> Typed {
     let Some(bytes) = bytes(words) else {
         return Typed::Refused(NOT_A_NUMBER.into());
     };
@@ -56,7 +56,14 @@ pub fn typed(words: &str, limit: Option<u64>, used: Option<u64>) -> Typed {
     if used.is_some_and(|used| bytes < used) {
         return Typed::Refused(below_used(used));
     }
+    if let Some(maximum) = maximum.filter(|&maximum| bytes > maximum) {
+        return Typed::Refused(account_ceiling(maximum));
+    }
     Typed::Set(bytes)
+}
+
+pub fn account_ceiling(maximum: u64) -> String {
+    format!("At most {} GB for one account.", field_words(Some(maximum)))
 }
 
 /// The bytes `words` name in GB, or none when they aren't a number a limit
@@ -95,6 +102,12 @@ pub fn failure(failure: &Failure, used: Option<u64>) -> String {
     match failure.refusal() {
         Some(refusal) if refusal.code == "quota_below_used" => {
             below_used(refusal.used_bytes().or(used))
+        }
+        Some(refusal)
+            if refusal.code == "quota_above_account_limit"
+                && !refusal.message.trim().is_empty() =>
+        {
+            refusal.message.clone()
         }
         _ => jobs::failure(Action::Limit, failure),
     }

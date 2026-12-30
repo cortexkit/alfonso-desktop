@@ -6,6 +6,9 @@ pub(crate) const FIRST: &str =
     include_str!("../../../fixtures/agent-details-v1/running-first-page.json");
 pub(crate) const OLDER: &str =
     include_str!("../../../fixtures/agent-details-v1/slice-with-parent-off-page.json");
+const MODEL_WAIT: &str = include_str!(
+    "../../../fixtures/agent-details-waits-0115-pretag/waiting-launch-concurrency.json"
+);
 
 pub(crate) fn pinned_reply(fixture: &str) -> details::Read {
     let sample: serde_json::Value = serde_json::from_str(fixture).expect("pinned details sample");
@@ -30,6 +33,37 @@ pub(crate) fn campaigns(s: &mut App) {
         .panes
         .work
         .select(2, Filter::Only(Kind::Campaign));
+}
+
+pub(crate) fn model_wait(s: &mut App) {
+    show_model_wait(s, pinned_reply(MODEL_WAIT));
+}
+
+#[cfg(test)]
+pub(super) fn waiting_for_model(s: &mut App, waits_for: Option<&str>) {
+    let reply = match waits_for {
+        None => pinned_reply(include_str!(
+            "../../../fixtures/agent-details-waits-0115-pretag/waiting-launch-limit.json"
+        )),
+        Some("paid_choice") => pinned_reply(include_str!(
+            "../../../fixtures/agent-details-waits-0115-pretag/waiting-launch.json"
+        )),
+        Some("concurrency_full") => pinned_reply(MODEL_WAIT),
+        Some(waits_for) => {
+            let mut sample: serde_json::Value = serde_json::from_str(MODEL_WAIT).unwrap();
+            sample["reply"]["result"]["waiting"][0]["wait"]["causes"][0]["values"]["waits_for"] =
+                waits_for.into();
+            details::details(sample["reply"].to_string().as_bytes()).unwrap()
+        }
+    };
+    show_model_wait(s, reply);
+}
+
+fn show_model_wait(s: &mut App, (mut details, _): details::Read) {
+    details.work.retain(|row| row.id == "wi_bg_c_queued");
+    let agent = s.windows.scene().focus.clone();
+    s.model.work.insert(agent.clone(), details.work);
+    s.show_pane_alone(agent, Component::Work);
 }
 
 pub(crate) fn failed(s: &mut App) {

@@ -302,8 +302,10 @@ fn each_pinned_refusal_reads_as_its_own_reason() {
 /// outdated one as `server_changed`.
 #[test]
 fn a_local_servers_grant_is_sent_and_answered_as_recorded() {
-    let set: Value =
-        serde_json::from_str(fixture!("connections-local-mcp-v1.6/grant.json")).unwrap();
+    let set: Value = serde_json::from_str(fixture!(
+        "plexus-0.1.23-pretag/connections-local-mcp-v1/grant.json"
+    ))
+    .unwrap();
     for (case, expected) in [
         ("accepted", Ok(State::Granted)),
         ("server_changed", Err(Refusal::ServerChanged)),
@@ -408,9 +410,9 @@ fn the_next_versions_rows_name_their_plugins() {
         ..access(package, state)
     };
     let (drive, notion) = ("@cortexkit/plugin-drive", "@cortexkit/plugin-notion");
-    let list = fixture!("plugin-access-v1.14/list.json");
-    let two = fixture!("plugin-access-v1.14/list-two-grants.json");
-    let partial = fixture!("plugin-access-v1.14/list-partial-grant.json");
+    let list = fixture!("plexus-0.1.23-pretag/plugin-access-v1/list.json");
+    let two = fixture!("plexus-0.1.23-pretag/plugin-access-v1/list-two-grants.json");
+    let partial = fixture!("plexus-0.1.23-pretag/plugin-access-v1/list-partial-grant.json");
     let read = |sample: &str, case: Option<&str>| {
         let sample: Value = serde_json::from_str(sample).unwrap();
         let reply = case.map_or(&sample, |case| &sample[case]);

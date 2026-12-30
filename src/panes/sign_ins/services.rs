@@ -34,11 +34,11 @@ const WORDS_SIZE: f32 = 13.;
 const CARD_CORNER: f32 = 10.;
 
 #[derive(Clone, PartialEq, Eq)]
-pub(super) struct Service {
+pub(in crate::panes) struct Service {
     /// Tells the service's line apart from the others' in the window's keys.
-    pub(super) id: String,
+    pub(in crate::panes) id: String,
     /// The service's name, drawn exactly as given.
-    pub(super) name: String,
+    pub(in crate::panes) name: String,
     /// The account label, if supplied and more than the vault's code for a
     /// server.
     pub(super) account: Option<String>,
@@ -52,7 +52,7 @@ pub(super) struct Service {
 impl Service {
     /// Whether `other` is the same line. How a service stands may change
     /// under a press without making it another.
-    fn same_line(&self, other: &Self) -> bool {
+    pub(in crate::panes) fn same_line(&self, other: &Self) -> bool {
         (&self.id, &self.name, &self.account, &self.purpose)
             == (&other.id, &other.name, &other.account, &other.purpose)
     }
@@ -153,6 +153,47 @@ pub(super) fn without_sign_in(s: &App) -> Vec<Service> {
         .into_iter()
         .filter_map(|connection| Some(service(connection, free_name(s, overview, connection)?)))
         .collect()
+}
+
+/// A connection the Catalog can open just as Sign-ins & keys does: under a
+/// saved credential (whether its row is open or not), or in the list of
+/// services that need no sign-in.
+pub(in crate::panes) fn for_connection<'a>(
+    s: &'a App,
+    connection: &Connection,
+) -> Option<(Service, Option<&'a Connector>)> {
+    let id = &connection.connection_id;
+    let credential = connection.credential.as_deref().or_else(|| {
+        s.data
+            .connections
+            .overview
+            .as_ref()?
+            .search
+            .iter()
+            .find_map(|row| {
+                (row.connection_id.as_ref() == Some(id))
+                    .then_some(row.credential.as_deref())
+                    .flatten()
+            })
+    });
+    if let Some(credential) = credential {
+        let row = s
+            .panes
+            .sign_ins
+            .vault
+            .rows()?
+            .iter()
+            .find(|row| row.id == credential)?;
+        let service = for_row(s, row)
+            .into_iter()
+            .find(|service| &service.id == id)?;
+        Some((service, Some(row)))
+    } else {
+        without_sign_in(s)
+            .into_iter()
+            .find(|service| &service.id == id)
+            .map(|service| (service, None))
+    }
 }
 
 /// Says once in the log, for each service the page leaves out for want of a
@@ -364,7 +405,7 @@ pub(super) fn open_picked(s: &mut App, pane: u64, id: &str, tx: &mut Tx) {
 
 /// Opens the rules and history of `service`'s own connection. `from` takes
 /// the keyboard back once the dialog closes.
-fn open_rules(s: &mut App, service: &Service, from: String, tx: &mut Tx) {
+pub(in crate::panes) fn open_rules(s: &mut App, service: &Service, from: String, tx: &mut Tx) {
     let title = [
         Some(service.name.as_str()),
         service.purpose.as_deref(),
@@ -408,7 +449,7 @@ fn shown_accounts<'a>(s: &'a App, connector: &'a Connector) -> Vec<&'a str> {
 
 /// The account `service` gives, unless it is empty or only repeats the
 /// service's own name.
-fn account(service: &Service) -> Option<&str> {
+pub(in crate::panes) fn account(service: &Service) -> Option<&str> {
     service
         .account
         .as_deref()
@@ -432,15 +473,27 @@ fn account(service: &Service) -> Option<&str> {
 /// A service as its row and its button name it: what it is, what it's for and
 /// whose account it has.
 fn service_words(service: &Service) -> String {
+    words_with_account(service, None)
+}
+
+fn words_with_account(service: &Service, fallback: Option<&str>) -> String {
     [
         Some(service.name.as_str()),
         service.purpose.as_deref(),
-        account(service),
+        account(service).or(fallback),
     ]
     .into_iter()
     .flatten()
     .collect::<Vec<_>>()
     .join(", ")
+}
+
+/// The button's spoken label includes an account even where its line omits it.
+pub(in crate::panes) fn rules_label(service: &Service, fallback: Option<&str>) -> String {
+    format!(
+        "Rules and history for {}",
+        words_with_account(service, fallback)
+    )
 }
 
 fn service_line(
@@ -455,7 +508,7 @@ fn service_line(
     let p = &s.palette;
     let given = account(service);
     let drawn = given.filter(|account| !shown.contains(account));
-    let spoken = format!("Rules and history for {}", service_words(service));
+    let spoken = rules_label(service, None);
     // In a shared row the name stands above, once.
     let (name, weight) = match &service.purpose {
         Some(purpose) => (purpose, REGULAR),

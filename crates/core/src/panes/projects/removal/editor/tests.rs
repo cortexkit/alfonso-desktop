@@ -307,7 +307,8 @@ fn a_refused_unreadable_or_unanswered_read_stops_after_the_other_replies() {
             editor.draw(NOW).shown,
             Shown::Stopped {
                 text: text.into(),
-                offers_new_review: true
+                offers_new_review: true,
+                blocked_id: None,
             }
         );
         assert!(editor.revision() > before);
@@ -552,6 +553,7 @@ fn an_expired_review_stops_and_takes_no_choice() {
         Shown::Stopped {
             text: EXPIRED.into(),
             offers_new_review: false,
+            blocked_id: None,
         }
     );
     assert_eq!(editor.revision(), before);
@@ -704,12 +706,20 @@ fn each_stop_has_its_own_words() {
         WORKSHOP_UNANSWERED
     );
     assert_eq!(
-        Stop::Blocked(Some("Mira".into())).text(),
-        "Mira still works on this project. Move, archive or retire Mira before removing the project. Nothing was removed."
+        Stop::Blocked {
+            name: Some("Mira".into()),
+            id: Some("one".into())
+        }
+        .text(),
+        "Mira still works on this project. Move or retire Mira before removing the project. Nothing was removed."
     );
     assert_eq!(
-        Stop::Blocked(None).text(),
-        "A Fonso still works here. Move, archive or retire it before removing this registration."
+        Stop::Blocked {
+            name: None,
+            id: None
+        }
+        .text(),
+        "A Fonso still works here. Move or retire it before removing this registration."
     );
 }
 

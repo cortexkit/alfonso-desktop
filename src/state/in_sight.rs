@@ -47,8 +47,9 @@ impl App {
         self.shown_panes(which)
     }
 
-    /// [`Self::shown_chat_panes`] while the page is in sight, none while a
-    /// quick session covers it. What is read for a chat follows these.
+    /// Chat panes that draw a Fonso, not just a group with its id still saved.
+    /// A pane left open after retirement draws no chat, even if its reader
+    /// still holds the old session. A quick session can also cover the page.
     pub(super) fn chat_panes_in_sight(
         &self,
         which: impl Which,
@@ -56,7 +57,9 @@ impl App {
         if self.covered(which) {
             return Vec::new();
         }
-        self.shown_chat_panes(which)
+        let mut panes = self.shown_chat_panes(which);
+        panes.retain(|(_, agent, _)| self.agent(agent).is_some());
+        panes
     }
 
     /// [`Self::in_sight`] over the windows whose page is in sight.
@@ -343,7 +346,10 @@ impl App {
                     component.is_chat() && root.group_of(*pane) == Some(*group)
                 })
             })
-            .filter_map(|(_, agent)| Some((agent.to_owned(), self.data.chat_of(agent)?)))
+            .filter_map(|(_, agent)| {
+                self.agent(agent)?;
+                Some((agent.to_owned(), self.data.chat_of(agent)?))
+            })
             .collect()
     }
 
@@ -603,6 +609,7 @@ impl App {
                     return None;
                 }
                 let (_, agent) = root.pane_subject(pane)?;
+                self.agent(agent)?;
                 self.data.chat_of(agent).map(|key| (pane, component, key))
             })
             .collect()
@@ -650,6 +657,7 @@ impl App {
             let run = crate::dialog::run_transcript::steps_in_sight(self, window);
             sessions.extend(run.map(|(chat, _)| chat));
         }
+        self.data.set_step_log_details(&sessions);
         crate::panes::step_log::poll_counts(self, sessions)
     }
 }

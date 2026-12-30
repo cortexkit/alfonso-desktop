@@ -19,7 +19,7 @@ use super::{
     choose, click_on, click_row, element, keyboard, menu_lines, panel_open, placed, press,
     rail_window, starting, tree_row,
 };
-use crate::rail::head::{HEAD, LISTS_GLYPH, TAG, TAG_CLEAR, TITLE_WORDS};
+use crate::rail::head::{FILTER_DOT, HEAD, LISTS_GLYPH, TITLE_WORDS};
 use crate::rail::panel::filter::{APPLY, SEARCH};
 use crate::rail::panel::{FILTER_BUTTON, FIRST_LINE, LISTS_BUTTON, NEW_BUTTON, PANEL};
 use crate::screen_tests::{click, rect_of, settle};
@@ -214,9 +214,10 @@ fn show_a_workspace_from_the_command_list_still_narrows_the_collapsed_rail() {
         }
     );
     let button = element(&rt, LISTS_BUTTON).expect("the list button");
-    assert_eq!(button.label.as_deref(), Some("Fonsos, Birch Lab"));
+    assert_eq!(button.label.as_deref(), Some("Fonsos. Showing Birch Lab."));
     let glyph = element(&rt, LISTS_GLYPH).expect("its icon");
-    assert_eq!(glyph.text_color, Some(rt.state.palette.link_ink));
+    assert_eq!(glyph.text_color, Some(rt.state.palette.ink_2));
+    assert!(element(&rt, FILTER_DOT).is_some());
 
     run_command(&mut rt, "Show every workspace");
     assert_eq!(
@@ -228,6 +229,7 @@ fn show_a_workspace_from_the_command_list_still_narrows_the_collapsed_rail() {
     );
     let button = element(&rt, LISTS_BUTTON).expect("the list button");
     assert_eq!(button.label.as_deref(), Some(TITLE_WORDS));
+    assert!(element(&rt, FILTER_DOT).is_none());
 }
 
 fn menu_keeps_arrow(rt: &mut Runtime<App>) {
@@ -240,7 +242,7 @@ fn menu_keeps_arrow(rt: &mut Runtime<App>) {
 }
 
 /// In both frames, the rail header exposes its controls (the two list choices,
-/// Filter and sort, New, and the tag's X; collapsed, one button). Switching
+/// Filter and sort and New; collapsed, one button). Switching
 /// lists or adding a page leaves the Fonso filter alone.
 #[test]
 fn rail_header_controls_and_the_title_bars_plus_work_in_both_frames() {
@@ -248,9 +250,8 @@ fn rail_header_controls_and_the_title_bars_plus_work_in_both_frames() {
         let mut rt = framed(frame, true);
         choose(&mut rt, vec![Choice::Workspace("birch".into())]);
         let open = controls(&rt, HEAD);
-        assert_eq!(open.len(), 5, "{frame:?}: {open:?}");
         assert_eq!(
-            open[..4],
+            open,
             [
                 FILTER_BUTTON,
                 NEW_BUTTON,
@@ -259,7 +260,6 @@ fn rail_header_controls_and_the_title_bars_plus_work_in_both_frames() {
             ],
             "{frame:?}"
         );
-        assert!(open[4].starts_with(TAG_CLEAR), "{frame:?}: {open:?}");
         no_quick_session_entry(&rt, &format!("{frame:?} open"));
         let before = applied(&rt);
         let agent = rt.state.current_agent(FIRST).map(str::to_owned);
@@ -342,10 +342,10 @@ fn registry_reply() -> Vec<u8> {
 /// Opening it reads the registry once, and the tree then offers the
 /// workspace no Alfonso is in yet. Once that choice is applied and the
 /// panel is shut, nothing reads it again, however many frames are drawn;
-/// the tag names the workspace from the registry held in memory, and once
+/// the filter button names the workspace from the registry held in memory, and once
 /// no registry is held it can only say "1 selected".
 #[test]
-fn filter_and_sort_reads_the_registry_only_while_open_and_its_names_label_the_tag() {
+fn filter_and_sort_reads_the_registry_only_while_open_and_its_names_label_the_button() {
     let asked: Arc<Mutex<Vec<Op>>> = Arc::default();
     let mut rt = rail_window(true, placed);
     let record = asked.clone();
@@ -383,8 +383,8 @@ fn filter_and_sort_reads_the_registry_only_while_open_and_its_names_label_the_ta
         [Choice::Workspace("wk-studio".into())]
     );
     assert_eq!(
-        element(&rt, TAG).and_then(|e| e.label).as_deref(),
-        Some("Studio")
+        element(&rt, FILTER_BUTTON).and_then(|e| e.label).as_deref(),
+        Some("Filter and sort. Showing Studio.")
     );
 
     settle(&mut rt, 30);
@@ -394,15 +394,15 @@ fn filter_and_sort_reads_the_registry_only_while_open_and_its_names_label_the_ta
         "no read once the panel is shut, and none for each frame drawn"
     );
     assert_eq!(
-        element(&rt, TAG).and_then(|e| e.label).as_deref(),
-        Some("Studio")
+        element(&rt, FILTER_BUTTON).and_then(|e| e.label).as_deref(),
+        Some("Filter and sort. Showing Studio.")
     );
 
     rt.update(|s, _| s.data.projects.registry = None);
     settle(&mut rt, 2);
     assert_eq!(
-        element(&rt, TAG).and_then(|e| e.label).as_deref(),
-        Some("1 selected"),
+        element(&rt, FILTER_BUTTON).and_then(|e| e.label).as_deref(),
+        Some("Filter and sort. Showing 1 selected."),
         "without the registry, nothing names the workspace"
     );
 }

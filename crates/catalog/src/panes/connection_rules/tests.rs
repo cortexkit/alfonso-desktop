@@ -654,9 +654,7 @@ fn rules_that_didnt_fit_are_counted_under_the_card() {
     assert_eq!(omitted(0), None);
     assert_eq!(
         omitted(3).as_deref(),
-        Some(
-            "3 more rules aren\u{2019}t shown here. Settings \u{2192} Permissions lists them all."
-        )
+        Some("3 more rules aren\u{2019}t shown here. Permissions lists them all.")
     );
 }
 
@@ -715,9 +713,7 @@ fn every_row_of_the_reason_table_has_its_words() {
 /// where today's rows say why, and the app's where it gives none.
 #[test]
 fn a_request_without_an_answer_and_a_withdrawn_one_say_so_in_the_services_sentence() {
-    let all: Value =
-        serde_json::from_str(fixture!("person-action-rules-v1.13/app-ops.json")).unwrap();
-    let body = &all["audit_list"]["reply"]["body"];
+    let body = recorded_plexus_0123_history();
     let read = |body: &Value| decode_audit(&serde_json::to_vec(body).unwrap()).unwrap();
     let at = 1_767_484_800_000 + 3_600_000;
     let under = |body: &Value| -> Vec<String> {
@@ -727,14 +723,14 @@ fn a_request_without_an_answer_and_a_withdrawn_one_say_so_in_the_services_senten
             .collect()
     };
     assert_eq!(
-        under(body),
+        under(&body),
         [
             "Clio \u{b7} 00:00 \u{b7} The approval was withdrawn",
             "Clio \u{b7} 00:00 \u{b7} The approval expired",
             "Clio \u{b7} 00:00",
         ]
     );
-    let facts = entry_facts(&read(body).entries[1], &name, Zone::Utc);
+    let facts = entry_facts(&read(&body).entries[1], &name, Zone::Utc);
     assert!(facts.contains(&Fact {
         label: "Verdict",
         value: "Refused \u{b7} The approval expired".into(),
@@ -754,6 +750,168 @@ fn a_request_without_an_answer_and_a_withdrawn_one_say_so_in_the_services_senten
                 "Clio \u{b7} 00:00",
             ]
         );
+    }
+}
+
+fn recorded_plexus_0123_history() -> Value {
+    let all: Value = serde_json::from_str(fixture!(
+        "plexus-0.1.23-pretag/person-action-rules-v1/app-ops.json"
+    ))
+    .unwrap();
+    all["audit_list"]["reply"]["body"].clone()
+}
+
+/// Two calls wait, the person answers one of them, and the pages are read on
+/// and then again from the top.
+#[test]
+fn plexus_0123_calls_that_asked_keep_their_row_when_they_end() {
+    let all: Value = serde_json::from_str(fixture!(
+        "plexus-0.1.23-pretag/person-action-rules-v1/history-of-calls-that-asked.json"
+    ))
+    .unwrap();
+    let page = |name: &str| {
+        let body = json!({"result": all[name]["reply"]});
+        decode_audit(&serde_json::to_vec(&body).unwrap()).unwrap()
+    };
+    let rows = |state: &State| {
+        state
+            .entries()
+            .iter()
+            .map(|entry| {
+                let row = entry_row(entry, &name, 1_798_000_000_000, Zone::Utc);
+                let why = row.under.split(" · ").nth(2).map(str::to_owned);
+                (row.id, row.mark, why)
+            })
+            .collect::<Vec<_>>()
+    };
+    let waits = Some("Waiting for your answer".to_owned());
+    let declined = Some("You declined".to_owned());
+
+    let mut state = State::new("shared");
+    state.page_answered(true, Ok(page("first_page")));
+    assert_eq!(
+        rows(&state),
+        [
+            (9, Mark::Held, waits.clone()),
+            (8, Mark::Held, waits.clone())
+        ]
+    );
+    assert!(state.show_older());
+    assert_eq!(
+        state.take_reads().1,
+        Some(Some(
+            all["second_page_after_an_answer"]["request"]["params"]["cursor"].clone()
+        ))
+    );
+    state.page_answered(false, Ok(page("second_page_after_an_answer")));
+    assert_eq!(
+        rows(&state)[2..],
+        [
+            (4, Mark::Refused, declined.clone()),
+            (3, Mark::Allowed, None)
+        ]
+    );
+    state.page_answered(true, Ok(page("first_page_again")));
+    assert_eq!(
+        rows(&state)[..2],
+        [(9, Mark::Allowed, None), (8, Mark::Held, waits)]
+    );
+
+    let mut ended = State::new("shared");
+    ended.page_answered(true, Ok(page("ended_without_an_answer")));
+    assert_eq!(
+        rows(&ended),
+        [
+            (12, Mark::Refused, Some("The card ran out".to_owned())),
+            (9, Mark::Allowed, None),
+            (8, Mark::Refused, Some("The card was withdrawn".to_owned())),
+        ]
+    );
+}
+
+#[test]
+fn plexus_0123_history_keeps_one_row_as_a_call_changes_state() {
+    let recording = recorded_plexus_0123_history();
+    let entry = &recording["entries"][2];
+    let read = |rows, cursor| {
+        let body = json!({"result": {"entries": rows, "next_cursor": cursor}});
+        decode_audit(&serde_json::to_vec(&body).unwrap()).unwrap()
+    };
+    let mut state = State::new("shared");
+    // The recording does not cover every transition. Replay variants of one
+    // recorded row, keeping its identity while only the decision changes.
+    for (verdict, reason, badge, under, detail) in [
+        (
+            "held",
+            "action_request_created",
+            Mark::Held,
+            "Clio · 00:00 · Waiting for your answer",
+            "Held · Waiting for your answer",
+        ),
+        (
+            "allowed",
+            "approved_by_person",
+            Mark::Allowed,
+            "Clio · 00:00",
+            "Allowed",
+        ),
+        (
+            "refused",
+            "consent_denied",
+            Mark::Refused,
+            "Clio · 00:00 · You declined",
+            "Refused · You declined",
+        ),
+        (
+            "refused",
+            "approval_expired",
+            Mark::Refused,
+            "Clio · 00:00 · The card ran out",
+            "Refused · The card ran out",
+        ),
+        (
+            "refused",
+            "approval_withdrawn",
+            Mark::Refused,
+            "Clio · 00:00 · The card was withdrawn",
+            "Refused · The card was withdrawn",
+        ),
+        (
+            "future_state",
+            "approved_by_person",
+            Mark::Unknown,
+            "Clio · 00:00",
+            "Not known",
+        ),
+    ] {
+        let mut current = entry.clone();
+        current["verdict_code"] = json!(verdict);
+        current["reason_code"] = json!(reason);
+        let first = read(vec![current], json!("older"));
+        state.page_answered(true, Ok(first.clone()));
+        state.page_answered(true, Ok(first));
+        assert_eq!(state.entries().len(), 1, "{verdict}/{reason}");
+        assert!(state.show_older());
+        assert_eq!(state.take_reads().1, Some(Some(json!("older"))));
+        // An overlapping page can still carry an earlier state of the call.
+        let older = read(
+            vec![entry.clone(), recording["entries"][0].clone()],
+            Value::Null,
+        );
+        state.page_answered(false, Ok(older));
+        let [shown, older] = state.entries() else {
+            panic!("expected one current call and one older call: {verdict}/{reason}");
+        };
+        assert_ne!(shown.journal_id, older.journal_id);
+        let row = entry_row(shown, &name, 1_767_488_400_000, Zone::Utc);
+        assert_eq!(row.id, 6);
+        assert_eq!(row.title, "Send mail · bob@example.com");
+        assert_eq!(row.mark, badge, "{verdict}/{reason}");
+        assert_eq!(row.under, under, "{verdict}/{reason}");
+        assert!(entry_facts(shown, &name, Zone::Utc).contains(&Fact {
+            label: "Verdict",
+            value: detail.into(),
+        }));
     }
 }
 
@@ -844,8 +1002,7 @@ fn the_form_starts_on_allow_with_nobody_picked_and_the_first_action_with_targets
     assert_eq!(form.who, None);
     assert_eq!(form.what, "navigate", "inspect names no targets");
     assert_eq!(form.kind(Some(&listed)), Some("web.host"));
-    assert_eq!(placeholder("web.host"), "Site");
-    assert_eq!(placeholder("email"), "Address");
+    assert_eq!(form.placeholder(Some(&listed)), "Every site");
     assert_eq!(
         what_choices(Some(&listed)),
         [
@@ -935,16 +1092,47 @@ fn the_sentence_reads_what_will_be_saved() {
 }
 
 #[test]
-fn only_an_allowing_rule_says_that_it_asks_for_the_check() {
-    let mut form = AddForm::new(None);
-    assert_eq!(form.button(), "Verify it\u{2019}s you to add rule");
-    assert_eq!(
-        form.note(),
-        "An allow rule asks you to verify it\u{2019}s you."
-    );
-    form.effect = RuleEffect::Deny;
-    assert_eq!(form.button(), "Add rule");
-    assert_eq!(form.note(), FORBIDS_NOTE);
+fn the_target_placeholder_explains_the_empty_field() {
+    let mut listed = listed();
+    let mut form = AddForm::new(Some(&listed));
+    form.what = "send".into();
+    assert_eq!(form.placeholder(Some(&listed)), "Every address");
+    listed
+        .policies
+        .iter_mut()
+        .find(|row| row.action == "send")
+        .unwrap()
+        .words = None;
+    assert_eq!(form.placeholder(Some(&listed)), "Everyone");
+}
+
+#[test]
+fn the_tick_names_complete_domains_without_judging_who_shares_them() {
+    for (kind, typed, words, complete) in [
+        (
+            "email",
+            " maya@example.com ",
+            "Everyone at example.com",
+            true,
+        ),
+        ("email", "gmail.com", "Everyone at gmail.com", true),
+        ("email", "maya@example", "Everyone at this domain", false),
+        ("email", "maya@", "Everyone at this domain", false),
+        ("email", "example.", "Everyone at this domain", false),
+        (
+            "web.host",
+            "https://example.com/a",
+            "Everyone at example.com",
+            true,
+        ),
+        ("web.host", "127.0.0.1", "Everyone at this domain", false),
+    ] {
+        assert_eq!(
+            domain_tick(kind, typed),
+            (words.to_owned(), complete),
+            "{typed}"
+        );
+    }
 }
 
 #[test]

@@ -1,0 +1,56 @@
+[
+  {
+    "path": "fixtures/plexus-0.1.23-pretag/card-words-v1/cards.json",
+    "category": "account-id",
+    "sha256": "b7a96d605f660010e401b8ba4a06387f23f1f80b4ed93eb5d9c88b7b84f36ff2",
+    "reason": "Invented Cedar account names and an MCP account at example.com in the producer’s card recordings."
+  },
+  {
+    "path": "fixtures/plexus-0.1.23-pretag/connections-app-v1/README.md",
+    "category": "account-id",
+    "sha256": "dd109d3caf17fa9d16e860274b797e80ff84c0fef678ee9e859180ee283b9e6a",
+    "reason": "Invented demo and team-a account names and example.com MCP credentials in the producer’s recordings."
+  },
+  {
+    "path": "fixtures/plexus-0.1.23-pretag/connections-app-v1/overview-tools-changed.json",
+    "category": "account-id",
+    "sha256": "60f51d0753503747bd7b73e82d858f91d971929682660c1d0553e5d891e8198c",
+    "reason": "Invented demo and team-a account names and example.com MCP credentials in the producer’s recordings."
+  },
+  {
+    "path": "fixtures/plexus-0.1.23-pretag/connections-app-v1/overview-two-addresses.json",
+    "category": "account-id",
+    "sha256": "d9ff70174f166a4150e651d6cd04715944f489909b7f449ac6adf2f6bf4af2f3",
+    "reason": "Invented demo and team-a account names and example.com MCP credentials in the producer’s recordings."
+  },
+  {
+    "path": "fixtures/plexus-0.1.23-pretag/connections-app-v1/plugin-sign-in-watch.json",
+    "category": "account-id",
+    "sha256": "32e78c72b017a58a3443bc6657f691e865ad373184d0f3271713ba9b773d40aa",
+    "reason": "Invented demo and team-a account names and example.com MCP credentials in the producer’s recordings."
+  },
+  {
+    "path": "fixtures/plexus-0.1.23-pretag/connections-app-v1/plugin-tools-listing.json",
+    "category": "account-id",
+    "sha256": "55801907cfab6b7e67ac6b6a8c9f86c8293eebf7f8dfa9dba663de2bb98b53d8",
+    "reason": "Invented demo and team-a account names and example.com MCP credentials in the producer’s recordings."
+  },
+  {
+    "path": "fixtures/plexus-0.1.23-pretag/keep-permissions-v1/list-before.json",
+    "category": "account-id",
+    "sha256": "4a565cc618f52c209b2cae64f66027afefea1c0b452c699f3af7cc6c7c688cd7",
+    "reason": "An invented account name (account-mail) in the producer’s permission-list recordings."
+  },
+  {
+    "path": "fixtures/plexus-0.1.23-pretag/keep-permissions-v1/move-list-after.json",
+    "category": "account-id",
+    "sha256": "0382563337f9c2e7cc502a951f1a761b2b7e65c890ad07a4647ffd0ef95f164b",
+    "reason": "An invented account name (account-mail) in the producer’s permission-list recordings."
+  },
+  {
+    "path": "fixtures/plexus-0.1.23-pretag/permission-words-v1/list.json",
+    "category": "account-id",
+    "sha256": "bf8739d535539651d9983693e8854d4d043f3d4772b342d030d8ddc38438feb2",
+    "reason": "An invented account name (mail-sample) in the producer’s permission wording examples."
+  }
+]

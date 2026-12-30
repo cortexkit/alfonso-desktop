@@ -591,7 +591,12 @@ impl PendingSend {
             return false;
         }
         if let Some(id) = &event.send_id {
-            return id == &self.id;
+            return id == &self.id
+                && matches!(
+                    (&event.what, self.op),
+                    (Happening::Post { .. }, Op::CoreRoomPost)
+                        | (Happening::Signal { .. }, Op::CoreRoomSignal)
+                );
         }
         // When an event omits sendId, only the operator's matching post or
         // signal after the original send can stand in for the id. Without a
@@ -1217,8 +1222,12 @@ impl RoomWrites {
         };
         self.retain(room, |pending| {
             !feed.shared.arrived(pending)
-                && (pending.event_id.is_some()
-                    || !read.events.iter().any(|event| pending.arrived(event)))
+                && !read.events.iter().any(|event| {
+                    // Another reader may show the post's send ID without
+                    // knowing the event ID in the original receipt.
+                    (pending.event_id.is_none() || event.send_id.is_some())
+                        && pending.arrived(event)
+                })
         });
     }
 }

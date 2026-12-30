@@ -76,7 +76,13 @@ fn change(s: &mut App, which: impl Which, part: &[usize], pick: impl FnOnce(&mut
     }
 }
 
-pub(super) fn draw(s: &InWindow, opened: &Opened, props: &Props, part: &[usize]) -> El {
+pub(super) fn draw(
+    s: &InWindow,
+    opened: &Opened,
+    props: &Props,
+    part: &[usize],
+    row_head: Option<super::super::file_open::RowHead<'_>>,
+) -> El {
     let file = FileContent::from_props(props);
     let shown = FileCard {
         key: format!("call-file-content-{part:?}"),
@@ -87,9 +93,22 @@ pub(super) fn draw(s: &InWindow, opened: &Opened, props: &Props, part: &[usize])
         note: None,
         file,
     };
+    let open = super::super::file_open::Scope::new(s, opened);
     shown.draw(s, |shown| {
         let file = &shown.file;
         let (text, _) = shown.preview();
+        if let Some(opened) = open.as_ref().and_then(|scope| {
+            super::super::view::written_file(
+                s,
+                &format!("{}-written", shown.key),
+                file.path,
+                text,
+                scope,
+                row_head,
+            )
+        }) {
+            return shown.expander(s, opened);
+        }
         let syntax = if file.is_markdown() {
             Vec::new()
         } else {
@@ -230,22 +249,27 @@ impl FileCard<'_> {
 
     /// The card of `content`, which shows the lines of [`Self::preview`].
     fn folded(&self, s: &InWindow, content: El, side: f32) -> El {
+        self.expander(
+            s,
+            card(&s.palette, 8.).child(col().w_full().min_w(0.).px(side).py(S10).child(content)),
+        )
+    }
+
+    fn expander(&self, s: &InWindow, content: El) -> El {
         let window = s.id();
         let p = &s.palette;
         let (_, hidden) = self.preview();
-        card(p, 8.)
-            .child(col().w_full().min_w(0.).px(side).py(S10).child(content))
-            .children((hidden > 0).then(|| {
-                let part = self.part.to_vec();
-                let unit = if hidden == 1 { "line" } else { "lines" };
-                expand_bar(
-                    p,
-                    format!("{hidden} more {unit}"),
-                    format!("{}-all", self.key),
-                    move |s, _| {
-                        Face::expand(s, window, &part);
-                    },
-                )
-            }))
+        content.children((hidden > 0).then(|| {
+            let part = self.part.to_vec();
+            let unit = if hidden == 1 { "line" } else { "lines" };
+            expand_bar(
+                p,
+                format!("{hidden} more {unit}"),
+                format!("{}-all", self.key),
+                move |s, _| {
+                    Face::expand(s, window, &part);
+                },
+            )
+        }))
     }
 }

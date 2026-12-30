@@ -61,7 +61,11 @@ pub(super) fn control(s: &App, opened: &Opened, change: Change) -> Control {
         return remote::control(s, opened, action, &remote::Subject::default())
             .unwrap_or_else(|| rules::control(change, None));
     }
-    rules::control(change, away(s, opened.agent()).as_ref())
+    holder_control(s, opened.agent(), change)
+}
+
+pub(super) fn holder_control(s: &App, agent: &str, change: Change) -> Control {
+    rules::control(change, away(s, agent).as_ref())
 }
 
 /// Whether the row draws its button and the button can act.

@@ -442,3 +442,16 @@ fn only_a_disconnect_made_here_is_remembered_until_the_next_connection() {
     let mut connection = connected(12);
     assert_eq!(at(&mut connection, not, 1.), State::NotConnected);
 }
+
+#[test]
+fn a_no_in_the_browser_goes_back_to_the_offer_without_an_error() {
+    let mut connection = Connection::default();
+    connection.connect(false);
+    hears(
+        &mut connection,
+        r#"{"event":"refused","code":"declined","message":"You cancelled the connection in the browser."}"#,
+    );
+    connection.ended(true);
+    assert_eq!(connection.state(), State::NotConnected);
+    assert_eq!(connection.again(), None);
+}

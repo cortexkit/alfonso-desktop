@@ -221,6 +221,8 @@ pub struct Overview {
     /// engram's own plain sentence about a `failing` or `paused` state, shown
     /// as it comes even for a code this app doesn't know.
     pub sentence: Option<String>,
+    /// When a folder named in the notice was read for a still-restorable backup.
+    pub last_saved_at: Option<i64>,
     /// Present while backups are paused, whatever the state.
     pub paused: Option<Paused>,
     /// What the backup that runs is doing. Beside a pause it stays until that
@@ -313,6 +315,8 @@ pub struct Paused {
 pub struct Usage {
     pub used_bytes: Option<u64>,
     pub limit_bytes: Option<u64>,
+    /// What an account may set its limit to now, which can be below an old limit.
+    pub max_quota_bytes: Option<u64>,
     /// What the current restore points hold.
     pub live_bytes: Option<u64>,
     /// What is being deleted and is freed within days.

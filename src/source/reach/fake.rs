@@ -367,6 +367,14 @@ impl Recorder {
 
     /// Advertise exactly these methods, including any the app doesn't use.
     pub(crate) fn offer_catalog(&self, offered: Vec<CatalogOp>) {
+        self.offer_catalog_with_provides(offered, Vec::new());
+    }
+
+    pub(crate) fn offer_catalog_with_provides(
+        &self,
+        offered: Vec<CatalogOp>,
+        provides: Vec<(&'static str, &'static str)>,
+    ) {
         let mut held = self.catalog.lock().unwrap();
         let catalog = held.get_or_insert_with(Catalog::default);
         catalog.tokens.retain(|(op, valid)| {
@@ -382,6 +390,7 @@ impl Recorder {
             }
         }
         catalog.offered = offered;
+        catalog.provides = provides;
         catalog.generation += 1;
         catalog.live = true;
         drop(held);
@@ -430,6 +439,7 @@ impl Recorder {
             session: catalog.session,
             generation: catalog.generation,
             offers: catalog.tokens.clone(),
+            provides: catalog.provides.clone(),
         })
     }
 
@@ -595,6 +605,10 @@ impl PairedLink for Recorder {
         self.details_catalog()
     }
 
+    fn steps_catalog(&self) -> Option<Box<dyn PairedCatalogWatch>> {
+        self.details_catalog()
+    }
+
     fn second_key_catalog(&self) -> Option<Box<dyn PairedCatalogWatch>> {
         self.details_catalog()
     }
@@ -728,6 +742,7 @@ struct Catalog {
     session: u64,
     generation: u64,
     offered: Vec<CatalogOp>,
+    provides: Vec<(&'static str, &'static str)>,
     /// Each shared operation's mark that no withdrawal has been seen since
     /// it was reviewed.
     tokens: Vec<(CatalogOp, Arc<AtomicBool>)>,
@@ -785,6 +800,7 @@ struct CatalogView {
     session: u64,
     generation: u64,
     offers: Vec<(CatalogOp, Arc<AtomicBool>)>,
+    provides: Vec<(&'static str, &'static str)>,
 }
 
 impl CatalogView {
@@ -807,6 +823,10 @@ impl PairedCatalogView for CatalogView {
         self.offers
             .iter()
             .any(|(held, valid)| *held == op && valid.load(Ordering::Acquire))
+    }
+
+    fn provides(&self, module: &str, capability: &str) -> bool {
+        self.provides.contains(&(module, capability))
     }
 
     fn recheck(&self, required: &[CatalogOp]) -> Result<(), PairedError> {

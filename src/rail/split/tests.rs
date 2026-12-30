@@ -397,20 +397,16 @@ fn the_first_frame_keeps_the_places_clear_of_the_rail_switch() {
             assert!(agents >= super::metrics(open).alfonsos - 0.5);
         };
         check(&rt);
-        // A filter's tag makes the open header taller from the first frame
-        // it shows; the places still keep clear of the switch.
+        // Applying a filter marks either header without changing its height.
+        let before = rect_of(&rt, crate::rail::head::HEAD);
         rt.update(|s, _| {
             crate::workspace_scene(s);
             s.windows.first_mut().rail_list.choices =
                 vec![alfonso_core::panes::rail::Choice::Workspace("alder".into())];
         });
         rt.frame(0.);
-        assert!(shows(&rt, crate::rail::head::HEAD));
-        assert_eq!(
-            shows(&rt, crate::rail::head::TAG),
-            open,
-            "open={open}: the tag shows only on the open rail"
-        );
+        assert_eq!(rect_of(&rt, crate::rail::head::HEAD), before);
+        assert!(shows(&rt, crate::rail::head::FILTER_DOT));
         check(&rt);
         rt.set_viewport((1440., 1080.), 1.);
         rt.frame(0.);

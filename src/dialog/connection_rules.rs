@@ -39,6 +39,7 @@ const BODY: &str = "dialog-content";
 pub(crate) const ADD_RULE: &str = "connection-add-rule";
 pub(crate) const SHOW_OLDER: &str = "connection-show-older";
 pub(crate) const ADD: &str = "connection-add";
+pub(crate) const SET_UP: &str = "connection-add-set-up-approvals";
 pub(crate) const EFFECT: &str = "connection-add-effect";
 pub(crate) const WHO: &str = "connection-add-who";
 pub(crate) const WHAT: &str = "connection-add-what";
@@ -84,6 +85,7 @@ pub struct Opened {
     /// What the Add button drawn last would sign, while the block above it
     /// says so. A press is for that and for nothing else.
     drawn: RefCell<Option<for_all::Drawn>>,
+    setup_drawn: crate::source::approval_key::local_setup::Drawn,
 }
 
 impl Opened {
@@ -104,12 +106,17 @@ impl Opened {
             serial: next_opening(),
             all: AllComputers::default(),
             drawn: RefCell::default(),
+            setup_drawn: Default::default(),
         }
     }
 
     /// The connection this dialog acts on, which one window at most shows.
     pub(super) fn held(&self) -> Held {
         Held::Connection(self.state.connection.clone())
+    }
+
+    pub(crate) fn shows_add(&self, serial: u64) -> bool {
+        self.serial == serial && self.state.form().is_some()
     }
 }
 
@@ -392,6 +399,7 @@ fn open_form(s: &mut App, tx: &mut Tx) {
         return;
     };
     if opened.state.open_form() {
+        opened.serial = next_opening();
         opened.to = TextEdit::default();
         for_all::form_opened(s, tx.window_key());
         crate::ui::focus_when_shown(tx, WHO);
@@ -666,7 +674,7 @@ fn pick_effect(s: &mut App, at: usize, tx: &mut Tx) {
     tx.instant();
 }
 
-/// Turns Anyone at this domain on or off.
+/// Turns the domain tick on or off.
 fn toggle_domain(s: &mut App, tx: &mut Tx) {
     change_form(s, tx.window_key(), |form| form.domain = !form.domain);
     tx.instant();

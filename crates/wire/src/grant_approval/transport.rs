@@ -22,10 +22,10 @@ use crate::{
     approval_registration::{LiveRoutes, Rules as Registration},
     permission_words::NOTHING_APPROVED,
     wire::{
-        BUSY_WRITE, Op, call_options, confirmation_options,
+        BUSY_WRITE, Op, call_options,
         conn::{CancelWrite, Conn, Write},
         consent::{Approvals, observation::GrantClock},
-        maybe_sent, request, transient_refusal,
+        maybe_sent, operation_options, request, transient_refusal,
         vault_answer::{ALLOW_AGAIN, TOO_LATE},
         vault_cards::{SignedReply, signed_reply},
     },
@@ -104,12 +104,7 @@ enum VaultSaid {
 impl VaultCall {
     /// `again` says that the vault may have had these bytes before.
     async fn ask(&self, write: &Write, again: bool) -> VaultSaid {
-        let options = if self.op == Op::VaultSecretApprove {
-            // The vault answers only once the person has.
-            confirmation_options()
-        } else {
-            call_options()
-        };
+        let options = operation_options(self.op, call_options(), None);
         let reply = write.send(self.op, self.body.clone(), options).await;
         let refused = |code: &str| {
             log_line!("vault: secret.approve refused: {code}");
@@ -199,6 +194,8 @@ impl Whole {
     /// `keep` is where the delivery is kept on disk: before the vault is asked,
     /// and again after its yes and before the answer goes.
     async fn deliver(&self, write: Write, again: bool, keep: Option<Box<Keep>>) -> Delivered {
+        // Keep the answer bytes unchanged on a retry. The list and watch,
+        // not these answers, tell Approvals which recovery cards we can handle.
         let Some(vault) = &self.vault else {
             let answer = self.answer.clone();
             return Delivered::Answered(

@@ -8,10 +8,7 @@ use rune::{
     Color, Cursor, El, GrowthSpec, Key, Mods, ScrollSpec, TextStyle, Tx, col, el, row, text_input,
 };
 
-use super::{
-    NAME, Opened, SAVE, SEARCH, archive, avatar as picker, back, change_persona, hold, opened_mut,
-    rename,
-};
+use super::{Opened, SEARCH, archive, back, change_persona, hold, opened_mut};
 use crate::dialog::{BODY_TAB, Foot, FootAction, Weight, foot_action, words};
 use crate::panes::LINE_HEIGHT;
 use crate::state::{App, InWindow, Which};
@@ -229,7 +226,13 @@ pub(super) fn purpose_editor(
     )
 }
 
-fn field(s: &InWindow, opened: &Opened, key: &'static str, label: &str, placeholder: &str) -> El {
+pub(super) fn field(
+    s: &InWindow,
+    opened: &Opened,
+    key: &'static str,
+    label: &str,
+    placeholder: &str,
+) -> El {
     let window = s.id();
     let p = &s.palette;
     text_input(
@@ -256,115 +259,6 @@ fn field(s: &InWindow, opened: &Opened, key: &'static str, label: &str, placehol
     .on_edit(move |s: &mut App| {
         s.editor_or_spare(|s| opened_mut(s, window).map(|opened| &mut opened.edit))
     })
-}
-
-/// The name's field in its row's place, with the avatar's own Change…, since
-/// the two share the row.
-pub(super) fn name_editor(s: &InWindow, opened: &Opened, change: &rules::Rename, lead: El) -> El {
-    let window = s.id();
-    let p = &s.palette;
-    let field = field(s, opened, NAME, rules::NAME, "")
-        .on_input_key(move |s: &mut App, ev, tx| {
-            if ev.key != Key::Enter || ev.mods != Mods::default() {
-                return false;
-            }
-            if !tx.key_repeat() {
-                rename(s, tx);
-            }
-            true
-        })
-        .on_input_change(move |s: &mut App, _| {
-            if let Some(opened) = opened_mut(s, window)
-                && let Page::Rename(rename) = &mut opened.page
-            {
-                rename.edited(&opened.edit.text);
-            }
-        });
-    let (note, error) = change.note_with_prompt(&opened.edit.text, s.data.operator_prompt());
-    let offer_line = if change.cannot_ask() {
-        let first = alfonso_core::wire::projects::presence_words(
-            alfonso_core::wire::projects::PRESENCE_UNAVAILABLE,
-        )
-        .unwrap_or("");
-        crate::ui::setup_offer::cannot_ask(s, first, &note)
-    } else {
-        crate::ui::setup_offer::OfferedLine::unchanged(note.as_ref())
-    };
-    let avatar = button(
-        s,
-        picker::CHANGE,
-        rules::window::CHANGE_AVATAR,
-        Weight::Plain,
-        picker::can_change(s, opened) && !change.sending(),
-        picker::open,
-    )
-    .control;
-    open_row(
-        "details-name-row",
-        lead,
-        col()
-            .gap(S6)
-            .child(
-                row()
-                    .min_w(0.)
-                    .shrink()
-                    .gap(S8)
-                    .center_y()
-                    .child(field)
-                    .child(
-                        button(
-                            s,
-                            "details-cancel-name",
-                            rules::CANCEL,
-                            Weight::Plain,
-                            true,
-                            |s, tx| {
-                                back(s, tx);
-                            },
-                        )
-                        .control,
-                    )
-                    .child(
-                        button(
-                            s,
-                            SAVE,
-                            change.button(&opened.edit.text),
-                            Weight::Primary,
-                            change.enabled(&opened.edit.text),
-                            rename,
-                        )
-                        .control,
-                    ),
-            )
-            .child(
-                row()
-                    .w_full()
-                    .min_w(0.)
-                    .gap(S12)
-                    .center_y()
-                    .child(
-                        crate::ui::setup_offer::element(
-                            s,
-                            "details-rename-setup-operator-prompt",
-                            &offer_line,
-                            |words| {
-                                crate::ui::refusal_text(
-                                    words,
-                                    !s.windows.get(window).gate.looks_only(),
-                                    |words| {
-                                        wrap(words, 12., if error { p.danger } else { p.ink_3 })
-                                    },
-                                )
-                                .key("details-name-notice")
-                            },
-                        )
-                        .min_w(0.)
-                        .grow(1.)
-                        .shrink(),
-                    )
-                    .child(avatar),
-            ),
-    )
 }
 
 pub(super) fn apply_key(apply: Apply) -> &'static str {

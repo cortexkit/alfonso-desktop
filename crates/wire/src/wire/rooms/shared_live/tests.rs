@@ -163,6 +163,40 @@ fn held_receipt_is_removed_by_event_id_without_a_send_id_echo() {
 }
 
 #[test]
+fn a_shared_post_settles_by_send_id_when_the_reader_omits_its_receipt_id() {
+    let sent = desktop("rooms-post-shared-sending");
+    let mut committed = desktop("rooms-read-shared-committed-a");
+    committed["reply"]["result"]["events"][1]
+        .as_object_mut()
+        .unwrap()
+        .remove("eventId");
+    let mut writes = RoomWrites::default();
+    let mut feed = RoomFeed {
+        room: Some(ROOM.into()),
+        ..RoomFeed::default()
+    };
+    writes.begin_send(
+        &mut feed,
+        Op::CoreRoomPost,
+        post_params(ROOM, "some other text", SEND, 1, false),
+    );
+    writes.apply_post_reply(
+        &mut feed,
+        ROOM,
+        SEND,
+        post_outcome(Op::CoreRoomPost, Ok(bytes(&sent["reply"]))),
+    );
+    assert_eq!(writes.pending(ROOM).len(), 1);
+    feed.apply_detail(
+        &mut writes,
+        ROOM,
+        Ok(decode_detail(&bytes(&committed["reply"])).unwrap()),
+        None,
+    );
+    assert!(writes.pending(ROOM).is_empty());
+}
+
+#[test]
 fn a_receipt_with_a_new_state_keeps_the_post_on_its_way() {
     let mut sent = desktop("rooms-post-shared-sending");
     sent["reply"]["result"]["state"] = json!("awaiting_order");

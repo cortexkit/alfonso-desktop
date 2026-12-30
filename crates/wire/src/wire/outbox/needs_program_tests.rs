@@ -14,8 +14,7 @@ const BROKEN: &str = fixture!("harness-install-made-up/send-refused-broken.reply
 
 #[test]
 fn a_program_switched_off_while_waiting_does_not_trigger_a_retry() {
-    let entry =
-        serde_json::from_str(fixture!("chat-list-queued-refusals-v1-pretag/off.json")).unwrap();
+    let entry = serde_json::from_str(fixture!("chat-list-queued-refusals-v1/off.json")).unwrap();
     let mut queued = QueuedSend::of_entry(&entry).unwrap();
     let mut sent = Sent::for_test("hello", SendState::Taken);
     assert_eq!(end_queued(&mut sent, &queued, 5), None);

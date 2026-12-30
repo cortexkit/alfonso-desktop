@@ -367,7 +367,7 @@ fn built_rows(
                 };
                 let (now, names) = (s.fleet_model().now, &s.data.model_names);
                 let words = work::line(item, depth, form, names, now, s.zone());
-                let card = work_row(words, depth, ring == Some(at), &s.palette, scale);
+                let card = work_row(words, &item.id, depth, ring == Some(at), &s.palette, scale);
                 pressed(card, pane, &agent, item)
             },
         )
@@ -440,17 +440,29 @@ fn kind_cell(kind: KindCell<'_>, p: &Palette, scale: f32) -> El {
     }
 }
 
-fn state_cell(phase: Phase, state: &str, p: &Palette) -> El {
-    row()
+fn state_cell(id: &str, phase: Phase, state: &str, p: &Palette) -> El {
+    let cell = row()
         .w(STATE_W)
         .center()
         .role("img")
         .label(state)
         .help(state)
-        .child(icon(phase_icon(phase), 13., colour(work::tone(phase), p)))
+        .child(icon(phase_icon(phase), 13., colour(work::tone(phase), p)));
+    if id.is_empty() {
+        cell
+    } else {
+        cell.key(format!("work-state-{id}"))
+    }
 }
 
-fn work_row(words: work::Line<'_>, depth: usize, reached: bool, p: &Palette, scale: f32) -> El {
+fn work_row(
+    words: work::Line<'_>,
+    id: &str,
+    depth: usize,
+    reached: bool,
+    p: &Palette,
+    scale: f32,
+) -> El {
     let depth = depth as f32 * INDENT;
     let line = row()
         .w_full()
@@ -470,7 +482,7 @@ fn work_row(words: work::Line<'_>, depth: usize, reached: bool, p: &Palette, sca
                 .truncate()
                 .min_w(MODEL_W)
         }))
-        .child(state_cell(words.phase, &words.state, p))
+        .child(state_cell(id, words.phase, &words.state, p))
         .child(
             work_text(words.age, 11., p.in_words(colour(words.age_tone, p)), scale)
                 .w(AGE_W)
@@ -617,6 +629,44 @@ mod tests {
     const FIRST: &str = "Comment review: pickup sketch";
     const FIRST_MASON: &str = "cake photo file size report";
     const FIRST_DETAIL: &str = "Sonnet 4.x · Reading five files";
+
+    #[test]
+    fn work_model_wait_uses_the_current_reason_in_the_state_cell() {
+        for (cause, expected) in [
+            (None, "Waits for a model."),
+            (Some("another_value"), "Waits for a model."),
+            (
+                Some("paid_choice"),
+                "Waits for your decision about a pay-per-use key.",
+            ),
+            (
+                Some("concurrency_full"),
+                "Waits because its model already runs as many tasks as its account allows.",
+            ),
+            (
+                Some("routing_outage"),
+                "Waits because AI Model Routing isn’t answering.",
+            ),
+        ] {
+            let mut rt = window_of((1024., 700.));
+            rt.update(|s, _| scenes::waiting_for_model(s, cause));
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+            loop {
+                if rt
+                    .elements()
+                    .iter()
+                    .any(|e| !e.exiting && e.role == "img" && e.label.as_deref() == Some(expected))
+                {
+                    break;
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "did not see {expected}"
+                );
+                rt.frame(0.);
+            }
+        }
+    }
 
     #[test]
     fn work_cells_draw_their_phase_icon_and_tone() {

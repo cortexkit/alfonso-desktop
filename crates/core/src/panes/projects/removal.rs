@@ -189,7 +189,7 @@ fn number(n: u64, one: &str, many: &str) -> String {
 pub fn problem(failure: &Failure, sent: bool) -> &'static str {
     match failure {
         Failure::InUse(_) => {
-            "A Fonso still works here. Move, archive or retire it before removing this registration."
+            "A Fonso still works here. Move or retire it before removing this registration."
         }
         Failure::NoAnswer | Failure::Unreadable if sent => {
             "The removal could not be confirmed. Check the list before trying again."

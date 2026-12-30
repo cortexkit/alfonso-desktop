@@ -14,8 +14,10 @@
 //! changes or expires; coming back opens it afresh. An open that failed is
 //! not tried again until the person presses Try again. A card that changed
 //! under its text says so and stays that way until the person opens the
-//! card again or comes back to it, and a text Approvals refused as changed
-//! is not read again until the list shows the card anew ([`Refused`]).
+//! card again or comes back to it, and a card whose text Approvals no longer
+//! gives, because it changed, is not read again until the list shows it anew
+//! ([`Refused`]). An Allow refused over the text it carried has the text read
+//! afresh, once.
 //!
 //! Allow stays off until the text is shown whole for this very opening;
 //! Decline never waits for it.
@@ -314,9 +316,8 @@ impl<B: Clone + PartialEq> Preview<B> {
             != Some(opened)
     }
 
-    /// Approvals refused an Allow because the card changed under the text
-    /// it carried: the text goes and the card says it changed. Returns
-    /// whether it changed anything.
+    /// The card changed under its text: the text goes and the card says so.
+    /// Returns whether it changed anything.
     pub fn changed(&mut self) -> bool {
         self.hold.close();
         if matches!(self.stage, Stage::Changed) {
@@ -393,17 +394,17 @@ impl<B: Clone + PartialEq> Preview<B> {
     }
 }
 
-/// The cards Approvals refused an Allow of because each had changed under
-/// its text, as each was listed then. Until the list shows such a card
-/// anew, opening it again would read the text the card no longer waits
-/// on, so it isn't opened and says it changed.
+/// The cards whose text Approvals no longer gives, because each changed, as
+/// each was listed then. Until the list shows such a card anew, opening it
+/// again would read a text the listed card doesn't wait on, so it isn't
+/// opened and says it changed.
 #[derive(Debug, Default)]
 pub struct Refused {
     cards: BTreeMap<String, Card>,
 }
 
 impl Refused {
-    /// Approvals refused an Allow of `card`, as listed now, as changed.
+    /// The text Approvals has isn't the one `card`, as listed now, waits on.
     pub fn note(&mut self, card: &Card) {
         self.cards.insert(card.id.clone(), card.clone());
     }

@@ -68,7 +68,7 @@ fn linked(s: &mut App) {
     s.show_view_keyed("Permissions");
     *s.windows.scene_mut().rail_open = true;
     let cases: serde_json::Value = serde_json::from_slice(include_bytes!(
-        "../../../../fixtures/permissions-github-links-v1-pretag/cases.json"
+        "../../../../fixtures/permissions-github-links-v1/cases.json"
     ))
     .unwrap();
     let mut grants = cases[0]["reply"]["result"]["grants"].clone();
@@ -132,6 +132,34 @@ fn scene(size: (f32, f32), name: &str) -> Runtime<App> {
     let scenes = scenes::SCENES.iter();
     let (_, set) = *scenes.clone().find(|(scene, _)| *scene == name).unwrap();
     window_starting(size, set)
+}
+
+#[test]
+fn program_input_history_reads_both_answers_and_their_recorded_rows() {
+    for (open, arguments, answer) in [
+        ("el_1", "backup", "Allowed"),
+        ("el_2", "none", "Not allowed"),
+    ] {
+        let mut rt = window_starting((1280., 860.), move |s| scenes::program_input(s, open));
+        wait(&mut rt, "the opened program history", |rt| {
+            top_of(rt, "Used by restic on Studio").is_some()
+        });
+        for expected in [
+            r#"Use "restic-repo" for restic"#,
+            "/opt/homebrew/bin/restic",
+            "/opt/homebrew/Cellar/restic/0.20.0/bin/restic",
+            "Arguments",
+            arguments,
+            "/home/alice",
+            answer,
+        ] {
+            assert!(
+                top_of(&rt, expected).is_some(),
+                "{open}: missing {expected:?}"
+            );
+        }
+        assert!(top_of(&rt, "used_by_program_on").is_none());
+    }
 }
 
 #[test]

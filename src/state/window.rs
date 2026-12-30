@@ -399,6 +399,9 @@ pub struct WindowState {
     /// it, and everything that reads which Alfonso a group follows or which
     /// tab a pane shows reads it.
     pub(crate) view: Shown<crate::views::View>,
+    /// What has opened in this window. Another window may still be waiting
+    /// even when this one has reached its deadline.
+    pub(crate) opening: Shown<crate::panes::first_picture::Openings>,
     /// Whether the rail shows names beside the creatures.
     pub rail_open: Shown<bool>,
     /// What the rail lists and in what order, as last applied in this
@@ -544,6 +547,8 @@ pub struct WindowState {
     pub(crate) rail_panel: Shown<crate::rail::panel::Window>,
     /// The searchable list of choices open under a button, if any.
     pub(crate) picker: Shown<crate::ui::picker::Window>,
+    /// Software changes opened in this window, by part and target version.
+    pub(crate) update_changes: Shown<std::collections::BTreeSet<(String, String)>>,
     /// The Runs tab's filter picker open in this window, with its draft.
     pub(crate) runs_filter: Shown<crate::panes::analytics::runs_filters::Picker>,
     /// A command picked in the list, to run once its modal has returned focus.
@@ -678,6 +683,7 @@ impl WindowState {
             page_toast: None.into(),
             pages: ShownPages::new(opening.view.id.clone()).into(),
             view: opening.view.into(),
+            opening: Shown::default(),
             rail_open: opening.rail_open.into(),
             rail_list: opening.rail_list.into(),
             focus: opening.focus.into(),
@@ -731,6 +737,7 @@ impl WindowState {
             menu: None.into(),
             rail_panel: Default::default(),
             picker: Default::default(),
+            update_changes: Default::default(),
             runs_filter: Default::default(),
             pending_command: None.into(),
             notices_panel: Default::default(),
@@ -840,6 +847,7 @@ impl WindowState {
             page_toast,
             pages,
             view,
+            opening,
             rail_open,
             rail_list,
             focus,
@@ -883,6 +891,7 @@ impl WindowState {
             menu,
             rail_panel,
             picker,
+            update_changes,
             runs_filter,
             pending_command,
             notices_panel,

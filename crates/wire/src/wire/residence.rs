@@ -181,6 +181,19 @@ pub(super) fn readable_last_turn_failed<'de, D: serde::Deserializer<'de>>(
     Ok(serde_json::from_value(Value::deserialize(d)?).ok())
 }
 
+/// A turn held until something outside the Fonso changes. The next try is
+/// optional and does not promise that work will resume then.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct TurnPause {
+    pub reason: String,
+    pub since_ms: i64,
+    pub next_ms: Option<i64>,
+}
+
+fn readable_pause<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<TurnPause>, D::Error> {
+    Ok(serde_json::from_value(Value::deserialize(d)?).ok())
+}
+
 /// One Alfonso's row.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -211,6 +224,10 @@ pub struct Residence {
     pub activity: Activity,
     /// When `activity` last changed; absent while it is unknown.
     pub activity_at_ms: Option<i64>,
+    /// Omitted by older services and by a full row with no pause. The watch
+    /// merges this field before decoding the row, so a patch can leave it alone.
+    #[serde(default, deserialize_with = "readable_pause")]
+    pub paused: Option<TurnPause>,
     /// Omitted after a successful turn and by older services. An unreadable
     /// failure is left out so the rest of the row still reads.
     #[serde(
@@ -744,6 +761,7 @@ pub async fn follow(conn: Conn, reopen: Reopen, tx: mpsc::UnboundedSender<Update
 #[cfg(test)]
 mod tests {
     mod last_turn;
+    mod paused;
     use super::*;
     use crate::wire::released::ReleaseReason;
     use serde_json::json;

@@ -23,6 +23,7 @@ use crate::wire::vault_approval::Duration;
 mod choices;
 mod day;
 mod hour;
+mod program_input;
 mod ready;
 mod receipts;
 mod sign_in;

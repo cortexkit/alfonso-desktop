@@ -203,7 +203,8 @@ impl Data {
         let found = stored(&said, &settled.arrived);
         self.chat_told.push((chat.clone(), settled, found));
         let outbox = Shown::quiet(self.outbox_mut(chat));
-        let differs = outbox.never_seen(&answer.never_seen);
+        let differs = outbox.confirm_missing_listed_retries(&answer.never_seen, &said)
+            | outbox.never_seen(&answer.never_seen);
         outbox.answered(ids);
         if differs {
             Shown::apply(self.outbox_mut(chat), |_| true);
@@ -251,6 +252,18 @@ impl Live {
         if ids.is_empty() {
             return;
         }
+        let mut entries = ids.clone();
+        for id in &ids {
+            if let Some(original) = data
+                .outbox_of(chat)
+                .sent_as(id)
+                .filter(|sent| sent.is_listed_retry())
+                .and_then(|sent| sent.replacing())
+                && !entries.iter().any(|entry| entry == original)
+            {
+                entries.push(original.to_owned());
+            }
+        }
         let now = Instant::now();
         if let Some(until) = data.chat_pauses.0.get(chat) {
             if let Some(left) = until
@@ -264,8 +277,8 @@ impl Live {
         }
         let what = What::Read {
             view: View::Full,
-            entries: u32::try_from(ids.len()).unwrap_or(u32::MAX),
-            of: Of::Entries(ids.clone()),
+            entries: u32::try_from(entries.len()).unwrap_or(u32::MAX),
+            of: Of::Entries(entries),
         };
         let options = match conn.paired_fingerprint() {
             Some(_) => full_read_options(),
@@ -283,7 +296,14 @@ impl Live {
                         .and_then(serde_json::from_value::<Answer>)
                         .map_err(|error| Failure::Other(error.to_string()))
                 });
-            out.change(move |data| data.told_by_name(&chat, &ids, answer));
+            out.change(move |data| {
+                let current = ShownBy::peek(&data.chat_lists).connection(&chat);
+                if current.is_some_and(|current| current.same_connection(&conn)) {
+                    data.told_by_name(&chat, &ids, answer);
+                } else {
+                    Shown::quiet(data.outbox_mut(&chat)).answered(&ids);
+                }
+            });
         });
     }
 }

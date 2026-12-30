@@ -66,6 +66,7 @@ mod flow_keys;
 mod grant_answers;
 mod list_tests;
 mod lost_answer;
+mod recovery_transfer;
 mod runtime_lists;
 
 #[derive(Clone, PartialEq)]
@@ -231,8 +232,8 @@ fn paired_params(continuation: Option<Value>) -> Value {
     params
 }
 
-/// What a list page asks for, written out for each setting of the app's
-/// answers to fleet cards: their features come last, only while it is on.
+/// What a list page asks for, including the features for fleet cards only
+/// while the app answers those cards.
 /// The app reads these lists on threads of its own, which see only that
 /// setting, never what a test set for its own thread.
 fn list_params(continuation: Option<Value>) -> Value {
@@ -260,7 +261,10 @@ fn list_params(continuation: Option<Value>) -> Value {
             "grant-card-alternatives",
             "secret-hour",
             "grant-hour",
-            "secret-sign-in"
+            "secret-sign-in",
+            "secret-program-input",
+            "folder-choice",
+            "option-grant"
         ])
     } else {
         json!([
@@ -281,13 +285,25 @@ fn list_params(continuation: Option<Value>) -> Value {
             "flow-install-entry-statements",
             "flow-install-fleet-statements",
             "served-time",
-            "secret-rule-port"
+            "secret-rule-port",
+            "folder-choice",
+            "option-grant"
         ])
     };
     let mut params = json!({"clientFeatures": features});
     if let Some(next) = continuation {
         params["continuation"] = next;
     }
+    params
+}
+
+/// What the list of an app in no account declares: no shared choices.
+fn here_only_params() -> Value {
+    let mut params = list_params(None);
+    params["clientFeatures"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|feature| feature != alfonso_core::permission_sign::answer::FEATURE);
     params
 }
 
@@ -301,6 +317,8 @@ fn assert_paired_transcript(link: &Recorder, expected_lists: &[Value]) {
                     (PAIRED, false) | (WATCH | "ask.watch_pending_for_user", true) => true,
                     (CONSENT_WATCH, true) => call.params["clientFeatures"] == features,
                     (LIST, false) => true,
+                    // An opened row says which chat programs that computer has.
+                    ("harness.status", false) => true,
                     _ => false,
                 }
         }),
@@ -736,7 +754,7 @@ fn a_fleet_decline_lost_here_is_read_back_once_over_this_computers_own_connectio
         thread::sleep(Duration::from_millis(20));
         w.rt.frame(0.);
     }
-    assert_eq!(daemon.params(LIST), [list_params(None)]);
+    assert_eq!(daemon.params(LIST), [here_only_params()]);
     assert_eq!(
         daemon.params(ANSWER),
         [json!({

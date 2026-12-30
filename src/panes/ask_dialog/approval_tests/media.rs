@@ -1,60 +1,20 @@
-use super::*;
-use serde_json::json;
-
-#[test]
-fn the_media_approval_names_the_requesting_alfonso_without_a_limit_field() {
-    for size in [(980., 640.), (1280., 800.), (1728., 1080.)] {
-        let mut rt = window_of(size);
-        let mut name = String::new();
-        rt.update(|s,_| {
-            let mut reply:Value=serde_json::from_slice(include_bytes!("../../../../fixtures/consent-requester-astrocyte-media-v1.2/default-ask-desktop-get-reply.json")).unwrap();
-            let result=&mut reply["result"];
-            result["createdAtMs"]=json!(s.model.now - 1000);
-            result["expiresAtMs"]=json!(s.model.now + 600_000);
-            let agent=&s.model.agents[0];
-            name=agent.name.clone();
-            result["scope"]["agent_id"]=json!(agent.id);
-            assert!(result["scope"].get("limit").is_none());
-            let card=alfonso_core::wire::consent::card(&reply).unwrap();
-            s.data.approvals.cards.clear();
-            s.data.approvals.cards.insert(card.id.clone(),card);
-            s.model.asks=crate::source::model(&s.data,s.model.now).asks;
-            s.show_view_keyed(crate::views::NEEDS_PLACE);
-        });
-        open_in_dialog(&mut rt, "el_1");
-        assert!(!name.is_empty());
-        assert!(
-            rt.elements()
-                .iter()
-                .any(|e| !e.exiting && e.label.as_deref() == Some(&format!("For {name}"))),
-            "missing attribution for {name} at {size:?}"
-        );
-        assert!(
-            rt.elements()
-                .iter()
-                .any(|e| !e.exiting && e.text.as_deref() == Some(&name))
-        );
-    }
-}
-
-// The compact card for a generated media request: each of the four
-// recorded cards, at the three reference window sizes, with its Alfonso,
-// project, workspace and sign-in named by the ids this file installs.
+//! Spending Tracker's recorded media requests on the ordinary approval sheet.
 
 use std::time::{Duration, Instant};
 
-use crate::panes::ask_dialog::approval_view::media::{
-    ALFONSO_KEY, BUTTONS_KEY, CROSSINGS_KEY, TERMS_KEY,
-};
 use crate::panes::ask_dialog::media_scenes::{self, Case, LONG};
 use rune::ElementInfo;
+use serde_json::json;
+
+use super::*;
 
 const SIZES: [(f32, f32); 3] = [(980., 640.), (1280., 800.), (1728., 1080.)];
 const PROJECT: &str = "Launch";
 const WORKSPACE: &str = "Studio";
-const FIXED: &str = "Approve once covers this request only.";
-const VARIABLE: &str =
-    "Approve once covers this request only. The provider may charge more than $1.68.";
+const CROSSINGS_KEY: &str = "approval-media-crossings";
+const FACTS: &str = "approval-facts";
+const RESERVE: &str = "$1.68 is reserved. The provider may charge more.";
+const SEVERAL: &str = "This goes over several allowances and limits.";
 const UNKNOWN_SIGN_IN: &str = "missing-sign-in";
 
 struct Shown {
@@ -174,31 +134,21 @@ fn show(
     Shown { rt, wire, agent }
 }
 
-/// What the card says asked for the person, as each sample files it.
-fn reason(case: Case, agent: &str) -> String {
-    match case {
-        Case::DefaultAsk => "No allowance set · Ask every time (default)".into(),
-        Case::RuleAsk => format!("{PROJECT} · Video · Ask every time"),
-        Case::AllowanceExhausted => format!("{agent} · Video · One-off $2"),
-        Case::OrdinaryLimitOnly => "Spending limit".into(),
-    }
-}
-
 /// The warning's heading and lines each sample's request crosses.
 fn crossed(case: Case, agent: &str) -> Option<(&'static str, Vec<String>)> {
     match case {
         Case::DefaultAsk | Case::RuleAsk => None,
         Case::AllowanceExhausted => Some((
-            "This request exceeds these allowances and spending limits.",
+            SEVERAL,
             vec![
                 format!("{agent} · Video: $0.32 left of $2."),
                 format!("{PROJECT} · All generated media: $1.32 left of $3 this month."),
-                "All paid usage · Spending limit: $0.32 left of $2 today.".into(),
+                "All paid usage: $0.32 left of $2 today.".into(),
             ],
         )),
         Case::OrdinaryLimitOnly => Some((
-            "This request exceeds a spending limit.",
-            vec!["All paid usage · Spending limit: $1.00 left of $1 today.".into()],
+            "This goes over a spending limit.",
+            vec!["All paid usage: $1.00 left of $1 today.".into()],
         )),
     }
 }
@@ -222,53 +172,37 @@ fn assert_one_warning(rt: &Runtime<App>, at: &str, heading: &str, lines: &[Strin
     }
 }
 
-/// The card's two buttons: Deny, then Approve once at the foot's end.
-fn assert_buttons(rt: &Runtime<App>, at: &str, window: (f32, f32)) {
-    let approve = keyed(rt, "option-1");
-    let deny = keyed(rt, "option-2");
-    assert!(
-        approve
-            .label
-            .as_deref()
-            .unwrap()
-            .starts_with("Approve once, 1")
-    );
-    assert!(deny.label.as_deref().unwrap().starts_with("Deny, 2"));
-    let (a, d) = (approve.rect, deny.rect);
-    assert!(drawn(rt, "Approve once").is_some_and(|words| inside(words, a)));
-    assert!(drawn(rt, "Deny").is_some_and(|words| inside(words, d)));
-    assert!(d[0] + d[2] <= a[0], "{at}: Deny {d:?} stands before {a:?}");
-    assert!((d[1] - a[1]).abs() < 0.5, "{at}: one line of buttons");
-    let dialog = keyed(rt, "approval-dialog").rect;
-    let end = dialog[0] + dialog[2] - (a[0] + a[2]);
-    assert!(
-        (10. ..=30.).contains(&end),
-        "{at}: Approve once ends {end} before the dialog's edge"
-    );
-    assert!(inside(a, keyed(rt, BUTTONS_KEY).rect));
-    assert!(inside(
-        keyed(rt, BUTTONS_KEY).rect,
-        keyed(rt, "approval-foot").rect
-    ));
-    assert!(
-        a[1] + a[3] <= window.1,
-        "{at}: the buttons are below the window"
-    );
+fn assert_rows(rt: &Runtime<App>, at: &str) {
+    let foot = keyed(rt, "approval-foot").rect;
+    let (allow, decline) = (keyed(rt, "option-1"), keyed(rt, "option-2"));
+    for (row, words, digit) in [(&allow, "Allow once", '1'), (&decline, "Don’t allow", '2')] {
+        assert_eq!(row.role, "button", "{at}");
+        let label = row.label.as_deref().unwrap();
+        assert!(
+            label.starts_with(words) && label.contains(digit),
+            "{at}: {label}"
+        );
+        assert!(
+            drawn(rt, words).is_some_and(|text| inside(text, row.rect)),
+            "{at}"
+        );
+        assert!(inside(row.rect, foot), "{at}");
+    }
+    assert_eq!(allow.rect[0], decline.rect[0], "{at}");
+    assert!(allow.rect[1] + allow.rect[3] <= decline.rect[1], "{at}");
 }
 
 #[test]
-fn each_media_sample_is_one_compact_card_at_every_size() {
+fn each_media_sample_uses_the_ordinary_approval_sheet() {
     for size in SIZES {
         for case in Case::ALL {
             let Shown { rt, agent, .. } = show(size, false, case, |_, _| {});
             let at = format!("{case:?} at {size:?}");
             let card = &rt.state.data.approvals.cards["el_1"];
-            let [_, _, width, _] = keyed(&rt, "approval-dialog").rect;
-            let [_, _, _, head] = keyed(&rt, "approval-head").rect;
-            assert!((width - 544.).abs() <= 2., "{at}: width {width}");
-            let expected = if size == SIZES[0] { 50. } else { 54. };
-            assert!((head - expected).abs() <= 1., "{at}: head {head}");
-            assert!(drawn(&rt, "Generated media").is_some(), "{at}: the head");
+            assert!(
+                drawn(&rt, &format!("{agent} asks")).is_some(),
+                "{at}: the head"
+            );
             assert!(rect_of(&rt, "approval-deadline").is_some(), "{at}");
             assert!(rect_of(&rt, crate::dialog::CLOSE_BUTTON).is_some(), "{at}");
             // Nothing of the generic sheet repeats what the card says.
@@ -276,49 +210,37 @@ fn each_media_sample_is_one_compact_card_at_every_size() {
                 card.prompt.as_str(),
                 card.title.as_str(),
                 "Spending Tracker asks",
-                "YOUR ANSWER",
-                "Allow once",
-                "Don't allow",
+                "Generated media",
+                "Asked by",
+                "Approve once covers this request only.",
+                "Approve once",
+                "Deny",
             ] {
                 assert!(drawn(&rt, gone).is_none(), "{at}: {gone:?} is drawn");
             }
-            for gone in [
-                "approval-no-answer",
-                "approval-details",
-                "approval-spend-for",
-            ] {
+            for gone in ["approval-details", "approval-spend-for"] {
                 assert!(rect_of(&rt, gone).is_none(), "{at}: {gone} is drawn");
             }
-            let name = keyed(&rt, ALFONSO_KEY);
-            assert_eq!(name.text.as_deref(), Some(agent.as_str()), "{at}");
-            assert_eq!(name.label, Some(format!("For {agent}")), "{at}");
-            assert!(drawn(&rt, "wants to make one 10-second video").is_some());
+            assert!(drawn(&rt, &format!("{agent} wants to make one 10-second video")).is_some());
             let fixed = case == Case::OrdinaryLimitOnly;
+            let facts = keyed(&rt, FACTS).rect;
             for words in [
                 "Project",
                 PROJECT,
                 "Model",
                 "example-model · example-provider",
-                if fixed { "Cost" } else { "Estimated cost" },
-                "$1.12",
-                "Asked by",
-                &reason(case, &agent),
-                if fixed { FIXED } else { VARIABLE },
+                "Cost",
+                if fixed { "$1.12" } else { "About $1.12" },
             ] {
-                assert!(drawn(&rt, words).is_some(), "{at}: {words:?} not drawn");
+                assert!(
+                    drawn(&rt, words).is_some_and(|text| inside(text, facts)),
+                    "{at}: {words:?}"
+                );
             }
             assert_eq!(
-                drawn(&rt, "· $1.68 to reserve").is_some(),
+                drawn(&rt, RESERVE).is_some_and(|text| inside(text, facts)),
                 !fixed,
                 "{at}: show a separate reservation only above the estimate"
-            );
-            assert!(drawn(&rt, "· at most $1.68").is_none());
-            assert_eq!(
-                in_card(&rt)
-                    .iter()
-                    .filter(|e| e.text.as_deref() == Some("$1.12"))
-                    .count(),
-                1
             );
             let checks = matches!(case, Case::OrdinaryLimitOnly | Case::AllowanceExhausted);
             assert_eq!(card.require_presence == Some(true), checks);
@@ -332,23 +254,67 @@ fn each_media_sample_is_one_compact_card_at_every_size() {
             );
             if checks {
                 let badge = keyed(&rt, "ask-option-0-check").rect;
-                assert!(inside(badge, keyed(&rt, BUTTONS_KEY).rect));
+                assert!(inside(badge, keyed(&rt, "option-1").rect));
                 assert!(inside(drawn(&rt, mark).unwrap(), badge));
-                let deny = keyed(&rt, "option-2").rect;
-                assert!(deny[0] + deny[2] <= badge[0]);
-                assert!(badge[0] + badge[2] <= keyed(&rt, "option-1").rect[0]);
             }
             match crossed(case, &agent) {
                 Some((heading, lines)) => assert_one_warning(&rt, &at, heading, &lines),
                 None => assert!(rect_of(&rt, CROSSINGS_KEY).is_none(), "{at}"),
             }
-            assert!(inside(
-                keyed(&rt, TERMS_KEY).rect,
-                keyed(&rt, "approval-dialog").rect
-            ));
-            assert_buttons(&rt, &at, size);
+            assert!(drawn(&rt, "YOUR ANSWER").is_some(), "{at}");
+            assert_rows(&rt, &at);
+            let silence = drawn(&rt, "If you don’t answer: Don’t allow").unwrap();
+            let decline = keyed(&rt, "option-2").rect;
+            assert!(decline[1] + decline[3] <= silence[1], "{at}");
         }
     }
+}
+
+#[test]
+fn one_exhausted_allowance_gets_one_line_on_the_media_sheet() {
+    let Shown { rt, agent, .. } = show(
+        (1280., 800.),
+        false,
+        Case::AllowanceExhausted,
+        |_, reply| {
+            let media = &mut reply["result"]["scope"]["media"];
+            media["allowances"].as_array_mut().unwrap().truncate(1);
+            media["limits"] = json!([]);
+        },
+    );
+    assert_one_warning(
+        &rt,
+        "one allowance",
+        "This goes over a media allowance.",
+        &[format!("{agent} · Video: $0.32 left of $2.")],
+    );
+    assert!(drawn(&rt, "All paid usage: $0.32 left of $2 today.").is_none());
+    assert_rows(&rt, "one allowance");
+}
+
+#[test]
+fn an_approval_list_media_request_without_a_project_has_no_project_row() {
+    let Shown { mut rt, agent, .. } = show((1280., 800.), false, Case::DefaultAsk, |_, reply| {
+        let scope = reply["result"]["scope"].as_object_mut().unwrap();
+        scope.remove("project_id");
+        scope
+            .get_mut("media")
+            .unwrap()
+            .as_object_mut()
+            .unwrap()
+            .remove("max_cost_nanos");
+    });
+    press(&mut rt, Key::Escape);
+    hit(&mut rt, crate::approvals_panel::TRIGGER, 0.);
+    hit(&mut rt, "approval-ask-el_1", 0.);
+    wait(&mut rt, "the listed media approval", |rt| {
+        rect_of(rt, FACTS).is_some()
+    });
+    assert!(drawn(&rt, &format!("{agent} asks")).is_some());
+    assert!(drawn(&rt, "Project").is_none());
+    assert!(drawn(&rt, "$1.12").is_some());
+    assert!(drawn(&rt, RESERVE).is_none());
+    assert_rows(&rt, "opened from Approvals");
 }
 
 #[test]
@@ -408,21 +374,15 @@ fn every_crossing_the_request_returns_shows_in_the_one_warning() {
             format!("{agent} · Video: $0.32 left of $2."),
             format!("{PROJECT} · All generated media: $1.32 left of $3 this month."),
             format!("{WORKSPACE} · Images: $0.90 left of $5 today."),
-            "All paid usage · Spending limit: $0.32 left of $2 today.".into(),
-            format!("{PROJECT} · Spending limit: $0.50 left of $10 this month."),
-            format!("{WORKSPACE} · Spending limit: $0.10 left of $3 today."),
-            format!("{sign_in} · Spending limit: $0.25 left of $1 today."),
-            format!("{agent} · Spending limit: $0.40 left of $20 this month."),
-            "Unknown sign-in · Spending limit: $1.00 left of $1 today.".into(),
+            "All paid usage: $0.32 left of $2 today.".into(),
+            format!("{PROJECT}: $0.50 left of $10 this month."),
+            format!("{WORKSPACE}: $0.10 left of $3 today."),
+            format!("{sign_in}: $0.25 left of $1 today."),
+            format!("{agent}: $0.40 left of $20 this month."),
+            "Unknown sign-in: $1.00 left of $1 today.".into(),
         ];
         let at = format!("at {size:?}");
-        assert_one_warning(
-            &rt,
-            &at,
-            "This request exceeds these allowances and spending limits.",
-            &lines,
-        );
-        assert_buttons(&rt, &at, size);
+        assert_one_warning(&rt, &at, SEVERAL, &lines);
     }
 }
 
@@ -448,15 +408,17 @@ fn long_names_and_fractions_of_a_cent_wrap_inside_the_card() {
         });
         let at = format!("at {size:?}");
         assert_eq!(agent, format!("{LONG} Fonso"));
-        assert_eq!(keyed(&rt, ALFONSO_KEY).text, Some(agent.clone()), "{at}");
+        assert_eq!(
+            keyed(&rt, "approval-prompt").text,
+            Some(format!("{agent} wants to make one 10-second video")),
+            "{at}"
+        );
         let project = format!("{LONG} Project");
         for words in [
             project.as_str(),
             &format!("{LONG} Model · {LONG} Provider"),
-            "$1.123456",
-            "· $1.680000001 to reserve",
-            "Approve once covers this request only. The provider may charge more than $1.680000001.",
-            &format!("{agent} · Video · One-off $2"),
+            "About $1.123456",
+            "$1.680000001 is reserved. The provider may charge more.",
         ] {
             assert!(drawn(&rt, words).is_some(), "{at}: {words:?} not drawn");
         }
@@ -473,19 +435,19 @@ fn long_names_and_fractions_of_a_cent_wrap_inside_the_card() {
         assert_one_warning(
             &rt,
             &at,
-            "This request exceeds these allowances and spending limits.",
+            SEVERAL,
             &[
                 format!("{agent} · Video: $0.32 left of $2."),
                 format!("{project} · All generated media: $1.32 left of $3 this month."),
-                "All paid usage · Spending limit: $0.32 left of $2 today.".into(),
+                "All paid usage: $0.32 left of $2 today.".into(),
             ],
         );
-        assert_buttons(&rt, &at, size);
+        assert_rows(&rt, &at);
     }
 }
 
 #[test]
-fn approve_once_and_deny_ready_on_the_first_press_and_send_their_choice_on_the_second() {
+fn media_answers_ready_on_the_first_press_and_send_on_the_second() {
     for size in SIZES {
         let Shown { mut rt, wire, .. } = show(size, true, Case::DefaultAsk, |_, _| {});
         hit(&mut rt, "option-1", 0.);
@@ -496,10 +458,15 @@ fn approve_once_and_deny_ready_on_the_first_press_and_send_their_choice_on_the_s
         );
         assert_eq!(
             keyed(&rt, "option-1").label.as_deref(),
-            Some("Approve once, 1, Press again to allow")
+            Some("Allow once, 1, Press again to allow")
         );
         hit(&mut rt, "option-1", 14.);
         assert_eq!(wire.borrow().len(), 1);
+        assert!(keyed(&rt, "option-1").disabled);
+        assert_eq!(
+            keyed(&rt, "ask-option-0-label").text.as_deref(),
+            Some(rules::SENDING_ANSWER)
+        );
         assert_eq!(sent(&wire)["params"]["elicitationId"], "el_1");
         assert_eq!(sent(&wire)["params"]["choiceId"], "allow_once");
 
@@ -517,7 +484,43 @@ fn approve_once_and_deny_ready_on_the_first_press_and_send_their_choice_on_the_s
 }
 
 #[test]
-fn tab_reaches_approve_once_then_deny_as_it_reaches_the_shared_rows() {
+fn media_allow_waits_for_the_end_of_the_card_in_a_small_window() {
+    use super::return_keys::physical_number;
+    use crate::screen_tests::read_card;
+
+    let small = (780., 360.);
+    let Shown { mut rt, wire, .. } = show(small, true, Case::AllowanceExhausted, |_, _| {});
+    wait(&mut rt, "the read-on button", |rt| {
+        rect_of(rt, sight::MORE).is_some()
+    });
+    assert!(keyed(&rt, "option-1").disabled);
+    physical_number(&mut rt, '1');
+    assert!(opened(&rt).armed.is_none(), "the unread press only scrolls");
+    assert!(wire.borrow().is_empty());
+    read_card(&mut rt);
+    assert!(!keyed(&rt, "option-1").disabled);
+    physical_number(&mut rt, '1');
+    assert!(
+        wire.borrow().is_empty(),
+        "the first read press only readies"
+    );
+    physical_number(&mut rt, '1');
+    assert_eq!(sent(&wire)["params"]["choiceId"], "allow_once");
+
+    let Shown { mut rt, wire, .. } = show(small, true, Case::AllowanceExhausted, |_, _| {});
+    wait(&mut rt, "the read-on button", |rt| {
+        rect_of(rt, sight::MORE).is_some()
+    });
+    assert!(!keyed(&rt, "option-2").disabled);
+    physical_number(&mut rt, '2');
+    assert!(wire.borrow().is_empty());
+    physical_number(&mut rt, '2');
+    assert_eq!(sent(&wire)["params"]["choiceId"], "deny");
+    assert_ne!(wire.borrow()[0].timeout().as_secs(), 300);
+}
+
+#[test]
+fn tab_reaches_allow_once_then_dont_allow_on_the_media_sheet() {
     let Shown { mut rt, .. } = show((1280., 800.), true, Case::RuleAsk, |_, _| {});
     let focused = |rt: &Runtime<App>| {
         rt.elements()
@@ -545,6 +548,49 @@ fn tab_reaches_approve_once_then_deny_as_it_reaches_the_shared_rows() {
 }
 
 #[test]
+fn media_quote_and_warnings_are_in_the_dialogs_accessible_description() {
+    use rune::accesskit::Role;
+
+    let Shown { rt, agent, .. } = show((1280., 800.), false, Case::AllowanceExhausted, |_, _| {});
+    let tree = rt.accessibility_tree();
+    let description = tree
+        .nodes
+        .iter()
+        .find_map(|(_, node)| {
+            (node.role() == Role::Dialog)
+                .then(|| node.description())
+                .flatten()
+        })
+        .unwrap();
+    let mut previous = 0;
+    for words in [
+        format!("{agent} wants to make one 10-second video"),
+        format!("Project: {PROJECT}"),
+        "Model: example-model · example-provider".into(),
+        "Cost: About $1.12".into(),
+        RESERVE.into(),
+        SEVERAL.into(),
+        format!("{agent} · Video: $0.32 left of $2."),
+        format!("{PROJECT} · All generated media: $1.32 left of $3 this month."),
+        "All paid usage: $0.32 left of $2 today.".into(),
+        "If you don’t answer: Don’t allow".into(),
+    ] {
+        assert_eq!(
+            description.matches(&words).count(),
+            1,
+            "{words:?} in {description}"
+        );
+        let at = description.find(&words).unwrap();
+        assert!(
+            at >= previous,
+            "{words:?} was read too early in {description}"
+        );
+        previous = at;
+    }
+    assert_rows(&rt, "spoken media choices");
+}
+
+#[test]
 fn a_window_that_only_looks_sends_neither_choice() {
     for size in SIZES {
         let Shown { mut rt, wire, .. } = show(size, true, Case::AllowanceExhausted, |_, _| {});
@@ -567,22 +613,27 @@ fn a_window_that_only_looks_sends_neither_choice() {
 
 #[test]
 fn closed_changed_and_covered_cards_send_nothing_more() {
-    // Answered elsewhere: the buttons stay, unavailable.
-    let Shown { mut rt, wire, .. } = show((1280., 800.), true, Case::DefaultAsk, |_, _| {});
-    number(&mut rt, "1");
-    number(&mut rt, "1");
-    assert_eq!(wire.borrow().len(), 1);
-    let why = "This approval was already answered with another choice.";
-    reply(&mut rt, &wire, Ok(Answered::Closed(why.into())));
-    assert!(drawn(&rt, why).is_some());
-    assert!(keyed(&rt, "option-1").disabled && keyed(&rt, "option-2").disabled);
-    for key in ["option-1", "option-2"] {
-        hit(&mut rt, key, 0.);
-        hit(&mut rt, key, 14.);
+    for why in [
+        "This approval was already answered with another choice.",
+        "This approval expired before the answer.",
+    ] {
+        let Shown { mut rt, wire, .. } = show((1280., 800.), true, Case::DefaultAsk, |_, _| {});
+        number(&mut rt, "1");
+        number(&mut rt, "1");
+        assert_eq!(wire.borrow().len(), 1);
+        reply(&mut rt, &wire, Ok(Answered::Closed(why.into())));
+        assert_eq!(keyed(&rt, "approval-status").text.as_deref(), Some(why));
+        assert!(rect_of(&rt, FACTS).is_some(), "the quote remains readable");
+        for key in ["option-1", "option-2"] {
+            let row = keyed(&rt, key);
+            assert!(row.disabled && !row.focusable);
+            hit(&mut rt, key, 0.);
+            hit(&mut rt, key, 14.);
+        }
+        number(&mut rt, "1");
+        number(&mut rt, "1");
+        assert_eq!(wire.borrow().len(), 1, "a closed card answered again");
     }
-    number(&mut rt, "1");
-    number(&mut rt, "1");
-    assert_eq!(wire.borrow().len(), 1, "a closed card answered again");
 
     // Changed between the two presses: the first press is taken back.
     let Shown { mut rt, wire, .. } = show((1280., 800.), true, Case::DefaultAsk, |_, _| {});
@@ -599,7 +650,7 @@ fn closed_changed_and_covered_cards_send_nothing_more() {
         "a press from before the change answered"
     );
 
-    // Covered by a reader: neither a press where Approve once stood nor
+    // Covered by a reader: neither a press where Allow once stood nor
     // its key reaches it.
     let Shown { mut rt, wire, .. } = show((1280., 800.), true, Case::DefaultAsk, |_, _| {});
     let approve = keyed(&rt, "option-1").rect;
@@ -639,7 +690,7 @@ fn unreadable_media_keeps_the_whole_question_and_only_offers_decline() {
                 }
             });
         assert!(drawn(&rt, "Generated media").is_none());
-        assert!(rect_of(&rt, BUTTONS_KEY).is_none());
+        assert!(rect_of(&rt, FACTS).is_none());
         let prompt = &rt.state.data.approvals.cards["el_1"].prompt;
         assert_eq!(prompt.contains('\n'), split);
         let question = drawn(&rt, prompt).expect("the complete spending question");
@@ -718,8 +769,7 @@ fn a_budget_approval_preserves_the_amount_and_scope_of_the_recorded_offer() {
                     "{case} {size:?} missing {words:?}"
                 );
             }
-            assert!(drawn(&rt, FIXED).is_none());
-            assert!(rect_of(&rt, TERMS_KEY).is_none());
+            assert!(rect_of(&rt, CROSSINGS_KEY).is_none());
         }
     }
 }
@@ -747,13 +797,12 @@ fn a_limit_card_keeps_the_shared_sheet() {
         assert!(drawn(&rt, "Generated media").is_none());
         assert!(drawn(&rt, "YOUR ANSWER").is_some());
         assert!(rect_of(&rt, "ask-option-0-label").is_some());
-        assert!(rect_of(&rt, "approval-media-facts").is_none());
-        assert!(rect_of(&rt, BUTTONS_KEY).is_none());
+        assert!(rect_of(&rt, CROSSINGS_KEY).is_none());
     }
 }
 
 #[test]
-fn a_different_grant_is_not_relabelled_approve_once() {
+fn a_different_media_grant_is_not_relabelled_allow_once() {
     let Shown { rt, wire, .. } = show((980., 640.), true, Case::DefaultAsk, |_, reply| {
         let grant = &mut reply["result"]["options"][0];
         assert_eq!(grant["id"], "allow_once");
@@ -761,8 +810,7 @@ fn a_different_grant_is_not_relabelled_approve_once() {
         grant["label"] = "Allow for this project".into();
     });
     assert!(wire.borrow().is_empty());
-    assert!(drawn(&rt, "Approve once").is_none());
-    assert!(rect_of(&rt, TERMS_KEY).is_none());
+    assert!(drawn(&rt, "Allow once").is_none());
     assert!(drawn(&rt, "Allow for this project").is_some());
 }
 
@@ -772,31 +820,38 @@ fn a_choice_with_extra_terms_keeps_its_detail() {
         reply["result"]["options"][0]["detail"] = "Includes the separate hosting fee.".into();
     });
     assert!(wire.borrow().is_empty());
-    assert!(rect_of(&rt, TERMS_KEY).is_none());
     assert!(drawn(&rt, "Includes the separate hosting fee.").is_some());
 }
 
 #[test]
-fn an_unfamiliar_silence_rule_keeps_the_shared_answers_under_the_compact_card() {
-    let silences: [fn(&mut Value); 2] = [
-        |reply| reply["result"]["noAnswer"] = "If you don't answer, the video is made.".into(),
-        |reply| reply["result"]["default"] = "allow_once".into(),
+fn a_media_card_keeps_the_service_silence_rule() {
+    type Silence = fn(&mut Value);
+    let silences: [(Silence, &str); 2] = [
+        (
+            |reply| reply["result"]["noAnswer"] = "If you don't answer, the video is made.".into(),
+            "If you don't answer, the video is made.",
+        ),
+        (
+            |reply| reply["result"]["default"] = "allow_once".into(),
+            "If you don’t answer: Allow once",
+        ),
     ];
-    for silence in silences {
+    for (silence, words) in silences {
         let Shown { rt, .. } = show((1280., 800.), false, Case::DefaultAsk, move |_, reply| {
             silence(reply)
         });
-        assert!(drawn(&rt, "Generated media").is_some());
-        assert!(rect_of(&rt, "approval-media-facts").is_some());
-        assert!(rect_of(&rt, BUTTONS_KEY).is_none());
+        assert!(rect_of(&rt, FACTS).is_some());
         assert!(drawn(&rt, "YOUR ANSWER").is_some());
         assert!(rect_of(&rt, "ask-option-0-label").is_some());
-        assert!(rect_of(&rt, "approval-no-answer").is_some());
+        assert_eq!(
+            keyed(&rt, "approval-no-answer").text.as_deref(),
+            Some(words)
+        );
     }
 }
 
 #[test]
-fn the_cards_own_warning_and_explanation_still_show_on_the_compact_card() {
+fn the_media_cards_own_warning_and_explanation_still_show() {
     let warning = "The provider is in preview.";
     let said = "Made for the launch page.";
     let Shown { rt, .. } = show(
@@ -808,7 +863,6 @@ fn the_cards_own_warning_and_explanation_still_show_on_the_compact_card() {
             reply["result"]["explanation"] = json!({"label": "Why", "text": said});
         },
     );
-    assert!(drawn(&rt, "Generated media").is_some());
     let own = keyed(&rt, "approval-warning-0");
     assert_eq!(own.label, Some(format!("Warning: {warning}")));
     assert!(drawn(&rt, warning).is_some());
@@ -819,7 +873,7 @@ fn the_cards_own_warning_and_explanation_still_show_on_the_compact_card() {
         "the card's explanation is not drawn"
     );
     assert!(rect_of(&rt, CROSSINGS_KEY).is_some());
-    assert!(rect_of(&rt, BUTTONS_KEY).is_some());
+    assert_rows(&rt, "the media card with its own warning");
 }
 
 #[test]
@@ -844,11 +898,12 @@ fn a_paired_computers_card_names_that_computer_in_its_head() {
         rect_of(rt, "approval-dialog").is_some()
     });
     let name = rt.state.data.approval_computer_name(computer);
+    let agent = &rt.state.model.agents[0].name;
     assert!(
-        drawn(&rt, &format!("Generated media on {name}")).is_some(),
+        drawn(&rt, &format!("{agent} on {name} asks")).is_some(),
         "the head doesn't name {name}"
     );
-    assert!(rect_of(&rt, BUTTONS_KEY).is_some());
+    assert_rows(&rt, "its paired computer");
 }
 
 /// The media card's answer pressed twice by `press`: the choices sent and
@@ -877,5 +932,48 @@ fn return_on_a_focused_media_answer_answers_as_its_number_key_does() {
     }
 }
 
-/// The two answers' flat faces, and how they hold under the pointer.
-mod commands;
+#[test]
+fn media_number_keys_keep_the_exact_legacy_answer_request() {
+    use super::return_keys::physical_number;
+    use crate::screen_tests::physical_return;
+
+    for case in [Case::DefaultAsk, Case::OrdinaryLimitOnly] {
+        for (digit, choice) in [('1', "allow_once"), ('2', "deny")] {
+            let Shown { mut rt, wire, .. } = show((1280., 800.), true, case, |_, reply| {
+                reply["result"]["round"] = 7.into();
+            });
+            assert_ne!(
+                super::return_keys::focused(&rt).as_deref(),
+                Some("option-1")
+            );
+            for _ in 0..2 {
+                physical_return(&mut rt);
+                settle(&mut rt, 2);
+            }
+            assert!(
+                wire.borrow().is_empty() && opened(&rt).armed.is_none(),
+                "no default answer"
+            );
+            physical_number(&mut rt, digit);
+            assert!(wire.borrow().is_empty());
+            physical_number(&mut rt, digit);
+            let sent = wire.borrow();
+            assert_eq!(sent.len(), 1, "{case:?}, {choice}");
+            let expected = serde_json::to_vec(&json!({
+                "method": "consent.answer",
+                "params": {
+                    "choiceId": choice,
+                    "clientFeatures": ["option-group"],
+                    "elicitationId": "el_1",
+                    "expectedRound": 7,
+                },
+            }))
+            .unwrap();
+            assert_eq!(sent[0].body(), expected);
+            assert_eq!(
+                sent[0].timeout().as_secs() == 300,
+                digit == '1' && case == Case::OrdinaryLimitOnly
+            );
+        }
+    }
+}

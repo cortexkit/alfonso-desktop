@@ -306,7 +306,11 @@ fn call(
             .call(
                 request.op(),
                 request.params(),
-                alfonso_core::wire::call_options(),
+                alfonso_core::wire::operation_options(
+                    request.op(),
+                    alfonso_core::wire::call_options(),
+                    None,
+                ),
             )
             .await;
         let event = event(result);

@@ -197,7 +197,8 @@ pub(super) fn controls(s: &App, which: impl Which, pane: u64) -> Vec<String> {
     };
     let waits = computer_changes(&s.data.computers, &question.computer).unpair_waits;
     let ticks = question.rows.iter();
-    let instead = removal::offered(s).then(|| removal::from_unpair_key(pane));
+    let instead =
+        removal::offers_instead(s, &question.computer).then(|| removal::from_unpair_key(pane));
     instead
         .into_iter()
         .chain(ticks.map(|(device, _)| tick_key(pane, &device.fingerprint)))

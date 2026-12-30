@@ -1,8 +1,0 @@
-[
-  {
-    "path": "fixtures/devices-computer-returned-v1-pretag/cases.json",
-    "category": "ip",
-    "sha256": "c14c42e644b619d5c9035b9fd7d3cb7b103321e059f78876d5132bb07b0c5894",
-    "reason": "Connected Devices production-handler samples use a synthetic LAN endpoint for the test computer."
-  }
-]

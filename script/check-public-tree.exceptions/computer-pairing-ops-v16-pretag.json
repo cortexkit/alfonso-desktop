@@ -1,0 +1,8 @@
+[
+  {
+    "path": "fixtures/computer-pairing-ops-v16-pretag/cases.json",
+    "category": "ip",
+    "sha256": "19f5051bf550dccea2e1670ef1ff53a0c734aacbd7ffc174c8bb5028a7e0a332",
+    "reason": "Connected Devices production-handler samples use the same synthetic LAN endpoint for the test computer as the earlier pairing recordings."
+  }
+]

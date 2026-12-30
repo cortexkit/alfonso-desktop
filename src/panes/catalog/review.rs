@@ -35,7 +35,7 @@ use alfonso_core::panes::catalog::review::{
 };
 use alfonso_core::panes::catalog::selection;
 use alfonso_core::panes::catalog::update::service::{Choice, DiscoveryStamp};
-use alfonso_core::panes::lasting::{Signs, Switched};
+use alfonso_core::panes::lasting::{Presented, Signs};
 use alfonso_core::wire::cloud_catalog::browse::Package;
 use alfonso_core::wire::outbox;
 use alfonso_core::wire::projects::kinds::Local;
@@ -70,6 +70,7 @@ pub(crate) use draw::{
 
 /// The button that approves: Install, or Update to the version.
 pub(crate) const INSTALL: &str = "catalog-review-install";
+pub(crate) const SET_UP: &str = "catalog-review-set-up-approvals";
 /// The button that closes the dialog: Cancel, Close or Done.
 pub(crate) const CANCEL: &str = "catalog-review-cancel";
 /// Try again, Review again or Check status.
@@ -121,11 +122,15 @@ pub struct Opened {
     pub(crate) computer: Option<String>,
     /// What the ticks in the review's lists of Fonsos sign, where those
     /// permissions count on several computers.
-    pub(super) signs: Switched<Signs>,
+    pub(super) signs: Presented<Signs>,
     lasting: signed::Lasting,
 }
 
 impl Opened {
+    pub(super) fn scene_without_setup(&mut self) {
+        self.lasting.scene_without_setup = true;
+    }
+
     /// Whether this computer is asking the person to verify it's them for
     /// what the review installs.
     pub(crate) fn verifies(&self) -> bool {
@@ -157,7 +162,7 @@ impl Opened {
             details_tab: None,
             drawn: None,
             computer: None,
-            signs: Switched::default(),
+            signs: Presented::default(),
             lasting: Default::default(),
         }
     }
@@ -364,7 +369,7 @@ fn open_release(
             details_tab: None,
             drawn: None,
             computer: None,
-            signs: Switched::default(),
+            signs: Presented::default(),
             lasting: Default::default(),
         })))
     };
@@ -511,7 +516,7 @@ pub(crate) fn open_approval(
             details_tab: None,
             drawn: None,
             computer,
-            signs: Switched::default(),
+            signs: Presented::default(),
             lasting: Default::default(),
         })))
     };
@@ -644,7 +649,7 @@ pub(crate) fn view_status(s: &mut App, pane: u64, control: String, key: &str, tx
             details_tab: None,
             drawn: None,
             computer,
-            signs: Switched::default(),
+            signs: Presented::default(),
             lasting: Default::default(),
         })))
     });
@@ -930,7 +935,7 @@ pub(crate) fn poll(s: &mut App, tx: &Tx) -> bool {
     if !local || dialog.attempt_key().is_some() {
         asks.extend(dialog.poll(attempts, &full, &mut keys));
     }
-    signed::follow(&mut opened);
+    signed::follow(s.data.signs_shared_permissions(), &mut opened);
     let origin = shown_origin(s, &opened.dialog);
     let shown_now = Now {
         origin: origin.as_ref(),
@@ -1015,7 +1020,7 @@ fn with_review_in<R>(
     let mut attempts =
         std::mem::take(&mut Shown::quiet(&mut s.data.cloud_catalog).reviews.attempts);
     let answer = act(s, &mut review, &mut attempts);
-    signed::follow(&mut review);
+    signed::follow(s.data.signs_shared_permissions(), &mut review);
     review.drawn = None;
     Shown::apply(&mut s.data.cloud_catalog, |held| {
         held.reviews.attempts = attempts;
@@ -1107,6 +1112,9 @@ pub(crate) fn install_pressed(s: &mut App, id: u64, drawn: &Drawn, tx: &mut Tx) 
         tx.instant();
         return;
     };
+    if !signed::same_declaration(s, review) {
+        return;
+    }
     // Permissions that count on several computers go only signed, and a
     // picture's ticks sign nothing.
     let signing = signed::signing(s, review);
@@ -1406,6 +1414,12 @@ pub(crate) fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return false;
     };
     let id = review.opening_id();
+    if let Some(offer) = review.lasting.setup_drawn.offer() {
+        if let Some(step) = offer.step {
+            signed::setup_pressed(s, id, &step, tx);
+        }
+        return true;
+    }
     let Some(drawn) = review.drawn.clone() else {
         return true;
     };

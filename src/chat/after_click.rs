@@ -58,8 +58,10 @@ fn box_in(s: &App, window: WindowId, pane: u64) -> Option<MessageBox> {
     match component {
         Component::Chat => {
             let (_, agent) = root.pane_subject(pane)?;
-            (s.has_chat_composer(agent) && s.data.moved_away(agent).is_none())
-                .then(|| MessageBox::Chat(ChatRef::Agent(agent).owned()))
+            (s.has_chat_composer(agent)
+                && s.data.archived_place(agent).is_none()
+                && s.data.moved_away(agent).is_none())
+            .then(|| MessageBox::Chat(ChatRef::Agent(agent).owned()))
         }
         Component::Room => room(),
         _ => None,

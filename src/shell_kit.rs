@@ -138,9 +138,8 @@ pub fn title_bar(s: &InWindow, cx: &mut Cx<App>, layer: &mut Vec<El>) -> El {
 
 /// The rail, open: the kit's sidebar, headed by the rail's own header, with
 /// one row for each Alfonso (its creature, its name, what it runs in, a
-/// count of what waits on the person or a spinner while it works), or, when
-/// the window's filter matches none, words saying so and a button that
-/// clears it, then the places and Settings as its foot.
+/// count of what waits on the person or a spinner while it works), then
+/// how many Fonsos a filter hides, and the places and Settings as its foot.
 /// Collapsed, it is `shell.rs`'s rail.
 pub fn rail(s: &InWindow, cx: &Cx<App>) -> El {
     let window = s.id();
@@ -151,22 +150,13 @@ pub fn rail(s: &InWindow, cx: &Cx<App>) -> El {
     let shown = s.shown_agents();
     let current = s.current_agent();
     let counts = s.model.need_counts();
+    let laid = lay_out(&s.model, &s.window().rail_list, &shown);
     let mut sidebar = Sidebar::new()
         .label("Fonsos")
-        .header(crate::rail::head::draw(s));
+        .header(crate::rail::head::draw(s, laid.hidden_waiting));
     // Rows under a workspace's heading are a section of the sidebar; rows
     // before any such heading stand in the list by themselves.
     let mut section: Option<SidebarSection> = None;
-    let laid = lay_out(&s.model, &s.window().rail_list, &shown);
-    // A filter that matches no Alfonso says so first, above any Alfonsos the
-    // view shows from outside it, once the fleet has answered.
-    if laid.stops.is_empty() && crate::rail::filter_answered(s, window) {
-        sidebar = sidebar.child(crate::rail::no_matches(
-            s,
-            "rail-no-matches".to_owned(),
-            crate::rail::RAIL_CLEAR,
-        ));
-    }
     for line in laid.rows {
         let row = match line {
             Row::Heading(Heading::Project(name)) => SidebarHeader::new(name).build(k),
@@ -191,8 +181,15 @@ pub fn rail(s: &InWindow, cx: &Cx<App>) -> El {
                 // An Alfonso with no session has no harness to name; its
                 // project stands in.
                 let start = s.data.chat_start(&agent.id);
+                let pause = (start.is_none()
+                    && agent.paused.is_some()
+                    && s.data.moved_away(&agent.id).is_none())
+                .then(|| alfonso_core::panes::alfonso::pause_words(agent, s.shown_now(), s.zone()))
+                .flatten();
                 let usual = if let Some(start) = start {
                     chat_start::short(start).to_owned()
+                } else if let Some(pause) = &pause {
+                    pause.line.clone()
                 } else if harness.is_empty() {
                     agent.project.clone()
                 } else {
@@ -220,18 +217,28 @@ pub fn rail(s: &InWindow, cx: &Cx<App>) -> El {
                     row = row.status(RowStatus::Busy);
                 }
                 let row = row.build(k).key(format!("rail-{}", agent.id));
+                let (row, spoken) = if let Some(pause) = &pause {
+                    (
+                        row.help(pause.explanation().to_owned()),
+                        pause.explanation(),
+                    )
+                } else {
+                    (row, usual.as_str())
+                };
                 // The kit names the row by its words, the arrow among them;
                 // a screen reader hears whom it reports to in words instead.
                 match nest.reports_to {
                     Some(supervisor) => {
-                        let name = if usual.is_empty() {
+                        let name = if spoken.is_empty() {
                             agent.name.clone()
                         } else {
-                            format!("{}, {usual}", agent.name)
+                            format!("{}, {spoken}", agent.name)
                         };
                         row.label(format!("{name}, reports to {supervisor}"))
                     }
-                    None if start.is_some() => row.label(format!("{}, {usual}", agent.name)),
+                    None if start.is_some() || pause.is_some() => {
+                        row.label(format!("{}, {spoken}", agent.name))
+                    }
                     None => row,
                 }
             }
@@ -243,6 +250,11 @@ pub fn rail(s: &InWindow, cx: &Cx<App>) -> El {
     }
     if let Some(done) = section {
         sidebar = sidebar.section(done);
+    }
+    if !s.window().quick_sessions.sessions
+        && let Some(summary) = crate::rail::filter_summary(s, laid.hidden, laid.hidden_waiting)
+    {
+        sidebar = sidebar.child(summary);
     }
     let places = crate::rail::places(s.views()).map(|view| {
         let id = view.id.clone();
@@ -274,5 +286,6 @@ pub fn rail(s: &InWindow, cx: &Cx<App>) -> El {
         .key("rail")
         .w(RAIL_OPEN)
         .h_full()
+        .on_focus_within_change(crate::rail::split::keyboard)
         .child(sidebar.footer(foot).build(k))
 }

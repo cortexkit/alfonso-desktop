@@ -775,7 +775,15 @@ mod tests {
         lay_out(&mut rt);
         let after = second.draw(&mut compositor, &mut rt);
         assert_eq!(compositor.gpu.as_ref().map(|gpu| gpu.paints), Some(1));
-        assert_eq!(after, before, "the new device draws the same brain");
+        // Two devices may round a colour differently, by one step at most.
+        let steps = |(a, b): (&u8, &u8)| a.abs_diff(*b);
+        let differ = after.iter().zip(&before).filter(|&pair| steps(pair) > 1);
+        assert_eq!(
+            (after.len(), differ.count()),
+            (before.len(), 0),
+            "the new device draws the same brain; the widest difference is {:?}",
+            after.iter().zip(&before).map(steps).max()
+        );
     }
 
     #[test]

@@ -71,6 +71,7 @@ struct Shared {
 struct Options {
     effects: bool,
     presence_review: bool,
+    presence_result: bool,
     watch_limit: u64,
     catalog_on_admission: bool,
     answer_unsubscribe: bool,
@@ -169,6 +170,7 @@ impl Peer {
                 options: Mutex::new(Options {
                     effects: false,
                     presence_review: false,
+                    presence_result: false,
                     watch_limit: 4,
                     catalog_on_admission: true,
                     answer_unsubscribe: true,
@@ -202,6 +204,10 @@ impl Peer {
     /// Only subsequent sessions see the changed hello.
     pub(super) fn announce_presence_review(&self, announces: bool) {
         self.shared.options().presence_review = announces;
+    }
+
+    pub(super) fn announce_presence_result(&self, announces: bool) {
+        self.shared.options().presence_result = announces;
     }
 
     /// From now on the peer speaks only this version of the protocol.
@@ -315,6 +321,9 @@ impl Shared {
         }
         if options.presence_review {
             features.push("presence-review-v1");
+        }
+        if options.presence_result {
+            features.push("presence-result-v1");
         }
         let params = HelloParams {
             max_body_bytes: DEFAULT_MAX_BODY_BYTES,

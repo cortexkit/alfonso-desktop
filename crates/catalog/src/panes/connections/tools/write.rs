@@ -4,7 +4,6 @@
 //! its result reads as.
 
 use std::fmt::Write as _;
-use std::time::Duration;
 
 use subc_client_rs::{CallError, CallOptions};
 
@@ -38,18 +37,13 @@ pub enum Deadline {
     Ordinary,
 }
 
-/// The wait of a [`Deadline::Confirmation`] call.
-pub const CONFIRMATION_WAIT: Duration = Duration::from_secs(300);
-
 impl Deadline {
-    pub fn options(self) -> CallOptions {
-        match self {
-            Self::Confirmation => CallOptions {
-                timeout: CONFIRMATION_WAIT,
-                ..crate::wire::call_options()
-            },
-            Self::Ordinary => crate::wire::call_options(),
-        }
+    pub fn options(self, op: Op) -> CallOptions {
+        crate::wire::operation_options(
+            op,
+            crate::wire::call_options(),
+            Some(self == Self::Confirmation),
+        )
     }
 }
 

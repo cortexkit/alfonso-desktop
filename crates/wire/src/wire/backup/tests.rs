@@ -179,6 +179,7 @@ fn backup_overview_keeps_absent_members_apart_from_known_ones() {
             state: State::UpToDate,
             code: None,
             sentence: None,
+            last_saved_at: None,
             paused: None,
             running: None,
             last_backup_at: Some(1_800_000_000_000),
@@ -194,6 +195,70 @@ fn backup_overview_keeps_absent_members_apart_from_known_ones() {
             setup: None,
         }
     );
+}
+
+#[test]
+fn backup_overview_and_watch_keep_changes_to_when_a_folder_was_saved() {
+    let all: Value = serde_json::from_str(include_str!(
+        "../../../../../fixtures/engram-folder-did-not-fit-1230-pretag/replies.json"
+    ))
+    .unwrap();
+    let first = &all["overview-project-folder-did-not-fit"]["reply"];
+    let last = &all["overview-project-folder-never-saved"]["reply"];
+    let before: Overview = answer(Ok(first.to_string().into_bytes()), "overview").unwrap();
+    let removed: Overview = body(last["result"].to_string().as_bytes(), "watch").unwrap();
+    assert_eq!(before.last_saved_at, Some(1_799_913_600_000));
+    assert_eq!(removed.last_saved_at, None);
+    assert_eq!(before.sentence, removed.sentence);
+    assert_ne!(before, removed);
+}
+
+#[test]
+fn backup_module_copy_sends_all_exact_paths_without_an_entry() {
+    let place = Place {
+        computer: "cedar".into(),
+        generation: 42,
+        manifest_id: Some("manifest-42".into()),
+        ..Place::default()
+    };
+    let paths = ["occipital/folder/a", "occipital/数据库"];
+    let copy = Restore::module_copy(&place, "occipital", paths, "/chosen/out".into()).unwrap();
+    assert_eq!(
+        copy.start("key"),
+        (
+            Op::BackupRestoreStart,
+            json!({
+                "device": "cedar", "generation": 42, "manifestId": "manifest-42", "paths": paths,
+                "targetRoot": "/chosen/out", "requestKey": "key"
+            })
+        )
+    );
+    let other = Restore::module_copy(&place, "occipital", paths, "/chosen/other".into()).unwrap();
+    assert_ne!(copy.operation(), other.operation());
+    assert_ne!(copy.retry_identity(), other.retry_identity());
+    assert!(
+        Restore::module_copy(
+            &place.down("occipital"),
+            "occipital",
+            paths,
+            "/chosen/out".into()
+        )
+        .is_none()
+    );
+}
+
+#[test]
+fn backup_usage_decodes_the_account_maximum_from_its_recorded_reply() {
+    let all: Value = serde_json::from_str(include_str!(
+        "../../../../../fixtures/engram-account-limit-1230-pretag/samples.json"
+    ))
+    .unwrap();
+    let bytes = all["/samples/usage"]["reply"].to_string().into_bytes();
+    let usage: Usage = answer(Ok(bytes), "usage").unwrap();
+    assert_eq!(usage.max_quota_bytes, Some(100_000_000_000));
+    assert_eq!(usage.limit_bytes, Some(1_000_000_000));
+    let earlier: Usage = answer(response("usage"), "usage").unwrap();
+    assert_eq!(earlier.max_quota_bytes, None);
 }
 
 #[test]

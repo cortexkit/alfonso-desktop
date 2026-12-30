@@ -11,6 +11,65 @@ const ROWS: &str = "fleet-rows-2";
 
 const CACHE_CARD_SIZE: [f32; 2] = [282., 380.];
 
+#[test]
+fn paused_fleet_card_and_sidebar_share_the_retry_line_without_resizing() {
+    use crate::rail_scenes::{PAUSE_NEXT, pause_fleet};
+
+    let active = |rt: &Runtime<App>, key: &str| {
+        rt.elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+            .unwrap()
+    };
+    let mut rt = window_starting((1440., 900.), |s| pause_fleet(s, false));
+    settle(&mut rt, 4);
+    let card = rt
+        .elements()
+        .into_iter()
+        .find(|e| {
+            !e.exiting
+                && e.label.as_deref() == Some("Mae")
+                && e.key.as_deref().is_some_and(|key| key.contains("-card-"))
+        })
+        .unwrap();
+    let card_key = card.key.as_deref().unwrap();
+    let rail = active(&rt, "rail-Mae");
+    let colin = active(&rt, "rail-Colin").rect;
+    let celia = active(&rt, "rail-Celia").rect;
+    rt.update(|s, _| pause_fleet(s, true));
+    settle(&mut rt, 4);
+    let words = "Paused, next try 2 Jan 23:15";
+    let why = "Paused: the account’s usage limit was reached. Next try: 2 Jan 23:15.";
+    let label = format!("Mae, {why}");
+    for key in ["rail-Mae", card_key] {
+        let element = active(&rt, key);
+        assert_eq!(element.help.as_deref(), Some(why));
+        assert_eq!(element.label.as_deref(), Some(label.as_str()));
+    }
+    assert_eq!(active(&rt, "rail-Mae").rect, rail.rect);
+    assert_eq!(active(&rt, "rail-Colin").rect, colin);
+    assert_eq!(active(&rt, "rail-Celia").rect, celia);
+    assert_eq!(active(&rt, card_key).rect[2..], card.rect[2..]);
+    let drawn = |rt: &Runtime<App>, words| {
+        rt.elements()
+            .iter()
+            .filter(|e| !e.exiting && e.text.as_deref() == Some(words) && !e.text_cut)
+            .count()
+    };
+    assert_eq!(drawn(&rt, words), 2);
+
+    rt.update(|s, _| s.model.now = PAUSE_NEXT);
+    settle(&mut rt, 4);
+    assert_eq!(drawn(&rt, words), 0);
+    assert_eq!(drawn(&rt, "Paused"), 2);
+    assert_eq!(active(&rt, "rail-Mae").rect, rail.rect);
+
+    rt.update(|s, _| pause_fleet(s, false));
+    settle(&mut rt, 4);
+    assert_eq!(drawn(&rt, "Paused"), 0);
+    assert_eq!(active(&rt, "rail-Mae").rect, rail.rect);
+}
+
 fn cache_card() -> Runtime<App> {
     fn draw(s: &App, _: &mut rune::Cx<App>) -> El {
         let agent = s.model.agent("Clio").unwrap();

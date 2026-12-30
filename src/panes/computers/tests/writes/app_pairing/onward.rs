@@ -589,7 +589,12 @@ fn onward_the_command_is_copied_and_says_so_until_the_strip_changes() {
     key(&mut rt, "y");
     assert_eq!(clipboard.content().unwrap().text(), id());
     key(&mut rt, "p");
-    notice(&mut rt, wire::Step::Waiting);
+    notice(
+        &mut rt,
+        wire::Step::Waiting {
+            peer_still_paired: false,
+        },
+    );
     let command = format!("ck callosum pair --computer {HERE_ID}");
     let copy = labelled(&rt, pairing_words::COPY_COMMAND).expect("Copy beside the command");
     let pane = pane_id(&rt);
@@ -608,7 +613,12 @@ fn onward_the_command_is_copied_and_says_so_until_the_strip_changes() {
     assert_eq!(clipboard.revision(), copies + 1);
     rt.frame(5.);
     assert!(labelled(&rt, "Copied").is_some(), "it didn't last");
-    notice(&mut rt, wire::Step::Connecting);
+    notice(
+        &mut rt,
+        wire::Step::Connecting {
+            peer_still_paired: false,
+        },
+    );
     assert!(labelled(&rt, "Copied").is_none(), "the strip changed");
     assert!(labelled(&rt, pairing_words::COPY_COMMAND).is_some());
     assert_eq!(seen.ops(), [Op::CallosumPairOpen]);
@@ -695,9 +705,9 @@ fn onward_a_missing_computer_has_its_commands_under_the_list() {
         assert_eq!(words[0], *left.get_or_insert(words[0]));
         if let Some(last) = count.checked_sub(1) {
             assert!(ask > top_of(&rt, &format!("Computer {last}")).unwrap());
-            assert!(!shows(&rt, "No other computers on this account."));
+            assert!(!shows(&rt, "No other computer is connected yet."));
         } else {
-            let list = top_of(&rt, "No other computers on this account.").unwrap();
+            let list = top_of(&rt, "No other computer is connected yet.").unwrap();
             assert!(
                 ask > list && ask - list < 60.,
                 "the lines stand {} points under the empty list",

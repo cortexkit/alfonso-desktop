@@ -6,7 +6,7 @@ use super::*;
 macro_rules! resume {
     ($name:literal) => {
         include_str!(concat!(
-            "../../../../fixtures/flow-decision-phone-v1.6-pretag/decision-resume-",
+            "../../../../fixtures/flow-decision-phone-v1.6/decision-resume-",
             $name,
             "-request.json"
         ))

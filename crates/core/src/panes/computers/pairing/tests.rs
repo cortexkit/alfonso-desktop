@@ -2,6 +2,12 @@ use super::*;
 
 const BOX: &str = "9d4177b0e2c51a0844f6b3d9c07e5a12";
 const HERE: &str = "51c309aa7e42d1b86f03c4d72a90e6f5";
+const WAITING: Step = Step::Waiting {
+    peer_still_paired: false,
+};
+const CONNECTING: Step = Step::Connecting {
+    peer_still_paired: false,
+};
 
 /// The strip and the presses where only the two computers pair.
 fn strip(
@@ -98,7 +104,7 @@ fn words(parts: &[Part]) -> Vec<String> {
         .map(|part| match part {
             Part::Title(words) => format!("# {words}"),
             Part::Code(words) => format!("code {words}"),
-            Part::Line(words) => words.clone(),
+            Part::Line(words) | Part::PeerStillPaired(words) => words.clone(),
             Part::Tick { label, ticked } => {
                 format!("[{}] {label}", if *ticked { "x" } else { " " })
             }
@@ -136,11 +142,11 @@ fn the_waiting_title_follows_online_without_taking_away_cancel() {
     for online in [Some(false), Some(true), None] {
         let mut candidate = computer("available");
         candidate.online = online;
-        for step in [Step::Opening, Step::Waiting, Step::Connecting] {
+        for step in [Step::Opening, WAITING, CONNECTING] {
             let pairing = at(step.clone());
             let parts = strip(&candidate, names(), &pairing, None, 1_000_000);
             let title = match step {
-                Step::Connecting => "# Connecting to Build box\u{2026}".to_string(),
+                Step::Connecting { .. } => "# Connecting to Build box\u{2026}".to_string(),
                 _ if online == Some(false) => "# Waiting for Build box to come online".into(),
                 _ => "# Waiting for Build box".into(),
             };
@@ -149,6 +155,35 @@ fn the_waiting_title_follows_online_without_taking_away_cancel() {
             let baseline = strip(&computer("available"), names(), &pairing, None, 1_000_000);
             assert_eq!(parts[1..], baseline[1..]);
         }
+    }
+}
+
+#[test]
+fn pairing_places_the_peer_still_paired_explanation_after_the_heading() {
+    let note = Part::PeerStillPaired(
+        "Build box still has this computer as paired. Unpair this computer there, then pair again there."
+            .into(),
+    );
+    for (without, with) in [
+        (
+            WAITING,
+            Step::Waiting {
+                peer_still_paired: true,
+            },
+        ),
+        (
+            CONNECTING,
+            Step::Connecting {
+                peer_still_paired: true,
+            },
+        ),
+    ] {
+        let mut expected = parts(&at(without), None);
+        expected.insert(1, note.clone());
+        assert_eq!(parts(&at(with), None), expected);
+    }
+    for step in [Step::Opening, code(false), Step::Expired { here: true }] {
+        assert!(!parts(&at(step), None).contains(&note));
     }
 }
 
@@ -272,13 +307,13 @@ fn pair_waits_for_an_available_computer_and_no_other_pairing() {
         [Action::Pair]
     );
     assert!(offers(&computer("unavailable"), &Pairing::default()).is_empty());
-    assert!(offers(&computer("available"), &other(Step::Waiting)).is_empty());
+    assert!(offers(&computer("available"), &other(WAITING)).is_empty());
     assert_eq!(
         offers(&computer("available"), &other(Step::Expired { here: true })),
         [Action::Pair]
     );
     assert_eq!(
-        press(Action::Pair, &computer("available"), &other(Step::Waiting)),
+        press(Action::Pair, &computer("available"), &other(WAITING)),
         Press::Ignore
     );
     assert!(shows(&computer("available"), &Pairing::default()));
@@ -297,7 +332,7 @@ fn pair_waits_for_an_available_computer_and_no_other_pairing() {
 /// the window is known.
 #[test]
 fn waiting_says_what_to_do_there_with_the_command_and_the_time_left() {
-    let waiting = words(&parts(&at(Step::Waiting), None));
+    let waiting = words(&parts(&at(WAITING), None));
     assert_eq!(
         waiting,
         [
@@ -309,7 +344,7 @@ fn waiting_says_what_to_do_there_with_the_command_and_the_time_left() {
             "[Cancel (c)]",
         ]
     );
-    let connecting = words(&parts(&at(Step::Connecting), None));
+    let connecting = words(&parts(&at(CONNECTING), None));
     assert_eq!(connecting[0], "# Connecting to Build box\u{2026}");
     assert_eq!(connecting[1..], waiting[1..]);
     // Before Callosum names the window there is nothing to cancel yet, and
@@ -324,7 +359,7 @@ fn waiting_says_what_to_do_there_with_the_command_and_the_time_left() {
             here_id: None,
             ..names()
         },
-        &at(Step::Waiting),
+        &at(WAITING),
         None,
         1_000_000,
     );
@@ -356,7 +391,7 @@ fn the_code_asks_whether_both_computers_show_it() {
 
 fn next_events(id: &str) -> Vec<serde_json::Value> {
     let vectors: serde_json::Value =
-        serde_json::from_str(fixture!("computer-pairing-ops-v13-pretag/cases.json")).unwrap();
+        serde_json::from_str(fixture!("computer-pairing-ops-v13/cases.json")).unwrap();
     vectors["cases"]
         .as_array()
         .unwrap()
@@ -370,7 +405,7 @@ fn next_events(id: &str) -> Vec<serde_json::Value> {
 
 #[test]
 fn callosum_recordings_the_second_person_gets_the_new_pairing_deadline() {
-    let mut pairing = at(Step::Waiting);
+    let mut pairing = at(WAITING);
     let events = next_events("watch_live_to_paired");
     // At the instant the other person says yes, the first deadline has only
     // 75 seconds left, while the person here gets another full two minutes.
@@ -793,9 +828,9 @@ fn a_refused_answer_says_why_while_the_pairing_goes_on() {
 #[test]
 fn the_summary_says_pairing_while_under_way() {
     assert_eq!(summary(&computer("available")), "Linux · Pairing\u{2026}");
-    assert!(under_way(&at(Step::Waiting), BOX));
+    assert!(under_way(&at(WAITING), BOX));
     assert!(!under_way(&at(Step::Expired { here: false }), BOX));
-    assert!(!under_way(&at(Step::Waiting), HERE));
+    assert!(!under_way(&at(WAITING), HERE));
 }
 
 /// A computer with the ID of one that is paired here, because it was set up

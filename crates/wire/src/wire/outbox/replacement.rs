@@ -2,10 +2,7 @@
 //! The old id, the selected model and the new id survive a lost reply. Chat
 //! Views verifies the old receipt and the contents before accepting a new one.
 
-use super::{
-    Delivery, Listed, Op, Outbox, Promote, SendState, Sent, Upload, Write, file_part, new_id, size,
-    upload,
-};
+use super::{Delivery, Home, Listed, Op, Outbox, Promote, SendState, Sent, Write, new_id, size};
 use crate::wire::head_model::Selection;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -15,10 +12,20 @@ use subc_client_rs::CallError;
 pub struct Replacement {
     previous: String,
     model: Selection,
+    /// Only a reviewed model change sends the selection to Chat Views.
+    #[serde(default = "reviewed_model")]
+    on_change: bool,
+    /// A retry of another device's message owns no local message content.
+    #[serde(default)]
+    listed_only: bool,
     /// Only a positive receipt for the preceding replacement releases this
     /// request. An empty queue or the absence of an entry is not a receipt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) after: Option<String>,
+}
+
+fn reviewed_model() -> bool {
+    true
 }
 
 impl Sent {
@@ -26,17 +33,28 @@ impl Sent {
         self.replacement.as_ref().map(|r| &r.model)
     }
 
-    /// A message from another device has no local outbox entry. Chat Views still
-    /// checks for the exact original content before accepting this retry.
-    pub fn replace_words(mut self, previous: &str, model: &Selection) -> Self {
-        self.steer = false;
-        self.into_turn = false;
+    /// Reserve ids without copying a listed message's caption or files into an outbox message.
+    pub fn retry_listed(mut self, previous: &str, model: &Selection) -> Self {
         self.replacement = Some(Box::new(Replacement {
             previous: previous.into(),
             model: model.clone(),
+            on_change: false,
+            listed_only: true,
             after: None,
         }));
         self
+    }
+
+    pub fn is_listed_retry(&self) -> bool {
+        self.replacement.as_ref().is_some_and(|r| r.listed_only)
+    }
+
+    /// Only a readback for both ids can let another press repeat a lost request.
+    pub fn can_repeat_listed_retry(&self, now: i64) -> bool {
+        self.is_listed_retry()
+            && matches!(self.state, SendState::Unknown(_))
+            && self.listed.never_seen()
+            && !self.late_repeat(now)
     }
 
     pub fn unsaved_replacement(&self) -> Delivery {
@@ -51,7 +69,26 @@ impl Sent {
 }
 
 impl Outbox {
-    /// Reserve every id in the reviewed order before the first upload. The
+    /// Repeat only the request whose ids were just checked, never a new message.
+    pub fn repeat_listed_retry(&mut self, id: &str, home: &Home<'_>, now: i64) -> bool {
+        let Some(sent) = self.sent.iter_mut().find(|sent| sent.id == id) else {
+            return false;
+        };
+        if !sent.can_repeat_listed_retry(now)
+            || sent.agent != home.agent
+            || !sent.can_retry_at(home.computer, home.chat)
+            || sent.runner() != home.runner
+        {
+            return false;
+        }
+        sent.state = SendState::Sending;
+        sent.listed = Listed::default();
+        sent.binding = home.binding;
+        sent.pressed = Some(now);
+        true
+    }
+
+    /// Reserve every id in the reviewed order before the first request. The
     /// caller persists this single outbox snapshot before dispatching its head.
     pub fn replace_in_order(
         &mut self,
@@ -69,7 +106,7 @@ impl Outbox {
         let mut first = None;
         let mut after = None;
         for original in review.messages() {
-            let id = self.replace_quota(original, model, now)?;
+            let id = self.reserve(original, model, now, true)?;
             let next = self.sent.iter_mut().find(|sent| sent.id == id)?;
             next.replacement.as_mut()?.after = after;
             first.get_or_insert_with(|| id.clone());
@@ -144,11 +181,42 @@ impl Outbox {
         if !self.can_replace(reviewed, model) {
             return None;
         }
+        self.reserve(reviewed, model, now, false)
+    }
+
+    /// The caller matched the refusal in the live list. Only an ended local
+    /// send can make way for that original without losing a pending request.
+    pub fn replace_refusal(
+        &mut self,
+        reviewed: &Sent,
+        model: &Selection,
+        now: i64,
+    ) -> Option<String> {
+        if self.has_move_queue(&reviewed.agent)
+            || !reviewed.goes_as_new()
+            || reviewed.uncertain
+            || reviewed.replacement.is_some()
+            || reviewed.waiting(|| now)
+        {
+            return None;
+        }
+        self.reserve(reviewed, model, now, false)
+    }
+
+    fn reserve(
+        &mut self,
+        reviewed: &Sent,
+        model: &Selection,
+        now: i64,
+        on_change: bool,
+    ) -> Option<String> {
         let sent = self.sent.iter_mut().find(|sent| **sent == *reviewed)?;
         let previous = std::mem::replace(&mut sent.id, new_id());
         sent.replacement = Some(Box::new(Replacement {
             previous,
             model: model.clone(),
+            on_change,
+            listed_only: false,
             after: None,
         }));
         sent.state = SendState::Sending;
@@ -164,13 +232,6 @@ impl Outbox {
         sent.ready = false;
         sent.listed = Listed::default();
         sent.earlier_ids.clear();
-        // A project path is already part of the original text. The matching
-        // bytes of a prompt file, on the other hand, need a fresh upload.
-        for upload in &mut sent.uploads {
-            if !matches!(upload, Upload::Done(_)) {
-                *upload = Upload::NotDone;
-            }
-        }
         Some(sent.id.clone())
     }
 }
@@ -190,30 +251,22 @@ struct Receipt {
 }
 
 impl Replacement {
-    fn params(&self, sent: &Sent, parts: Vec<Value>) -> Value {
-        let paths = sent
-            .uploads
-            .iter()
-            .filter_map(|u| match u {
-                Upload::Done(path) => Some(path.clone()),
-                _ => None,
-            })
-            .collect::<Vec<_>>();
-        let mut model = json!({
-            "provider": self.model.provider,
-            "model": self.model.model,
-            "serviceTier": self.model.tier(),
-        });
-        if let Some(variant) = &self.model.variant {
-            model["variant"] = variant.clone().into();
-        }
+    fn params(&self, sent: &Sent) -> Value {
+        // Chat Views owns the original contents, even when this device has a copy.
         let mut body = json!({
             "session": sent.session, "harness": sent.harness,
             "previousClientMessageId": self.previous, "clientMessageId": sent.id,
-            "model": model, "text": upload::text_naming(&sent.text,&paths),
         });
-        if !parts.is_empty() {
-            body["parts"] = parts.into();
+        if self.on_change {
+            let mut model = json!({
+                "provider": self.model.provider,
+                "model": self.model.model,
+                "serviceTier": self.model.tier(),
+            });
+            if let Some(variant) = &self.model.variant {
+                model["variant"] = variant.clone().into();
+            }
+            body["model"] = model;
         }
         body
     }
@@ -245,7 +298,7 @@ impl Replacement {
                 | "client_message_id_conflict"
                 | "replaced_send_unproven"
                 | "send_id_reuse" => return SendState::Unconfirmed,
-                "upload_unknown" | "upload_expired" | "invalid_request" if !sent.uncertain => {
+                "retry_incomplete" | "invalid_request" if !sent.uncertain => {
                     return SendState::NotSent(
                         "the chat couldn’t verify the original message and its attachments".into(),
                     );
@@ -272,32 +325,13 @@ impl Replacement {
             || self.previous.is_empty()
             || sent.steer
             || sent.into_turn
-            || sent.files.len() != sent.uploads.len()
-            || !sent.missing.is_empty()
         {
             return SendState::Unconfirmed;
         }
-        let mut parts = Vec::new();
-        for (file, upload) in sent.files.iter().zip(&sent.uploads) {
-            if matches!(upload, Upload::Done(_)) {
-                continue;
-            }
-            let Ok(id) = upload::retry_attachment(
-                write,
-                &sent.harness,
-                &sent.session,
-                file,
-                sent.text.is_empty(),
-            )
-            .await
-            else {
-                return SendState::NotSent(
-                    "the original attachment couldn’t be sent to this model".into(),
-                );
-            };
-            parts.push(file_part(file, &id));
+        let params = self.params(sent);
+        if sent.late_repeat(now()) {
+            return SendState::Unconfirmed;
         }
-        let params = self.params(sent, parts);
         match size::send_op(write, Op::OccipitalRetryUnsent, &params, limit, now).await {
             Ok(result) => Self::answer(sent, result),
             Err(over) => SendState::TooLong(over),
@@ -333,6 +367,71 @@ impl Replacement {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::wire::outbox::Upload;
+    use alfonso_chat::list::shared::Held;
+
+    #[test]
+    fn a_listed_retry_needs_readback_for_both_ids_and_cannot_repeat_after_47_hours() {
+        let model = Selection {
+            provider: "sample".into(),
+            model: "green".into(),
+            variant: None,
+            service_tier: None,
+        };
+        let mut sent = Sent::for_test("", SendState::Sending).retry_listed("phone", &model);
+        sent.at = 1_000;
+        sent.computer = Some("workshop".into());
+        let key = (sent.harness.clone(), sent.session.clone());
+        let agent = sent.agent.clone();
+        let home = Home {
+            agent: &agent,
+            chat: &key,
+            runner: None,
+            computer: Some("workshop"),
+            binding: Some(12),
+        };
+        sent.runner = None;
+        let id = sent.id.clone();
+        let ids = [id.clone()];
+        let deadline = sent.at + 47 * 60 * 60 * 1_000;
+        let mut outbox = Outbox::default();
+        outbox.sent.push(sent);
+        let lose = |outbox: &mut Outbox| {
+            let sent = outbox.get(&id).unwrap();
+            let state = Replacement::answer(&sent, Ok(b"{}".to_vec()));
+            outbox.apply_delivery_at(&id, Replacement::delivery(&sent, state), 2_000);
+        };
+        lose(&mut outbox);
+        assert!(!outbox.repeat_listed_retry(&id, &home, deadline - 1));
+        outbox.asked(&ids);
+        assert!(!outbox.confirm_missing_listed_retries(&ids, &Held::new()));
+        assert!(!outbox.never_seen(&ids));
+        assert!(!outbox.repeat_listed_retry(&id, &home, deadline - 1));
+
+        let mut held = Held::new();
+        held.opened(&serde_json::from_value(json!({
+            "log":"same", "asOf":1, "stretches":[{}], "entries":[{
+                "id":"phone", "kind":"person", "state":"refused", "simple":true,
+                "rev":1, "place":"~00001", "content":{"state":"unsent", "reason":"error", "text":"Caption"}
+            }]
+        })).unwrap());
+        assert_eq!(outbox.asks_for(&key.1, &key.0, &held), ids);
+        outbox.asked(&ids);
+        assert!(outbox.confirm_missing_listed_retries(&ids, &held));
+        outbox.answered(&ids);
+        assert!(!outbox.repeat_listed_retry(
+            &id,
+            &Home {
+                computer: Some("shed"),
+                ..home
+            },
+            deadline - 1
+        ));
+        assert!(!outbox.repeat_listed_retry(&id, &home, deadline));
+        assert!(outbox.repeat_listed_retry(&id, &home, deadline - 1));
+        assert!(!outbox.repeat_listed_retry(&id, &home, deadline - 1));
+        assert_eq!(outbox.get(&id).unwrap().replacing(), Some("phone"));
+    }
 
     #[test]
     fn recorded_retry_receipts_and_refusals() {
@@ -343,6 +442,8 @@ mod tests {
         let retry = Replacement {
             after: None,
             previous: "first".into(),
+            on_change: true,
+            listed_only: false,
             model: Selection {
                 provider: "sample".into(),
                 model: "green".into(),
@@ -351,28 +452,54 @@ mod tests {
             },
         };
         let expected: Value =
-            serde_json::from_str(fixture!("chat-retry-unsent-v1/08-desktop.request.json")).unwrap();
+            serde_json::from_str(fixture!("chat-retry-unsent-v2/08-desktop.request.json")).unwrap();
         assert_eq!(
             expected,
-            json!({"method":Op::OccipitalRetryUnsent.name(),"params":retry.params(&sent,vec![])})
+            json!({"method":Op::OccipitalRetryUnsent.name(),"params":retry.params(&sent)})
         );
         assert_eq!(
             Replacement::answer(
                 &sent,
-                Ok(fixture!("chat-retry-unsent-v1/08-desktop.json")
+                Ok(fixture!("chat-retry-unsent-v2/08-desktop.json")
                     .as_bytes()
                     .to_vec())
             ),
             SendState::Held
         );
         sent.id = "retry".into();
+        let retry = Replacement {
+            on_change: false,
+            ..retry
+        };
+        for raw in [
+            fixture!("chat-retry-unsent-v2/05-file-only.request.json"),
+            fixture!("chat-retry-unsent-v2/07-lost-receipt.request.json"),
+        ] {
+            let expected: Value = serde_json::from_str(raw).unwrap();
+            assert_eq!(expected["params"], retry.params(&sent));
+        }
+        let incomplete = || {
+            Err(CallError::Module(
+                serde_json::from_str(fixture!("chat-retry-unsent-v2/02-missing.json")).unwrap(),
+            ))
+        };
+        assert!(matches!(
+            Replacement::answer(&sent, incomplete()),
+            SendState::NotSent(_)
+        ));
+        sent.uncertain = true;
+        assert!(matches!(
+            Replacement::answer(&sent, incomplete()),
+            SendState::Unknown(_)
+        ));
+        sent.uncertain = false;
         for (raw, expected) in [
             (
-                fixture!("chat-retry-unsent-v1/05-file-only.json"),
+                fixture!("chat-retry-unsent-v2/05-file-only.json"),
                 SendState::Held,
             ),
             (
-                fixture!("chat-retry-unsent-v1/07-lost-receipt.json"),
+                fixture!("chat-retry-unsent-v2/07-lost-receipt.json"),
                 SendState::Taken,
             ),
         ] {
@@ -382,11 +509,10 @@ mod tests {
             );
         }
         for raw in [
-            fixture!("chat-retry-unsent-v1/01-reordered.json"),
-            fixture!("chat-retry-unsent-v1/02-missing.json"),
-            fixture!("chat-retry-unsent-v1/03-invalid-model.json"),
-            fixture!("chat-retry-unsent-v1/04-stale.json"),
-            fixture!("chat-retry-unsent-v1/06-claimed.json"),
+            fixture!("chat-retry-unsent-v2/01-reordered.json"),
+            fixture!("chat-retry-unsent-v2/03-invalid-model.json"),
+            fixture!("chat-retry-unsent-v2/04-stale.json"),
+            fixture!("chat-retry-unsent-v2/06-claimed.json"),
         ] {
             let reply = Err(CallError::Module(serde_json::from_str(raw).unwrap()));
             assert!(!matches!(
@@ -397,7 +523,7 @@ mod tests {
     }
 
     #[test]
-    fn a_retry_never_sends_a_steer_and_keeps_paths_and_prompt_parts_in_order() {
+    fn a_model_retry_never_sends_a_steer_text_paths_or_files() {
         let model = Selection {
             provider: "other".into(),
             model: "chosen".into(),
@@ -407,6 +533,8 @@ mod tests {
         let retry = Replacement {
             after: None,
             previous: "old".into(),
+            on_change: true,
+            listed_only: false,
             model,
         };
         let mut sent = Sent::for_test("Original words", SendState::Sending);
@@ -415,18 +543,13 @@ mod tests {
             Upload::NotDone,
             Upload::NotDone,
         ];
-        let files = vec![
-            json!({"attachment_id":"one"}),
-            json!({"attachment_id":"two"}),
-        ];
-        let params = retry.params(&sent, files.clone());
+        let params = retry.params(&sent);
         assert_eq!(Op::OccipitalRetryUnsent.name(), "session.retry_unsent");
         assert_eq!(
             params,
             json!({
                 "harness":"opencode", "session":"ses_a", "clientMessageId":"client-1",
-                "previousClientMessageId":"old", "parts":files,
-                "text":"Original words\n\nUploaded file: /work/file.txt",
+                "previousClientMessageId":"old",
                 "model":{"provider":"other","model":"chosen","variant":"high","serviceTier":"standard"}
             })
         );

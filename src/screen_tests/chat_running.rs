@@ -191,7 +191,7 @@ fn a_conversation_names_the_newest_running_call_until_the_run_ends() {
     // A newer call starts that no message brought yet: its tool's name says
     // it.
     runs(&w, &running_page(), newer_read());
-    line_becomes(&mut w, "the newer call named", "Using read");
+    line_becomes(&mut w, "the newer call named", "Reading a file");
     assert_eq!(entries(&w.rt, &agent), held);
     // It ends and the older one is named again.
     let page = running_page();
@@ -222,112 +222,66 @@ fn a_conversation_names_the_newest_running_call_until_the_run_ends() {
     line_becomes(&mut w, "the next turn thinking", "Thinking");
 }
 
+/// Most of a turn is thinking between two steps. Going back to "Thinking" each
+/// time would hide what the Fonso is at, so the line keeps the newest step
+/// until the next one begins, also under a message that the Fonso has written.
 #[test]
-fn brief_calls_leave_only_the_newest_description_until_its_reading_time_ends() {
+fn the_line_keeps_the_newest_step_while_the_turn_goes_on() {
     use std::time::{Duration, Instant};
     let mut w = window(Level::Conversation, running_page(), |_| {});
     let start = Instant::now();
-    let at = |ms| Some(start + Duration::from_millis(ms));
-    w.rt.state.test_reveal_at = at(0);
-    line_becomes(&mut w, "the first call", "Run the example tests");
-    w.rt.state.test_reveal_at = at(80);
-    runs(&w, &running_page(), Value::Null);
-    let left = |w: &mut Paired| w.rt.state.draw_chat_lists().1;
+    w.rt.state.test_reveal_at = Some(start);
+    line_becomes(&mut w, "the first step", "Run the example tests");
     let key = w.rt.state.data.chat_of(&w.agent).unwrap();
-    w.until("the first call ended", |rt| {
-        rt.state
-            .data
-            .chat_drawn
-            .now(&key)
-            .is_some_and(|now| now.running().is_none())
-    });
+    let ends = |w: &mut Paired| {
+        runs(w, &running_page(), Value::Null);
+        w.until("the call ended", |rt| {
+            let now = rt.state.data.chat_drawn.now(&key);
+            now.is_some_and(|now| now.running().is_none())
+        });
+    };
+    ends(&mut w);
+    w.rt.state.test_reveal_at = Some(start + Duration::from_secs(3600));
+    w.idle();
     assert!(line_says(&w.rt, "Run the example tests"));
-    assert_eq!(left(&mut w), Some(Duration::from_millis(1420)));
-    w.rt.state.test_reveal_at = at(115);
-    runs(&w, &running_page(), newer_read());
-    line_becomes(&mut w, "the next call, without waiting", "Using read");
-    w.rt.state.test_reveal_at = at(200);
-    runs(&w, &running_page(), Value::Null);
-    w.until("the newer call ended", |rt| {
-        rt.state
-            .data
-            .chat_drawn
-            .now(&key)
-            .is_some_and(|now| now.running().is_none())
-    });
-    assert_eq!(left(&mut w), Some(Duration::from_millis(1415)));
-    w.rt.state.test_reveal_at = at(1614);
-    assert_eq!(left(&mut w), Some(Duration::from_millis(1)));
-    assert!(line_says(&w.rt, "Using read"));
-    w.rt.state.test_reveal_at = at(1615);
-    line_becomes(&mut w, "the deadline without a new chat event", "Thinking");
-    assert!(left(&mut w).is_none());
-}
 
-#[test]
-fn no_reading_delay_after_a_long_call_a_pause_a_new_turn_or_a_reply() {
-    use std::time::{Duration, Instant};
-    for case in ["long", "pause", "new", "reply"] {
-        let mut w = window(Level::Conversation, running_page(), |_| {});
-        let start = Instant::now();
-        w.rt.state.test_reveal_at = Some(start);
-        line_becomes(&mut w, "the running call", "Run the example tests");
-        let key = w.rt.state.data.chat_of(&w.agent).unwrap();
-        let ms = if case == "long" { 2200 } else { 70 };
-        w.rt.state.test_reveal_at = Some(start + Duration::from_millis(ms));
-        runs(&w, &running_page(), Value::Null);
-        match case {
-            "pause" | "new" => {
-                let state = if case == "pause" { "paused" } else { "active" };
-                let mut run = json_of(&running_page())["result"]["lastRun"].clone();
-                run["state"] = state.into();
-                if case == "new" {
-                    run["runId"] = "different-run".into();
-                }
-                w.here
-                    .chat_goes_on(&key.1, |list| list.stands(json!({"lastRun":run})));
-            }
-            "reply" => {
-                // Conversation shows an assistant message while it is being
-                // written. A passage between two calls is not a message.
-                w.here.chat_goes_on(&key.1, |list| {
-                    list.writes(&json!({
-                        "messageId": "next", "role": "assistant", "replyMethod":"say",
-                        "parts": [{"type":"message", "callId":"saying", "text":"I found it. "}]
-                    }))
-                });
-                // Receiving the message starts the word clock. Advance it only
-                // after receipt and well short of the call's reading deadline.
-                w.until("the new message arrived", |rt| {
-                    rt.state
-                        .data
-                        .held_chat_list(&key)
-                        .is_some_and(|list| list.held().entry("next#csaying").is_some())
-                });
-                // A frame reveals only the next words due. Drive successive
-                // frames rather than jumping once and leaving the clock stopped.
-                let mut visible = false;
-                for frame in 1..=50 {
-                    w.rt.state.test_reveal_at =
-                        Some(start + Duration::from_millis(ms + frame * 20));
-                    w.rt.invalidate();
-                    w.rt.frame(0.02);
-                    if every_text(&w.rt)
-                        .iter()
-                        .any(|text| text.contains("I found it."))
-                    {
-                        visible = true;
-                        break;
-                    }
-                }
-                assert!(visible, "reply not shown: {:?}", every_text(&w.rt));
-                assert_eq!(doing(&w.rt, &w.agent).as_deref(), Some("Thinking"));
-            }
-            _ => {}
-        }
-        let agent = w.agent.clone();
-        w.until(case, |rt| doing(rt, &agent).as_deref() == Some("Thinking"));
-        assert!(!line_says(&w.rt, "Run the example tests"), "{case}");
+    runs(&w, &running_page(), newer_read());
+    line_becomes(&mut w, "the next step", "Reading a file");
+    ends(&mut w);
+    w.here.chat_goes_on(&key.1, |list| {
+        list.writes(&json!({
+            "messageId": "next", "role": "assistant", "replyMethod": "say",
+            "parts": [{"type": "message", "callId": "saying", "text": "I found it. "}]
+        }))
+    });
+    w.until("the message arrived", |rt| {
+        let list = rt.state.data.held_chat_list(&key);
+        list.is_some_and(|list| list.held().entry("next#csaying").is_some())
+    });
+    w.idle();
+    assert_eq!(doing(&w.rt, &w.agent).as_deref(), Some("Reading a file"));
+
+    // A pause and going on after it are the same turn; another run isn't.
+    let mut run = json_of(&running_page())["result"]["lastRun"].clone();
+    let run_id = run["runId"].clone();
+    for (state, id, says) in [
+        // The line names the wait then, and not these words.
+        ("paused", run_id.clone(), "Thinking"),
+        ("active", run_id, "Reading a file"),
+        ("active", "another-run".into(), "Thinking"),
+    ] {
+        run["state"] = state.into();
+        run["runId"] = id;
+        let stands = json!({"lastRun": run.clone()});
+        w.here.chat_goes_on(&key.1, |list| list.stands(stands));
+        let run_id = run["runId"].as_str().unwrap().to_owned();
+        w.until(state, |rt| {
+            let now = rt.state.data.chat_drawn.now(&key);
+            now.and_then(|now| now.last_run.as_ref())
+                .is_some_and(|last| last.run_id == run_id && last.state == state)
+        });
+        w.idle();
+        assert_eq!(doing(&w.rt, &w.agent).as_deref(), Some(says), "{state}");
     }
 }
 
@@ -359,9 +313,9 @@ fn a_second_window_can_need_the_call_even_when_the_first_shows_the_work() {
     );
     runs(&w, &running_page(), newer_read());
     w.until("the new call while the first window shows Activity", |rt| {
-        doing(rt, &agent).as_deref() == Some("Using read") && drawn(rt, "Working")
+        doing(rt, &agent).as_deref() == Some("Reading a file") && drawn(rt, "Working")
     });
-    assert!(!line_says(&w.rt, "Using read"));
+    assert!(!line_says(&w.rt, "Reading a file"));
     w.rt.set_window_key(Some("second"));
     w.rt.update(|s, _| {
         s.sync_chat_panes(Some("second"));
@@ -369,7 +323,7 @@ fn a_second_window_can_need_the_call_even_when_the_first_shows_the_work() {
     line_becomes(
         &mut w,
         "the second window's Conversation line",
-        "Using read",
+        "Reading a file",
     );
     let worked = || WORKED.with(std::cell::Cell::get);
     let before = worked();
@@ -382,7 +336,7 @@ fn a_second_window_can_need_the_call_even_when_the_first_shows_the_work() {
         "the last Conversation window no longer needs the call",
         |rt| doing(rt, &agent).as_deref() == Some("Thinking") && drawn(rt, "Working"),
     );
-    assert!(!line_says(&w.rt, "Using read"));
+    assert!(!line_says(&w.rt, "Reading a file"));
     // The moving line reads nothing. The stretch lines Activity shows read
     // their calls' views.
     assert!(w.here.asked().iter().all(|request| {

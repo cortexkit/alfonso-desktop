@@ -104,7 +104,8 @@ pub(in crate::dialog) struct Editor<'a> {
 
 const PREVIEW_RADIUS: f32 = 16.;
 const PICKER_LABEL_SIZE: f32 = 11.;
-const TYPE_HEADLINE: TextStyle = TextStyle::new(PICKER_LABEL_SIZE, MEDIUM).lh(14.);
+pub(in crate::dialog) const PICKER_HEADLINE: TextStyle =
+    TextStyle::new(PICKER_LABEL_SIZE, MEDIUM).lh(14.);
 
 /// The picker: the preview beside the types, then Randomize and the
 /// earlier candidates, then the refusal, if any, Cancel and Use this
@@ -115,49 +116,12 @@ pub(in crate::dialog) fn editor(s: &App, parts: Editor<'_>) -> El {
         prompt,
         selectable,
         picker,
-        art,
+        art: _,
         keys,
         actions,
     } = parts;
-    let preview = row()
-        .key(keys.part("preview"))
-        .size(132., 132.)
-        .center()
-        .radius(PREVIEW_RADIUS)
-        .fill(s.palette.sheet_2)
-        .child(
-            art.paint(picker.candidate(), PickerSize::Preview)
-                .key(keys.part("preview-picture")),
-        );
-    let types = col()
-        .min_w(0.)
-        .shrink()
-        .grow(1.)
-        .gap(S6)
-        .child(
-            text(rules::TYPE.to_uppercase())
-                .font(TYPE_HEADLINE)
-                .color(s.palette.ink_3),
-        )
-        .child(
-            col()
-                .key(keys.part("types"))
-                .role("radiogroup")
-                .label(rules::TYPE)
-                .min_w(0.)
-                .gap(S6)
-                .children((0..picker.kinds().len()).step_by(4).map(|start| {
-                    row()
-                        .min_w(0.)
-                        .gap(S6)
-                        .children((start..start + 4).map(|at| {
-                            let Some(one) = picker.tile(at) else {
-                                return tile_box(s, false).opacity(0.).a11y_hidden();
-                            };
-                            tile(s, &parts, at, &one)
-                        }))
-                })),
-        );
+    let preview = preview(s, &parts);
+    let types = types(s, &parts, false);
     let earlier = picker.earlier();
     let options = row()
         .key(keys.part("options"))
@@ -254,6 +218,56 @@ pub(in crate::dialog) fn editor(s: &App, parts: Editor<'_>) -> El {
         .child(foot)
 }
 
+pub(in crate::dialog) const PREVIEW_SIDE: f32 = 132.;
+
+pub(in crate::dialog) fn preview(s: &App, parts: &Editor<'_>) -> El {
+    row()
+        .key(parts.keys.part("preview"))
+        .size(PREVIEW_SIDE, PREVIEW_SIDE)
+        .center()
+        .radius(PREVIEW_RADIUS)
+        .fill(s.palette.sheet_2)
+        .child(
+            parts
+                .art
+                .paint(parts.picker.candidate(), PickerSize::Preview)
+                .key(parts.keys.part("preview-picture")),
+        )
+}
+
+/// With one Tab stop, arrows move focus and the selected tile together.
+pub(in crate::dialog) fn types(s: &App, parts: &Editor<'_>, one_stop: bool) -> El {
+    col()
+        .min_w(0.)
+        .shrink()
+        .grow(1.)
+        .gap(S6)
+        .child(
+            text(rules::TYPE.to_uppercase())
+                .font(PICKER_HEADLINE)
+                .color(s.palette.ink_3),
+        )
+        .child(
+            col()
+                .key(parts.keys.part("types"))
+                .role("radiogroup")
+                .label(rules::TYPE)
+                .min_w(0.)
+                .gap(S6)
+                .children((0..parts.picker.kinds().len()).step_by(4).map(|start| {
+                    row()
+                        .min_w(0.)
+                        .gap(S6)
+                        .children((start..start + 4).map(|at| {
+                            let Some(one) = parts.picker.tile(at) else {
+                                return tile_box(s, false).opacity(0.).a11y_hidden();
+                            };
+                            tile(s, parts, at, &one, one_stop)
+                        }))
+                })),
+        )
+}
+
 fn line(value: impl Into<String>, size: f32, ink: rune::Color) -> El {
     words(value, size, REGULAR, ink)
         .min_w(0.)
@@ -324,23 +338,26 @@ fn tile_box(s: &App, picked_type: bool) -> El {
         .border_layout()
 }
 
-fn tile(s: &App, parts: &Editor<'_>, at: usize, one: &Avatar) -> El {
+fn tile(s: &App, parts: &Editor<'_>, at: usize, one: &Avatar, one_stop: bool) -> El {
     let p = &s.palette;
     let picked_type = parts.picker.picked() == Some(at);
-    let enabled = !parts.picker.sending();
+    let enabled = !parts.picker.sending() && (!one_stop || parts.selectable);
     let kind = parts.picker.kinds()[at];
     let pick = parts.actions.pick;
     let guard = parts.guard.clone();
-    tile_box(s, picked_type)
+    let tile = tile_box(s, picked_type)
         .key(parts.keys.tile(at))
         .role("radio")
         .label(kind.label)
         .checked(picked_type)
         .focusable(enabled)
         .disabled(!enabled)
-        .tab_index(BODY_TAB)
+        .tab_index(if !one_stop || parts.picker.picked().unwrap_or(0) == at {
+            BODY_TAB
+        } else {
+            -1
+        })
         .keyboard_focus_only()
-        .press_on_return()
         .cursor(crate::ui::hand_if(enabled))
         .on_press(move |s: &mut App, tx: &mut Tx| {
             if guard.as_ref().is_none_or(|current| current(s, tx)) {
@@ -376,7 +393,12 @@ fn tile(s: &App, parts: &Editor<'_>, at: usize, one: &Avatar) -> El {
                         .align(Align::Center)
                         .a11y_hidden(),
                 ),
-        )
+        );
+    if one_stop {
+        tile
+    } else {
+        tile.press_on_return()
+    }
 }
 
 fn previous(s: &App, parts: &Editor<'_>, at: usize, one: &Avatar) -> El {

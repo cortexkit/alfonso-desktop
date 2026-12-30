@@ -3,7 +3,7 @@ use super::*;
 const WALL: u64 = 1_796_687_700_000;
 
 fn vectors() -> Value {
-    serde_json::from_str(fixture!("presence-result-v1-pretag/cases.json")).unwrap()
+    serde_json::from_str(fixture!("presence-result-vectors-v1.0/cases.json")).unwrap()
 }
 
 enum ReplyTo {

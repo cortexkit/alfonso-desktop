@@ -45,6 +45,12 @@ fn lost() -> Answer {
 
 /// A window on the place whose watch shows `setup`, its gate settled.
 fn page(engram: &Engram, setup: Value) -> Runtime<App> {
+    if matches!(
+        setup["state"].as_str(),
+        Some("off" | "needs_recovery_key" | "needs_account" | "waiting_for_person")
+    ) {
+        *engram.point_reply.lock().unwrap() = Some(json!({"result": {"items": []}}));
+    }
     engram.overview(overview(setup));
     let mut rt = window_of((1400., 900.));
     rt.update(|s, _| {
@@ -632,6 +638,7 @@ fn backup_turning_on_ends_in_the_usual_page() {
 fn backup_turning_on_two_windows_show_one_attempt() {
     let (mut rt, b) = two_windows();
     let engram = Engram::default();
+    *engram.point_reply.lock().unwrap() = Some(json!({"result": {"items": []}}));
     engram.overview(overview(json!({"state": "off"})));
     rt.update(|s, _| {
         engram.install(s);
@@ -739,10 +746,18 @@ fn backup_turning_on_create_opens_the_recovery_keys_own_dialog() {
     let engram = Engram::default();
     let mut rt = page(&engram, json!({"state": "needs_recovery_key"}));
     press(&mut rt, "button:setup-create-key");
-    until(&mut rt, |rt| place(rt) == support::SIGN_INS);
-    assert!(matches!(
-        &*rt.state.windows.first().dialog,
-        Some(alfonso_desktop::dialog::Dialog::RecoveryChoice(_))
-    ));
+    until(&mut rt, |rt| {
+        matches!(
+            &*rt.state.windows.first().dialog,
+            Some(alfonso_desktop::dialog::Dialog::RecoveryChoice(_))
+        )
+    });
+    assert_eq!(place(&rt), rules::TITLE);
+    rt.key(KeyEvent {
+        key: Key::Escape,
+        mods: Mods::default(),
+    });
+    until(&mut rt, |rt| rt.state.windows.first().dialog.is_none());
+    assert_boxes(&rt, &["backup-setup", "button:setup-create-key"]);
     assert!(sent(&engram).is_empty());
 }

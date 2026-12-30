@@ -611,10 +611,10 @@ impl App {
                 chats.push(pane.on.clone());
             }
         }
-        self.refresh_chat_beside(&chats);
+        let reset_due = self.refresh_chat_beside(&chats);
         let (passed, mut changed) = self.pass_chat_screens(&chats);
         changed |= is_new;
-        let activity_due = self.word_chat_lines(&chats);
+        self.word_chat_lines(&chats);
         crate::source::call_dialog::list_titles(self, &chats);
         self.let_arrived_go(&chats);
         for (screen, pane, _) in panes {
@@ -665,7 +665,7 @@ impl App {
             });
             changed |= any;
         }
-        (changed, passed.due.into_iter().chain(activity_due).min())
+        (changed, passed.due.into_iter().chain(reset_due).min())
     }
 
     /// Lets the messages go that their chat's list has, once no pane draws one

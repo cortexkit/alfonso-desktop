@@ -44,6 +44,12 @@ pub(crate) const LABEL: TextStyle = TextStyle::new(12., MEDIUM).lh(12. * LINE_HE
 pub(crate) const ACTION_LABEL: TextStyle = TextStyle::new(12., MEDIUM).lh(16.);
 pub(crate) const PLAIN_ACTION_LABEL: TextStyle =
     TextStyle::new(12.5, REGULAR).lh(12.5 * LINE_HEIGHT);
+/// The label in a file card's compact Open button.
+pub(crate) const FILE_OPEN_LABEL: TextStyle = TextStyle::new(11., MEDIUM).lh(14.);
+/// The arrow in the Open button and on a highlighted file line.
+pub(crate) const FILE_OPEN_ICON: f32 = 11.;
+/// Supplementary counts in a file card's head.
+pub(crate) const FILE_CHANGE_NOTE: TextStyle = TextStyle::new(11., REGULAR).lh(16.);
 pub(crate) const ACTION_ROW_INSET: f32 = 9.;
 pub(crate) const ACTION_MAX_WIDTH: f32 = 280.;
 /// The words of a question in a small dialog.
@@ -57,6 +63,21 @@ pub(crate) const PROJECT_SUBTITLE: TextStyle = TextStyle::new(12., REGULAR).lh(1
 pub(crate) const FOLDER_COMPUTER: TextStyle = TextStyle::new(12., SEMIBOLD).lh(12. * LINE_HEIGHT);
 /// Help below a project folder's warning.
 pub(crate) const FOLDER_NOTE: TextStyle = TextStyle::new(11., REGULAR).lh(11. * LINE_HEIGHT);
+/// A computer's name in the list of computers, and the line under it.
+pub(crate) const COMPUTER_NAME: TextStyle = TextStyle::new(13., MEDIUM).lh(13. * LINE_HEIGHT);
+pub(crate) const COMPUTER_NOTE: TextStyle = TextStyle::new(12., REGULAR).lh(12. * LINE_HEIGHT);
+/// A paired computer's permission and the warning under one that needs review.
+pub(crate) const COMPUTER_PERMISSION: TextStyle =
+    TextStyle::new(12.5, REGULAR).lh(12.5 * LINE_HEIGHT);
+pub(crate) const COMPUTER_PERMISSION_REVIEW: TextStyle =
+    TextStyle::new(11., REGULAR).lh(11. * LINE_HEIGHT);
+/// The space after a comma in the paired computer's list of programs.
+pub(crate) const COMPUTER_PROGRAM_GAP: f32 = 3.;
+/// The words of a program in the review of changed programs, what became of it, and
+/// "Before" and "After" over a value.
+pub(crate) const PROGRAM_NOTE: TextStyle = TextStyle::new(12.5, REGULAR).lh(12.5 * LINE_HEIGHT);
+pub(crate) const PROGRAM_BADGE: TextStyle = TextStyle::new(12., REGULAR).lh(12. * LINE_HEIGHT);
+pub(crate) const PROGRAM_SIDE: TextStyle = TextStyle::new(11., REGULAR).lh(11. * LINE_HEIGHT);
 /// Prose: chat, dialogs and documents.
 pub const BODY: TextStyle = TextStyle::new(13., REGULAR).lh(18.);
 /// The two centred lines that stand in for an incomplete page of chat.
@@ -102,6 +123,13 @@ pub const S12: f32 = 12.;
 pub const S16: f32 = 16.;
 /// The largest spacing step, 24 points, for a gap or padding.
 pub const S24: f32 = 24.;
+
+/// A hairline that still takes room in layout.
+pub(crate) const BORDER_LINE: f32 = 1.;
+/// Room for the sign-in choice within the removal question's sentence.
+pub(crate) const DEVICE_REMOVAL_WIDTH: f32 = 512.;
+/// The widest one action in a dialog footer needs to be.
+pub(crate) const FOOT_ACTION_MAX: f32 = 240.;
 
 // Nothing touches: words keep clear of the next thing drawn beside them, as
 // `DESIGN.md` asks. These name that clearance where a list draws a group
@@ -214,7 +242,6 @@ pub(crate) const BRING_AWAY_GAP: f32 = 3.;
 
 pub(crate) const RAIL_BRANCH: TextStyle = TextStyle::new(12.5, SEMIBOLD).lh(18.);
 pub(crate) const RAIL_SORT: TextStyle = TextStyle::new(12., SEMIBOLD).lh(16.);
-pub(crate) const RAIL_TAG_CLEAR: f32 = 20.;
 pub(crate) const RAIL_MENU_TEXT: TextStyle = TextStyle::new(12.5, REGULAR).lh(18.);
 /// Allow the same room for the label on each platform, independent of
 /// how wide the interface font makes Cancel and Apply.
@@ -223,15 +250,8 @@ pub(crate) const RAIL_APPLY_WIDTH: f32 = 55.;
 /// The room between the rail's edge and its header's controls, and inside
 /// a line of the rail's menus before its icon.
 pub(crate) const RAIL_INSET: f32 = 9.;
-/// The room between the rail's edge and the filter's tag under the header.
-pub(crate) const RAIL_TAG_INSET: f32 = 13.;
-/// The room under the header's row of controls, and under the tag.
-pub(crate) const RAIL_HEAD_GAP: f32 = 7.;
-/// How high the filter's tag stands.
-pub(crate) const RAIL_TAG: f32 = 21.;
-/// How high the open rail's header stands, without the tag and with it.
-pub(crate) const RAIL_HEAD: f32 = S4 + CONTROL_LARGE + RAIL_HEAD_GAP;
-pub(crate) const RAIL_HEAD_TAGGED: f32 = RAIL_HEAD + RAIL_TAG + RAIL_HEAD_GAP;
+/// How high the open rail's header stands, including the room below its controls.
+pub(crate) const RAIL_HEAD: f32 = S4 + CONTROL_LARGE + 7.;
 /// How high the collapsed rail's header stands: its one list button.
 pub(crate) const RAIL_HEAD_COLLAPSED: f32 = S4 + CONTROL_LARGE + S4;
 /// Width of the collapsed rail's list button, including its side padding.
@@ -343,7 +363,7 @@ pub(crate) const PDF_REVIEW_MOST: f32 = 440.;
 /// Settings keeps the page list in a separate column only when the pane
 /// is wide enough. These widths describe the pane, not the whole window.
 pub(crate) const SETTINGS_LIST_WIDTH: f32 = 226.;
-pub(crate) const SETTINGS_COLUMN_WIDTH: f32 = 844.;
+pub(crate) const SETTINGS_COLUMN_WIDTH: f32 = 1044.;
 pub(crate) const SETTINGS_FOLD_WIDTH: f32 = 900.;
 pub(crate) const SETTINGS_BAR_HEIGHT: f32 = 52.;
 pub(crate) const SETTINGS_ROW_MIN: f32 = 46.;
@@ -380,14 +400,24 @@ pub(crate) const PLAN_RADIUS: f32 = 10.;
 
 /// A row's title on a Settings card: an update, a package.
 pub(crate) const SETTINGS_ROW_TITLE: TextStyle = TextStyle::new(14., MEDIUM).lh(14. * LINE_HEIGHT);
-/// A section's heading on the Updates page: "This computer", "Catalog".
+/// A section's heading on the Updates page, including skipped software.
 pub(crate) const UPDATES_SECTION: TextStyle = TextStyle::new(16., SEMIBOLD).lh(16. * LINE_HEIGHT);
-/// The line under the Updates page's title, under a section's heading, and
-/// under each row's title.
+/// Space between consecutive sections of the Updates page.
+pub(crate) const UPDATES_SECTION_GAP: f32 = S24 + S4;
+/// Versions, reasons and other secondary text on the Updates page.
 pub(crate) const UPDATES_DETAIL: TextStyle = TextStyle::new(12.5, REGULAR).lh(12.5 * LINE_HEIGHT);
+/// A version card's Markdown and its quiet Markdown headings.
+pub(crate) const UPDATES_NOTE_TEXT: TextStyle = TEXT;
+pub(crate) const UPDATES_NOTE_HEADING: TextStyle = TITLE;
+pub(crate) const UPDATES_NOTE_RADIUS: f32 = 9.;
 /// The least height of each row on the Updates page's cards. Rows grow when
 /// their words wrap.
-pub(crate) const UPDATES_ROW: f32 = 74.;
+pub(crate) const UPDATES_ROW: f32 = 40.;
+/// Height of the status and restart cards, which keep their longer messages.
+pub(crate) const UPDATES_STATUS_ROW: f32 = 74.;
+pub(crate) const UPDATES_NARROW: f32 = 500.;
+pub(crate) const UPDATES_CHEVRON: f32 = 14.;
+pub(crate) const UPDATES_DIVIDER: f32 = 1.;
 /// The room inside a card's edge before a row's words and either end of
 /// the line between rows; with the edge, 18 points from the card's outside.
 pub(crate) const UPDATES_ROW_START: f32 = 17.;
@@ -420,6 +450,10 @@ pub(crate) const BUDGETS_REGULAR_MIN: f32 = 888.;
 /// 980 point reference window. Below it a row's amounts and actions wrap
 /// under its name.
 pub(crate) const BUDGETS_COMPACT_MIN: f32 = 728.;
+
+/// The narrowest Catalog content width that puts a connection's Rules and
+/// history button beside its state and account, rather than beneath them.
+pub(crate) const CATALOG_CONNECTION_ROW: f32 = 430.;
 
 // The review of a Catalog install or update, at the same three window sizes. Below
 // the narrow breakpoint the dialog tightens.

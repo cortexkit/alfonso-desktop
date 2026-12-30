@@ -14,6 +14,7 @@ use crate::source::chat_list::Sample;
 use crate::state::App;
 use crate::views::{self, Component};
 
+pub(crate) mod archived;
 pub(crate) mod call_card;
 pub(crate) mod cards;
 mod context_recording;
@@ -761,6 +762,8 @@ pub(crate) enum Refusal {
     Long,
     Doctor,
     DoctorNarrow,
+    ServiceCause,
+    AccountReset,
 }
 
 /// Puts a pretend refused message in the sample chat. Nothing is sent.
@@ -787,7 +790,9 @@ pub(crate) fn refusal(s: &mut App, scene: Refusal) {
         Refusal::Unknown => {
             SendState::HostRefused(Some(alfonso_core::wire::outbox::UNKNOWN_REFUSAL.into()))
         }
-        Refusal::Doctor | Refusal::DoctorNarrow => SendState::Taken,
+        Refusal::Doctor | Refusal::DoctorNarrow | Refusal::ServiceCause | Refusal::AccountReset => {
+            SendState::Taken
+        }
         Refusal::Account => {
             SendState::TryLater("this Fonso’s model accounts are at their limit".into())
         }
@@ -808,6 +813,28 @@ pub(crate) fn refusal(s: &mut App, scene: Refusal) {
         s.data
             .outbox
             .apply_queue_entry(REFUSED_CHAT_ID, &refusal, s.model.now);
+    }
+    if matches!(scene, Refusal::ServiceCause | Refusal::AccountReset) {
+        let now = s.model.now;
+        let mut reply = serde_json::json!({"clientMessageId": REFUSED_CHAT_ID, "state": "unsent",
+            "endedAtMs": now, "reason": "error"});
+        match scene {
+            Refusal::ServiceCause => {
+                reply["detail"] = serde_json::json!({"causes": [{"module": "llm-runner",
+                    "code": "key_refused", "group": "sign_in",
+                    "values": {"provider": {"id": "anthropic"}}}]});
+            }
+            Refusal::AccountReset => {
+                reply["runnerCode"] = "account_limit_exhausted".into();
+                reply["poolReset"] = serde_json::json!({"accounts": 2, "limitWindow": "five_hour",
+                    "resetsAtMs": now + 4 * 60_000});
+            }
+            _ => unreachable!(),
+        }
+        let refusal = serde_json::from_value(reply).expect("message refusal");
+        s.data
+            .outbox
+            .apply_queue_entry(REFUSED_CHAT_ID, &refusal, now);
     }
     if matches!(scene, Refusal::Narrow | Refusal::DoctorNarrow) {
         pane_at(s, 320.);

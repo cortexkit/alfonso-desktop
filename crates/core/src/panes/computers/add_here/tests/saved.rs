@@ -6,6 +6,7 @@ fn request(state: JoinState, by_itself_at_ms: Option<i64>) -> JoinRequest {
         state,
         account_id: ACCOUNT.into(),
         by_itself_at_ms,
+        reason: None,
     }
 }
 
@@ -153,6 +154,43 @@ fn approved_unknown_and_cancelled_requests_say_what_happened() {
     .unwrap();
     assert_eq!(read(&shown)[1], "The last request was called off.");
     assert_eq!(shown.key("i"), Some(Act::Add));
+}
+
+#[test]
+fn a_waiting_or_approved_request_keeps_its_heading_and_shows_the_reason() {
+    use crate::account_login::JoinReason;
+
+    let unproven = "This computer couldn’t check that the answer really came from CortexKit. \
+                    If you’re in a company network, try again from another one.";
+    let producer_words = "The answer named a different key from the key for this account.";
+    for (code, expected) in [
+        ("account_key_unproven", unproven),
+        ("account_key_mismatch", producer_words),
+        ("future_reason", producer_words),
+    ] {
+        let reason = JoinReason {
+            code: code.into(),
+            message: producer_words.into(),
+        };
+        for (state, heading) in [
+            (JoinState::Approved, "Approved"),
+            (JoinState::Waiting, "Waiting for approval"),
+        ] {
+            let request = JoinRequest {
+                reason: Some(reason.clone()),
+                ..request(state, None)
+            };
+            let card = shown(&facts(Place::Joining(&request))).unwrap();
+            let words = read(&card);
+            assert_eq!(words[0], heading);
+            assert_eq!(words[2], expected);
+            if state == JoinState::Approved {
+                assert_eq!(words, [heading, "This computer is being added.", expected]);
+            } else {
+                assert_eq!(card.key("i"), Some(Act::Add));
+            }
+        }
+    }
 }
 
 #[test]

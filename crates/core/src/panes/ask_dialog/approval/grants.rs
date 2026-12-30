@@ -7,7 +7,9 @@ use crate::model::{Ask, AskOption};
 use crate::vault_view::{self, ItemView, RecordView, VaultKind, VaultView};
 use crate::wire::consent::{AnswerRequest, AnswerRequests, Answered, Approvals, Card, Input};
 use crate::wire::sealed::{SecretText, seal_os};
-use crate::wire::vault_answer::{NO_SHARED_DURATION, Step, Stopped, VaultAnswer};
+use crate::wire::vault_answer::{
+    NO_SHARED_DURATION, Status, StatusTarget, Step, Stopped, VaultAnswer,
+};
 use crate::wire::vault_approval::{Authority, Duration};
 use crate::wire::vault_cards::VaultCard;
 use crate::wire::vault_cards::home::Home;
@@ -433,6 +435,7 @@ enum Held {
     Waiting {
         answer: Box<VaultAnswer>,
         stopped: Stopped,
+        status: Option<Box<Status>>,
     },
     /// The vault made no grant, but must not be asked for a fresh check yet.
     Backoff { until_ms: i64, stopped: Stopped },
@@ -475,7 +478,15 @@ impl VaultAnswers {
             self.under_way.found(&entry.key());
             let stopped = stopped_at(answer.step());
             let answer = Box::new(answer.kept_in(&self.under_way));
-            self.held.insert(key, Held::Waiting { answer, stopped });
+            let status = lost_status(&answer, &stopped);
+            self.held.insert(
+                key,
+                Held::Waiting {
+                    answer,
+                    stopped,
+                    status,
+                },
+            );
             any = true;
         }
         any
@@ -507,9 +518,9 @@ impl VaultAnswers {
                     "This approval is already on its way.".into(),
                 ));
             }
-            Some(Held::Waiting { answer, stopped }) if answer.choice() == selection.choice => {
-                (*answer, Some(stopped))
-            }
+            Some(Held::Waiting {
+                answer, stopped, ..
+            }) if answer.choice() == selection.choice => (*answer, Some(stopped)),
             _ => (
                 VaultAnswer::new(
                     card,
@@ -544,11 +555,13 @@ impl VaultAnswers {
         let key = (answer.card().to_string(), answer.round());
         match outcome {
             Err(stopped @ (Stopped::Unconfirmed | Stopped::Unanswered(_))) => {
+                let status = lost_status(&answer, stopped);
                 self.held.insert(
                     key,
                     Held::Waiting {
                         answer: Box::new(answer),
                         stopped: stopped.clone(),
+                        status,
                     },
                 );
             }
@@ -602,11 +615,13 @@ impl VaultAnswers {
         // The task may have completed the write just before failing. Keep the
         // request from the start of the press, which can be replayed as sent.
         let stopped = stopped_at(answer.step());
+        let status = lost_status(&answer, &stopped);
         self.held.insert(
             key,
             Held::Waiting {
                 answer,
                 stopped: stopped.clone(),
+                status,
             },
         );
         stopped
@@ -648,6 +663,25 @@ impl VaultAnswers {
     pub fn hides_decline(&self, id: &str, round: u64) -> bool {
         self.stopped(id, round).is_some_and(Stopped::hides_decline)
     }
+
+    /// The status reads of uncertain grants, shared by every window.
+    pub fn statuses(&self) -> impl Iterator<Item = &Status> {
+        self.held.values().filter_map(|held| match held {
+            Held::Waiting { status, .. } => status.as_deref(),
+            _ => None,
+        })
+    }
+
+    pub fn status_mut(&mut self, target: &StatusTarget) -> Option<&mut Status> {
+        match self.held.get_mut(&(target.id().into(), target.round()))? {
+            Held::Waiting { status, .. } => status.as_deref_mut(),
+            _ => None,
+        }
+    }
+}
+
+fn lost_status(answer: &VaultAnswer, stopped: &Stopped) -> Option<Box<Status>> {
+    (*stopped == Stopped::Unconfirmed).then(|| Box::new(answer.status()))
 }
 
 /// Why a grant stands still at `step`, when nobody can say more.
@@ -894,6 +928,15 @@ mod tests {
             let under_way = disk.start(0);
             let mut kept = VaultAnswers::default();
             kept.keep_in(under_way.clone());
+            assert!(
+                !kept.take_back(&Approvals::default()),
+                "no card listed after the start"
+            );
+            assert_eq!(
+                kept.statuses().count(),
+                0,
+                "no status read of an unlisted restored grant"
+            );
             let mut there = Approvals::default();
             there.apply_there("51c3", consent::Update::All(vec![card.clone()]));
             assert!(!kept.take_back(&there), "a paired computer's list");

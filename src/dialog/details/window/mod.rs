@@ -26,6 +26,7 @@ pub(in crate::dialog) mod cards;
 mod closing;
 mod draw;
 mod inner;
+mod mail;
 mod parts;
 pub(in crate::dialog) mod permissions;
 mod save_bar;
@@ -38,6 +39,10 @@ pub(in crate::dialog) use closing::{
 };
 pub(super) use draw::surface;
 pub(in crate::dialog) use inner::Content;
+pub(in crate::dialog::details) use mail::SCENES as MAIL_SCENES;
+pub(super) use mail::back as back_mail;
+pub(in crate::dialog) use mail::draw_help as mail_help;
+pub(crate) use mail::{poll as poll_mail, prepared as mail_prepared};
 
 /// The shown page, from its title to its foot. Going into it gives the
 /// keyboard to its first control.
@@ -59,6 +64,7 @@ pub(crate) struct Window {
     /// The making of its own GitHub bot, while that page is open.
     bot: Option<Box<OwnBot>>,
     permissions: permissions::State,
+    mail: mail::Page,
     entry: Entry,
     /// What waits for the person's word about the changes, or for their Save.
     closing: Option<closing::Closing>,
@@ -88,6 +94,7 @@ impl Window {
             made: Box::new(persona_config::for_details(s, agent)),
             bot: None,
             permissions: permissions::State::default(),
+            mail: mail::Page::default(),
             entry: Entry::Unknown,
             closing: None,
             narrow: Cell::default(),
@@ -123,8 +130,7 @@ impl Opened {
         let part = match page {
             Page::Rows | Page::Retire(_) => return,
             Page::Browse(_) => Part::Folders,
-            Page::Rename(_)
-            | Page::Avatar(_)
+            Page::Identity(_)
             | Page::Persona(_)
             | Page::Harness(_)
             | Page::Computer(_)
@@ -154,6 +160,7 @@ fn inside(opened: &Opened) -> bool {
     opened.archive.is_some()
         || opened.own_bot().is_some()
         || opened.window.permissions.review.is_some()
+        || opened.window.mail.editing()
         || matches!(
             opened.page,
             Page::Persona(_)
@@ -175,15 +182,19 @@ fn over(s: &App, opened: &Opened) -> bool {
 /// Whether going to another page would lose words the person typed. What is
 /// asked about its own bot, the exact level and a picked folder are kept.
 fn typed(s: &App, opened: &Opened) -> bool {
-    opened.archive.as_ref().is_some_and(archive::Form::typed) || typed_row(s, opened).is_some()
+    opened.archive.as_ref().is_some_and(archive::Form::typed)
+        || typed_row(s, opened).is_some()
+        || opened.window.mail.dirty()
 }
 
 fn typed_row(s: &App, opened: &Opened) -> Option<&'static str> {
     let agent = opened.agent();
     match &opened.page {
-        Page::Rename(change) => {
+        Page::Identity(change) => {
             let name = &s.agent(agent).unwrap_or(&opened.original).name;
-            (!change.sending() && opened.edit.text != *name).then_some(rules::NAME_AND_AVATAR)
+            change
+                .changed(&opened.edit.text, name)
+                .then_some(rules::NAME_AND_AVATAR)
         }
         Page::Purpose(change) => (!change.sending()
             && opened.edit.text != super::purpose(s, agent).unwrap_or_default())
@@ -195,13 +206,14 @@ fn typed_row(s: &App, opened: &Opened) -> Option<&'static str> {
 /// About saves each row separately. Count only edits that closing would lose,
 /// even if the person has gone to another page since making the edit.
 fn about_changes(s: &App, opened: &Opened) -> impl Iterator<Item = &'static str> {
-    let name = typed_row(s, opened).or_else(|| {
-        matches!(&opened.page, Page::Avatar(picker) if picker.changed())
-            .then_some(rules::NAME_AND_AVATAR)
-    });
-    [name, opened.questions.unsent().then_some(rules::QUESTIONS)]
-        .into_iter()
-        .flatten()
+    let name = typed_row(s, opened);
+    [
+        name,
+        opened.questions.unsent().then_some(rules::QUESTIONS),
+        opened.window.mail.dirty().then_some(Part::Mail.words()),
+    ]
+    .into_iter()
+    .flatten()
 }
 
 /// Whether closing the details would lose what the person typed or picked and
@@ -223,7 +235,10 @@ pub(in crate::dialog) fn show(s: &mut App, part: Part, tx: &mut Tx) {
     let Some(held) = opened(s, which) else {
         return;
     };
-    if over(s, held) || (part == Part::GitHub && !github(s, held)) {
+    if over(s, held)
+        || (part == Part::GitHub && !github(s, held))
+        || (part == Part::Mail && !s.data.mail.available())
+    {
         return;
     }
     if held.window.part == part && !inside(held) && !row_open(held) {
@@ -240,10 +255,7 @@ pub(in crate::dialog) fn show(s: &mut App, part: Part, tx: &mut Tx) {
 
 /// Whether a row of About is open in its place.
 fn row_open(opened: &Opened) -> bool {
-    matches!(
-        opened.page,
-        Page::Rename(_) | Page::Avatar(_) | Page::Purpose(_)
-    )
+    matches!(opened.page, Page::Identity(_) | Page::Purpose(_))
 }
 
 fn go(s: &mut App, which: WindowId, part: Part, tx: &mut Tx) {
@@ -261,6 +273,7 @@ fn go(s: &mut App, which: WindowId, part: Part, tx: &mut Tx) {
     }
     opened.window.part = part;
     opened.window.bot = None;
+    opened.window.mail = mail::Page::default();
     opened.window.permissions.review = None;
     opened.window.entry = Entry::Unknown;
     // Going to another page is an answer too: the person stays.
@@ -369,14 +382,16 @@ pub(super) fn before_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     };
     let part = held.window.part;
     let github = github(s, held);
-    let on_list = rules::parts(github).any(|part| tx.focused() == Some(list_key(part).as_str()));
+    let mail = s.data.mail.available();
+    let on_list =
+        rules::parts(github, mail).any(|part| tx.focused() == Some(list_key(part).as_str()));
     if !on_list || ev.mods != Mods::default() {
         return false;
     }
     let to = match &ev.key {
         Key::Left => return true,
-        Key::Up => rules::beside(part, false, github),
-        Key::Down => rules::beside(part, true, github),
+        Key::Up => rules::beside(part, false, github, mail),
+        Key::Down => rules::beside(part, true, github, mail),
         Key::Right | Key::Enter | Key::Tab => {
             // A page with nothing to press leaves Tab to go on by itself.
             if !has_controls(s, held, part, s.windows.id_of(tx.window_key())) {
@@ -396,7 +411,7 @@ pub(super) fn before_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
             crate::ui::focus(tx, PAGE);
             return true;
         }
-        Key::Text(digit) => match rules::by_digit(digit, github) {
+        Key::Text(digit) => match rules::by_digit(digit, github, mail) {
             Some(part) => part,
             None => return false,
         },
@@ -423,6 +438,14 @@ fn has_controls(s: &App, held: &Opened, part: Part, window: WindowId) -> bool {
             Part::GitHub => own_bot::button(s, held).is_some(),
             Part::Folders => !folders::keys(s, held).is_empty(),
             Part::Permissions => permissions::has_controls(s, held, window),
+            Part::Mail => {
+                mail::local(s, held)
+                    && s.data
+                        .mail
+                        .inbox(held.agent())
+                        .and_then(|inbox| inbox.overview.as_ref())
+                        .is_some()
+            }
             _ => true,
         }
 }
@@ -474,6 +497,7 @@ pub(super) fn keys(s: &App, held: &Opened, which: WindowId) -> Vec<String> {
             .collect(),
         Part::Abilities
         | Part::Skills
+        | Part::Mail
         | Part::Automations
         | Part::Permissions
         | Part::Tools

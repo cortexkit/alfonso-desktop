@@ -429,6 +429,9 @@ pub mod rules {
             }
             "add-tool" => fixture!("rules-prepare-v1.1/add-tool.json"),
             "add-tool-again" => fixture!("rules-prepare-v1.1/add-tool-again.json"),
+            "add-tool-other-record" => {
+                fixture!("plexus-0.1.23-pretag/rules-prepare-v1/add-tool-other-record.json")
+            }
             "add-tool-taken-away" => fixture!("rules-prepare-v1.1/add-tool-taken-away.json"),
             "add-email" => fixture!("rules-prepare-v1.1-pretag/add-email.json"),
             "add-email-again" => fixture!("rules-prepare-v1.1-pretag/add-email-again.json"),

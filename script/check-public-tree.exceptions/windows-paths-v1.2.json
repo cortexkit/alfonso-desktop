@@ -1,0 +1,32 @@
+[
+  {
+    "path": "fixtures/windows-paths-v1.2/covered-folders.json",
+    "category": "home-path",
+    "sha256": "ecbaab3d71d32a0273aece5c01efb463de2d87df88d9d619644d176528b2f3c8",
+    "reason": "Folders of Zoe, a person invented for Approvals' samples"
+  },
+  {
+    "path": "fixtures/windows-paths-v1.2/refusals.json",
+    "category": "home-path",
+    "sha256": "f902969399fa1ff65c68c9348eb56334c9e7661c08b16f5354492f9ab0e8f423",
+    "reason": "Folders of Zoe, a person invented for Approvals' samples"
+  },
+  {
+    "path": "fixtures/windows-paths-v1.2/sandbox-escape.json",
+    "category": "home-path",
+    "sha256": "9996a5c74891d8cf1d5f75ef895bf18b2bfb7b1f7dbb808444527c6c49ac854d",
+    "reason": "Folders of Zoe, a person invented for Approvals' samples"
+  },
+  {
+    "path": "fixtures/windows-paths-v1.2/tool-exec.json",
+    "category": "home-path",
+    "sha256": "c1c14c26280a41f57a9ff135d2fb2b7f51bf180b4436aa957511e5736da009da",
+    "reason": "Folders of Zoe, a person invented for Approvals' samples"
+  },
+  {
+    "path": "fixtures/windows-paths-v1.2/tool-read.json",
+    "category": "home-path",
+    "sha256": "642f644475d2ffbf26f7373b1487c9f86de89eec10bd5110fde2aaa8780cb3ed",
+    "reason": "Folders of Zoe, a person invented for Approvals' samples"
+  }
+]

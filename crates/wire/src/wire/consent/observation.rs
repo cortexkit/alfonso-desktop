@@ -15,6 +15,7 @@ mod corroboration;
 mod issue_time;
 mod list_transport;
 mod parsing;
+pub(super) use parsing::get_record;
 mod timeline;
 mod visit;
 mod watch;

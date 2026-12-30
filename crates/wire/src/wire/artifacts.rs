@@ -1739,8 +1739,10 @@ struct Stat {
 }
 
 /// How a read names what it reads: an artifact by its id, or a file
-/// attached to a question by the question and its place in the question's
-/// attachments, so Prefrontal applies that question's access check.
+/// attached to a question by the question and the file's id, so Prefrontal
+/// applies that question's access check. Never by the file's place in the
+/// question: before Agent Coordination 0.1.16 a place could name an older
+/// copy than the question shows.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Address {
     Artifact(String),
@@ -1784,10 +1786,7 @@ impl Address {
     fn params(&self) -> Value {
         match self {
             Address::Artifact(id) => serde_json::json!({ "artifactId": id }),
-            Address::Attachment { ask, index, .. } => {
-                serde_json::json!({ "index": index, "requestID": ask })
-            }
-            Address::AskArtifact { ask, artifact } => {
+            Address::Attachment { ask, artifact, .. } | Address::AskArtifact { ask, artifact } => {
                 serde_json::json!({ "artifactId": artifact, "requestID": ask })
             }
         }
@@ -2399,7 +2398,8 @@ mod tests {
                 let mut ranges = 0;
                 let result = read_bytes_with(&address, |op, params| {
                     assert_eq!(params["requestID"], "ask_revised");
-                    assert_eq!(params["index"], 0);
+                    assert_eq!(params["artifactId"], "art_two");
+                    assert!(params.get("index").is_none());
                     let reply = match op {
                         Op::CoreArtifactStat => {
                             let mut stat = serde_json::json!({"size":3,"mime":"text/markdown","sealed":true,"sha256":"3fc4ccfe745870e2c0d99f71f30ff0656c8dedd41cc1d7d3d376b0dbe685e2f3"});
@@ -2473,14 +2473,14 @@ mod tests {
             matches!(&content, Content::Bytes { bytes, .. } if bytes.as_slice() == b"Original design.\n"),
             "{content:?}"
         );
-        // The question's place now holds the newer file, which a reader
-        // still on the earlier one must not show as its own.
+        // The question's place now holds the newer file. A reader still on
+        // the earlier one asks for that one, and never shows another.
         let at_place = Address::Attachment {
             ask: "ask_replaced_attachment".into(),
             index: 0,
             artifact: "<old-artifact>".into(),
         };
-        assert_eq!(at_place.params(), reads[0]["request"]["params"]);
+        assert_eq!(at_place.params(), earlier.params());
         let failure = read_bytes_with(&at_place, |op, _| {
             std::future::ready(Ok(match op {
                 Op::CoreArtifactStat => serde_json::to_vec(&reads[0]["reply"]).unwrap(),
@@ -2566,7 +2566,7 @@ mod tests {
         use super::super::download::CopyChoice::Working;
         let path = save_file_with(&address, &folder.join("art_test"), "notes", Working, |op, params| {
             assert_eq!(params["requestID"], "ask_test");
-            assert_eq!(params["index"], 2);
+            assert_eq!(params["artifactId"], "art_test");
             let reply = if op == Op::CoreArtifactStat {
                 serde_json::to_vec(&serde_json::json!({"result":{"size":bytes.len(),"mime":"text/markdown","sealed":true,"sha256":digest}})).unwrap()
             } else {
@@ -3151,17 +3151,18 @@ mod tests {
             range_params(&Address::Artifact("art_0000000000000001".into()), 0, RANGE),
             *sent
         );
-        // A question's attachment is read through the question.
+        // A question's attachment is read through the question. The recording
+        // names it by its place; the app names it by its id.
         let last = vector(fixture!("artifact-range-v1/last-range.json"));
+        let mut by_id = last["request"]["params"].clone();
+        by_id.as_object_mut().unwrap().remove("index").unwrap();
+        by_id["artifactId"] = "art_0000000000000001".into();
         let attachment = Address::Attachment {
             ask: "ask_range_sealed".into(),
             index: 0,
             artifact: "art_0000000000000001".into(),
         };
-        assert_eq!(
-            range_params(&attachment, 1048576, RANGE),
-            last["request"]["params"]
-        );
+        assert_eq!(range_params(&attachment, 1048576, RANGE), by_id);
         let stat = vector(fixture!("artifact-range-v1/stat-sealed.json"));
         let stat: Stat =
             super::super::decode(&serde_json::to_vec(&stat["reply"]).unwrap()).unwrap();

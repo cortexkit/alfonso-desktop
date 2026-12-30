@@ -8,10 +8,8 @@
 //! hint appears, since the page is listed only while there is one.
 //!
 //! Only macOS keeps such permissions, so on any other system the app asks
-//! nothing here. None of these calls changes a permission: a press asks only
-//! which file is the program's, and the person gives the permission in
-//! System Settings. A check asks that too, once for each installed program, but
-//! only for the name macOS's lists have for it; nothing opens without a press.
+//! nothing here. A check only reads. A press can ask macOS to show its own
+//! question, or open System Settings; Alfonso never gives the permission.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -33,6 +31,9 @@ use crate::panes::settings::computer_permissions as page;
 use crate::shown::Shown;
 use crate::state::{App, WindowId};
 
+mod request;
+pub(crate) use request::press_request;
+
 #[cfg(test)]
 pub(crate) mod tests;
 
@@ -42,11 +43,15 @@ pub(crate) struct Held {
     /// What was last read, or why there is nothing. None before the first
     /// answer.
     found: Option<Result<Reading, Gone>>,
+    /// What the last conclusive inventory said about a Settings list entry.
+    listed: Option<bool>,
     /// Whether a check is on its way. The last states stay meanwhile.
     pub(crate) checking: bool,
     presses: Presses,
     /// Whether a press waits for its answer.
     waiting: bool,
+    /// Connection the drawn request button belongs to.
+    pub(crate) request_epoch: Option<u64>,
     pub(crate) hints: Hints,
     /// This Mac's macOS, by whose names the page calls the permissions.
     macos: (i64, i64),
@@ -80,7 +85,11 @@ impl Held {
 
     /// Whether there is anything that needs a permission.
     pub(crate) fn listed(&self) -> bool {
-        matches!(self.found, Some(Ok(_)))
+        self.listed == Some(true)
+    }
+
+    pub(crate) fn listing_answered(&self) -> bool {
+        self.listed.is_some()
     }
 
     /// Whether a check has said what macOS allows.
@@ -106,8 +115,18 @@ impl Held {
     /// Stands in for a check's answer and this Mac's system in a scene or a
     /// test, which have neither.
     pub(crate) fn hold(&mut self, found: Result<Reading, Gone>, macos: i64) {
+        self.remember_listing(&found);
         self.found = Some(found);
         self.macos = (macos, 0);
+    }
+
+    fn remember_listing(&mut self, found: &Result<Reading, Gone>) -> bool {
+        let listed = match found {
+            Ok(_) => true,
+            Err(Gone::Empty | Gone::TooOld) => false,
+            Err(Gone::NoLink | Gone::Unreadable) => return false,
+        };
+        self.listed.replace(listed) != Some(listed)
     }
 
     /// Stands in for a press on `feature`'s first permission that got no
@@ -118,6 +137,11 @@ impl Held {
             .filter(|row| row.feature == feature)
             .flat_map(|row| row.lines)
             .find_map(|line| line.press);
+    }
+
+    /// What a picture shows for a version of the module that takes requests.
+    pub(crate) fn show_requests(&mut self) {
+        self.presses.may_request = true;
     }
 
     /// Whether the page still offers `to` on `row`: a press can come from a
@@ -134,6 +158,19 @@ impl Held {
                     .any(|line| line.press.as_ref() == Some(row)),
                 To::Finder => held.finder.is_some_and(|finder| finder.press == *row),
             })
+    }
+
+    fn offers_request(&self, row: &VerifiedRow) -> bool {
+        self.rows()
+            .and_then(Result::ok)
+            .into_iter()
+            .flatten()
+            .flat_map(|held| held.lines)
+            .any(|line| line.asks_macos && line.press.as_ref() == Some(row))
+    }
+
+    fn contains(&self, row: &VerifiedRow) -> bool {
+        matches!(&self.found, Some(Ok(reading)) if reading.contains(row))
     }
 }
 
@@ -164,6 +201,7 @@ pub(crate) enum Call {
     Check(u64),
     /// The program's file for one press.
     Resolve(u64, VerifiedRow),
+    Request(u64, VerifiedRow),
     /// Shows the file in its folder.
     Reveal(u64, PathBuf),
     /// The watch, on the connection with this number. Only a test keeps it
@@ -176,6 +214,7 @@ pub(crate) enum Call {
 pub(crate) enum Answer {
     Read(u64, Result<Reading, Gone>),
     File(u64, Result<VerifiedFile, NoFile>),
+    Requested(u64, wire::RequestAnswer),
     /// Whether the file was shown in its folder.
     Revealed(u64, bool),
 }
@@ -183,7 +222,10 @@ pub(crate) enum Answer {
 impl Answer {
     fn serial(&self) -> u64 {
         match self {
-            Self::Read(serial, _) | Self::File(serial, _) | Self::Revealed(serial, _) => *serial,
+            Self::Read(serial, _)
+            | Self::File(serial, _)
+            | Self::Requested(serial, _)
+            | Self::Revealed(serial, _) => *serial,
         }
     }
 }
@@ -194,6 +236,9 @@ struct Press {
     row: VerifiedRow,
     to: To,
     ability: Option<mail_access::Target>,
+    /// The request already put the program in macOS's permission list.
+    listed: bool,
+    began: Option<Instant>,
 }
 
 /// The open watch. A test's has no feed; it only stands for one.
@@ -236,6 +281,7 @@ pub(crate) struct Reads {
     /// What macOS's lists call the installed programs, as the checks learned.
     names: wire::Names,
     press: Option<Press>,
+    followup: request::Followup,
     watch: Option<Watch>,
     inbox: Vec<Answer>,
     /// Stands in for the connection in a test: each call is kept here
@@ -321,8 +367,9 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
     }
     follow_connection(s);
     follow_watch(s);
-    follow_windows(s, tx);
+    let returned = follow_windows(s, tx);
     take_answers(s, tx);
+    request::returned(s, &returned);
     crate::shown::write_stamp() != before
 }
 
@@ -341,15 +388,23 @@ fn follow_connection(s: &mut App) {
         reads.again = false;
         reads.retry.0.clear();
         reads.press = None;
+        reads.followup = request::Followup::default();
         reads.inbox.clear();
         // What the windows show counts as new on the new connection.
         reads.seen.clear();
         change(s, |held| {
-            let had = held.found.is_some() || held.checking || held.waiting;
+            let had = held.found.is_some()
+                || held.checking
+                || held.waiting
+                || held.request_epoch != epoch;
             held.found = None;
             held.checking = false;
             held.waiting = false;
-            held.presses = Presses::default();
+            held.request_epoch = epoch;
+            held.presses = Presses {
+                may_request: epoch.is_some(),
+                ..Presses::default()
+            };
             had
         });
     }
@@ -409,7 +464,7 @@ fn open_watch(s: &mut App, epoch: u64) {
 }
 
 /// Reads for what the windows show now that they didn't before.
-fn follow_windows(s: &mut App, tx: &mut Tx) {
+fn follow_windows(s: &mut App, tx: &mut Tx) -> Vec<WindowId> {
     let now: Vec<(WindowId, Sight)> = s
         .windows
         .ids()
@@ -470,6 +525,14 @@ fn follow_windows(s: &mut App, tx: &mut Tx) {
             (now.mail && previous.mail && now.active && !previous.active).then_some(*id)
         })
         .collect();
+    let permission_returns = reads
+        .seen
+        .iter()
+        .filter_map(|(id, now)| {
+            let previous = before(*id);
+            (now.page && previous.page && now.active && !previous.active).then_some(*id)
+        })
+        .collect();
     for window in returned {
         mail_access::returned(s, window);
     }
@@ -483,6 +546,7 @@ fn follow_windows(s: &mut App, tx: &mut Tx) {
     } else if page {
         check_later(s, tx);
     }
+    permission_returns
 }
 
 /// Checks once more after a pause while the page has nothing to list. The
@@ -508,13 +572,15 @@ fn leave(s: &mut App) {
     reads.again = false;
     reads.retry.0.clear();
     reads.press = None;
+    reads.followup = request::Followup::default();
     change(s, |held| {
         if let Some(Ok(reading)) = &mut held.found {
             *reading = reading.without_states();
         }
         held.checking = false;
         held.waiting = false;
-        held.presses = Presses::default();
+        held.presses.failed = None;
+        held.presses.unverified.clear();
         true
     });
 }
@@ -538,6 +604,7 @@ pub(crate) fn check_again(s: &mut App, tx: &mut Tx) {
         && page::in_sight(s, s.windows.id_of(tx.window_key()))
         && Shown::peek(&s.data.permission_setup).can_check()
     {
+        s.data.permission_setup_reads.followup = request::Followup::default();
         check(s);
         s.wake_for_poll();
     }
@@ -611,6 +678,13 @@ fn take_answers(s: &mut App, tx: &mut Tx) {
             take_read(s, serial, found);
             continue;
         }
+        let answer = match answer {
+            Answer::Requested(_, reply) if request::is_followup(s, serial) => {
+                request::take_followup(s, reply);
+                continue;
+            }
+            answer => answer,
+        };
         let press = s.data.permission_setup_reads.press.as_ref();
         let Some(window) = press
             .filter(|press| press.serial == serial)
@@ -650,8 +724,17 @@ fn take_read(s: &mut App, serial: u64, found: Result<Reading, Gone>) {
     }
     change(s, |held| {
         let mut new = std::mem::replace(&mut held.checking, again) != again;
-        let presses = std::mem::take(&mut held.presses);
-        new |= presses != Presses::default();
+        new |= held.presses.failed.take().is_some() || !held.presses.unverified.is_empty();
+        held.presses.unverified.clear();
+        if let Ok(reading) = &found {
+            let before = held.presses.requested.len();
+            held.presses.take_read(serial, reading);
+            new |= before != held.presses.requested.len();
+        } else if found == Err(Gone::Empty) {
+            new |= !held.presses.requested.is_empty();
+            held.presses.requested.clear();
+        }
+        new |= held.remember_listing(&found);
         let found = Some(found);
         new |= held.found != found;
         held.found = found;
@@ -680,7 +763,11 @@ fn drop_left_press(s: &mut App) {
         .is_some_and(|press| {
             !s.windows.has(press.window)
                 || !match &press.ability {
-                    None => page::in_sight(s, press.window),
+                    None => {
+                        page::in_sight(s, press.window)
+                            && (press.began.is_none()
+                                || Shown::peek(&s.data.permission_setup).contains(&press.row))
+                    }
                     Some(target) => {
                         target.shown(s, press.window)
                             && Shown::peek(&s.data.permission_setup).offers(&press.row, press.to)
@@ -699,7 +786,9 @@ fn drop_left_press(s: &mut App) {
 /// nothing on the computer.
 pub(crate) fn press(s: &mut App, row: VerifiedRow, to: To, tx: &mut Tx) {
     let window = s.windows.id_of(tx.window_key());
-    if page::in_sight(s, window) {
+    if page::in_sight(s, window)
+        && (to != To::Settings || !Shown::peek(&s.data.permission_setup).offers_request(&row))
+    {
         resolve_press(s, row, to, window, None);
     }
 }
@@ -729,6 +818,7 @@ fn resolve_press(
     if reads.epoch.is_none() {
         return;
     }
+    reads.followup = request::Followup::default();
     let serial = reads.next();
     reads.press = Some(Press {
         serial,
@@ -736,12 +826,18 @@ fn resolve_press(
         row: row.clone(),
         to,
         ability,
+        listed: false,
+        began: None,
     });
     change(s, |held| {
         held.waiting = true;
         held.presses.failed = None;
         true
     });
+    resolve(s, serial, row);
+}
+
+fn resolve(s: &mut App, serial: u64, row: VerifiedRow) {
     send(
         s,
         Call::Resolve(serial, row.clone()),
@@ -756,11 +852,26 @@ fn take_press(s: &mut App, answer: Answer, tx: &mut Tx) {
     };
     let why = match answer {
         Answer::Read(..) => return,
+        Answer::Requested(_, reply) => {
+            request::take_first(s, press, reply);
+            return;
+        }
         Answer::Revealed(_, shown) => (!shown).then_some(NoFile::Failed),
         Answer::File(_, Err(why)) => Some(why),
         Answer::File(serial, Ok(file)) => match press.to {
             To::Settings => {
-                crate::permission_card::open(press.row.handoff(file), s, tx);
+                if press.began.is_some() && request::was_granted(s, &press.row) {
+                    // The person came back with a grant while the program's
+                    // file was being checked. There is nothing to open.
+                    change(s, |held| std::mem::take(&mut held.waiting));
+                    return;
+                }
+                let handoff = press.row.handoff(file);
+                if press.listed {
+                    crate::permission_card::open_listed(handoff, true, s, tx);
+                } else {
+                    crate::permission_card::open(handoff, s, tx);
+                }
                 None
             }
             To::Finder => {

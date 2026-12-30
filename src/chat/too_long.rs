@@ -139,6 +139,9 @@ fn attach(s: &mut App, pane: u64, chat: ChatRef, tx: &mut Tx) {
     if !words.is_some_and(|words| super::files::stage_message_text(s, which, chat, words)) {
         return;
     }
+    if let Some(history) = super::files::history_mut(s, which, chat) {
+        history.clear();
+    }
     match chat {
         ChatRef::Agent(agent) => {
             s.set_chat_draft(agent, Default::default());

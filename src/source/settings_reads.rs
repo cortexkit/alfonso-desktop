@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use alfonso_core::gate::Operation;
 use alfonso_core::panes::settings::state::SettingsState;
 use alfonso_core::panes::settings::{
-    Visibility, editing, levels, remember_modules, review, search, setup,
+    self as settings, Visibility, editing, levels, remember_modules, review, search, setup,
 };
 use alfonso_core::wire::catalog::{ModelEntry, read_model_catalog};
 use alfonso_core::wire::connectors::{Connector, decode_list};
@@ -59,6 +59,8 @@ pub(crate) use model_offers::{
 
 #[derive(Default)]
 pub(crate) struct Driver {
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) replay_link: bool,
     following: bool,
     watch: Option<AbortHandle>,
     watch_generation: u64,
@@ -74,6 +76,10 @@ pub(crate) struct Driver {
     /// When the last read of the model list was asked for.
     models_asked: Option<Instant>,
     module_entry_inputs: Option<(u64, u64)>,
+    opening_list_at: Option<Instant>,
+    list_inputs: Option<(bool, u64, u64)>,
+    saved_list: Option<crate::state::saved_files::SettingsListFile>,
+    saved_list_inputs: Option<([u64; 3], settings::Listed, bool)>,
     offers: model_offers::Reads,
     #[cfg(test)]
     pub calls: Option<Vec<Request>>,
@@ -143,6 +149,7 @@ enum Warmup {
 #[derive(Default)]
 pub(super) struct Inbox {
     transport: Transport,
+    opening_list: Option<OpeningList>,
     operator_prompt: Option<rules::OperatorPrompt>,
     /// Whether the service listed the capability for running the
     /// `operator_prompt` setup part alone.
@@ -168,6 +175,11 @@ pub(super) struct Inbox {
     vault_settings: u64,
 }
 
+struct OpeningList {
+    saved: Option<crate::state::saved_files::SettingsList>,
+    released: bool,
+}
+
 #[derive(Default)]
 struct LevelInbox {
     reads: levels::Reads,
@@ -175,7 +187,7 @@ struct LevelInbox {
     /// The modules and levels in sight in some window, each with the
     /// project the window showing it was opened from.
     shown: BTreeMap<DraftKey, Option<String>>,
-    catalog_approval_level: Option<DraftKey>,
+    review_levels: Vec<DraftKey>,
     /// The project the first window that has one was opened from, for the
     /// reads of a level no window shows.
     opened_from: Option<String>,
@@ -339,6 +351,7 @@ pub(super) fn connection_changed(data: &mut Data, state: &ConnectionState) {
             }
         }
         shared::delivery::disconnect(data);
+        super::update::describe_drain(data, false);
         super::settings_safety::describe(data, None);
         super::routing_page::connection_changed(data);
     }
@@ -396,7 +409,7 @@ pub(crate) struct Demand {
     /// `secrets_sync` setting, or the command list, which has a row for each
     /// module's page. It holds the watch open and asks for nothing else.
     watch_alone: bool,
-    catalog_approval_level: Option<DraftKey>,
+    review_levels: Vec<DraftKey>,
 }
 
 /// What one window shows of Settings: the module and level it draws, the
@@ -445,14 +458,13 @@ impl Demand {
         Self {
             windows,
             watch_alone: false,
-            catalog_approval_level: None,
+            review_levels: Vec::new(),
         }
     }
 
-    /// The effective approval setting shared by the local Catalog reviews
-    /// that show actions which ask first.
-    pub(crate) fn with_catalog_approval_level(mut self, key: Option<DraftKey>) -> Self {
-        self.catalog_approval_level = key;
+    /// Also reads the effective settings that an open review follows.
+    pub(crate) fn with_review_level(mut self, key: Option<DraftKey>) -> Self {
+        self.review_levels.extend(key);
         self
     }
 
@@ -498,7 +510,7 @@ impl Demand {
         self.windows
             .iter()
             .filter_map(|window| window.level_key.as_ref())
-            .chain(self.catalog_approval_level.as_ref())
+            .chain(&self.review_levels)
     }
 
     /// Whether `window`, while it is open, may cause a request that only
@@ -658,6 +670,10 @@ impl WindowDemand {
 
 impl Driver {
     fn linked(&self, live: Option<&Live>, _data: &Data) -> bool {
+        #[cfg(any(test, feature = "test-support"))]
+        if self.replay_link {
+            return _data.link.is_connected();
+        }
         #[cfg(test)]
         if self.calls.is_some() && matches!(*_data.link, alfonso_core::wire::Link::Connected { .. })
         {
@@ -668,6 +684,57 @@ impl Driver {
 
     pub(crate) fn level_reads(data: &Data) -> &levels::Reads {
         &data.settings_reads.levels.reads
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_effective_user_setting(
+        data: &mut Data,
+        key: DraftKey,
+        effective: serde_json::Value,
+    ) {
+        use serde_json::json;
+
+        let epoch = data
+            .sign_ins_transport_epoch
+            .expect("a Settings connection");
+        let generation = data
+            .settings
+            .show_pairs
+            .get(&key)
+            .map_or(1, |pair| pair.shown.base_generation + 1);
+        let inbox = &mut *data.settings_reads;
+        inbox.transport = Transport::Restored(epoch);
+        let level = &mut inbox.levels;
+        level.shown.insert(key.clone(), None);
+        level.due.remove(&key);
+        level.schemas_requested.insert(key.module_id.clone());
+        data.settings.schemas.insert(
+            key.module_id.clone(),
+            Ok(Schema {
+                module_id: key.module_id.clone(),
+                schema_digest: "test-schema".into(),
+                raw: json!({}),
+                fields: Vec::new(),
+                dependencies: Vec::new(),
+            }),
+        );
+        let read = level.reads.begin(key.clone(), None, &[], 0).unwrap();
+        for (half, through, values) in [
+            (levels::Half::Shown, None, effective),
+            (levels::Half::Above, Some("fleet"), json!({})),
+        ] {
+            let show = serde_json::from_value(json!({
+                "module_id": key.module_id, "through": through, "project_id": null,
+                "base_generation": generation, "effective": values, "sources": {},
+                "layers": [], "stamped": true,
+            }))
+            .unwrap();
+            assert!(
+                level
+                    .reads
+                    .receive(&mut data.settings, &read, half, Some(show))
+            );
+        }
     }
 
     /// Account names belong to one window's visit, not to the shared draft.
@@ -724,7 +791,28 @@ impl Driver {
     fn visibility_for_press(s: &mut App, key: &DraftKey) -> Visibility {
         let affected_module =
             key.part == DraftPart::Module && !Visibility::default().cache_key(&key.module_id);
-        Visibility::new(affected_module && Self::remote_builds_proof_for_press(s).is_some())
+        if affected_module {
+            Self::remote_builds_proof_for_press(s);
+        }
+        Self::review_visibility(&s.data, key)
+    }
+
+    /// What a review can act on, not what the Settings pane can display.
+    /// A check from a different account cannot make an old draft writable.
+    pub(crate) fn review_visibility(data: &Data, key: &DraftKey) -> Visibility {
+        if Self::remote_builds_draft_replaced(data, key) {
+            Visibility::default()
+        } else {
+            eligibility::strict_visibility(data)
+        }
+    }
+
+    pub(crate) fn remote_builds_draft_replaced(data: &Data, key: &DraftKey) -> bool {
+        let account = data.remote_builds.account_revision();
+        data.settings.drafts.get(key).is_some_and(|draft| {
+            draft.edits_remote_builds(key)
+                && (account.is_none() || draft.remote_builds_account() != account)
+        })
     }
 
     /// Window `which` as a review's owner: the number it was registered
@@ -946,7 +1034,7 @@ impl Driver {
         key: &DraftKey,
         owner: review::Owner,
     ) {
-        let visibility = eligibility::visibility(data);
+        let visibility = Self::review_visibility(data, key);
         let mut plan = None;
         Shown::apply(&mut data.settings_reads, |inbox| {
             let mut moved = false;
@@ -990,7 +1078,8 @@ impl Driver {
         key: &DraftKey,
         on: bool,
     ) -> bool {
-        let visibility = eligibility::visibility(data);
+        let account = data.remote_builds.account_revision();
+        let visibility = Visibility::new(account.is_some());
         if data
             .settings_reads
             .levels
@@ -1005,13 +1094,17 @@ impl Driver {
         {
             return false;
         }
-        fold.press(
+        let changed = fold.press(
             feature,
             &mut data.settings,
             &data.settings_reads.levels.reads,
             key,
             on,
-        )
+        );
+        if changed && let Some(draft) = data.settings.drafts.get_mut(key) {
+            draft.bind_remote_builds(key, account);
+        }
+        changed
     }
 
     /// A press on a control of a project's Settings page in window `which`,
@@ -1082,8 +1175,9 @@ impl Driver {
         {
             return false;
         }
-        let visibility = Self::visibility_for_press(s, key);
-        if !visibility.draft_page_allowed(&s.data.settings, key) {
+        // Discard changes only the draft; an account-bound edit can be
+        // discarded even when no current check permits a review.
+        if !crate::panes::settings::visibility(s).draft_page_allowed(&s.data.settings, key) {
             return false;
         }
         let owner = Self::owner(s, which);
@@ -1248,7 +1342,7 @@ impl Driver {
         if !s.allows(control, &operation, tx) {
             return;
         }
-        let visibility = eligibility::visibility(&s.data);
+        let visibility = Self::review_visibility(&s.data, key);
         let level = &mut s.data.settings_reads.levels;
         if let Some(id) = level.review.apply_sent_visible(
             &s.data.settings,
@@ -1275,6 +1369,152 @@ impl Driver {
         let before = crate::shown::write_stamp();
         eligibility::poll(live, data, demand, wall_ms, mono);
         crate::shown::write_stamp() != before
+    }
+
+    pub(crate) fn start_listing(
+        data: &mut Data,
+        saved: Option<&crate::state::saved_files::SettingsList>,
+    ) {
+        let entries = saved
+            .into_iter()
+            .flat_map(|list| &list.modules)
+            .map(|row| settings::ModuleEntry {
+                module_id: row.id.clone(),
+                title: row.title.clone(),
+                icon: row.icon.clone(),
+                gated: false,
+            })
+            .collect();
+        settings::start_module_entries(&mut data.settings, entries);
+        data.remote_builds
+            .restore_display(saved.and_then(|list| list.remote_builds.clone()));
+        data.settings_reads.opening_list = Some(OpeningList {
+            saved: saved.cloned(),
+            released: false,
+        });
+    }
+
+    pub(crate) fn with_list_file(
+        saved_list: Option<crate::state::saved_files::SettingsListFile>,
+    ) -> Self {
+        Self {
+            saved_list,
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn listing_in_file(data: &Data) -> Option<&crate::state::saved_files::SettingsList> {
+        data.settings_reads.opening_list.as_ref()?.saved.as_ref()
+    }
+
+    pub(crate) fn manages_listing(data: &Data) -> bool {
+        data.settings_reads.opening_list.is_some()
+    }
+
+    pub(crate) fn listing_warming(data: &Data) -> bool {
+        data.settings_reads
+            .opening_list
+            .as_ref()
+            .is_some_and(|opening| !opening.released && opening.saved.is_none())
+    }
+
+    pub(crate) fn save_listing(s: &mut App, window: impl Which) {
+        if s.settings_reads.saved_list.is_none()
+            || s.windows.get(window).gate.looks_only()
+            || !s.data.link.is_connected()
+            || !s
+                .data
+                .settings_reads
+                .opening_list
+                .as_ref()
+                .is_some_and(|opening| opening.released)
+            || !matches!(s.data.settings.modules, Some(Ok(_)))
+        {
+            return;
+        }
+        let own = crate::panes::settings::own_pages(s);
+        let import = crate::panes::settings::import_listed(s);
+        let inputs = (
+            [
+                Shown::version(&s.data.settings),
+                Shown::version(&s.data.module_names),
+                Shown::version(&s.data.remote_builds),
+            ],
+            own,
+            import,
+        );
+        if s.settings_reads.saved_list_inputs != Some(inputs) {
+            let list = crate::panes::settings::list_picture(s, own, import);
+            s.settings_reads.saved_list.as_mut().unwrap().keep(list);
+            s.settings_reads.saved_list_inputs = Some(inputs);
+        }
+    }
+
+    fn poll_listing(
+        &mut self,
+        data: &mut Data,
+        linked: bool,
+        now: Instant,
+    ) -> (bool, Option<Duration>) {
+        let Some(opening) = Shown::peek(&data.settings_reads).opening_list.as_ref() else {
+            return (false, None);
+        };
+        let admitted = |state: &SettingsState, names: &wire::health::ModuleNames, module: &str| {
+            state
+                .schemas
+                .get(module)
+                .is_some_and(|answer| answer.is_ok() || names.runs(module) != Some(false))
+        };
+        let state = Shown::peek(&data.settings);
+        let names = Shown::peek(&data.module_names);
+        let mut release = opening.released;
+        let mut due = None;
+        if !release && linked {
+            let deadline = *self
+                .opening_list_at
+                .get_or_insert(now + Duration::from_secs(1));
+            let cold_answered = opening.saved.is_none()
+                && state.modules.as_ref().is_some_and(|answer| match answer {
+                    Ok(list) => list
+                        .modules
+                        .iter()
+                        .all(|row| admitted(state, names, &row.module_id)),
+                    Err(why) => why != rules::NO_LINK,
+                });
+            release = deadline <= now || cold_answered;
+            if !release {
+                due = Some(deadline - now);
+            }
+        }
+        let released = release && !opening.released;
+        let mut changed = false;
+        if released {
+            Shown::apply(&mut data.settings_reads, |inbox| {
+                inbox.opening_list.as_mut().unwrap().released = true;
+                true
+            });
+        }
+        let inputs = (
+            release,
+            Shown::version(&data.settings),
+            Shown::version(&data.module_names),
+        );
+        if self.list_inputs != Some(inputs) {
+            Shown::apply(&mut data.settings, |state| {
+                let ready = state
+                    .schemas
+                    .iter()
+                    .filter(|(module, _)| admitted(state, names, module))
+                    .map(|(module, _)| module.clone())
+                    .collect::<BTreeSet<_>>();
+                changed = settings::publish_module_entries(state, names, release, |entry| {
+                    ready.contains(&entry.module_id)
+                });
+                changed
+            });
+            self.list_inputs = Some((release, Shown::version(&data.settings), inputs.2));
+        }
+        (changed || released, due)
     }
 
     pub(crate) fn poll(
@@ -1428,13 +1668,16 @@ impl Driver {
         } else {
             None
         };
+        let (listing_changed, listing_due) =
+            self.poll_listing(data, linked && data.link.is_connected(), now);
         (
-            changed,
+            changed || listing_changed,
             close_due
                 .into_iter()
                 .chain(warm_due)
                 .chain(offers_due)
                 .chain(schemas_due)
+                .chain(listing_due)
                 .min(),
         )
     }
@@ -1592,13 +1835,11 @@ impl Driver {
             for key in demand.level_keys() {
                 keys.entry(key.clone()).or_insert(None);
             }
-            let previous = std::mem::replace(
-                &mut level.catalog_approval_level,
-                demand.catalog_approval_level.clone(),
-            );
+            let previous =
+                std::mem::replace(&mut level.review_levels, demand.review_levels.clone());
             // If all the reviews have closed, don't start a queued read
             // unless another page or draft still needs it.
-            if let Some(key) = previous.filter(|key| {
+            for key in previous.into_iter().filter(|key| {
                 !keys.contains_key(key)
                     && !state.drafts.contains_key(key)
                     && !level.searched.contains(key)
@@ -1870,6 +2111,7 @@ impl Driver {
                                         d.operator_prompt.clone(),
                                         d.operator_prompt_setup,
                                         d.plan_level_all,
+                                        d.drain_now,
                                     )
                                 })
                         } else {
@@ -1879,6 +2121,7 @@ impl Driver {
                                     d.operator_prompt,
                                     d.operator_prompt_setup,
                                     d.plan_level_all,
+                                    d.drain_now,
                                 )
                             })
                         };
@@ -1886,7 +2129,13 @@ impl Driver {
                             return;
                         }
                         match answer {
-                            Ok((disk, prompt, operator_prompt_setup, plan_level_all)) => {
+                            Ok((
+                                disk,
+                                prompt,
+                                operator_prompt_setup,
+                                plan_level_all,
+                                drain_now,
+                            )) => {
                                 if !out.change(move |data| {
                                     if data.settings_reads.transport == transport {
                                         take_news(data, rules::News::Disk(disk));
@@ -1899,6 +2148,7 @@ impl Driver {
                                             data,
                                             Some(plan_level_all),
                                         );
+                                        super::update::describe_drain(data, drain_now);
                                     }
                                 }) {
                                     return;
@@ -1914,6 +2164,7 @@ impl Driver {
                                     && !out.change(move |data| {
                                         if data.settings_reads.transport == transport {
                                             take_operator_prompt(data, None);
+                                            super::update::describe_drain(data, false);
                                         }
                                     })
                                 {

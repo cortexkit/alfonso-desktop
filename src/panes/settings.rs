@@ -341,6 +341,8 @@ pub struct Views {
     change_opener: Option<String>,
     /// The Fonsos, by their place in that review, whose whole reason shows.
     whole_reasons: BTreeSet<usize>,
+    program_review: file_change::ProgramSight,
+    shown_program_values: BTreeSet<(u64, usize, usize, usize, bool)>,
 }
 
 impl Default for Views {
@@ -374,6 +376,8 @@ impl Default for Views {
             routing_page: routing_page::View::default(),
             change_opener: None,
             whole_reasons: BTreeSet::new(),
+            program_review: Default::default(),
+            shown_program_values: BTreeSet::new(),
         }
     }
 }
@@ -550,10 +554,10 @@ fn views_mut(s: &mut App, which: impl Which) -> &mut Views {
     &mut s.windows.get_mut(which).panes.settings
 }
 
-/// What the current Remote Builds answer lets Settings show. A draw that
-/// asks is built again when that answer is gained, lost or replaced.
+/// What the last clear Remote Builds answer lets Settings show. Reading
+/// it again never removes the rows and is not permission to send changes.
 pub(crate) fn visibility(s: &App) -> rules::Visibility {
-    rules::Visibility::new(s.data.remote_builds.proof_revision().is_some())
+    rules::Visibility::new(s.data.remote_builds.shows())
 }
 
 /// Whether the Remote Builds rule, and nothing else, keeps `page` from
@@ -581,58 +585,7 @@ pub(super) fn affected(module: &str) -> bool {
     !rules::Visibility::default().cache_key(module)
 }
 
-/// A press can come after a Remote Builds answer expired but before the
-/// poll that notices it. For a module that depends on that answer, check
-/// the wall clock first, so the press sees what may be shown now.
-fn settle_proof(s: &mut App, module: &str) {
-    if affected(module) {
-        #[cfg(test)]
-        press_clock::tick(s);
-        Driver::remote_builds_proof_for_press(s);
-    }
-}
-
-/// Tests only: a wall clock that moves on by a set step each time a press
-/// checks the Remote Builds answer's deadline ([`settle_proof`]), so a test
-/// can put the deadline between two such checks within one press.
-#[cfg(test)]
-pub(crate) mod press_clock {
-    use std::cell::Cell;
-
-    use crate::state::App;
-
-    thread_local! {
-        static STEP_MS: Cell<i64> = const { Cell::new(0) };
-    }
-
-    /// Until the guard is dropped, each check on this thread moves the
-    /// test's wall clock `ms` milliseconds on before it reads it.
-    pub(crate) fn step(ms: i64) -> Step {
-        STEP_MS.set(ms);
-        Step
-    }
-
-    /// Puts the clock back to standing still between checks when dropped,
-    /// even when the test fails, so no later test on the thread inherits it.
-    pub(crate) struct Step;
-
-    impl Drop for Step {
-        fn drop(&mut self) {
-            STEP_MS.set(0);
-        }
-    }
-
-    pub(super) fn tick(s: &App) {
-        let step = STEP_MS.get();
-        if let Some(clock) = s.test_clock.as_ref().filter(|_| step != 0) {
-            clock.set(clock.get() + step);
-        }
-    }
-}
-
-/// The Remote Builds answer a control on `module`'s draft is drawn with,
-/// for a press to compare with [`pressed_proof`]. None for a module that
-/// doesn't depend on it.
+/// Strict proof a review control is drawn with, for the press to recheck.
 pub(super) fn drawn_proof(s: &App, module: &str) -> Option<u64> {
     if affected(module) {
         s.data.remote_builds.proof_revision()
@@ -647,6 +600,16 @@ pub(super) fn drawn_proof(s: &App, module: &str) -> Option<u64> {
 fn pressed_proof(s: &mut App, module: &str) -> Option<u64> {
     if affected(module) {
         Driver::remote_builds_proof_for_press(s)
+    } else {
+        None
+    }
+}
+
+/// The account a navigation or draft control was drawn for. A reread is not
+/// a different account; a control from another account still does nothing.
+pub(super) fn drawn_account(s: &App, module: &str) -> Option<u64> {
+    if affected(module) {
+        s.data.remote_builds.account_revision()
     } else {
         None
     }
@@ -676,15 +639,14 @@ fn feature_hideable(module: &str, feature: &features::GroupFeature) -> bool {
 /// ([`editing::EditContext`]), which its press, a pick from a menu it
 /// opened, an Add form or an editor it opened must find again: the
 /// review's round and, for a setting the Remote Builds rule can hide, the
-/// answer the control was drawn with. Once that answer is replaced, or lost
-/// and given again, whatever was begun with it does nothing. A renewal of
-/// the same answer keeps it. Any other setting is bound by the round alone.
+/// account the control was drawn for. A reread keeps the draft editable;
+/// an editor that was drawn for another account does nothing.
 fn press_context(s: &App, key: &DraftKey, path: &str) -> editing::EditContext {
     let round = Driver::level_review(&s.data).round(key);
     if !hideable(&key.module_id, path) {
         return round.into();
     }
-    editing::EditContext::bound(round, s.data.remote_builds.proof_revision())
+    editing::EditContext::bound(round, s.data.remote_builds.account_revision())
 }
 
 /// The key of an element around a control drawn with the Remote Builds
@@ -699,9 +661,21 @@ fn pin_key(s: &App, pinned: bool, name: &str) -> Option<String> {
     pinned.then(|| {
         format!(
             "{name}{}",
-            pin_suffix(s.data.remote_builds.proof_revision())
+            pin_suffix(s.data.remote_builds.account_revision())
         )
     })
+}
+
+fn pinned_review_button(s: &App, pinned: bool, name: &str, control: El) -> El {
+    if pinned {
+        let key = format!(
+            "proof-{name}{}",
+            pin_suffix(s.data.remote_builds.proof_revision())
+        );
+        rune::row().key(key).child(control)
+    } else {
+        control
+    }
 }
 
 /// How [`pin_key`] ends a key drawn with the Remote Builds answer `proof`,
@@ -735,10 +709,16 @@ fn pinned_with(segment: &str) -> Option<Option<u64>> {
 /// row. A renewal of the same answer, a control no answer binds, and a
 /// dialog keep the keyboard where it is.
 pub(crate) fn retire_stale_focus(s: &App, tx: &mut Tx) {
-    let held = crate::shown::Shown::peek(&s.data.remote_builds).proof_revision();
+    let read = crate::shown::Shown::peek(&s.data.remote_builds);
     let stale = tx.focused_path().is_some_and(|path| {
-        path.split('/')
-            .any(|segment| pinned_with(segment).is_some_and(|drawn| drawn != held))
+        path.split('/').any(|segment| {
+            let held = if segment.starts_with("proof-") {
+                read.proof_revision()
+            } else {
+                read.account_revision()
+            };
+            pinned_with(segment).is_some_and(|drawn| drawn != held)
+        })
     });
     if let Some(pane) = settings_pane(s, tx.window_key()).filter(|_| stale) {
         crate::ui::focus(tx, crate::holder::pane_key(pane));
@@ -985,11 +965,17 @@ pub(crate) fn demand(s: &App) -> Demand {
             .map(|window| window_demand(s, window))
             .collect(),
     )
-    .with_catalog_approval_level(
+    .with_review_level(
         s.windows
             .ids()
             .into_iter()
             .find_map(|window| super::catalog::review::approval_note::followed(s, window)),
+    )
+    .with_review_level(
+        s.windows
+            .ids()
+            .into_iter()
+            .find_map(|window| super::ask_dialog::card_check_level(s, window)),
     )
     // Sign-ins & keys follows the Credential Vault's `secrets_sync`, and the
     // command list has a row for each module's page, also before Settings was
@@ -1169,13 +1155,8 @@ fn change<R>(
 }
 
 /// [`change`], for a press that also needs `allowed` to hold, such as a
-/// drawn control's check that what it was drawn over still stands. The
-/// press checks the Remote Builds answer's deadline once, first, and
-/// `allowed` and [`editable`] judge it with the answer that check left,
-/// right before the edit. A press is never judged with one answer and then
-/// carried out after another look at the clock has lost it, which on a
-/// page showing hidden settings beside others would let a hidden setting
-/// take an edit with no answer held.
+/// drawn control's check that what it was drawn over still stands. Edits
+/// here only change a draft. The review and Apply check live proof separately.
 fn change_if<R>(
     s: &mut App,
     which: impl Which,
@@ -1186,11 +1167,11 @@ fn change_if<R>(
     if !s.windows.has(which) {
         return None;
     }
-    settle_proof(s, &key.module_id);
     if !allowed(s) || !editable(s, which, key) {
         return None;
     }
     let role = routing::role(s, &key.module_id);
+    let account = s.data.remote_builds.account_revision();
     let mut result = None;
     let mut changed = false;
     crate::shown::Shown::apply(&mut s.data.settings, |state| {
@@ -1205,6 +1186,8 @@ fn change_if<R>(
             result = Some(value);
             if forms.draft().is_empty() {
                 state.drafts.remove(key);
+            } else if let Some(draft) = state.drafts.get_mut(key) {
+                draft.bind_remote_builds(key, account);
             }
             // A press never brings the global pay-per-token fallback into a
             // draft, whichever control or parent object it came through, and
@@ -1250,9 +1233,7 @@ pub(crate) fn stage(
 /// ([`drawn_here`]), and a list item it was drawn on still stands where it
 /// stood. Otherwise the press does nothing: a menu, a chooser or a press
 /// left over from a row, a draft, a scope or a window that has been
-/// replaced never reaches the one that replaced it. Each of these is
-/// judged after the press's one look at the Remote Builds answer's
-/// deadline ([`change_if`]).
+/// replaced never reaches the one that replaced it.
 pub(crate) fn act<R>(
     s: &mut App,
     which: impl Which,
@@ -1281,6 +1262,13 @@ pub(crate) fn act<R>(
 /// changes nothing; one scrolled out of sight still does.
 fn drawn_here(s: &App, which: impl Which, target: &editing::Target) -> bool {
     if !s.windows.has(which) || !visibility(s).edit_allowed(&target.key.module_id, &target.path) {
+        return false;
+    }
+    // The saved list may draw these fields before the account is known. A
+    // draft can't start until there's an account to keep those edits with.
+    if hideable(&target.key.module_id, &target.path)
+        && drawn_account(s, &target.key.module_id).is_none()
+    {
         return false;
     }
     let own = views(s, which);
@@ -1711,22 +1699,22 @@ fn go_on(s: &mut App, pane: u64, page: Page, tab: Tab, tx: &mut Tx) {
     }
     // Updates is a page only while the app has somewhere to read updates
     // from; a press left over from before it went opens nothing.
-    if page == Page::Updates && !updates_page::listed(s) {
+    if page == Page::Updates && !own_pages(s).updates {
         return;
     }
     // Nor is there a page of permissions while nothing here needs one.
-    if page == Page::ComputerPermissions && !computer_permissions::opens(s) {
+    if page == Page::ComputerPermissions
+        && !computer_permissions::opens(s)
+        && !own_pages(s).computer_permissions
+    {
         return;
     }
     // Nor of settings protection where the service doesn't keep updates working
     // with it on.
-    if page == Page::Approval && !approval_page::listed(s) {
+    if page == Page::Approval && !own_pages(s).approval {
         return;
     }
     // Nor does one for a page the Remote Builds rule withholds now.
-    if let Some(module) = page.listed_module() {
-        settle_proof(s, module);
-    }
     if withheld(s, &page) {
         return;
     }
@@ -2076,11 +2064,51 @@ fn page_tab(s: &mut App, pane: u64, ev: &KeyEvent, tx: &mut Tx) -> bool {
 /// app has somewhere to read updates from, and Settings protection where the
 /// service keeps updates working with it on.
 pub(crate) fn own_pages(s: &App) -> rules::Listed {
+    let saved = Driver::listing_in_file(&s.data);
     rules::Listed {
-        computer_permissions: computer_permissions::listed(s),
-        updates: updates_page::listed(s),
-        approval: approval_page::listed(s),
+        computer_permissions: computer_permissions::listed(s)
+            || saved.is_some_and(|own| {
+                own.computer_permissions && !s.data.permission_setup.listing_answered()
+            }),
+        updates: updates_page::listed(s) || saved.is_some_and(|own| own.updates),
+        approval: approval_page::listed(s)
+            || saved
+                .is_some_and(|own| own.approval && !s.data.settings_approval.page.served_known()),
     }
+}
+
+pub(crate) fn import_listed(s: &App) -> bool {
+    crate::dialog::import049::offered(s)
+        || Driver::listing_in_file(&s.data)
+            .is_some_and(|own| own.import && !matches!(&s.data.import049.scan, Some(Ok(_))))
+}
+
+pub(crate) fn list_picture(
+    s: &App,
+    own: rules::Listed,
+    import: bool,
+) -> crate::state::saved_files::SettingsList {
+    use crate::state::saved_files::{SettingsList, SettingsListModule};
+
+    let modules = nav_pages(s)
+        .into_iter()
+        .filter_map(|row| {
+            let id = row.page.module()?.to_owned();
+            let icon = rules::displayed_module(&s.data.settings, &s.data.module_names, &id)
+                .and_then(|module| module.icon);
+            Some(SettingsListModule {
+                id,
+                title: row.label,
+                icon,
+            })
+        })
+        .collect();
+    SettingsList::new(
+        modules,
+        own,
+        import,
+        s.data.remote_builds.display_mark().map(str::to_owned),
+    )
 }
 
 /// Settings' own pages that the command list offers, with their names.
@@ -2121,6 +2149,42 @@ pub(crate) fn safety_in_sight(s: &App) -> bool {
                 .iter()
                 .any(|(_, part)| *part == Component::Settings)
     })
+}
+
+/// Local pages already have their answers. A search is its own view and
+/// does not start the page it covers opening behind it.
+pub(super) fn opening_page(s: &App, window: WindowId) -> Option<Page> {
+    let page = pages::page_for(s, window);
+    (query(s, window).is_none()
+        && matches!(
+            page,
+            Page::Module(_)
+                | Page::Values(..)
+                | Page::Setup
+                | Page::Safety
+                | Page::Licenses
+                | Page::License { .. }
+        ))
+    .then_some(page)
+}
+
+pub(super) fn opening_ready(s: &App, window: WindowId, page: &Page) -> bool {
+    if s.data.health.link_dropped() {
+        return true;
+    }
+    match page {
+        Page::Module(id) | Page::Values(id, _) => pages::module_answered(s, window, id),
+        Page::Setup => s.unfinished.opening_answered(),
+        Page::Safety => s.data.settings_safety.page.read().is_some(),
+        Page::Licenses | Page::License { .. } => s.panes.settings.licenses.answered(),
+        _ => true,
+    }
+}
+
+#[cfg(feature = "test-support")]
+pub(crate) fn replay_licenses(s: &mut App, donor: Option<&App>) {
+    s.panes.settings.licenses =
+        licenses_page::Held::replay(donor.map(|s| &s.panes.settings.licenses));
 }
 
 /// How Settings fits pane `pane`: whether the list of pages folds behind

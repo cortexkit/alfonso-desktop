@@ -1300,7 +1300,7 @@ impl Analytics {
         // to the old report. Return must not open it while the new one loads.
         self.picked = None;
         self.reveal = false;
-        self.reports.clear();
+        self.report_selection_changed();
         self.clear_quota();
         self.retire_first_recorded();
         self.first_recorded_read.replace_if_open |= had_floor && self.ledger_floor().is_none();
@@ -1465,6 +1465,18 @@ impl Analytics {
         grouping: crate::wire::analytics::report::Grouping,
         key: &spend::Key,
     ) -> bool {
+        let stepped = self.drill_step(grouping, key);
+        if stepped {
+            self.report_selection_changed();
+        }
+        stepped
+    }
+
+    fn drill_step(
+        &mut self,
+        grouping: crate::wire::analytics::report::Grouping,
+        key: &spend::Key,
+    ) -> bool {
         use crate::wire::analytics::report::Grouping;
         let value = match key {
             spend::Key::Named(name) => Some(name.clone()),
@@ -1495,7 +1507,6 @@ impl Analytics {
         };
         self.split = Some(split);
         self.picked = None;
-        self.reports.change_filter();
         true
     }
 
@@ -1507,7 +1518,7 @@ impl Analytics {
         };
         self.split = Some(drill.split_before);
         self.picked = None;
-        self.reports.change_filter();
+        self.report_selection_changed();
         true
     }
 
@@ -1520,7 +1531,7 @@ impl Analytics {
         } else if index < self.drills.len() {
             self.drills.remove(index);
             self.picked = None;
-            self.reports.change_filter();
+            self.report_selection_changed();
         }
     }
 
@@ -1529,10 +1540,10 @@ impl Analytics {
     pub fn clear(&mut self) {
         if let Some(first) = self.drills.first() {
             self.split = Some(first.split_before);
-            self.reports.change_filter();
         }
         self.drills.clear();
         self.picked = None;
+        self.report_selection_changed();
     }
 
     /// Overview counts only CortexKit work. A closer look at outside usage
@@ -1540,10 +1551,13 @@ impl Analytics {
     pub fn open(&mut self, target: &Target) {
         let mut stepped = false;
         for (grouping, key) in &target.steps {
-            stepped |= self.drill(*grouping, key);
+            stepped |= self.drill_step(*grouping, key);
         }
         if stepped && !self.unmanaged() {
             self.tab = Tab::Overview;
+        }
+        if stepped {
+            self.report_selection_changed();
         }
     }
 
@@ -1587,8 +1601,8 @@ impl Analytics {
         self.explore.unwrap_or((Grouping::Model, Grouping::Harness))
     }
 
-    /// The report key includes every drill filter and whether the reader needs
-    /// the time buckets or just totals by group.
+    /// Includes the computer scope, every drill filter, and whether the reader
+    /// needs time buckets or just totals by group.
     pub fn key(
         &self,
         groups: Vec<crate::wire::analytics::report::Grouping>,
@@ -1596,6 +1610,7 @@ impl Analytics {
         row_use: spend::RowUse,
     ) -> spend::ReportKey {
         spend::ReportKey {
+            computers: self.computers,
             span: self.span,
             origin: self.separates_usage.then(|| self.origin()),
             groups,
@@ -1646,12 +1661,12 @@ impl Analytics {
             return false;
         }
         self.shared_credit_history = supported;
+        self.reports.clear_scope(Computers::All);
         if self.computers == Computers::All {
             self.shared_credit_visit = self
                 .shared_credit_visit
                 .checked_add(1)
                 .expect("credit history visits exhausted");
-            self.reports.clear();
             self.picked = None;
             self.reveal = false;
             return true;
@@ -1690,6 +1705,20 @@ impl Analytics {
         self.reports.pair_key(key)
     }
 
+    /// The reports used by the opening body, including a comparison when
+    /// the person has asked to see one. A failed report has also answered.
+    pub fn opening_reports_answered(&self) -> bool {
+        let wanted = self.wanted();
+        // Without the main report, the rest cannot be drawn. Its failure
+        // stands on its own rather than waiting for its comparisons.
+        wanted.first().is_some_and(|key| {
+            matches!(self.reports.get(key), Some(Err(_)))
+                || (self.reports.get(key).is_none() && self.reports.latest_error(key).is_some())
+        }) || wanted
+            .iter()
+            .all(|key| self.reports.get(key).is_some() || self.reports.latest_error(key).is_some())
+    }
+
     /// The reports the tab shown draws, for the span shown.
     pub fn wanted(&self) -> Vec<spend::ReportKey> {
         use spend::RowUse::Buckets;
@@ -1717,6 +1746,11 @@ impl Analytics {
             // Runs reads the Spending Tracker's executions, not these reports.
             Tab::Runs | Tab::Plans | Tab::Scores | Tab::Budgets => Vec::new(),
         }
+    }
+
+    fn report_selection_changed(&mut self) {
+        let wanted = self.wanted();
+        self.reports.selection_changed(self.tab, &wanted);
     }
 
     /// A ranked list's report: the main one when the list is of the split.
@@ -1918,9 +1952,6 @@ impl Analytics {
         match choice {
             Shortcut::Tab(tab) => {
                 let had_floor = self.ledger_floor().is_some();
-                if self.tab != tab {
-                    self.reports.hide();
-                }
                 self.tab = tab;
                 if tab.has_span() && !self.first_recorded_matches_scope() {
                     self.retire_first_recorded();
@@ -1939,7 +1970,6 @@ impl Analytics {
                 };
                 self.picked = None;
                 self.reveal = false;
-                self.reports.change_filter();
                 self.retire_first_recorded();
                 self.first_recorded = FirstRecorded::Unknown;
                 self.first_recorded_read.replace_if_open = true;
@@ -1979,13 +2009,13 @@ impl Analytics {
         if matches!(
             choice,
             Shortcut::Tab(_)
+                | Shortcut::Origin
                 | Shortcut::Split
                 | Shortcut::Compare
                 | Shortcut::Rows
                 | Shortcut::Columns
         ) {
-            let wanted = self.wanted();
-            self.reports.keep_wanted(&wanted);
+            self.report_selection_changed();
         }
     }
 
@@ -2044,20 +2074,19 @@ impl Analytics {
         } else {
             (down, grouping)
         });
-        let wanted = self.wanted();
-        self.reports.keep_wanted(&wanted);
+        self.report_selection_changed();
     }
 
-    /// Shows `span`. Reports from the prior span no longer match the view.
+    /// Shows `span`. Quota does not keep a read for the span it just left.
     pub fn set_span(&mut self, span: Span) {
         if self.span != span {
             self.plan_range.newest = false;
-            self.reports.clear();
             if self.quota_live.key.is_some() {
                 self.clear_quota();
             }
+            self.span = span;
+            self.report_selection_changed();
         }
-        self.span = span;
     }
 
     pub fn can_show_newest(&self, today: NaiveDate) -> bool {
@@ -2362,11 +2391,11 @@ impl Analytics {
         picker_open: bool,
     ) -> Reads {
         let wanted = self.wanted();
+        self.reports.show(self.tab, &wanted);
         if let Some(epoch) = epoch {
             self.reports.on_epoch(epoch);
         }
-        let mut reports_cleared = self.reports.keep_wanted(&wanted);
-        self.reports.show(self.tab, &wanted, clock);
+        self.reports.discard_other_calendars(now.clone(), zone);
         // Budgets reads the Spending Tracker's status, not this history: it
         // asks for no report, quota, plan or score, and the earliest-day
         // fact the date picker asked for waits for a tab with a date.
@@ -2411,20 +2440,11 @@ impl Analytics {
             };
         }
         let shared_credit_history = self.shared_credit_history();
+        let mut reports_cleared = false;
         let reports = wanted
             .iter()
             .filter_map(|key| {
-                let (ask, cleared) = self.reports.begin_on(
-                    key,
-                    now.clone(),
-                    zone,
-                    clock,
-                    self.computers,
-                    ReadSession {
-                        scope_visit: self.scope_visit,
-                        epoch,
-                    },
-                );
+                let (ask, cleared) = self.reports.begin_on(key, now.clone(), zone, clock, epoch);
                 reports_cleared |= cleared;
                 ask.map(|mut ask| {
                     ask.request = ask
@@ -2443,8 +2463,9 @@ impl Analytics {
         }
     }
 
-    /// Applies a spend report only if its issue, view and calendar still
-    /// match. `now` and `epoch` are from when the window takes the reply.
+    /// Applies a spend report only if that exact request is still in flight on
+    /// the same connection and calendar. `now` and `epoch` are from when the
+    /// window takes the reply.
     pub fn apply_report_at<Tz: TimeZone>(
         &mut self,
         ask: &spend::ReportAsk,
@@ -2471,25 +2492,26 @@ impl Analytics {
         if result
             .as_ref()
             .is_ok_and(|report| report.computers() != ask.request.scope())
-            || !self.wanted().contains(&ask.key)
         {
             return false;
         }
-        let session = ReadSession {
-            scope_visit: self.scope_visit,
-            epoch: Some(epoch),
-        };
+        self.report_selection_changed();
+        let visible = self.reports.is_visible(&ask.key);
         let floor = result.as_ref().ok().map(|report| {
-            let partial = report.computers() != self.computers
+            let partial = report.computers() != ask.key.computers
                 || report.coverage().is_some_and(|coverage| coverage.partial());
             (report.report().first_recorded_ms, partial)
         });
         let Some(changed) = self
             .reports
-            .apply_scoped(ask, result, session, now, zone, received)
+            .apply_scoped(ask, result, epoch, now, zone, received)
         else {
             return false;
         };
+        // An answer for another table must not publish a change to this one or its picker.
+        if !visible {
+            return false;
+        }
         let floor_changed = floor.is_some_and(|(first_ms, partial)| {
             self.note_report_floor(self.computers, first_ms, partial)
         });
@@ -2973,6 +2995,22 @@ mod tests {
 
     fn at(text: &str) -> DateTime<FixedOffset> {
         DateTime::parse_from_rfc3339(text).unwrap()
+    }
+
+    #[test]
+    fn opening_does_not_wait_for_comparisons_after_the_main_report_fails() {
+        let mut held = Analytics::this_computer();
+        held.compare = true;
+        let key = held.key(vec![held.split()], false, spend::RowUse::Buckets);
+        assert!(!held.opening_reports_answered());
+
+        let now = at("2026-11-15T11:30:00+00:00");
+        let ask = held.reports.begin(&key, now, "UTC").unwrap();
+        held.reports.apply(
+            &ask,
+            Err(crate::wire::analytics::Failure::Transport("refused".into())),
+        );
+        assert!(held.opening_reports_answered());
     }
 
     #[test]

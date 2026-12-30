@@ -2,6 +2,24 @@ use super::Pin;
 
 pub(super) const PINS: &[Pin] = &[
     Pin {
+        dir: "folder-choice-v1",
+        manifests: &[(
+            "SHA256SUMS",
+            "37673808465d79cb92614634ea5a86872fffeb778fcf0d4d3a6dfbe297fe2d17",
+        )],
+        archived: &[],
+    },
+    Pin {
+        // Approvals' pretag recordings of a program asking for a password,
+        // from 20d947de. The manifest covers the producer's README too.
+        dir: "secret-program-input-v1",
+        manifests: &[(
+            "SHA256SUMS",
+            "9d1494b7b2e29418829b2b764e1090f4817472f7cded48915aaae29ac6cd724d",
+        )],
+        archived: &[],
+    },
+    Pin {
         dir: "config-plan-files-v1",
         manifests: &[(
             "SHA256SUMS",
@@ -34,7 +52,7 @@ pub(super) const PINS: &[Pin] = &[
         archived: &[],
     },
     Pin {
-        dir: "presence-result-v1-pretag",
+        dir: "presence-result-vectors-v1.0",
         manifests: &[(
             "SHA256SUMS",
             "482efb09339a788462cc41ffa36649e252389312d7f299119d5a6ff162d27d8b",
@@ -212,7 +230,7 @@ pub(super) const PINS: &[Pin] = &[
         archived: &[],
     },
     Pin {
-        dir: "login-account-change-v1-pretag",
+        dir: "login-account-change-v1.1",
         manifests: &[(
             "SHA256SUMS",
             "e53aa7f5aec4cbce761e96acd82d4837dfeca26a2a7aa74184ab013b59329bc3",
@@ -295,7 +313,7 @@ pub(super) const PINS: &[Pin] = &[
     Pin {
         // Recorded runs of `ck account login --signed-in`, handed over on
         // 24 December 2026 before `ck account`'s own tag for them.
-        dir: "login-pair-signed-in-v1-pretag",
+        dir: "login-pair-signed-in-v1",
         manifests: &[(
             "SHA256SUMS",
             "5837326b04c7a2c66e5b158f0433ac2c5f4f7d6abcdefadd3cb4d4c218405e0f",
@@ -368,7 +386,7 @@ pub(super) const PINS: &[Pin] = &[
         archived: &[],
     },
     Pin {
-        dir: "secret-card-day-v1-pretag",
+        dir: "secret-card-day-v1",
         manifests: &[(
             "SHA256SUMS",
             "28523321f9fcb22d30a9a10f5bb5bfc7325e2da24c8a02ddf2d10c4ed18f77f5",
@@ -605,6 +623,57 @@ pub(super) const PINS: &[Pin] = &[
         archived: &[],
     },
     Pin {
+        dir: "recovery-transfer-v1-pretag",
+        manifests: &[(
+            "SHA256SUMS",
+            "bf82ca09015e0d40353861406b8978a8fecc7c0789042094beeb519fb59682ee",
+        )],
+        archived: &[],
+    },
+    Pin {
+        dir: "recovery-transfer-allow-v1-pretag",
+        manifests: &[(
+            "SHA256SUMS",
+            "c8900c7288021e0d7c35d381c227e3ddf61a6bd209d94bf5cb20ba4ab794c4ab",
+        )],
+        archived: &[(
+            "README.md",
+            "b8e869edb798434e92f7d5850f897231ab9514679599a2956ffdf1d6823fc1a9",
+        )],
+    },
+    Pin {
+        dir: "vault-recovery-transfer-served-v1",
+        manifests: &[(
+            "SHA256SUMS",
+            "b3593f565165b4ee39a8b318479fb2e333dfbfee3db33391c1798f2bb84d5ee1",
+        )],
+        archived: &[],
+    },
+    Pin {
+        dir: "vault-recovery-transfer-statements-v1",
+        manifests: &[(
+            "SHA256SUMS",
+            "8154dee8611b7374b0818fd35a0108028f3527af43b6524a4187f56a40390872",
+        )],
+        archived: &[],
+    },
+    Pin {
+        dir: "vault-recovery-transfer-owner-v1",
+        manifests: &[(
+            "SHA256SUMS",
+            "f921754a73fa0991bd197fd285bacd6f753ab3abaeba20454708dab60fc24081",
+        )],
+        archived: &[],
+    },
+    Pin {
+        dir: "vault-recovery-transfer-undo-1229",
+        manifests: &[(
+            "SHA256SUMS",
+            "6991b1b319190b68041e610d77ac33a42c9ad377de90ab375c598df2bef77a13",
+        )],
+        archived: &[],
+    },
+    Pin {
         // The vault (claustrum) hand-over secret-key-unusable-v1 on
         // 24 December 2026 before its tag, at commit 6c50cb64: new service
         // keys refused as unusable, and a corrected key then stored under
@@ -629,7 +698,7 @@ pub(super) const PINS: &[Pin] = &[
         archived: &[],
     },
     Pin {
-        dir: "secret-hour-v1-pretag",
+        dir: "secret-hour-v1",
         manifests: &[(
             "SHA256SUMS",
             "78b3e09023c5688652bd2a9000cece5ddff557e2655cdc76d9b5674622d48fe2",
@@ -652,6 +721,14 @@ pub(super) const PINS: &[Pin] = &[
                 "ff099365de3175a8832b2ba8d0b0f0077b8c43321ded997e51c7ceab46806294",
             ),
         ],
+    },
+    Pin {
+        dir: "shown-grants-v1",
+        manifests: &[(
+            "SHA256SUMS",
+            "28ae4c52e8114d1f1a9c5b185d3b36a1daedbcd1e1fceaca78bc98b1a999c9e0",
+        )],
+        archived: &[],
     },
     Pin {
         dir: "secret-delete-elsewhere-v1",

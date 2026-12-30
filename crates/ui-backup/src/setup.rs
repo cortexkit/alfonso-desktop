@@ -19,7 +19,7 @@ use alfonso_desktop::dialog::one_holder::{By, Held};
 use alfonso_desktop::dialog::{BODY_TAB, Dialog, Drawing, Foot, Frame, Ground, Head, foot_action};
 use alfonso_desktop::panes::document;
 use alfonso_desktop::source::backup::{self as source, Peer};
-use alfonso_desktop::state::{App, InWindow, WindowId};
+use alfonso_desktop::state::{App, InWindow};
 use alfonso_desktop::ui::action::{Size, Weight};
 use alfonso_desktop::ui::kit::{self, Choice as Segment};
 use alfonso_desktop::ui::scale::{
@@ -73,8 +73,8 @@ impl<'a> About<'a> {
         })
     }
 
-    /// The card as the window `window` shows it; none once backup is on.
-    fn face(&self, s: &App, window: WindowId) -> Option<Card> {
+    /// What this computer's backup setup can offer now.
+    fn face(&self, s: &App) -> Option<Card> {
         rules::card(
             &rules::labelled(self.standing.setup()?, &s.data.machines()),
             rules::Known {
@@ -83,7 +83,6 @@ impl<'a> About<'a> {
             },
             self.computer.is_none(),
             self.name,
-            own(s, window).setup_choice.limit,
             s.shown_now(),
             s.zone(),
         )
@@ -103,7 +102,7 @@ impl<'a> About<'a> {
 
 pub(super) fn local_card(s: &InWindow, pane: u64) -> Option<El> {
     let about = About::here(s);
-    let face = about.face(s, s.id())?;
+    let face = enrollment(s).or_else(|| local_setup(s).and_then(|_| about.face(s)))?;
     // The `copied` card draws its own buttons and line inside `body`, so
     // that its paired dialog and this page draw it the same way.
     let copied = matches!(face.body, Body::Copied(_));
@@ -139,6 +138,31 @@ pub(super) fn local_card(s: &InWindow, pane: u64) -> Option<El> {
             .children(recovery_note(s, &face))
             .children(disclosure(s, &face, false, about)),
     )
+}
+
+fn has_backups(s: &App) -> bool {
+    let held = &s.data.backup;
+    held.overview
+        .as_ref()
+        .is_some_and(|overview| overview.last_backup_at.is_some())
+        || held
+            .points
+            .as_ref()
+            .is_some_and(|points| !points.is_empty())
+}
+
+pub(super) fn enrollment(s: &App) -> Option<Card> {
+    let held = &s.data.backup;
+    if held.points.is_none() && held.points_failure.is_none() {
+        return None;
+    }
+    rules::enrollment(held.overview.as_ref()?.setup.as_ref()?, has_backups(s))
+}
+
+pub(super) fn local_setup(s: &App) -> Option<&wire::setup::Setup> {
+    s.data.backup.setup.unfinished().filter(|setup| {
+        !setup.state.before_the_first() || (!has_backups(s) && s.data.backup.points.is_some())
+    })
 }
 
 /// What a computer's row in the Computers card has about turning on backup.
@@ -353,16 +377,15 @@ fn body(s: &InWindow, face: &Card, dialog: bool, about: About) -> El {
     let section = || col().w_full().min_w(0.).gap(S8);
     let heading = |words: &str| text(words).font(TITLE).color(p.ink).role("heading").wrap();
     let state = match &face.body {
-        Body::Storage { price, note } => section()
+        Body::Enrollment(words) => return line(*words, p.ink_2),
+        Body::Storage { note } => section()
             .child(
                 col()
                     .gap(S8)
                     .child(text(rules::STORAGE_LIMIT).font(TITLE).color(p.ink))
                     .child(storage_choice(s, dialog)),
             )
-            .children(price.as_ref().map(|price| line(price, p.ink_2)))
             .child(line(rules::AT_LIMIT, p.ink_3))
-            .child(line(rules::recovery_key_line(), p.ink_3))
             .children(note.map(|(words, tone)| {
                 last_try(s, about, Button::TurnOn, words, |words| {
                     message(s, words, tone)
@@ -417,7 +440,10 @@ fn body(s: &InWindow, face: &Card, dialog: bool, about: About) -> El {
         .min_w(0.)
         .gap(S12)
         .child(section().children(rules::INTRO.map(|words| line(words, p.ink_2))))
-        .child(el().w_full().h(1.).fill(p.rule).a11y_hidden())
+        .children(
+            (!matches!(face.body, Body::Storage { .. }))
+                .then(|| el().w_full().h(1.).fill(p.rule).a11y_hidden()),
+        )
         .child(state)
 }
 
@@ -612,16 +638,32 @@ fn waiting(s: &InWindow, face: &Card) -> Option<El> {
 
 fn storage_choice(s: &InWindow, dialog: bool) -> El {
     let picked = own(s, s.id()).setup_choice.limit;
+    let offered: Vec<_> = Limit::ALL
+        .into_iter()
+        .filter(|&limit| limit_allowed(s, limit.bytes()))
+        .collect();
+    if let Some(maximum) = super::account_maximum(s).filter(|_| offered.is_empty()) {
+        return line(
+            alfonso_core::panes::backup::limit::account_ceiling(maximum),
+            s.palette.ink_3,
+        );
+    }
+    let choices: Vec<_> = offered
+        .iter()
+        .map(|limit| Segment::text(limit.label()))
+        .collect();
     let choice = kit::choice(
         s,
         PICKER.to_owned(),
         rules::STORAGE_LIMIT,
-        &Limit::ALL.map(|limit| Segment::text(limit.label())),
-        Limit::ALL.iter().position(|&limit| limit == picked),
-        |s, at, tx| {
+        &choices,
+        offered.iter().position(|&limit| limit == picked),
+        move |s, at, tx| {
             let window = tx.window_key();
-            let next = Limit::ALL[at];
-            if own(s, window).setup_choice.limit != next {
+            if let Some(&next) = offered.get(at)
+                && limit_allowed(s, next.bytes())
+                && own(s, window).setup_choice.limit != next
+            {
                 own_mut(s, window).setup_choice.limit = next;
             }
         },
@@ -632,6 +674,10 @@ fn storage_choice(s: &InWindow, dialog: bool) -> El {
     } else {
         choice
     })
+}
+
+fn limit_allowed(s: &App, bytes: u64) -> bool {
+    super::account_maximum(s).is_none_or(|maximum| bytes <= maximum)
 }
 
 fn disclosure(s: &InWindow, face: &Card, dialog: bool, about: About) -> Option<El> {
@@ -682,7 +728,7 @@ fn enabled(button: Button, standing: &Standing, now: std::time::Instant) -> bool
     }
 }
 
-fn command(s: &App, button: Button, about: About) -> El {
+fn command(s: &InWindow, button: Button, about: About) -> El {
     let computer = about.computer.map(str::to_owned);
     let helper = about.standing.helper().map(str::to_owned);
     let label = about.standing.label(button);
@@ -699,7 +745,9 @@ fn command(s: &App, button: Button, about: About) -> El {
         &label,
         weight(button),
         Size::Form,
-        enabled(button, about.standing, alfonso_desktop::gate::now(s)),
+        enabled(button, about.standing, alfonso_desktop::gate::now(s))
+            && (button != Button::TurnOn
+                || limit_allowed(s, own(s, s.id()).setup_choice.limit.bytes())),
         move |s, tx| pressed(s, button, computer.as_deref(), helper.as_deref(), tx),
     )
     .label(spoken)
@@ -755,7 +803,7 @@ fn pressed(s: &mut App, button: Button, computer: Option<&str>, helper: Option<&
         Button::CreateRecoveryKey => area::go(
             s,
             Go::Recovery {
-                on: Recovery::NewKey,
+                on: Recovery::NewKeyHere,
             },
             tx,
         ),
@@ -778,7 +826,7 @@ fn send(s: &mut App, button: Button, computer: Option<&str>, helper: Option<&str
         None => Some(About::here(s)),
         Some(computer) => About::there(s, computer),
     };
-    let Some((about, face)) = about.and_then(|about| Some((about, about.face(s, window)?))) else {
+    let Some((about, face)) = about.and_then(|about| Some((about, about.face(s)?))) else {
         return;
     };
     if !face.buttons.contains(&button)
@@ -813,6 +861,11 @@ fn send(s: &mut App, button: Button, computer: Option<&str>, helper: Option<&str
         }),
         _ => Press::Start(Start::TurnOn { quota_bytes: limit }),
     };
+    if let Press::Start(Start::TurnOn { quota_bytes }) = press
+        && !limit_allowed(s, quota_bytes)
+    {
+        return;
+    }
     let operation = press.clone().operation(computer.unwrap_or(THIS_COMPUTER));
     if !source::can_reach(s, computer) || !s.allows(id(button), &operation, tx) {
         return;
@@ -863,9 +916,7 @@ fn dialog(s: &InWindow, opened: &Opened) -> Frame {
     });
     let reachable = there.is_some_and(|peer| peer.reachable) && about.standing.setup().is_some();
     let face = if reachable {
-        about
-            .face(s, s.id())
-            .unwrap_or_else(|| rules::finished(about.name))
+        about.face(s).unwrap_or_else(|| rules::finished(about.name))
     } else {
         rules::unreachable(about.name)
     };

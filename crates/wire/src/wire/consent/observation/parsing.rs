@@ -141,6 +141,16 @@ fn consistent_record(fields: &RawFields<'_>, identity: &GrantIdentity) -> bool {
 }
 
 fn get_card(body: &[u8], id: &str) -> Option<(Card, Option<i64>)> {
+    let (card, record) = get_record(body, id)?;
+    card.has_positive_grant_identity()
+        .then(|| (card, served_at(&record)))
+}
+
+/// Reads the operator's get reply before checking any card-type-specific proof.
+pub(in crate::wire::consent) fn get_record<'a>(
+    body: &'a [u8],
+    id: &str,
+) -> Option<(Card, RawFields<'a>)> {
     let fields = serde_json::from_slice::<RawFields<'_>>(body).ok()?;
     let result = fields.get("result").ok()??;
     // Check the whole envelope, not just the record that survives rendering.
@@ -157,9 +167,7 @@ fn get_card(body: &[u8], id: &str) -> Option<(Card, Option<i64>)> {
     if identity.id != id || !consistent_record(&record, &identity) {
         return None;
     }
-    let card = card_record(result, &record, true).ok()?;
-    card.has_positive_grant_identity()
-        .then(|| (card, served_at(&record)))
+    Some((card_record(result, &record, true).ok()?, record))
 }
 
 pub(in crate::wire::consent) enum ListPageMode {

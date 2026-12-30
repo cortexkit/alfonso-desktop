@@ -111,6 +111,7 @@ pub(super) fn section(s: &InWindow, opened: &Opened, card: &Card, room: f32) -> 
 
 /// The text in its own scrolling box, at most `room` tall.
 fn text_box(s: &InWindow, opened: &Opened, label: &str, words: &str, room: f32) -> El {
+    super::spoken::line(words);
     let p = &s.palette;
     let serial = opened.serial;
     let open = opened.preview.open_number();

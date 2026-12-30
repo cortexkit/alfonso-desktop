@@ -1,6 +1,7 @@
 //! Publish one update list for the title bar and every Settings window.
 //! Only the local service can establish that an installation is current.
 
+use alfonso_core::app_update;
 use alfonso_core::panes::catalog::package_label;
 use alfonso_core::panes::catalog::update::service::{Coverage, Projection as Offers};
 use alfonso_core::panes::catalog::update_schedule::Section as Service;
@@ -97,22 +98,15 @@ fn service_packages(
 /// itself a new report, and a Catalog check that couldn't reach every
 /// package is not a successful one.
 fn checked_together(software: &Report, section: Service) -> Option<i64> {
-    match (reading(software), section) {
-        (Reading::Checked(report), Service::Current { checked_at_ms }) => {
-            i64::try_from(report.checked_at_ms.min(checked_at_ms))
-                .ok()
-                .filter(|ms| *ms > 0)
-        }
-        _ => None,
+    if let (Report::Snapshot(status), Service::Current { checked_at_ms }) = (software, section)
+        && let Reading::Checked(report) = Reading::from(status.as_ref())
+        && app_update::waiting(status).is_some()
+    {
+        return i64::try_from(report.checked_at_ms.min(checked_at_ms))
+            .ok()
+            .filter(|ms| *ms > 0);
     }
-}
-
-fn reading(software: &Report) -> Reading<'_> {
-    match software {
-        Report::Opening => Reading::Checking,
-        Report::Unavailable => Reading::Unavailable,
-        Report::Snapshot(status) => Reading::from(status.as_ref()),
-    }
+    None
 }
 
 /// What the service's check says of the Catalog at this moment, with the time
@@ -197,21 +191,26 @@ pub(crate) fn refresh_updates(s: &mut App) -> bool {
     let obsolete = software_changed
         && matches!(report, Report::Snapshot(status) if page.after_update.waiting(status));
     let at = checked_together(report, section);
-    let computer = (software_changed && !obsolete).then(|| match report {
-        Report::Snapshot(status) => software::section(status),
-        _ => Section::from(reading(report)),
-    });
     let mut changed = false;
     Shown::apply(&mut s.data.updates, |source| {
         let facts = &mut source.as_mut().expect("an Updates source").facts;
         changed |= catalog.is_some_and(|next| facts.catalog.take(next));
-        // An ordinary refresh keeps the last good list. A successful install
-        // invalidates it, but does not yet prove this computer is up to date.
-        if obsolete && facts.computer != Section::Checking {
-            facts.computer = Section::Checking;
-            changed = true;
+        if software_changed {
+            changed |= match report {
+                // A successful install invalidates the last list without
+                // proving that this computer is up to date.
+                Report::Snapshot(status) if obsolete => {
+                    let invalidated = facts.computer != Section::Checking;
+                    if invalidated {
+                        facts.computer = Section::Checking;
+                    }
+                    software::take_own(facts, status) || invalidated
+                }
+                Report::Snapshot(status) => software::take_status(facts, status),
+                Report::Opening => facts.computer.take(Section::Checking),
+                Report::Unavailable => facts.computer.take(Section::Unavailable),
+            };
         }
-        changed |= computer.is_some_and(|next| facts.computer.take(next));
         // What stands from before a check that still runs, or that couldn't
         // be read, keeps the time it was found.
         let at = at.or(facts.checked_at).filter(|_| {
@@ -221,6 +220,9 @@ pub(crate) fn refresh_updates(s: &mut App) -> bool {
         changed |= std::mem::replace(&mut facts.checked_at, at) != at;
         changed
     });
+    if changed && software_changed {
+        crate::panes::settings::updates_page::retain_changes(s);
+    }
     changed
 }
 

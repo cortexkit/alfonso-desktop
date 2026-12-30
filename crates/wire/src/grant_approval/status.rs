@@ -126,18 +126,20 @@ impl StatusResult {
 
 impl StatusRead {
     pub async fn run(self) -> StatusResult {
+        self.run_with(Default::default()).await
+    }
+
+    pub async fn run_with(self, declarations: crate::wire::consent::Features) -> StatusResult {
         let sent = std::time::Instant::now();
         let tick = crate::wire::consent::observation::Tick::now();
+        let mut params = json!({
+            "elicitationId": self.basis.facts.key.id,
+            "clientFeatures": features(self.basis.facts.answer_features),
+        });
+        declarations.add_recovery(self.write.conn(), &mut params);
         let body = self
             .write
-            .read(
-                Op::ConsentGet,
-                &json!({
-                    "elicitationId": self.basis.facts.key.id,
-                    "clientFeatures": features(self.basis.facts.answer_features),
-                }),
-                call_options(),
-            )
+            .read(Op::ConsentGet, &params, call_options())
             .await
             .ok();
         StatusResult {

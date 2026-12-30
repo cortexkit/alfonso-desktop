@@ -16,6 +16,26 @@ use crate::state::App;
 const MACOS: i64 = 27;
 
 pub(crate) const SCENES: &[crate::Scene] = &[
+    ("settings-computer-permissions-request", |s| {
+        let rows = [
+            ("computer-use", "accessibility", true, answered("granted")),
+            (
+                "computer-use",
+                "screen-recording",
+                true,
+                Some(json!({
+                    "state": "granted", "relaunch_required": true,
+                })),
+            ),
+            ("calendar", "calendars", true, answered("not_requested")),
+            ("reminders", "reminders", true, answered("granted")),
+            ("contacts", "contacts", true, answered("denied")),
+        ];
+        page(s, Ok(reading(&rows)), MACOS);
+        s.data.permission_setup.show_version((27, 3));
+        s.data.permission_setup.show_requests();
+        open(s, &[Feature::ComputerUse]);
+    }),
     ("settings-computer-permissions-folders", |s| {
         page(s, Ok(reading(&usual("granted"))), MACOS);
         s.data.permission_setup.show_version((27, 3));

@@ -1,8 +1,0 @@
-[
-  {
-    "path": "fixtures/route-settings-page-v1.6-pretag/page.json",
-    "category": "account-id",
-    "sha256": "a23b5d91eaecf5bfb843776c205b73f25b1f6fd307cbf49211503e58a38c7af0",
-    "reason": "Invented account names of example providers in the page that AI Model Routing's test program writes"
-  }
-]

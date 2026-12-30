@@ -21,10 +21,13 @@ use crate::dialog::Dialog;
 use crate::shown::Shown;
 use crate::state::{App, WindowId};
 
+pub(crate) mod paired;
+
 /// How the programs stand, for every window.
 #[derive(Default)]
 pub(crate) struct Held {
     pub(crate) programs: Programs,
+    paired: Shown<paired::Opened>,
     /// The places that showed a program at the last poll, each with whether
     /// its window was the active one.
     seen: BTreeSet<(Place, bool)>,
@@ -130,6 +133,7 @@ fn refused_in_sight(s: &App) -> Vec<String> {
 /// Notes what is in sight, starts the read that is due and says when to
 /// look again.
 pub(crate) fn poll(s: &mut App) -> Option<Duration> {
+    paired::retire(s);
     let chats = refused_in_sight(s);
     let front = s.windows.iter().any(|window| *window.window_active);
     let mut seen: BTreeSet<(Place, bool)> = chats

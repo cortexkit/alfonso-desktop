@@ -161,7 +161,7 @@ pub(super) fn pressed(s: &mut App, index: usize, drawn: Review, press: Press, tx
                     approval::operation(drawn.card(), fleet_secret_card::DECLINE),
                 );
                 let checked = drawn.clone();
-                return super::checked_decline(
+                return super::checked_approval(
                     s,
                     tx,
                     card,

@@ -54,7 +54,7 @@ fn labels(page: &Page) -> Vec<&str> {
 
 #[test]
 fn a_ready_program_that_is_off_cannot_run_a_chat_or_be_repaired_by_installing() {
-    let body = reply!("thalamus-harness-switched-off-v1-pretag/ready");
+    let body = reply!("thalamus-harness-switched-off-v1/ready");
     let mut held = programs(body);
     let row = held.row(CLAUDE_CODE).unwrap();
     assert_eq!(row.state, State::Ready);
@@ -95,27 +95,27 @@ fn a_ready_program_that_is_off_cannot_run_a_chat_or_be_repaired_by_installing() 
 fn a_download_names_its_connection_failure_without_the_proxy_address() {
     for (body, words) in [
         (
-            reply!("thalamus-harness-install-v1.6-pretag/failed-proxy-refused"),
+            reply!("thalamus-harness-install-v1.6/failed-proxy-refused"),
             "proxy refused",
         ),
         (
-            reply!("thalamus-harness-install-v1.6-pretag/failed-proxy-unreachable"),
+            reply!("thalamus-harness-install-v1.6/failed-proxy-unreachable"),
             "proxy didn’t answer",
         ),
         (
-            reply!("thalamus-harness-install-v1.6-pretag/failed-proxy-wants-sign-in"),
+            reply!("thalamus-harness-install-v1.6/failed-proxy-wants-sign-in"),
             "proxy requires",
         ),
         (
-            reply!("thalamus-harness-install-v1.6-pretag/failed-tls-expired"),
+            reply!("thalamus-harness-install-v1.6/failed-tls-expired"),
             "clock",
         ),
         (
-            reply!("thalamus-harness-install-v1.6-pretag/failed-tls-untrusted"),
+            reply!("thalamus-harness-install-v1.6/failed-tls-untrusted"),
             "trust",
         ),
         (
-            reply!("thalamus-harness-install-v1.6-pretag/failed-tls-wrong-host"),
+            reply!("thalamus-harness-install-v1.6/failed-tls-wrong-host"),
             "different address",
         ),
     ] {
@@ -300,11 +300,11 @@ fn every_failure_has_a_sentence_of_its_own_over_the_served_reason() {
 fn an_unusable_pi_and_a_slow_program_have_their_own_reasons() {
     for (body, words) in [
         (
-            reply!("thalamus-harness-install-v1.6-pretag/pi-needs-newer-node"),
+            reply!("thalamus-harness-install-v1.6/pi-needs-newer-node"),
             "Node.js 99",
         ),
         (
-            reply!("thalamus-harness-install-v1.6-pretag/pi-changed-while-copied"),
+            reply!("thalamus-harness-install-v1.6/pi-changed-while-copied"),
             "while CortexKit copied it",
         ),
     ] {
@@ -321,9 +321,7 @@ fn an_unusable_pi_and_a_slow_program_have_their_own_reasons() {
             held.row(PI).unwrap().can_install()
         );
     }
-    let failed = page(reply!(
-        "thalamus-harness-install-v1.6-pretag/failed-took-too-long"
-    ));
+    let failed = page(reply!("thalamus-harness-install-v1.6/failed-took-too-long"));
     assert!(failed.lines[0].contains("didn’t answer in time"));
     assert!(failed.quiet.is_none());
 }
@@ -344,13 +342,13 @@ fn every_refusal_says_what_helps() {
                 connection, then try again.";
     let record = "CortexKit can’t read its record of installed programs.";
     let asked = refused(reply!(
-        "thalamus-harness-install-v1.6-pretag/refusal-already-asking"
+        "thalamus-harness-install-v1.6/refusal-already-asking"
     ));
     assert_eq!(labels(&asked), [CLOSE]);
     assert!(asked.lines[0].contains("already open"));
     for body in [
-        reply!("thalamus-harness-install-v1.6-pretag/refusal-clock-wrong"),
-        reply!("thalamus-harness-install-v1.6-pretag/refusal-list-expired"),
+        reply!("thalamus-harness-install-v1.6/refusal-clock-wrong"),
+        reply!("thalamus-harness-install-v1.6/refusal-list-expired"),
     ] {
         let sample: serde_json::Value = serde_json::from_slice(body).unwrap();
         assert_eq!(refused(body).quiet.as_deref(), sample["message"].as_str());
@@ -583,7 +581,19 @@ fn a_refused_message_says_what_its_chat_waits_for() {
     .unwrap();
     assert_eq!(
         there.words,
-        "Claude Code isn’t on Studio. Install it there in Alfonso."
+        "Claude Code isn’t on Studio. Install it there in Alfonso, or in a terminal there: ck harness install claude-code"
+    );
+    let pi = in_chat(
+        "pi",
+        &missing,
+        &programs(READY),
+        true,
+        At::Computer(Some("Studio")),
+    )
+    .unwrap();
+    assert_eq!(
+        pi.words,
+        "Pi isn’t on Studio. Install Pi there, then run in a terminal there: ck harness install pi"
     );
     assert_eq!(there.act, None);
     assert_eq!(
@@ -811,7 +821,7 @@ fn a_computer_that_cannot_ask_says_so_instead_of_the_services_words() {
 /// into use says so.
 #[test]
 fn a_persons_own_copy_is_set_up_and_never_called_missing() {
-    let found = programs(reply!("thalamus-harness-install-v1.5-pretag/pi-found"));
+    let found = programs(reply!("thalamus-harness-install-v1.5/pi-found"));
     let page = install_page(PI, &found, ELSEWHERE).unwrap();
     assert_eq!(page.title, "Set up your Pi for CortexKit?");
     assert_eq!(
@@ -834,25 +844,21 @@ fn a_persons_own_copy_is_set_up_and_never_called_missing() {
     assert_eq!(pi.facts, "1.11.0 · Not set up for CortexKit yet · Yours");
     assert_eq!(pi.buttons, [(SET_UP_MORE.to_owned(), Opens::Install)]);
 
-    let runs = programs(reply!(
-        "thalamus-harness-install-v1.5-pretag/pi-in-progress"
-    ));
+    let runs = programs(reply!("thalamus-harness-install-v1.5/pi-in-progress"));
     let page = install_page(PI, &runs, ELSEWHERE).unwrap();
     assert_eq!(page.title, "Setting up Pi…");
-    let ready = programs(reply!("thalamus-harness-install-v1.5-pretag/pi-ready"));
+    let ready = programs(reply!("thalamus-harness-install-v1.5/pi-ready"));
     assert_eq!(
         install_page(PI, &ready, ELSEWHERE).unwrap().title,
         "Pi is ready"
     );
-    let failed = programs(reply!("thalamus-harness-install-v1.5-pretag/pi-failed"));
+    let failed = programs(reply!("thalamus-harness-install-v1.5/pi-failed"));
     assert_eq!(
         install_page(PI, &failed, ELSEWHERE).unwrap().title,
         "Pi couldn’t be set up"
     );
     // A person's OpenCode that is too old stays, and CortexKit brings its own.
-    let old = programs(reply!(
-        "thalamus-harness-install-v1.5-pretag/opencode-1-only"
-    ));
+    let old = programs(reply!("thalamus-harness-install-v1.5/opencode-1-only"));
     let page = install_page(OPENCODE, &old, ELSEWHERE).unwrap();
     assert_eq!(page.title, "Install OpenCode 2?");
     assert_eq!(
@@ -870,16 +876,14 @@ fn a_persons_own_copy_is_set_up_and_never_called_missing() {
 #[test]
 fn a_pi_that_is_missing_or_too_old_is_the_persons_to_install() {
     let hire = |body: &[u8]| hire_line(&programs(body), "pi").unwrap().line;
-    let none = hire(reply!(
-        "thalamus-harness-install-v1.5-pretag/opencode-own-found"
-    ));
+    let none = hire(reply!("thalamus-harness-install-v1.5/opencode-own-found"));
     assert_eq!(
         none.words,
         "Runs in Pi, which isn’t on this computer. CortexKit uses the Pi that you install \
          yourself."
     );
     assert_eq!(none.button, None);
-    let old = hire(reply!("thalamus-harness-install-v1.5-pretag/pi-too-old"));
+    let old = hire(reply!("thalamus-harness-install-v1.5/pi-too-old"));
     assert_eq!(
         old.words,
         "Runs in Pi, and the one on this computer doesn’t work with CortexKit. Update it first."

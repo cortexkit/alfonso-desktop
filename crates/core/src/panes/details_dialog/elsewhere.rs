@@ -299,6 +299,8 @@ pub fn route(op: Op) -> Route {
         | Op::BackupEnable
         | Op::BackupJoin
         | Op::BackupEnableCancel => Route::Nowhere,
+        // Computers names the paired computer whose chat programs it reads.
+        Op::HarnessStatus => Route::Nowhere,
         // The Permissions page asks every computer for its own answers, and
         // the question before a deletion names the computer.
         Op::ConsentHistory | Op::ConsentHistoryDelete => Route::Nowhere,

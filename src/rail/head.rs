@@ -1,6 +1,6 @@
 //! The top of the rail. Open, it shows the list switch, the Filter and sort
-//! button and New on one line, and under them, while a filter is applied,
-//! the filter's tag, whose X shows every workspace again at once.
+//! button and New on one line. A dot marks an applied Fonso filter, and
+//! turns amber if a Fonso hidden by it is waiting for the person.
 //! Collapsed, it is one button that opens a menu of Filter and sort, and
 //! New ([`crate::rail::panel`]).
 //!
@@ -9,70 +9,101 @@
 //! frame, and again on every resize.
 
 use alfonso_core::panes::rail::Tree;
-use rune::{Color, El, HasPopup, Tx, col, row, text};
+use rune::{Color, El, HasPopup, Icon, Tx, col, el, row, text};
 
 use crate::icons;
+use crate::palette::Palette;
 use crate::rail::panel::{self, FILTER_BUTTON, LISTS_BUTTON, NEW_BUTTON, PANEL};
 use crate::shown::Shown;
 use crate::state::{App, InWindow, Which};
 use crate::ui::icon;
 use crate::ui::scale::{
-    CONTROL_FILTER, CONTROL_LARGE, LABEL, META, RADIUS_RAIL_CONTROL, RAIL_HEAD,
-    RAIL_HEAD_COLLAPSED, RAIL_HEAD_GAP, RAIL_HEAD_TAGGED, RAIL_INSET, RAIL_LIST_BUTTON, RAIL_SORT,
-    RAIL_TAG, RAIL_TAG_CLEAR, RAIL_TAG_INSET, S2, S4, S6,
+    CONTROL_FILTER, CONTROL_LARGE, LABEL, RADIUS_RAIL_CONTROL, RAIL_HEAD, RAIL_HEAD_COLLAPSED,
+    RAIL_INSET, RAIL_LIST_BUTTON, RAIL_SORT, S2, S4,
 };
 
 /// The header, open or collapsed.
 pub(crate) const HEAD: &str = "rail-head";
-/// The tag of an applied filter, and the start of its X's key (see
-/// [`crate::rail::clear_key`]).
-pub(crate) const TAG: &str = "rail-tag";
-pub(crate) const TAG_CLEAR: &str = "rail-tag-clear";
-/// The icons of Filter and sort and of the collapsed rail's button, which
-/// take the tag's tint while a filter is applied.
+/// The icons of Filter and sort and of the collapsed rail's button.
 pub(crate) const FILTER_GLYPH: &str = "rail-filter-glyph";
 pub(crate) const LISTS_GLYPH: &str = "rail-lists-glyph";
+pub(crate) const FILTER_DOT: &str = "rail-filter-dot";
 /// The first list's name, also spoken for the collapsed button.
 pub(crate) const TITLE_WORDS: &str = "Fonsos";
-/// The sizes of the header's icons: the buttons', the tag's and the
-/// collapsed button's chevron.
+/// The sizes of the header's icons and the mark for an applied filter.
 const GLYPH: f32 = 16.;
 const LIST_GLYPH: f32 = 17.;
-const SMALL_GLYPH: f32 = 13.;
 const CHEVRON: f32 = 13.;
+const DOT: f32 = 6.;
+const DOT_GAP: f32 = 1.;
 
-/// The words of the filter window `which` applies, as its tag shows them;
-/// none while it shows every workspace. A workspace or project nobody names
-/// any more is counted, never given a made-up name.
-pub(crate) fn tag(s: &App, which: impl Which) -> Option<String> {
-    let list = &s.windows.get(which).rail_list;
+fn showing(s: &InWindow) -> Option<String> {
+    let list = &s.window().rail_list;
     if list.is_all() {
         return None;
     }
     let tree = Tree::new(&s.model, s.data.projects.registry.as_ref(), &list.choices);
-    list.tag(&tree)
+    list.showing(&tree)
 }
 
-/// How high the header of window `which` stands: collapsed, open, or open
-/// with the filter's tag under it. The tag belongs to the Fonsos, so the
-/// Sessions list leaves it out while keeping the filter.
+fn button_words(title: &str, showing: Option<&str>, waiting: usize) -> String {
+    let Some(showing) = showing else {
+        return title.to_owned();
+    };
+    let mut words = format!("{title}. Showing {showing}.");
+    match waiting {
+        0 => (),
+        1 => words.push_str(" 1 hidden Fonso waits for you."),
+        n => words.push_str(&format!(" {n} hidden Fonsos wait for you.")),
+    }
+    words
+}
+
+fn filter_dot(p: &Palette, applied: bool, waiting: usize) -> Option<Color> {
+    applied.then_some(if waiting > 0 {
+        p.ask_ink
+    } else {
+        p.picked_mark
+    })
+}
+
+/// A gap in the header's color separates the dot from the icon, even when
+/// both are graphite. The dot does not take up room in the button.
+fn filter_icon(
+    p: &Palette,
+    glyph: &'static Icon,
+    key: &'static str,
+    size: f32,
+    dot: Option<Color>,
+) -> El {
+    el().size(size, size)
+        .a11y_hidden()
+        .child(icon(glyph, size, p.ink_2).key(key))
+        .children(dot.map(|color| {
+            el().key(FILTER_DOT)
+                .absolute(size - DOT / 2., -DOT / 2.)
+                .size(DOT, DOT)
+                .radius(DOT / 2.)
+                .fill(color)
+                .outline(DOT_GAP, 0., p.paper)
+        }))
+}
+
+/// How high the header of window `which` stands. The filter doesn't move it.
 pub(crate) fn height(s: &App, which: impl Which) -> f32 {
-    let window = s.windows.get(which);
-    if !*window.rail_open {
-        RAIL_HEAD_COLLAPSED
-    } else if window.rail_list.is_all() || window.quick_sessions.sessions {
+    if *s.windows.get(which).rail_open {
         RAIL_HEAD
     } else {
-        RAIL_HEAD_TAGGED
+        RAIL_HEAD_COLLAPSED
     }
 }
 
 /// The header for the window drawn.
-pub(crate) fn draw(s: &InWindow) -> El {
+pub(crate) fn draw(s: &InWindow, waiting: usize) -> El {
     if *s.window().rail_open {
-        open(s)
+        open(s, waiting)
     } else {
-        collapsed(s)
+        collapsed(s, waiting)
     }
 }
 
@@ -136,12 +167,12 @@ fn show_list(s: &mut App, sessions: bool, tx: &mut Tx) {
 }
 
 /// The open rail's header: the list switch, Filter and sort (Sort sessions
-/// by, on the Sessions list), and New, then the filter's tag while one is
-/// applied and the Fonsos show.
-fn open(s: &InWindow) -> El {
+/// by, on the Sessions list), and New.
+fn open(s: &InWindow, waiting: usize) -> El {
     let p = &s.palette;
     let sessions = s.window().quick_sessions.sessions;
-    let tag = if sessions { None } else { tag(s, s.id()) };
+    let showing = (!sessions).then(|| showing(s)).flatten();
+    let waiting = if sessions { 0 } else { waiting };
     let window = s.id();
     let filter_open = s.window().rail_panel.opened_by(FILTER_BUTTON);
     let (filter_words, popup) = if sessions {
@@ -149,10 +180,11 @@ fn open(s: &InWindow) -> El {
     } else {
         (crate::rail::panel::filter::TITLE_WORDS, HasPopup::Dialog)
     };
+    let filter_words = button_words(filter_words, showing.as_deref(), waiting);
     let filter = row()
         .key(FILTER_BUTTON)
         .role("button")
-        .label(filter_words)
+        .label(filter_words.clone())
         .help(filter_words)
         .has_popup(popup)
         .expanded(filter_open)
@@ -165,16 +197,13 @@ fn open(s: &InWindow) -> El {
         .radius(RADIUS_RAIL_CONTROL)
         .fill(panel::pressed_fill(s, window, FILTER_BUTTON))
         .hover_fill(p.sheet_2)
-        .child(
-            icon(
-                &icons::SLIDERS_HORIZONTAL,
-                GLYPH,
-                // The same tint as the tag's while a filter is applied.
-                if tag.is_some() { p.link_ink } else { p.ink_2 },
-            )
-            .key(FILTER_GLYPH)
-            .a11y_hidden(),
-        )
+        .child(filter_icon(
+            p,
+            &icons::SLIDERS_HORIZONTAL,
+            FILTER_GLYPH,
+            GLYPH,
+            filter_dot(p, showing.is_some(), waiting),
+        ))
         .on_press(move |s: &mut App, tx: &mut Tx| {
             if sessions {
                 panel::toggle_sort(s, FILTER_BUTTON, tx);
@@ -182,6 +211,16 @@ fn open(s: &InWindow) -> El {
                 panel::toggle_filter(s, FILTER_BUTTON, tx);
             }
         });
+    let filter = if s.window().rail_panel.scene_focus_filter {
+        filter.on_layout_tx(|s: &mut App, _, tx| {
+            let panel = &mut s.windows.get_mut(tx.window_key()).rail_panel;
+            if std::mem::take(&mut panel.scene_focus_filter) {
+                tx.focus(FILTER_BUTTON, true);
+            }
+        })
+    } else {
+        filter
+    };
     let new_open = s.window().rail_panel.opened_by(NEW_BUTTON);
     let new = row()
         .key(NEW_BUTTON)
@@ -224,75 +263,18 @@ fn open(s: &InWindow) -> El {
     col()
         .key(HEAD)
         .w_full()
-        .h(if tag.is_some() {
-            RAIL_HEAD_TAGGED
-        } else {
-            RAIL_HEAD
-        })
+        .h(RAIL_HEAD)
         .pt(S4)
         .px(RAIL_INSET)
         .child(tools)
-        .children(tag.map(|words| tag_row(s, words)))
-}
-
-/// The tag of the applied filter: what it shows, and an X that shows every
-/// workspace again at once, keeping the order.
-fn tag_row(s: &InWindow, words: String) -> El {
-    let p = &s.palette;
-    let drawn = s.window().rail_list.choices.clone();
-    let clear = row()
-        .key(crate::rail::clear_key(TAG_CLEAR, &drawn))
-        .role("button")
-        .label(crate::rail::CLEAR_FILTERS)
-        .help(crate::rail::CLEAR_FILTERS)
-        .focusable(true)
-        .keyboard_focus_only()
-        .preserve_focus_on_press(true)
-        .size(RAIL_TAG_CLEAR, RAIL_TAG_CLEAR)
-        .center()
-        .child(icon(&icons::X, 12., p.link_ink).a11y_hidden())
-        .on_press(move |s: &mut App, tx: &mut Tx| {
-            let held = tx.focused().is_some_and(|key| key.starts_with(TAG_CLEAR));
-            crate::rail::clear_filters(s, tx, &drawn);
-            // The X goes with the filter: the keyboard it held moves to
-            // Filter and sort beside where it was.
-            if held {
-                crate::ui::focus(tx, FILTER_BUTTON);
-            }
-        });
-    row()
-        .key(TAG)
-        .role("group")
-        .label(words.clone())
-        .h(RAIL_TAG)
-        .mt(RAIL_HEAD_GAP)
-        .mx(RAIL_TAG_INSET - RAIL_INSET)
-        .pl(S2)
-        .gap(S6)
-        .center_y()
-        .min_w(0.)
-        .child(icon(&icons::LIST_FILTER, SMALL_GLYPH, p.link_ink).a11y_hidden())
-        .child(
-            text(words)
-                .font(META)
-                .color(p.link_ink)
-                .truncate()
-                .min_w(0.)
-                .shrink()
-                .a11y_hidden(),
-        )
-        .child(clear)
 }
 
 /// The collapsed rail's header: one button, named for the list and any
 /// filter applied, which opens the menu of Filter and sort, and New.
-fn collapsed(s: &InWindow) -> El {
+fn collapsed(s: &InWindow, waiting: usize) -> El {
     let p = &s.palette;
-    let tag = tag(s, s.id());
-    let spoken = match &tag {
-        Some(words) => format!("{TITLE_WORDS}, {words}"),
-        None => TITLE_WORDS.to_owned(),
-    };
+    let showing = showing(s);
+    let spoken = button_words(TITLE_WORDS, showing.as_deref(), waiting);
     let pressed = s.window().rail_panel.opened_by(LISTS_BUTTON);
     let button = row()
         .key(LISTS_BUTTON)
@@ -321,15 +303,13 @@ fn collapsed(s: &InWindow) -> El {
             },
         )
         .border_layout()
-        .child(
-            icon(
-                &icons::USERS,
-                LIST_GLYPH,
-                if tag.is_some() { p.link_ink } else { p.ink_2 },
-            )
-            .key(LISTS_GLYPH)
-            .a11y_hidden(),
-        )
+        .child(filter_icon(
+            p,
+            &icons::USERS,
+            LISTS_GLYPH,
+            LIST_GLYPH,
+            filter_dot(p, showing.is_some(), waiting),
+        ))
         .child(icon(&icons::CHEVRON_DOWN, CHEVRON, p.ink_3).a11y_hidden())
         .on_press(panel::toggle_lists);
     col()

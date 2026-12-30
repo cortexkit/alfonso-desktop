@@ -295,9 +295,14 @@ fn waiting(s: &App, pane: u64, waits: &WaitingRow) -> El {
         Waits::Program(module) => icons::module_icon(s.data.module_names.icon_name(module)),
     };
     let key = review_key(&waits.waits);
+    let mut label = format!("{}. {}", waits.title, waits.about);
+    if let Some(no_card) = waits.no_card {
+        label.push(' ');
+        label.push_str(no_card);
+    }
     row()
         .role("group")
-        .label(format!("{}. {}", waits.title, waits.about))
+        .label(label)
         .w_full()
         .min_w(0.)
         .gap(S12)
@@ -319,7 +324,8 @@ fn waiting(s: &App, pane: u64, waits: &WaitingRow) -> El {
                         .min_w(0.)
                         .wrap_anywhere(),
                 )
-                .child(caption(&waits.about, p)),
+                .child(caption(&waits.about, p))
+                .children(waits.no_card.map(|sentence| caption(sentence, p))),
         )
         .children(waits.review.then(|| {
             let button = action::button(p, rules::REVIEW, Weight::Plain, Size::Compact, true)

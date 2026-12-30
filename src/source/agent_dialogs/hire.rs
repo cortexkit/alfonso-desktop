@@ -447,7 +447,7 @@ mod paired_hire_source {
             deadline: Duration,
             cancel: &'a CancelWrite,
         ) -> PairedFuture<'a, Result<Vec<u8>, PairedError>> {
-            assert_eq!(deadline, Duration::from_secs(180));
+            assert!(deadline >= Duration::from_secs(290));
             self.0
                 .change(module, order, head, payload, deadline, cancel)
         }

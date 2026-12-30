@@ -7,6 +7,7 @@ use subc_client_rs::CallError;
 use super::readback::{Fold, MOST_MS, MOST_PAGES, Readback, Step, Target};
 use super::samples::{self, record, recording};
 use super::switched_for_tests;
+use crate::wire::consent::Features;
 
 const AT: i64 = 1_000;
 
@@ -22,7 +23,7 @@ fn target(record: &Value) -> Target {
 }
 
 /// What a list declares while the app answers no fleet card, written out.
-const HIDING: [&str; 18] = [
+const HIDING: [&str; 20] = [
     "option-group",
     "secret-use-approval",
     "sandbox-escape-approval",
@@ -41,10 +42,12 @@ const HIDING: [&str; 18] = [
     "flow-install-fleet-statements",
     "served-time",
     "secret-rule-port",
+    "folder-choice",
+    "option-grant",
 ];
 
 /// What a list declares while the app answers fleet cards, written out.
-const DECLARING: [&str; 23] = [
+const DECLARING: [&str; 26] = [
     "option-group",
     "secret-use-approval",
     "sandbox-escape-approval",
@@ -68,6 +71,9 @@ const DECLARING: [&str; 23] = [
     "secret-hour",
     "grant-hour",
     "secret-sign-in",
+    "secret-program-input",
+    "folder-choice",
+    "option-grant",
 ];
 
 fn page(records: &[&Value], next: Option<&str>) -> Result<Vec<u8>, CallError> {
@@ -102,7 +108,14 @@ fn the_read_asks_for_each_page_with_the_lists_own_features_and_its_continuation(
     for (on, features) in [(false, json!(HIDING)), (true, json!(DECLARING))] {
         let _set = switched_for_tests(on);
         let (readback, asked) = read(
-            Fold::new(target(&card), AT, false),
+            Fold::new(
+                target(&card),
+                AT,
+                Features {
+                    option_grants: true,
+                    ..Features::default()
+                },
+            ),
             &[
                 page(&[&other], Some("second")),
                 page(&[], Some("third")),
@@ -126,7 +139,14 @@ fn the_read_asks_for_each_page_with_the_lists_own_features_and_its_continuation(
 fn a_local_read_back_keeps_settings_cards_in_the_list() {
     let card = filed();
     let (_, requests) = read(
-        Fold::new(target(&card), AT, true),
+        Fold::new(
+            target(&card),
+            AT,
+            Features {
+                settings: true,
+                ..Features::default()
+            },
+        ),
         &[page(&[], Some("second")), page(&[&card], None)],
     );
     assert_eq!(requests.len(), 2);
@@ -147,7 +167,7 @@ fn only_a_list_that_declares_the_envelope_proves_a_filing_gone() {
     // The older reader's empty list, recorded without the envelope feature.
     let older = recording(samples::V19, "older-reader-list.json");
     let older = || Ok(serde_json::to_vec(&older["reply"]).unwrap());
-    let own = || Fold::new(target(&card), AT, false);
+    let own = || Fold::new(target(&card), AT, Features::default());
     {
         let _off = switched_for_tests(false);
         for pages in [vec![older()], vec![page(&[], Some("two")), page(&[], None)]] {

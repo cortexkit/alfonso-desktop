@@ -160,6 +160,7 @@ impl Dialog {
             | Self::DeviceApproval(_)
             | Self::PlanChange(_)
             | Self::StopEverything(_)
+            | Self::RestartPart(_)
             | Self::Confirm(_)
             | Self::RemoveRegistration(_)
             | Self::RecoveryKey(_)
@@ -195,6 +196,7 @@ impl Dialog {
             | Self::HarnessProgram(_)
             | Self::SpeechModel(_)
             | Self::AccountRemoval(_)
+            | Self::ConnectComputer(_)
             | Self::PaidChoice(_)
             | Self::MoveSignIn(_)
             | Self::RestartAlfonso(_)
@@ -327,7 +329,7 @@ impl Dialog {
             Self::Room(_) | Self::Ask(_) | Self::Document(_) => false,
             // These say on their own what would be lost
             // (`crate::unfinished`): setup, an update, changes in Settings.
-            Self::Setup(_) | Self::Update(_) | Self::SettingsReview(_) => false,
+            Self::Setup(_) | Self::Update(_) | Self::RestartPart(_) | Self::SettingsReview(_) => false,
             // Readings, and questions one press answers, which can be asked
             // again. A program goes on installing without this app.
             Self::UsageAccount(_)
@@ -358,6 +360,7 @@ impl Dialog {
             | Self::SpeechModel(_)
             // The removal goes on without its dialog.
             | Self::AccountRemoval(_)
+            | Self::ConnectComputer(_)
             | Self::PaidChoice(_)
             | Self::RestartAlfonso(_)
             | Self::CloseAlfonso(_) => false,

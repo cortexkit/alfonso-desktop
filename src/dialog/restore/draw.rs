@@ -432,7 +432,7 @@ fn confirm(
         .collect();
     let compatible = runner
         .as_ref()
-        .and_then(|runner| rules::compatible_computers(&computers, runner));
+        .and_then(|_| rules::compatible_computers(&computers));
     let target_reason = if let Some(runner) = runner.as_deref() {
         rules::target_words(facts.name, runner, suitability, &computers)
     } else {

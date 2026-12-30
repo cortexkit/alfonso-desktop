@@ -488,20 +488,71 @@ fn screen_reader_feedback_announces_new_permission_once_without_moving_focus() {
     desk.rt
         .update(|s, _| s.show_pane_alone(agent, Component::Chat));
     settle(&mut desk.rt, 3);
-    assert_eq!(speech(&desk), [format!("{name}: approval needed")]);
+    assert_eq!(
+        speech(&desk),
+        [format!(
+            "{name}: approval needed. {} opens it.",
+            crate::approvals_shortcut_label()
+        )]
+    );
 }
 
 #[test]
-fn screen_reader_feedback_confirmation_finishes_only_decline() {
+fn screen_reader_can_tab_between_the_chat_message_and_review() {
+    let (mut desk, recorder) = feedback_desk();
+    desk.rt.update(|s, _| {
+        s.model.source = alfonso_core::model::Source::Live;
+        s.screen_reader.recorded = Some(recorder);
+    });
+    file_permission(&mut desk);
+    let pane = desk.rt.state.shown_chat_panes(crate::state::FIRST)[0].0;
+    let message = crate::chat::composer::words_key(pane, &desk.agent);
+    let review = approval_opener(&desk);
+    assert!(desk.rt.accessibility_action(&review, Action::Focus, None));
+    settle(&mut desk.rt, 2);
+    assert_focus_within(&mut desk, &review);
+    desk.rt.key(rune::KeyEvent {
+        key: rune::Key::Tab,
+        mods: rune::Mods::default(),
+    });
+    settle(&mut desk.rt, 2);
+    assert_focus_within(&mut desk, &message);
+    let field = desk.rt.accessibility_tree().focus;
+    desk.rt.key(rune::KeyEvent {
+        key: rune::Key::Tab,
+        mods: rune::Mods {
+            shift: true,
+            ..Default::default()
+        },
+    });
+    settle(&mut desk.rt, 2);
+    assert_focus_within(&mut desk, &review);
+    desk.rt.key(rune::KeyEvent {
+        key: rune::Key::Tab,
+        mods: rune::Mods::default(),
+    });
+    settle(&mut desk.rt, 2);
+    assert_focus_within(&mut desk, &message);
+    assert_eq!(desk.rt.accessibility_tree().focus, field);
+}
+
+#[test]
+fn screen_reader_feedback_confirmation_finishes_both_answers() {
     for (allow, changed) in [(false, false), (true, false), (false, true)] {
         let (mut desk, sent) = approval_waiting_for_confirmation(allow);
         confirm_approval(&mut desk, changed);
-        assert_eq!(sent.borrow().len(), usize::from(!allow && !changed));
+        assert_eq!(sent.borrow().len(), usize::from(!changed));
+        if !changed {
+            assert_eq!(
+                sent.borrow()[0].choice(),
+                if allow { "allow_30m" } else { "deny" }
+            );
+        }
         if changed {
             assert!(
                 speech(&desk)
                     .iter()
-                    .any(|line| line == "The request changed. Nothing was sent.")
+                    .any(|line| line == "This request changed. Read it again.")
             );
         }
     }
@@ -510,7 +561,10 @@ fn screen_reader_feedback_confirmation_finishes_only_decline() {
 #[test]
 fn screen_reader_feedback_reports_only_the_answer_the_service_confirmed() {
     for (reply, words) in [
-        (AnswerDelivery::Settled(Answered::Taken), "Request declined"),
+        (
+            AnswerDelivery::Settled(Answered::Taken),
+            "Answered: Don’t allow.",
+        ),
         (
             AnswerDelivery::Uncertain("lost reply".into()),
             "Alfonso can’t tell whether your answer arrived",

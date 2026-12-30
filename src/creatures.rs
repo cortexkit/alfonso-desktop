@@ -15,6 +15,7 @@ use rune::{Image, ImageCache, Waker};
 use crate::notifications::creature::Writer;
 use crate::source::Live;
 
+mod disk;
 mod fixture_rows;
 mod kinds;
 mod render;
@@ -114,6 +115,8 @@ pub struct Creatures {
     sheet: scenes::Sheet,
     cache: Option<ImageCache>,
     native_cache: Option<Arc<ImageCache>>,
+    disk: Option<disk::Worker>,
+    rest: HashMap<String, (String, Arc<disk::Rest>)>,
     sample: HashMap<(String, Mood), Option<Image>>,
     live: HashMap<String, (Target, Box<[Image]>)>,
     pending: HashMap<String, Target>,
@@ -145,6 +148,8 @@ impl Default for Creatures {
             sheet: scenes::Sheet::default(),
             cache: None,
             native_cache: None,
+            disk: None,
+            rest: HashMap::new(),
             sample: HashMap::new(),
             live: HashMap::new(),
             pending: HashMap::new(),
@@ -169,6 +174,50 @@ impl Creatures {
         // when individual images finish building their mip levels.
         self.native_cache = Some(Arc::new(ImageCache::new(Arc::new(|| {}))));
         self.wait = wait;
+    }
+
+    pub(crate) fn start_disk(
+        &mut self,
+        folder: impl FnOnce() -> Option<std::path::PathBuf> + Send + 'static,
+        wake: Waker,
+    ) {
+        if let Some(cache) = &self.native_cache {
+            self.disk = disk::Worker::start(folder, Arc::clone(cache), wake);
+        }
+    }
+
+    pub(crate) fn disk_arrived(&self) -> bool {
+        self.disk.as_ref().is_some_and(disk::Worker::arrived)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn uses_test_disk(&self) -> bool {
+        self.disk.is_some()
+    }
+
+    pub(crate) fn take_rest(&mut self, model: &Model) -> bool {
+        let Some(disk) = &mut self.disk else {
+            return false;
+        };
+        let mut changed = false;
+        disk.take(|fingerprint, pictures| {
+            for agent in &model.agents {
+                if agent.creature.as_deref() == Some(&fingerprint)
+                    && self
+                        .live
+                        .get(&agent.id)
+                        .is_none_or(|(target, _)| target.fingerprint != fingerprint)
+                {
+                    self.live.remove(&agent.id);
+                    self.rest.insert(
+                        agent.id.clone(),
+                        (fingerprint.clone(), Arc::clone(&pictures)),
+                    );
+                    changed = true;
+                }
+            }
+        });
+        changed
     }
 
     /// Record what size the window actually drew at, without invalidating
@@ -220,10 +269,34 @@ impl Creatures {
         let Some(cache) = self.native_cache.clone() else {
             return false;
         };
-        self.live
-            .retain(|id, (held, _)| has_avatar(model, id, held));
+        let has_creature = |id: &String| {
+            model
+                .agents
+                .iter()
+                .any(|agent| &agent.id == id && agent.creature.is_some())
+        };
+        self.live.retain(|id, _| has_creature(id));
+        self.rest.retain(|id, _| has_creature(id));
         self.pending.retain(|id, held| has_avatar(model, id, held));
-        let mut drew = false;
+        if let Some(disk) = &mut self.disk {
+            disk.want(
+                !model.agents.is_empty(),
+                model.agents.iter().filter_map(|agent| {
+                    let fingerprint = agent.creature.as_ref()?;
+                    Some((
+                        fingerprint,
+                        self.live
+                            .get(&agent.id)
+                            .is_none_or(|(target, _)| &target.fingerprint != fingerprint)
+                            && self
+                                .rest
+                                .get(&agent.id)
+                                .is_none_or(|(held, _)| held != fingerprint),
+                    ))
+                }),
+            );
+        }
+        let mut drew = self.take_rest(model);
         for agent in &model.agents {
             let Some((fingerprint, genome)) = genomes.by_agent.get(&agent.id) else {
                 continue;
@@ -352,9 +425,13 @@ impl Creatures {
                         *colour = Colour::Known(hue);
                     }
                 }
+                if let Some(disk) = &mut self.disk {
+                    disk.remember(&target, &prepared);
+                }
                 if let Some(writer) = writer {
                     writer.queue(&target.fingerprint, target.mood, prepared);
                 }
+                self.rest.remove(&agent);
                 self.live.insert(agent, (target, pictures));
                 true
             }
@@ -362,7 +439,6 @@ impl Creatures {
                 if !self.cannot.insert(target.fingerprint) {
                     return false;
                 }
-                self.live.remove(&agent);
                 log(&agent, reason);
                 true
             }
@@ -488,13 +564,8 @@ impl Creatures {
         let Some(fingerprint) = &agent.creature else {
             return Drawn::None;
         };
-        if self.cannot.contains(fingerprint) {
-            return Drawn::Cannot;
-        }
-        let local = self
-            .live
-            .get(&agent.id)
-            .filter(|(target, _)| &target.fingerprint == fingerprint);
+        let last = self.live.get(&agent.id);
+        let local = last.filter(|(target, _)| &target.fingerprint == fingerprint);
         let other = || {
             self.live
                 .values()
@@ -505,8 +576,28 @@ impl Creatures {
             .or_else(|| other().find(|(target, _)| target.mood == mood))
             .or(local)
             .or_else(|| other().next());
-        picture.map_or(Drawn::NotYet, |(_, pictures)| {
-            Drawn::Picture(&pictures[index])
+        if let Some((_, pictures)) = picture {
+            return Drawn::Picture(&pictures[index]);
+        }
+        let rest = self.rest.get(&agent.id);
+        if let Some((_, pictures)) = rest.filter(|(held, _)| held == fingerprint) {
+            return Drawn::Picture(pictures.at(points));
+        }
+        if let Some((_, pictures)) = self.rest.values().find(|(held, _)| held == fingerprint) {
+            return Drawn::Picture(pictures.at(points));
+        }
+        // The Fonso has a new creature that this Alfonso can't draw. Its old
+        // one would look as if nothing had changed.
+        if self.cannot.contains(fingerprint) {
+            return Drawn::Cannot;
+        }
+        // A new fingerprint names the next creature, not a reason to clear
+        // the one the person was just looking at.
+        if let Some((_, pictures)) = last {
+            return Drawn::Picture(&pictures[index]);
+        }
+        rest.map_or(Drawn::NotYet, |(_, pictures)| {
+            Drawn::Picture(pictures.at(points))
         })
     }
 }

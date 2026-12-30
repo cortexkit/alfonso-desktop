@@ -11,7 +11,7 @@
 use alfonso_core::gate::Operation;
 use alfonso_core::panes::backup::{self as rules};
 use alfonso_core::panes::discard::Lost;
-use alfonso_core::wire::backup::{Place, Restore};
+use alfonso_core::wire::backup::{Entry, Place, Restore};
 use rune::{FileDialogOptions, TextStyle, Tx, col, row, text};
 
 use super::{Rows, cannot_ask, own, own_mut, point_of, rows};
@@ -33,6 +33,7 @@ use alfonso_desktop::ui::{REGULAR, SEMIBOLD, icon};
 pub(crate) const RESTORE: &str = "backup-dialog-restore";
 /// The dialog's Choose… button.
 pub(crate) const CHOOSE: &str = "backup-dialog-choose";
+pub(super) const COPY: &str = "Copy to a folder…";
 const WIDTH: f32 = 520.;
 /// The widest Choose… may grow, the same limit a footer's buttons have.
 const CHOOSE_WIDEST: f32 = 240.;
@@ -42,6 +43,7 @@ pub struct Opened {
     /// The part, the restore point and the folder the restore would use.
     pub(crate) restore: Restore,
     pub(super) selection: (Place, usize),
+    pub(super) module_parts: bool,
     /// The folder it proposed when it opened.
     pub(super) began: String,
     /// The part's name as the person reads it.
@@ -121,6 +123,48 @@ pub(crate) fn row_button(pane: u64, at: usize) -> String {
     format!("backup-{pane}-restore-{at}")
 }
 
+pub(super) fn entry_at<'a>(
+    entries: &rules::contents::Contents<'a>,
+    at: usize,
+) -> Option<&'a Entry> {
+    entries
+        .other
+        .get(at.checked_sub(usize::from(!entries.parts.is_empty()))?)
+        .copied()
+}
+
+fn selection(
+    s: &App,
+    place: &Place,
+    at: usize,
+    module_parts: bool,
+    target: String,
+) -> Option<(Restore, String, Option<u64>)> {
+    match rows(s, place, module_parts) {
+        Rows::Entries(entries) => {
+            let entry = entry_at(&entries, at)?;
+            let name = rules::entry_name(entry, |id| super::module_name(s, id)).0;
+            Some((
+                entry.to_folder(place)?.into_restore(target),
+                name,
+                entry.size,
+            ))
+        }
+        Rows::Parts(parts) => {
+            let part = parts.get(at)?;
+            Some((part.restore(place, target)?, part.name.clone(), part.size()))
+        }
+        Rows::Children(children) => {
+            let child = children.get(at)?;
+            Some((
+                child.to_folder(place)?.into_restore(target),
+                child.name.clone(),
+                child.size,
+            ))
+        }
+    }
+}
+
 /// Opens the dialog for row `at` of the restore point open in this window,
 /// when engram offers to restore that row into a folder: a whole part, or
 /// one file or folder inside a part.
@@ -129,26 +173,10 @@ pub(crate) fn open(s: &mut App, pane: u64, at: usize, tx: &mut Tx) {
     let Some(place) = own(s, window).open.clone() else {
         return;
     };
-    let (recipe, name, size) = match rows(s, &place) {
-        Rows::Entries(entries) => {
-            let Some((entry, recipe)) = entries
-                .get(at)
-                .and_then(|entry| Some((entry, entry.to_folder(&place)?)))
-            else {
-                return;
-            };
-            let (name, _) = rules::entry_name(entry, |id| super::module_name(s, id));
-            (recipe, name, entry.size)
-        }
-        Rows::Children(children) => {
-            let Some((child, recipe)) = children
-                .get(at)
-                .and_then(|child| Some((child, child.to_folder(&place)?)))
-            else {
-                return;
-            };
-            (recipe, child.name.clone(), child.size)
-        }
+    let module_parts = own(s, window).module_parts;
+    let Some((mut restore, name, size)) = selection(s, &place, at, module_parts, String::new())
+    else {
+        return;
     };
     let Some(point) = point_of(s, window, &place) else {
         return;
@@ -169,10 +197,12 @@ pub(crate) fn open(s: &mut App, pane: u64, at: usize, tx: &mut Tx) {
         .map_or_else(|| folder.clone(), |home| home.join(&folder))
         .to_string_lossy()
         .into_owned();
+    restore.target = target.clone();
     let opened = Opened {
-        began: target.clone(),
-        restore: recipe.into_restore(target),
+        began: target,
+        restore,
         selection: (place, at),
+        module_parts,
         sub: rules::dialog_sub(point, &computer, size, now, zone),
         name,
         return_focus: row_button(pane, at),
@@ -244,18 +274,22 @@ fn current_restore(
 ) -> Option<(Place, Restore)> {
     let window = s.windows.id_of(window);
     let (place, at) = &opened.selection;
-    if own(s, window).open.as_ref() != Some(place) {
+    if own(s, window).open.as_ref() != Some(place)
+        || own(s, window).module_parts != opened.module_parts
+    {
         return None;
     }
     let point = Place::of(point_of(s, window, place)?);
     if s.data.backup.changed_points.contains(&point) {
         return None;
     }
-    let recipe = match rows(s, place) {
-        Rows::Entries(entries) => entries.get(*at)?.to_folder(place),
-        Rows::Children(children) => children.get(*at)?.to_folder(place),
-    }?;
-    let restore = recipe.into_restore(opened.restore.target.clone());
+    let (restore, _, _) = selection(
+        s,
+        place,
+        *at,
+        opened.module_parts,
+        opened.restore.target.clone(),
+    )?;
     (restore == opened.restore).then_some((point, restore))
 }
 
@@ -281,7 +315,12 @@ fn choose(s: &mut App, tx: &mut Tx) {
     opened.picker_problem = None;
     tx.open_folder(
         FileDialogOptions {
-            title: "Choose the folder to restore into".into(),
+            title: if opened.module_parts {
+                "Choose the folder to copy into"
+            } else {
+                "Choose the folder to restore into"
+            }
+            .into(),
             ..Default::default()
         },
         move |s: &mut App, result: rune::FileDialogResult, _tx| {
@@ -340,7 +379,17 @@ fn draw(s: &InWindow, opened: &Opened) -> Frame {
         Some(problem) => Some(says(problem)),
         None => writing.and_then(|writing| cannot_ask::written(s, RESTORE, writing, says)),
     };
-    let mut head = Head::new(s, rules::dialog_title(&opened.name));
+    let title = if opened.module_parts {
+        format!("Copy {} to a folder", opened.name)
+    } else {
+        rules::dialog_title(&opened.name)
+    };
+    let destination = if opened.module_parts {
+        "Copy to"
+    } else {
+        "Restore to"
+    };
+    let mut head = Head::new(s, title.clone());
     head.tile = Some(head_tile(
         icons::module_icon(Some("rotate-ccw")),
         p.sheet_3,
@@ -362,7 +411,7 @@ fn draw(s: &InWindow, opened: &Opened) -> Frame {
         .border(1., p.rule)
         .border_layout()
         .role("label")
-        .label(format!("Restore to {shown}"))
+        .label(format!("{destination} {shown}"))
         .help(opened.restore.target.clone())
         .child(icon(&icons::FOLDER, 16., p.ink_3).a11y_hidden())
         .child(
@@ -401,7 +450,7 @@ fn draw(s: &InWindow, opened: &Opened) -> Frame {
         .py(S16)
         .fill(p.sheet_2)
         .child(
-            text("Restore to")
+            text(destination)
                 .font(TextStyle::new(12., SEMIBOLD).lh(16.))
                 .color(p.ink_2),
         )
@@ -433,7 +482,11 @@ fn draw(s: &InWindow, opened: &Opened) -> Frame {
         foot_action(
             s,
             RESTORE,
-            "Restore\u{2026}",
+            if opened.module_parts {
+                COPY
+            } else {
+                "Restore\u{2026}"
+            },
             if waiting {
                 Weight::Preparing
             } else {
@@ -453,7 +506,7 @@ fn draw(s: &InWindow, opened: &Opened) -> Frame {
     );
     Frame {
         width: WIDTH,
-        label: rules::dialog_title(&opened.name),
+        label: title,
         ground: Ground::Flat(p.sheet),
         focus_surface: false,
         scroll: false,

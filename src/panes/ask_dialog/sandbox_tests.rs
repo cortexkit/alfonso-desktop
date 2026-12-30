@@ -2,7 +2,9 @@ use std::{cell::RefCell, rc::Rc, sync::Arc, time::Duration};
 
 use alfonso_core::gate::Gate;
 use alfonso_core::model::Source;
-use alfonso_core::wire::consent::{AnswerDelivery, AnswerRequest, sandbox_escape as escape};
+use alfonso_core::wire::consent::{
+    AnswerDelivery, AnswerRequest, Answered, sandbox_escape as escape,
+};
 use rune::{Key, KeyEvent, Mods, Runtime};
 use serde_json::{Value, json};
 
@@ -37,6 +39,7 @@ fn window(lookalike: bool) -> (Runtime<App>, Wire) {
         sandbox_scenes::install(s, &sandbox_scenes::vector(now, lookalike));
         s.model.source = Source::Live;
         *s.windows.first_mut().gate = Gate::settled(crate::gate::now(s));
+        *s.windows.first_mut().window_active = true;
         s.panes.ask_dialog.approval_wire = Some(Box::new(move |request| {
             output.borrow_mut().push(request.clone());
             None
@@ -51,6 +54,73 @@ fn window(lookalike: bool) -> (Runtime<App>, Wire) {
 fn hit(rt: &mut Runtime<App>, key: &str) {
     let rect = rect_of(rt, key).unwrap_or_else(|| panic!("{key} not drawn"));
     click(rt, rect);
+}
+
+#[test]
+fn sandbox_accessibility_answer_sends_once_and_announces_the_service_result() {
+    use crate::source::screen_reader::played;
+    for (control, label, accepted) in [
+        (RUN, escape::Choice::RunOnce.label(), true),
+        (DECLINE, escape::Choice::Decline.label(), true),
+        (RUN, escape::Choice::RunOnce.label(), false),
+    ] {
+        let (mut rt, wire) = window(false);
+        played::begin(&mut rt);
+        read_card(&mut rt);
+        played::activate(&mut rt, control);
+        assert_eq!(played::questions(&rt).len(), 1);
+        assert!(wire.borrow().is_empty());
+        played::answer(&mut rt, true);
+        assert_eq!(played::questions(&rt).len(), 1);
+        assert!(!played::says_to_press_again(&rt));
+        assert_eq!(wire.borrow().len(), 1);
+        let request = wire.borrow()[0].clone();
+        const REFUSAL: &str = "The computer stopped accepting this request.";
+        let result = if accepted {
+            Answered::Taken
+        } else {
+            Answered::Closed(REFUSAL.into())
+        };
+        rt.update(move |s, _| {
+            s.data.approval_replies.push(ApprovalReply {
+                request,
+                result: AnswerDelivery::Settled(result),
+            })
+        });
+        let speech = if accepted {
+            format!("Answered: {label}.")
+        } else {
+            REFUSAL.into()
+        };
+        wait(&mut rt, |rt| played::announced(rt, &speech));
+        assert_eq!(wire.borrow().len(), 1);
+        assert_eq!(rt.state.windows.first().dialog.is_none(), accepted);
+    }
+}
+
+#[test]
+fn sandbox_accessibility_check_does_not_send_a_changed_card() {
+    use crate::source::screen_reader::played;
+    let (mut rt, wire) = window(false);
+    played::begin(&mut rt);
+    read_card(&mut rt);
+    played::activate(&mut rt, RUN);
+    assert_eq!(played::questions(&rt).len(), 1);
+    rt.update(|s, _| {
+        let id = s.data.approvals.cards.keys().next().unwrap().clone();
+        s.data
+            .approvals
+            .cards
+            .get_mut(&id)
+            .unwrap()
+            .title
+            .push_str(" (changed)");
+    });
+    wait(&mut rt, |rt| {
+        played::announced(rt, "This request changed. Read it again.")
+    });
+    assert!(wire.borrow().is_empty());
+    assert!(crate::gate::take_authorized().is_empty());
 }
 
 /// Reads the card to its end, which an answer that runs the command waits

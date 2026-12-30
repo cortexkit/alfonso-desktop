@@ -21,6 +21,8 @@ pub(crate) struct Run {
     /// computer's recognizer serves it.
     pub(crate) agent: Option<String>,
     pub(crate) pack: Option<Pack>,
+    pub(crate) hints: Vec<speech_hints::Term>,
+    pub(crate) bias_remote: bool,
     pub(crate) recognizer: Recognizer,
     pub(crate) cancel: Arc<CancelWrite>,
 }
@@ -38,7 +40,12 @@ fn hand(arrivals: &Arrivals, arrival: Arrival, live: Option<&Live>) {
 /// Starts reading `agent`'s word list and privacy. False without the app's
 /// link to the daemon on this computer, which routes the call to Voice &
 /// Media.
-pub(crate) fn read_pack(live: Option<&Live>, agent: &str, arrivals: Arrivals) -> bool {
+pub(crate) fn read_pack(
+    live: Option<&Live>,
+    agent: &str,
+    previous: Option<Pack>,
+    arrivals: Arrivals,
+) -> bool {
     let Some(live) = live else {
         return false;
     };
@@ -48,13 +55,10 @@ pub(crate) fn read_pack(live: Option<&Live>, agent: &str, arrivals: Arrivals) ->
     let wake = live.poll_waker();
     let agent = agent.to_owned();
     live.runtime.spawn(async move {
-        let pack = match wire::read_pack(&conn, &agent).await {
-            Ok(pack) => Some(pack),
-            Err(error) => {
-                alfonso_core::log_line!("voice: {error}");
-                None
-            }
-        };
+        let pack = wire::read_pack(&conn, &agent, previous).await;
+        if pack.is_none() {
+            alfonso_core::log_line!("voice: Voice & Media's word list couldn't be read");
+        }
         arrivals
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -142,9 +146,13 @@ pub(crate) fn transcribe(live: Option<&Live>, run: Run, arrivals: Arrivals) {
     });
 }
 
-/// The word list that goes with a recording.
-fn terms(run: &Run) -> &[serde_json::Value] {
-    run.pack.as_ref().map_or(&[], |pack| &pack.terms)
+impl Run {
+    fn requires_bias(&self) -> bool {
+        // The extra hints must not make routing rule out an otherwise usable engine.
+        self.pack
+            .as_ref()
+            .is_some_and(|pack| !pack.terms.is_empty())
+    }
 }
 
 /// Asks routing for the engine for `run`'s recording, leaving out `without`.
@@ -164,7 +172,7 @@ async fn pick(
         input_bytes: run.wav.len(),
         length: alfonso_core::voice::recorded_length(&run.wav),
         audio: (run.pack.as_ref()).map_or(Audio::StaysHere, |pack| pack.audio),
-        bias: !terms(run).is_empty(),
+        bias: run.requires_bias(),
         local,
         without,
     };
@@ -182,6 +190,11 @@ async fn hear(conn: Option<&Conn>, run: &Run, routed: Routed) -> Outcome {
             // A fresh id for each submission: Try again is a new job for the
             // same recording.
             let (_, client_job_id) = alfonso_core::wire::attempt();
+            let terms = run
+                .hints
+                .iter()
+                .filter_map(|term| serde_json::to_value(term).ok())
+                .collect::<Vec<_>>();
             let job = Job {
                 agent: run.agent.as_deref(),
                 client_job_id: &client_job_id,
@@ -189,13 +202,19 @@ async fn hear(conn: Option<&Conn>, run: &Run, routed: Routed) -> Outcome {
                 object_id: "",
                 bytes: run.wav.len(),
                 sha256: "",
-                terms: terms(run),
+                terms: &terms,
+                bias_required: run.requires_bias(),
+                bias_remote: run.bias_remote,
             };
             wire::transcribe(&write, &run.cancel, &run.wav, job).await
         }
         Ok(Engine::Local) => {
-            let mut words = run.pack.as_ref().map(Pack::words).unwrap_or_default();
-            words.truncate(BIAS_PHRASES);
+            let words = run
+                .hints
+                .iter()
+                .take(BIAS_PHRASES)
+                .map(|term| term.text.clone())
+                .collect();
             here(run.wav.clone(), words).await
         }
         Err(end) => Outcome::Ended(end),
@@ -258,4 +277,29 @@ async fn here(wav: Arc<[u8]>, words: Vec<String>) -> Outcome {
         let _ = (wav, words);
         Outcome::Ended(End::NoEngine)
     }
+}
+
+#[cfg(test)]
+tests_in! { screens:
+#[test]
+fn new_voice_hints_do_not_require_routing_to_find_a_bias_capable_engine() {
+    let mut run = Run {
+        recording: 1,
+        wav: Arc::from([]),
+        agent: Some("example-agent".into()),
+        pack: None,
+        hints: vec![speech_hints::Term { text: "Fonso".into(), weight: 1.into() }],
+        bias_remote: false,
+        recognizer: Recognizer::Absent,
+        cancel: Arc::new(CancelWrite::default()),
+    };
+    assert!(!run.requires_bias());
+    run.pack = Some(Pack {
+        audio: Audio::MayLeave,
+        version: None,
+        bias_remote: false,
+        terms: vec![serde_json::json!({"text":"example-agent","weight":1.0})],
+    });
+    assert!(run.requires_bias());
+}
 }

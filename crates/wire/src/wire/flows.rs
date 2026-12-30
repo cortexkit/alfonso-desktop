@@ -84,6 +84,13 @@ pub struct InstallHold {
     pub since: Option<i64>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OverReason {
+    ReminderSkippedByUndo,
+    AutomationSkippedByUndo,
+    Other(String),
+}
+
 /// One installed flow, as the list shows it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Flow {
@@ -95,6 +102,8 @@ pub struct Flow {
     /// "enabled", "disabled", "pending_approval", "needs_reconcile" or
     /// "removed"; other words may come.
     pub state: String,
+    /// Why an automation in the history ended, when Automations sends a reason.
+    pub over_reason: Option<OverReason>,
     /// When it runs, in words, such as "on plexus pull_request_review".
     pub trigger: String,
     pub version: Option<u64>,
@@ -219,6 +228,23 @@ fn audience(value: &Value) -> Option<Audience> {
     })
 }
 
+fn over_reason(value: &Value) -> Option<OverReason> {
+    let message = value.get("over_reason")?.as_str()?;
+    if message.trim().is_empty() {
+        return None;
+    }
+    let known = value["causes"].as_array().and_then(|causes| {
+        causes
+            .iter()
+            .find_map(|cause| match cause["code"].as_str()? {
+                "reminder_skipped_by_undo" => Some(OverReason::ReminderSkippedByUndo),
+                "automation_skipped_by_undo" => Some(OverReason::AutomationSkippedByUndo),
+                _ => None,
+            })
+    });
+    Some(known.unwrap_or_else(|| OverReason::Other(message.to_owned())))
+}
+
 /// One flow row, or why this app cannot read it.
 fn flow(value: &Value) -> Result<Flow, String> {
     let id = text(value, "flow_id").ok_or("a flow without its id")?;
@@ -229,6 +255,12 @@ fn flow(value: &Value) -> Result<Flow, String> {
     // A first install basal stores no flow for may have no title yet.
     let untitled = attempt.projected == attempt::Projected::Yes
         && value.get("title").is_none_or(Value::is_null);
+    let state = field("state")?;
+    let over_reason = if state == "removed" {
+        over_reason(value)
+    } else {
+        None
+    };
     Ok(Flow {
         title: if untitled {
             String::new()
@@ -236,7 +268,8 @@ fn flow(value: &Value) -> Result<Flow, String> {
             field("title")?
         },
         purpose: text(value, "purpose").unwrap_or_default(),
-        state: field("state")?,
+        state,
+        over_reason,
         trigger: text(value, "trigger").unwrap_or_default(),
         version: value.get("version").and_then(Value::as_u64),
         owner: text(value, "owner"),

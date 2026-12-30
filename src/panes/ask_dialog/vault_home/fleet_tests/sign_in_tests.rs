@@ -25,11 +25,15 @@ fn listed(suite: &Value) -> Value {
 
 /// `card` open on this computer, which knows Cedar and that its vault asks the
 /// person here.
-fn opened(card: &Card) -> Fleet {
+pub(super) fn opened(card: &Card) -> Fleet {
     Fleet::open(card, Some(fleet_home(F)), |s| {
         s.data.fleet.agents.insert("agent-A".into(), fonso());
         trusted(s);
     })
+}
+
+pub(super) fn worker_record() -> Card {
+    card_of(&listed(&suite("worker-card")))
 }
 
 fn said(w: &Fleet, words: &str) -> bool {

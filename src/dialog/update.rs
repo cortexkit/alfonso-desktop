@@ -17,9 +17,14 @@ use crate::shown::Shown;
 use crate::source::update::{Driver, Outside};
 use crate::state::{App, Which, WindowId};
 
+pub(super) mod drain;
 mod draw;
 pub(super) use draw::draw;
 pub(crate) mod scenes;
+#[cfg(any(test, feature = "tooling"))]
+pub(crate) use drain::scenes::SCENES as DRAIN_SCENES;
+#[cfg(not(any(test, feature = "tooling")))]
+pub(crate) const DRAIN_SCENES: &[crate::Scene] = &[];
 #[cfg(test)]
 mod tests;
 
@@ -36,6 +41,7 @@ pub struct Opened {
     /// The controls the last poll found on the page, to notice when one
     /// goes that has the keyboard.
     controls: Vec<String>,
+    heard_waits: Vec<(String, u64)>,
     /// Keeps the part at work in sight in a long list.
     follow: Follow,
     followed: Option<u64>,
@@ -107,6 +113,7 @@ fn show_over(s: &mut App, which: WindowId) {
         Dialog::Update(Box::new(Opened {
             no_backup: false,
             controls: Vec::new(),
+            heard_waits: Vec::new(),
             follow: Follow::default(),
             followed: None,
             open_failure: Default::default(),
@@ -249,7 +256,11 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
     let run = s.run();
     let shown = shown_elsewhere(s, None);
     s.update_run.unwatched = !shown;
-    let mut changed = s.update_run.take(&mut s.data, s.live.as_ref(), run);
+    let clock = crate::shared_clock::now(s, tx);
+    let now_ms = (clock.seconds() * 1000.).round() as u64;
+    let mut changed = s
+        .update_run
+        .take_at(&mut s.data, s.live.as_ref(), run, now_ms as i64);
     // Without a link the services may be stopped for an update that runs.
     let no_link = UPDATE_FROM_APP && crate::module_health::no_link::stays_away(s);
     s.update_run
@@ -257,7 +268,8 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
     if shown {
         s.update_run.saw(&mut s.data);
     }
-    changed |= outside(s, tx);
+    changed |= drain::poll(s, which, clock, now_ms, shown, tx);
+    changed |= outside(s, tx, clock, now_ms);
     if !shown {
         s.update_run.forget(&mut s.data);
     }
@@ -268,18 +280,17 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
 
 /// What the status bar, the title bar, the panes and the Updates page say of
 /// the run, written only when it differs.
-fn outside(s: &mut App, tx: &mut Tx) -> bool {
+fn outside(s: &mut App, tx: &mut Tx, clock: crate::shared_clock::Now, now_ms: u64) -> bool {
     let link_up =
         Shown::peek(&s.data.link).is_connected() && !Shown::peek(&s.data.health).link_dropped();
     let shown = Shown::peek(&s.data.update).run.as_ref();
-    let clock = crate::shared_clock::now(s, tx);
     let restarting = s.update_run.restart.look(
         shown.and_then(rules::Run::restart_state),
         link_up,
         clock.seconds(),
     );
     let ended = Shown::peek(&s.data.update).unseen_end();
-    let line = shown.and_then(rules::Run::outside_line);
+    let line = shown.and_then(|run| run.outside_line_at(now_ms));
     let unfinished = shown.is_some_and(rules::unfinished);
     if let Some(run) = shown.filter(|run| run.over()) {
         let left = rules::end_row(run).filter(|_| unfinished);
@@ -346,6 +357,12 @@ fn settle_keyboard(s: &mut App, which: WindowId, tx: &mut Tx) {
             rules::stays(&page, run)
                 .iter()
                 .map(|part| settings_key(&part.module_id)),
+        )
+        .chain(
+            Shown::peek(&s.data.update)
+                .waiting
+                .iter()
+                .filter_map(|row| row.key.as_ref().map(drain::row_key)),
         )
         .collect();
     let Some(Dialog::Update(opened)) = Shown::quiet(&mut s.windows.get_mut(which).dialog) else {

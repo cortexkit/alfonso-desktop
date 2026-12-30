@@ -120,7 +120,8 @@ pub(crate) fn frame(s: &InWindow, view: &Opened, [wide, high]: [f32; 2]) -> Fram
     } else {
         rules::reader_hints_with_find(
             key_body(view, notes, notes_footer.as_ref()),
-            view.attachment_history(&s.model.asks).is_some(),
+            view.attachment_history(&s.model.asks)
+                .map(|_| view.offers_changes()),
             file_actions,
             find_hints,
         )
@@ -143,6 +144,16 @@ pub(crate) fn frame(s: &InWindow, view: &Opened, [wide, high]: [f32; 2]) -> Fram
     );
     if find_hints == rules::find::Hints::Field {
         foot.escape_action(rules::find::CLOSE_LABEL);
+    } else if view.call_file {
+        foot.escape_action("Back");
+        foot.bind_hint("Back", Some("Esc"), |hint| {
+            hint.key("document-call-back")
+                .role("button")
+                .label("Back")
+                .focusable(true)
+                .cursor(Cursor::Pointer)
+                .on_press(crate::dialog::close)
+        });
     }
     if let Some(notes) = notes {
         if let Some(action) = notes.escape_action() {
@@ -666,6 +677,13 @@ pub(super) fn draw(
         .shrink()
         .children(reads)
         .children((!framed).then(|| ask_header(s, view, width)))
+        .children(view.changed_line.then(|| {
+            say(rules::line_anchor::CHANGED, p)
+                .key("document-call-line-changed")
+                .px(PAD)
+                .py(S6)
+                .wrap()
+        }))
         .children(revisions(s, view, framed))
         .children(view.action_error.as_ref().map(|words| {
             // In line with what the body says in words.
@@ -722,6 +740,10 @@ pub(super) fn faces(s: &App, view: &Opened, page: bool, framed: bool) -> Option<
                 && let Some(view) = active_mut(&mut s.windows.get_mut(tx.window_key()).dialog)
             {
                 view.source_face = show;
+                if !view.offers_changes() {
+                    view.compare_from = None;
+                    view.comparison = None;
+                }
                 if !view.searchable() && view.find.is_some() {
                     *view.find = None;
                     crate::ui::focus(tx, crate::dialog::SURFACE);
@@ -850,7 +872,14 @@ fn body(
             let mounted = key.clone();
             let (lines, rows) = (lines.clone(), rows.clone());
             let named = at.map(|row| row as usize);
-            let initial = named.map(|i| i.min(lines.len().saturating_sub(1)));
+            let initial = named.map(|i| {
+                let i = i.min(lines.len().saturating_sub(1));
+                if view.call_file {
+                    i.saturating_sub(9)
+                } else {
+                    i
+                }
+            });
             let heights = rows.heights(SOURCE_HEIGHT, (width / SOURCE_CHARACTER).max(1.));
             let opens = initial.map(|line| rows.opens_at(line));
             let (count, cut) = (rows.len(), rows.is_cut());
@@ -1341,9 +1370,7 @@ fn revisions(s: &App, view: &Opened, framed: bool) -> Option<El> {
             None,
         ))
     });
-    // The switch between a version and its changes is offered only for a
-    // file whose changes can be drawn.
-    let modes = rules::compares_as_text(&view.document).then(|| {
+    let modes = view.offers_changes().then(|| {
         [
             chip(
                 "reader-as-it-was".into(),

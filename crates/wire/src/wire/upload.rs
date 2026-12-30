@@ -543,41 +543,6 @@ fn begin_params(
     })
 }
 
-/// A retry must reproduce the original file part. A model change does not
-/// authorise writing a file into the project or substituting a path for it.
-pub(super) async fn retry_attachment(
-    write: &Write,
-    harness: &str,
-    session: &str,
-    file: &crate::attachments::Staged,
-    only_files: bool,
-) -> Result<String, Failed> {
-    let opened = step::<Opened>(
-        write,
-        Op::OccipitalUploadBegin,
-        begin_params(harness, session, &file.name, &file.mime, &file.bytes),
-        &file.name,
-    )
-    .await?;
-    let prompt = opened
-        .prompt(&file.bytes)
-        .filter(|p| p.fits && !(only_files && p.media_only == Some(false)))
-        .ok_or_else(|| Failed::stopped("The selected model can’t take the original attachment."))?;
-    let mut started = Started {
-        prompt: Some(prompt),
-        checks_folder_until: None,
-        id: opened.upload_id,
-        chunk: opened.chunk_bytes,
-        refused: None,
-    };
-    match send_pieces(write, &mut started, &file.bytes, 0, &file.name).await? {
-        Uploaded::Held { attachment, .. } => Ok(attachment),
-        Uploaded::Path(_) => Err(Failed::stopped(
-            "The attachment was not held for this message.",
-        )),
-    }
-}
-
 /// Uploads `bytes` named `name`, of type `mime`, into `harness`'s session
 /// `session`, which Occipital serves, and returns where the file ended up.
 /// `earlier` is an upload of the same file that did not finish: while
@@ -927,7 +892,7 @@ mod tests {
     /// renamed since.
     #[test]
     fn a_file_for_a_missing_project_folder_names_the_folder() {
-        let refusal = fixture!("phone-uploads-folder-gone-v1-pretag/02-for-the-folder.json");
+        let refusal = fixture!("phone-uploads-folder-gone-v1/02-for-the-folder.json");
         let error = CallError::Module(serde_json::from_str(refusal).unwrap());
         let failed = described(Op::OccipitalUploadBegin, "notes.md", &error);
         assert_eq!(

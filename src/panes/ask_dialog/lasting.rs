@@ -11,14 +11,14 @@ use std::sync::Arc;
 
 use alfonso_core::gate::Press;
 use alfonso_core::panes::approval_key::CardStage;
-use alfonso_core::panes::ask_dialog::answer;
+use alfonso_core::panes::ask_dialog::answer::{self, Armed};
 use alfonso_core::panes::ask_dialog::approval::{grants, sheet};
 use alfonso_core::panes::computer_check;
 use alfonso_core::panes::lasting::{
-    self as words, Answer as Said, At, Blocked, OnCard, Signs, Switched,
+    self as words, Answer as Said, At, Blocked, OnCard, Presented, Signs,
 };
 use alfonso_core::permission_sign::answer::{
-    self as rules, After, Answer, Current, NotPicked, Second, Started, Ticks,
+    self as rules, After, Answer, Current, LocalCheck, NotPicked, Second, Started, Ticks,
 };
 use alfonso_core::permission_sign::permission::{Known, Permission};
 use alfonso_core::permission_sign::{Refusal, SignError};
@@ -90,6 +90,16 @@ fn held_at(s: &App, opened: &Opened, now_ms: i64, checks: bool) -> Option<Held> 
             ready: second.ready.as_ref(),
             offer: second.offer.as_ref(),
         },
+        local_check: LocalCheck {
+            machine: super::vault_home::trusted_machine(s),
+            permits_tap: crate::source::settings_reads::shared::current_pair(
+                &s.data,
+                &super::card_check_key(),
+            )
+            .and_then(|(_, pair)| pair.shown.value_at("/card_check"))
+            .and_then(serde_json::Value::as_str)
+                == Some("tap"),
+        },
         known,
         zone: &zone,
         now_ms,
@@ -125,7 +135,7 @@ fn held_at(s: &App, opened: &Opened, now_ms: i64, checks: bool) -> Option<Held> 
             Said {
                 said: said.unwrap_or_default(),
                 checks: match &signed {
-                    Ok(signed) => signed.signs() && !signed.by_press(),
+                    Ok(signed) => checks_answer(signed),
                     Err(_) => own.is_some(),
                 },
                 press_enough_after: signed.as_ref().is_ok_and(Answer::sets_up),
@@ -234,6 +244,11 @@ pub(super) fn settle(s: &App, opened: &Opened, foot: &mut sheet::Foot<'_>) {
             continue;
         };
         row.check = answer.shows_check().then(computer_check::badge);
+        if matches!(row.state, sheet::ChoiceState::Readied)
+            && (answer.shows_check() || stale_arm(s, opened))
+        {
+            row.state = sheet::ChoiceState::Ready;
+        }
         // What the ticks alone sign stands under their lists.
         let under = answer.under();
         if !under.lines.is_empty() {
@@ -325,7 +340,7 @@ pub(super) fn follow(s: &mut App, which: WindowId) -> bool {
             return false;
         }
         if let Some(Dialog::Ask(opened)) = &mut *s.windows.get_mut(which).dialog {
-            opened.lasting = Switched::default();
+            opened.lasting = Presented::default();
             opened.lasting_picked = None;
         }
         return true;
@@ -346,7 +361,7 @@ pub(super) fn follow(s: &mut App, which: WindowId) -> bool {
     };
     let same = |own: &OnCard| own.signs.is_for(on_card.lists());
     if !opened.lasting.get().is_some_and(same) {
-        opened.lasting = Switched::real(OnCard {
+        opened.lasting = Presented::real(OnCard {
             signs: Signs::new(on_card.lists().map(str::to_owned)),
             ..OnCard::default()
         });
@@ -444,6 +459,21 @@ fn now(s: &App, opened: &Opened, choice: &str, checks: bool) -> Result<Answer, R
     own.map(|(_, answer)| answer).ok_or(Refusal::Changed)
 }
 
+fn checks_answer(answer: &Answer) -> bool {
+    answer.signs() && !answer.by_press()
+}
+
+/// A readied answer cannot carry over to another signing plan, even if a
+/// reply changed the plan before the next draw could change the row.
+pub(super) fn stale_arm(s: &App, opened: &Opened) -> bool {
+    let Some((Armed::Option(index), _)) = opened.current_arm() else {
+        return false;
+    };
+    opened.lasting_drawn.borrow().iter().any(|(row, drawn)| {
+        *row == index && now(s, opened, drawn.choice(), false).as_ref() != Ok(drawn)
+    })
+}
+
 /// The answer of this press, before its signature: what the person typed is
 /// sealed now, and a later text never goes with it.
 fn draft(
@@ -464,9 +494,8 @@ fn draft(
     AnswerRequest::draft(card, choice, inputs, picked, text)
 }
 
-/// A press on the answer at row `index`, drawn for `drawn`. This computer asks
-/// the person before anything is signed, or the row said that the press is
-/// enough, so one press goes straight on.
+/// A press on the answer at row `index`, drawn for `drawn`. Only an answer
+/// that will ask the person to verify may skip readying the row first.
 pub(super) fn pressed(
     s: &mut App,
     index: usize,
@@ -485,7 +514,6 @@ pub(super) fn pressed(
         return;
     };
     let id = opened.id.clone();
-    let serial = opened.serial();
     let Some(choice) = opened
         .taken
         .options
@@ -497,9 +525,20 @@ pub(super) fn pressed(
     // Only what was drawn is signed, and only while it is still so.
     let current = now(s, opened, &choice, false);
     if current.as_ref() != Ok(&drawn) {
+        if let Some(opened) = waiting(s, which) {
+            opened.armed = None;
+        }
         alfonso_core::log_line!("approval card {id}: what it signs changed before the press");
         return;
     }
+    let operation = drawn.operation();
+    let check = send::needs_assistive_check(s, &operation, press);
+    if !send::ready_card_answer(s, index, checks_answer(&drawn) || check, press, tx) {
+        return;
+    }
+    let Some(Dialog::Ask(opened)) = &*s.windows.get(which).dialog else {
+        return;
+    };
     let draft = draft(s, which, opened, drawn.card(), &choice);
     if let Err(words) = &draft {
         let words = words.clone();
@@ -508,8 +547,93 @@ pub(super) fn pressed(
         }
         return;
     }
-    if !authorize(s, which, control, &drawn.operation(), press) {
+    let keeps_preview = check && drawn.card().transient_preview.is_some();
+    let draft = if keeps_preview {
+        match s.read_preview(which, &operation, &choice, |_, _| draft) {
+            Ok(read) => PreparedDraft::Preview(read),
+            Err(_) => return,
+        }
+    } else {
+        PreparedDraft::Fresh(draft)
+    };
+    let press_data = PressData {
+        current,
+        drawn,
+        draft,
+    };
+    if check {
+        let checked = press_data.drawn.clone();
+        let card = checked.card().clone();
+        let control = control.to_owned();
+        return send::checked_approval(
+            s,
+            tx,
+            card,
+            operation,
+            move |s, which| {
+                matches!(&*s.windows.get(which).dialog, Some(Dialog::Ask(opened))
+                if now(s, opened, &choice, false).as_ref() == Ok(&checked))
+                    && (keeps_preview || approval_view::rows::answerable(s, which, index))
+            },
+            move |s, tx| press_answer(s, index, &control, press, tx, press_data),
+        );
+    }
+    press_answer(s, index, control, press, tx, press_data);
+}
+
+struct PressData {
+    current: Result<Answer, Refusal>,
+    drawn: Answer,
+    draft: PreparedDraft,
+}
+
+enum PreparedDraft {
+    Fresh(Result<alfonso_core::wire::consent::Draft, String>),
+    Preview(crate::gate::ReadPreview<alfonso_core::wire::consent::Draft>),
+}
+
+fn press_answer(
+    s: &mut App,
+    index: usize,
+    control: &str,
+    press: Press,
+    tx: &Tx,
+    press_data: PressData,
+) {
+    let PressData {
+        current,
+        drawn,
+        draft,
+    } = press_data;
+    let which = s.windows.id_of(tx.window_key());
+    let Some(Dialog::Ask(opened)) = &*s.windows.get(which).dialog else {
         return;
+    };
+    let id = opened.id.clone();
+    let serial = opened.serial();
+    let operation = drawn.operation();
+    let draft = match draft {
+        PreparedDraft::Fresh(draft) => {
+            if !authorize(s, which, control, &operation, press) {
+                return;
+            }
+            draft
+        }
+        PreparedDraft::Preview(read) => {
+            let Some(draft) = s.admit_read_preview(
+                which,
+                control,
+                &operation,
+                crate::gate::PreviewPress::Authorize,
+                read,
+            ) else {
+                return;
+            };
+            Ok(draft)
+        }
+    };
+    if let Some(opened) = waiting(s, which) {
+        opened.armed = None;
     }
     if s.sample() {
         return send::leave_sample(s, which, &id);
@@ -533,7 +657,6 @@ pub(super) fn pressed(
             typed_goes(s, which);
             if let Some(opened) = waiting(s, which) {
                 opened.exchange.failure = None;
-                opened.armed = None;
             }
             let checking = Checking {
                 attempt,

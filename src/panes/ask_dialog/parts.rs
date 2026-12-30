@@ -1154,7 +1154,14 @@ pub(super) fn composer(
         field: field_kind,
     };
     let ready = !super::relink::between(s, s.id())
-        && draft.is_some_and(|draft| !draft.text.trim().is_empty() || !draft.quotes.is_empty());
+        && match which {
+            // A picture alone can be the whole question. An answer is
+            // recorded as words, so it needs some.
+            Which::Question => super::closed_draft::question_holds(s, ask),
+            _ => {
+                draft.is_some_and(|draft| !draft.text.trim().is_empty() || !draft.quotes.is_empty())
+            }
+        };
     let words = mentions::field(
         row()
             .w_full()
@@ -1759,13 +1766,11 @@ pub(super) fn bubble(
         .border(EDGE, if line.new { rule } else { p.rule })
         .border_layout()
         .child(who)
-        .child(thread_words(
-            s,
-            &line.text,
-            line.mine,
-            at,
-            max_width - 2. * (S12 + EDGE),
-        ))
+        // Pictures sent alone have no words between who and when.
+        .children(
+            (photos.is_none() || !line.text.trim().is_empty())
+                .then(|| thread_words(s, &line.text, line.mine, at, max_width - 2. * (S12 + EDGE))),
+        )
         .child(written(at, line, p))
         .on_middle_press({
             let key = key.clone();

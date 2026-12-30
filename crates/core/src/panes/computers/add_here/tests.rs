@@ -795,12 +795,12 @@ fn a_failure_after_an_emailed_code_offers_try_again_without_advising_sign_out() 
 fn a_refused_sign_in_of_the_app_blames_no_page() {
     let (run, _) = with_sign_in(
         Way::Google,
-        fixture!("login-pair-signed-in-v1-pretag/other-account.jsonl"),
+        fixture!("login-pair-signed-in-v1/other-account.jsonl"),
     );
     assert_eq!(read(&run_shown(&run))[1..], ["[Try again]"]);
     let (run, _) = with_sign_in(
         Way::Google,
-        fixture!("login-pair-signed-in-v1-pretag/bad-input.jsonl"),
+        fixture!("login-pair-signed-in-v1/bad-input.jsonl"),
     );
     assert_eq!(
         read(&run_shown(&run))[1..],

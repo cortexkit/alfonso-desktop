@@ -559,11 +559,11 @@ fn basal_v1_10_records_the_three_author_shapes() {
 #[test]
 fn install_card_keeps_the_named_recipients_and_the_filed_choices() {
     for text in [
-        fixture!("basal-flow-install-cards-v1.14-pretag/works-for-agent.json"),
-        fixture!("basal-flow-install-cards-v1.14-pretag/works-for-workspace.json"),
-        fixture!("basal-flow-install-cards-v1.14-pretag/works-for-everyone.json"),
-        fixture!("basal-flow-install-cards-v1.14-pretag/operator-recipient.json"),
-        fixture!("basal-flow-install-cards-v1.14-pretag/moved.json"),
+        fixture!("basal-flow-install-cards-v1.14/works-for-agent.json"),
+        fixture!("basal-flow-install-cards-v1.14/works-for-workspace.json"),
+        fixture!("basal-flow-install-cards-v1.14/works-for-everyone.json"),
+        fixture!("basal-flow-install-cards-v1.14/operator-recipient.json"),
+        fixture!("basal-flow-install-cards-v1.14/moved.json"),
     ] {
         let request: Value = serde_json::from_str(text).unwrap();
         let params = &request["params"];

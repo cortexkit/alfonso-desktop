@@ -49,6 +49,23 @@ pub fn key_place(typed: &str, takes_ports: bool) -> Result<KeyPlace<'_>, &'stati
     }
 }
 
+pub fn key_path(prefix: &str) -> Result<Option<String>, &'static str> {
+    if prefix.len() > 1024 {
+        return Err("The path prefix is too long.");
+    }
+    if !prefix.is_empty()
+        && (!prefix.starts_with('/')
+            || prefix.ends_with('/')
+            || prefix.contains("//")
+            || prefix.split('/').any(|part| matches!(part, "." | "..")))
+    {
+        return Err(
+            "A path prefix must start with /, must not end with /, and can’t contain . or .. segments.",
+        );
+    }
+    Ok((!prefix.is_empty()).then(|| prefix.into()))
+}
+
 fn host_and_port(typed: &str) -> Result<(String, Option<Port>), &'static str> {
     let (host, port, bracketed) = if let Some(rest) = typed.strip_prefix('[') {
         let (host, after) = rest.split_once(']').ok_or(ADDRESS)?;

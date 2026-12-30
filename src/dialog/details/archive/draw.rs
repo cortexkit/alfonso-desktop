@@ -510,7 +510,7 @@ fn progress(
     }
     if held.progress.offers_new_archive() {
         let again = match origin {
-            Some(_) => row_control(s, opened).button() == Some(true),
+            Some(_) => row_control(s, opened.agent()).button() == Some(true),
             None => local_agent(s, &held.progress.agent_id),
         };
         foot.actions.push(button(

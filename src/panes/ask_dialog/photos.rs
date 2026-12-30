@@ -6,6 +6,7 @@ use alfonso_core::attachments::Staged;
 use alfonso_core::drafts::ask_key;
 use alfonso_core::history::Document;
 use alfonso_core::model::{Ask, Form, QuestionKind};
+use alfonso_core::panes::chat_files::removals::{Item, Step};
 use alfonso_core::panes::{
     ask_dialog::{asker_name, composer::MentionField, photos as rules},
     chat_files::{self, Paste, Target},
@@ -179,24 +180,160 @@ pub(super) fn removable_count(s: &App, which: impl Which, ask: &str, field: &str
         .map_or(0, |draft| draft.staged.len() + draft.lost.len())
 }
 
+#[cfg(test)]
 pub(super) fn remove(s: &mut App, which: impl Which, ask: &str, field: &str, index: usize) {
-    if can_stage(s, which, ask, field)
-        && let Some(draft) = s.panes.ask_dialog.kept.get_mut(&(ask.into(), field.into()))
-        && if index < draft.staged.len() {
-            rules::remove(&mut draft.staged, &mut draft.uploads, index)
-        } else if index - draft.staged.len() < draft.lost.len() {
-            draft.lost.remove(index - draft.staged.len());
-            true
-        } else {
-            false
-        }
-    {
-        // A send of this field waiting for the computer check was pressed
-        // with the photo.
-        s.panes.ask_dialog.edited(ask, field);
-        s.panes.ask_dialog.save_photos(&mut s.drafts, ask, field);
-        failure(s, which, ask, None);
+    if take(s, which, ask, field, index).is_some() {
+        changed(s, which, ask, field);
     }
+}
+
+fn take(s: &mut App, which: impl Which, ask: &str, field: &str, index: usize) -> Option<Item> {
+    if !can_stage(s, which, ask, field) {
+        return None;
+    }
+    let draft = s
+        .panes
+        .ask_dialog
+        .kept
+        .get_mut(&super::draft_at(ask, field))?;
+    if let Some(file) = draft.staged.get(index).cloned() {
+        rules::remove(&mut draft.staged, &mut draft.uploads, index);
+        return Some(Item::File { index, file });
+    }
+    let index = index - draft.staged.len();
+    (index < draft.lost.len()).then(|| Item::Lost {
+        index,
+        file: draft.lost.remove(index),
+    })
+}
+
+fn changed(s: &mut App, which: impl Which, ask: &str, field: &str) {
+    // A send waiting for the computer to confirm it can take the answer
+    // was pressed with a different set of photos.
+    s.panes.ask_dialog.edited(ask, field);
+    s.panes.ask_dialog.save_photos(&mut s.drafts, ask, field);
+    failure(s, which, ask, None);
+}
+
+pub(super) fn remove_in_box(
+    s: &mut App,
+    ask: &str,
+    field: &'static str,
+    index: usize,
+    tx: &mut Tx,
+) {
+    let which = s.windows.id_of(tx.window_key());
+    let Some(item) = take(s, which, ask, field, index) else {
+        return;
+    };
+    let (keys, editor) = editor_for_tray(s, ask, field, tx);
+    let draft = super::field_editor(s, which, ask, &editor);
+    draft.break_typing();
+    if !draft.has_keyboard(&keys, tx) {
+        draft.focus(&keys, draft.quotes.len(), tx);
+    }
+    let words = draft.saved();
+    super::removals_mut(s, ask, field).record(words, item);
+    changed(s, which, ask, field);
+}
+
+pub(super) fn editor_for_tray(
+    s: &App,
+    ask: &str,
+    field: &str,
+    tx: &Tx,
+) -> (crate::quote_box::Keys, String) {
+    if field == super::ASKED {
+        return (super::question_box::keys(), field.into());
+    }
+    if let Some(opened) = writable(s, tx.window_key(), ask, field)
+        && let Some(form) = &opened.form
+        && !super::closed_draft::writable(s, tx.window_key(), ask, field)
+    {
+        let picked = Destination::FormWide.editor(Some(form), tx).or_else(|| {
+            form.questions
+                .iter()
+                .enumerate()
+                .find(|(_, question)| {
+                    matches!(question.kind, QuestionKind::Text | QuestionKind::LongText)
+                })
+                .and_then(|(index, _)| Destination::FormField(index).editor(Some(form), tx))
+        });
+        if let Some(editor) = picked {
+            return (
+                crate::quote_box::Keys::new(
+                    "ask-form",
+                    0,
+                    parts::form_field(editor.form_index.expect("form field")),
+                ),
+                editor.draft,
+            );
+        }
+    }
+    (
+        crate::quote_box::Keys::new(
+            "ask-answer",
+            0,
+            super::mention_key(MentionField::OwnWords).into(),
+        ),
+        field.into(),
+    )
+}
+
+pub(super) fn file_history(
+    s: &mut App,
+    ask: &str,
+    field: &'static str,
+    step: Step,
+    item: Item,
+    tx: &mut Tx,
+) -> Option<Item> {
+    let which = s.windows.id_of(tx.window_key());
+    if !can_stage(s, which, ask, field) {
+        not_taken(s, which, ask);
+        return None;
+    }
+    let kept = s
+        .panes
+        .ask_dialog
+        .kept
+        .get_mut(&super::draft_at(ask, field))?;
+    let item = if step == Step::Redo {
+        let at = match item {
+            Item::File { file, .. } => kept
+                .staged
+                .iter()
+                .position(|other| std::sync::Arc::ptr_eq(&other.bytes, &file.bytes))?,
+            Item::Lost { index, .. } => kept.staged.len() + index,
+            _ => return None,
+        };
+        take(s, which, ask, field, at)?
+    } else {
+        let room = rules::room(
+            kept.staged.len() + kept.lost.len(),
+            kept.preparing.iter().map(|batch| batch.count).sum(),
+        );
+        if room == 0 {
+            failure(s, which, ask, Some(rules::TOO_MANY.into()));
+            return None;
+        }
+        match &item {
+            Item::File { index, file } => {
+                kept.staged
+                    .insert((*index).min(kept.staged.len()), file.clone());
+                files::announce_file(tx, &file.name);
+            }
+            Item::Lost { index, file } => {
+                kept.lost
+                    .insert((*index).min(kept.lost.len()), file.clone());
+                files::announce_file(tx, file.name());
+            }
+            _ => return None,
+        }
+        item
+    };
+    changed(s, which, ask, field);
+    Some(item)
 }
 
 /// Has the question say `reason` if the window `which` shows it, also while
@@ -580,7 +717,7 @@ pub(super) fn tray(s: &InWindow, ask: &str, field: &'static str) -> Option<El> {
                         p,
                         format!("ask-{field}-remove-photo-{at}"),
                         file.name(),
-                        move |s, tx| remove(s, tx.window_key(), &ask, field, at),
+                        move |s, tx| remove_in_box(s, &ask, field, at, tx),
                     )
                 });
                 row()
@@ -607,7 +744,6 @@ fn tiles(
     preparing: usize,
     remove: Option<&str>,
 ) -> El {
-    let window = s.id();
     let p = &s.palette;
     let waiting = |index: usize| {
         files::preparing_tile(p, TILE).key(format!("ask-{field}-preparing-photo-{index}"))
@@ -663,7 +799,7 @@ fn tiles(
                         .border(1., p.rule_2)
                         .border_layout()
                         .child(icon(&icons::X, 10., p.ink_2)),
-                    move |s: &mut App, _| self::remove(s, window, &ask, field, index),
+                    move |s: &mut App, tx| remove_in_box(s, &ask, field, index, tx),
                 )
             }))
         }))

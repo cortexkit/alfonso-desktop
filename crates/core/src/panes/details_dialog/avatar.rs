@@ -81,6 +81,26 @@ impl AvatarPicker {
         &self.candidate
     }
 
+    pub fn present(&self) -> &Avatar {
+        &self.present
+    }
+
+    pub fn observed(&mut self, present: Avatar) {
+        if self.fallback.is_none() && present.genome.len() != GENOME_BYTES {
+            // A newer read can restore an older avatar type. The modern
+            // tiles still need a modern genome if the person picks one.
+            self.fallback = Some(Arc::clone(&self.present.genome));
+        }
+        if self.candidate == self.present {
+            self.candidate = present.clone();
+        }
+        self.present = present;
+        if self.candidate == self.present {
+            self.attempt = None;
+            self.failure = None;
+        }
+    }
+
     /// The tiles and their labels must follow the same order as the arrow keys.
     pub fn kinds(&self) -> &[AvatarKind] {
         self.kinds

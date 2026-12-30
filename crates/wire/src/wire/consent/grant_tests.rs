@@ -332,7 +332,10 @@ fn a_bad_change_replaces_the_review_and_reconnect_uses_its_cursor() {
     let update = item(&event).unwrap().advance(&mut cursor).unwrap();
     assert!(matches!(update, WatchEvent::Changed { .. }));
     assert!(approvals.apply_watch_event(None, None, update));
-    assert_eq!(watch_params(cursor.as_ref(), false)["cursor"], at);
+    assert_eq!(
+        watch_params(cursor.as_ref(), Features::default())["cursor"],
+        at
+    );
     assert_eq!(approvals.cards.len(), 2);
     unreviewable(&approvals.cards[&good.id], &good.id, 2);
     assert!(Arc::ptr_eq(
@@ -341,20 +344,23 @@ fn a_bad_change_replaces_the_review_and_reconnect_uses_its_cursor() {
     ));
     assert!(approvals.failed.is_none());
 
-    let earlier = watch_params(cursor.as_ref(), false);
+    let earlier = watch_params(cursor.as_ref(), Features::default());
     let event = bytes(&json!({"type": "changed", "card": {"state": "pending"}}));
     assert!(matches!(
         item(&event).unwrap().advance(&mut cursor),
         Some(WatchEvent::Retire(None))
     ));
-    assert_eq!(watch_params(cursor.as_ref(), false), earlier);
+    assert_eq!(watch_params(cursor.as_ref(), Features::default()), earlier);
     let at = json!({"instance": "recorded", "seq": 3});
     let event = bytes(&json!({"type": "changed", "cursor": at, "card": null}));
     assert!(matches!(
         item(&event).unwrap().advance(&mut cursor),
         Some(WatchEvent::Retire(None))
     ));
-    assert_eq!(watch_params(cursor.as_ref(), false)["cursor"], at);
+    assert_eq!(
+        watch_params(cursor.as_ref(), Features::default())["cursor"],
+        at
+    );
 }
 
 #[test]

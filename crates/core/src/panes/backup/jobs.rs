@@ -17,6 +17,10 @@ pub struct Job {
     pub name: Option<String>,
     /// The folder the files go into, when the person started it here.
     pub folder: Option<String>,
+    /// The person pressed "Copy to a folder…". Its line says "Copied": after
+    /// "Restored AI Model Routing" somebody could think that the running one
+    /// was replaced.
+    pub copy: bool,
     /// engram's last word on it; none before the first answers.
     pub status: Option<Status>,
     /// engram no longer knows the job: it expired or was never this
@@ -33,6 +37,7 @@ impl Job {
             kind,
             name,
             folder,
+            copy: false,
             status: None,
             lost: false,
             cancel_refused: None,
@@ -173,9 +178,10 @@ fn shown(job: &Job, home: Option<&str>) -> Option<String> {
 }
 
 pub fn line(job: &Job, home: Option<&str>) -> Line {
-    let noun = match job.kind {
-        JobKind::Restore => "Restore",
-        JobKind::Export => "Export",
+    let (noun, doing, done) = match job.kind {
+        JobKind::Restore if job.copy => ("Copy", "Copying", "Copied"),
+        JobKind::Restore => ("Restore", "Restoring", "Restored"),
+        JobKind::Export => ("Export", "Exporting", "Exported"),
     };
     let mut line = Line {
         look: Look::Running,
@@ -202,10 +208,7 @@ pub fn line(job: &Job, home: Option<&str>) -> Line {
         Some(Phase::Done) => {
             let status = status.unwrap();
             line.look = Look::Done;
-            line.title = match job.kind {
-                JobKind::Restore => format!("Restored {}", subject(job)),
-                JobKind::Export => format!("Exported {}", subject(job)),
-            };
+            line.title = format!("{done} {}", subject(job));
             line.damaged = status
                 .damaged_databases()
                 .into_iter()
@@ -213,8 +216,8 @@ pub fn line(job: &Job, home: Option<&str>) -> Line {
                 .collect();
             match line.damaged.len() {
                 0 => {}
-                1 => line.title = "Restored, with one file to look at".into(),
-                n => line.title = format!("Restored, with {} files to look at", count(n as u64)),
+                1 => line.title = format!("{done}, with one file to look at"),
+                n => line.title = format!("{done}, with {} files to look at", count(n as u64)),
             }
             if !line.damaged.is_empty() {
                 line.look = Look::Attention;
@@ -256,10 +259,7 @@ pub fn line(job: &Job, home: Option<&str>) -> Line {
             line.buttons = vec![Button::Close];
         }
         _ => {
-            line.title = match job.kind {
-                JobKind::Restore => format!("Restoring {}", subject(job)),
-                JobKind::Export => format!("Exporting {}", subject(job)),
-            };
+            line.title = format!("{doing} {}", subject(job));
             if let Some(status) = status {
                 line.progress = progress(status);
                 line.figures = figures(status);
@@ -436,9 +436,7 @@ pub fn job_failure(kind: JobKind, refusal: &JobRefusal) -> String {
 /// A job's failure engram gave no reason this app knows for.
 fn ended_badly(kind: JobKind) -> String {
     match kind {
-        JobKind::Restore => {
-            "The restore didn\u{2019}t finish. Nothing outside the folder changed.".into()
-        }
+        JobKind::Restore => "Nothing outside the folder changed.".into(),
         JobKind::Export => {
             "The export didn\u{2019}t finish. Nothing was written to the disk.".into()
         }

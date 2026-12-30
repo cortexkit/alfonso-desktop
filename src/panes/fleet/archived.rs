@@ -3,6 +3,7 @@
 use std::{cell::Cell, rc::Rc};
 
 use alfonso_core::panes::archive::{self as rules, ComputerFiles};
+use alfonso_core::views::PageInfo as _;
 use alfonso_core::wire::archive::{self as wire, LockReason};
 use rune::{
     Cursor, El, FileDialogOptions, Key, KeyEvent, Mods, Phase, PhysicalInput, Tx, col, row, text,
@@ -187,12 +188,64 @@ fn picked(s: &App, which: impl Which, pane: u64, file: &str) -> bool {
         .is_some_and(|held| held == file)
 }
 
+#[cfg(test)]
+pub(crate) fn picked_in(s: &App, which: impl Which, pane: u64, file: &str) -> bool {
+    picked(s, which, pane, file)
+}
+
 fn select(s: &mut App, pane: u64, file: &str, tx: &mut Tx) {
     if !picked(s, tx.window_key(), pane, file) {
         let own = &mut s.windows.get_mut(tx.window_key()).panes.fleet;
         own.archived.insert(pane, file.into());
         tx.instant();
     }
+}
+
+/// Open Fleet and pick the card named by the Fonso's current place, not by
+/// the name that might be shared with another Fonso or an older file.
+pub(crate) fn open_fonso(s: &mut App, agent: &str, tx: &mut Tx) {
+    let Some(place) = s.data.archived_place(agent) else {
+        return;
+    };
+    let file = place.archive_id.clone();
+    let fleet = s
+        .views()
+        .iter()
+        .find(|view| view.is_page() && view.template_name() == "Fleet")
+        .map(|view| view.id.clone());
+    match fleet {
+        Some(id) => s.open_view(&id, tx),
+        None => crate::pages::add(s, "Fleet", tx),
+    }
+    let which = s.windows.id_of(tx.window_key());
+    if s.view_of(which).template_name() != "Fleet" {
+        return;
+    }
+    let Some((pane, _)) = s
+        .shown_panes(which)
+        .into_iter()
+        .find(|(_, kind)| *kind == crate::views::Component::Fleet)
+    else {
+        return;
+    };
+    if let Some(file) = file {
+        let list = &s.windows.get(which).rail_list;
+        if !list.is_all() && s.agent(agent).is_some_and(|agent| !list.admits(agent)) {
+            s.windows.get_mut(which).rail_list.clear();
+        }
+        select(s, pane, &file, tx);
+        s.windows
+            .get_mut(which)
+            .panes
+            .fleet
+            .archive_reveal
+            .insert(pane, file);
+    } else {
+        let own = &mut s.windows.get_mut(which).panes.fleet;
+        own.archived.remove(&pane);
+        own.archive_reveal.remove(&pane);
+    }
+    tx.instant();
 }
 
 /// Picks archived recording `file` in pane `pane` of the one window a
@@ -323,6 +376,26 @@ pub(super) fn group(
     let tall = if cw >= 320. { 224. } else { 284. };
     let height = move |r| if Some(r) == expanded { tall } else { 112. };
     let count = cards.len();
+    // On the first draw after navigation, the last grid widths may be from
+    // another layout. Scroll the row for the columns that actually stand here.
+    let reveal = own.archive_reveal.get(&pane).and_then(|file| {
+        let at = cards.iter().position(|card| &card.id == file)?;
+        let row = row_key(pane, &cards[at / columns * columns].id);
+        let card = card_key(pane, file);
+        let file = file.clone();
+        Some(
+            rune::el()
+                .key(format!("fleet-{pane}-reveal-{file}"))
+                .on_mount(move |s: &mut App, tx| {
+                    let own = &mut s.windows.get_mut(tx.window_key()).panes.fleet;
+                    if own.archive_reveal.get(&pane) == Some(&file) {
+                        own.archive_reveal.remove(&pane);
+                        tx.scroll_into_view_in(format!("fleet-scroll-{pane}"), row.clone());
+                        crate::ui::focus_when_shown(tx, card.clone());
+                    }
+                }),
+        )
+    });
     let order = Rc::new(cards);
     let keys = order.clone();
     Some(
@@ -366,7 +439,8 @@ pub(super) fn group(
                     )
                     .virtual_row_heights(move |_: &App, r| height(r) + gap)
                     .virtual_overscan(0., 0.),
-            ),
+            )
+            .children(reveal),
     )
 }
 

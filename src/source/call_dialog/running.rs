@@ -65,10 +65,6 @@ fn view_revision<'a>(
 }
 
 impl Inputs {
-    pub(crate) fn call_key(&self) -> Option<&str> {
-        self.0.as_ref().map(|stamp| stamp.running.call_key.as_str())
-    }
-
     /// Record the inputs used to render the activity line for this chat.
     pub(crate) fn of(
         chat: &Key,

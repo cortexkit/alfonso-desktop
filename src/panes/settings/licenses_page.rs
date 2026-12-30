@@ -53,9 +53,28 @@ enum Reading {
     Waiting(Receiver<Option<Licenses>>),
     Read(Rc<Licenses>),
     Failed,
+    #[cfg(feature = "test-support")]
+    Replay,
 }
 
 impl Held {
+    pub(super) fn answered(&self) -> bool {
+        matches!(self.reading, Reading::Read(_) | Reading::Failed)
+    }
+
+    #[cfg(feature = "test-support")]
+    pub(super) fn replay(answer: Option<&Self>) -> Self {
+        let reading = match answer.map(|held| &held.reading) {
+            Some(Reading::Read(licenses)) => Reading::Read(Rc::clone(licenses)),
+            Some(Reading::Failed) => Reading::Failed,
+            _ => Reading::Replay,
+        };
+        Self {
+            reading,
+            #[cfg(test)]
+            file: None,
+        }
+    }
     /// The projects a scene shows, or none for a file that can't be read.
     pub(super) fn sample(licenses: Option<Licenses>) -> Self {
         Self {
@@ -90,6 +109,8 @@ pub(super) fn saved_project(s: &App, name: &str, version: &str) -> Option<bool> 
         Reading::Unread | Reading::Waiting(_) => None,
         Reading::Read(licenses) => Some(licenses.position(name, version).is_some()),
         Reading::Failed => Some(false),
+        #[cfg(feature = "test-support")]
+        Reading::Replay => None,
     }
 }
 

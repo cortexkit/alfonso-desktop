@@ -73,6 +73,30 @@ fn before_the_bind() -> Runtime<App> {
     rt
 }
 
+/// The tools are read only after the sign-in, so nothing is being checked
+/// while the page asks for it.
+#[test]
+fn no_tools_are_said_to_be_checked_before_the_sign_in() {
+    let (mut rt, _) = window(
+        |plexus| {
+            plexus.overview = unbound();
+            plexus.tools = json!({ "listing": "pending", "tools": [] });
+        },
+        |_| {},
+    );
+    wait(&mut rt, "the tools were read", |rt| {
+        shows(rt, NEEDS_SIGN_IN)
+            && target(rt).is_some_and(|target| {
+                let tools = &rt.state.data.connection_tools.shared;
+                tools
+                    .view(&target)
+                    .is_some_and(|view| view.list().is_some())
+            })
+    });
+    rt.frame(0.);
+    assert!(!shows(&rt, CHECKING) && !shows(&rt, TITLE));
+}
+
 /// A completed empty listing changes only the digest. The plugin and the
 /// connection are the same, and both tool arrays are empty.
 #[test]

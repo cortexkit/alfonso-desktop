@@ -433,7 +433,7 @@ impl Service {
         now: Instant,
         endings: Vec<(ReviewIdentity, &'static str)>,
     ) {
-        let rows = self
+        let rows: Vec<Row> = self
             .reviews
             .reviews(now)
             .map(|row| {
@@ -458,6 +458,20 @@ impl Service {
                         words,
                         now,
                     );
+                }
+                if data
+                    .approval_keys
+                    .local_reviews
+                    .as_ref()
+                    .is_some_and(|(_, before)| {
+                        before.iter().any(|(facts, ..)| {
+                            !rows
+                                .iter()
+                                .any(|(row, ..)| row.identity() == facts.identity())
+                        })
+                    })
+                {
+                    crate::source::approvers::refresh(data);
                 }
                 data.approval_keys.local_reviews = Some((endpoint, rows));
                 data.approval_keys.changed();

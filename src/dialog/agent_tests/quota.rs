@@ -4,6 +4,8 @@ use alfonso_core::wire::outbox::{self, SendState};
 
 const MESSAGE: &str = "own-quota-message";
 
+mod listed;
+
 /// A terminal refusal with fifteen minutes left on the account clock. Only
 /// a service that can replace the original message in one operation may send.
 fn waiting(guarded: bool) -> (Runtime<App>, String) {
@@ -39,7 +41,7 @@ fn blocked(guarded: bool, several: bool) -> (Runtime<App>, String) {
             in_turn: true,
         };
         let mut sent = outbox::new_sent(
-            &agent, &chat, "Please read this".into(), vec![picture], now, true, Some(busy),
+            &agent, &chat, "Please read this".into(), vec![picture.clone()], now, true, Some(busy),
         ).with_runner(Some("broca"));
         sent.id = MESSAGE.into();
         sent.state = SendState::Taken;
@@ -50,10 +52,10 @@ fn blocked(guarded: bool, several: bool) -> (Runtime<App>, String) {
         },{
             "id":MESSAGE,"kind":"person","state":"refused","simple":true,"rev":2,
             "place":"~001797940800000","atMs":now,
-            "content":{"reason":"error","runnerCode":"account_limit_exhausted","endedAtMs":now,"retryAfterMs":900_000,"text":"Please read this"}
+            "content":{"state":"unsent","reason":"error","runnerCode":"account_limit_exhausted","endedAtMs":now,"retryAfterMs":900_000,"text":"Please read this"}
         }]});
         if several {
-            let mut later=outbox::new_sent(&agent,&chat,"Now explain it".into(),vec![],now,false,Some(busy)).with_runner(Some("broca"));
+            let mut later=outbox::new_sent(&agent,&chat,"Now explain it".into(),vec![picture],now,false,Some(busy)).with_runner(Some("broca"));
             later.id="later".into();
             later.state=SendState::Taken;
             // Reverse the local order so the test cannot pass just by
@@ -102,12 +104,12 @@ fn blocked(guarded: bool, several: bool) -> (Runtime<App>, String) {
 }
 
 #[test]
-fn two_quota_messages_follow_the_reviewed_order_after_a_delayed_picture_upload() {
+fn two_quota_retries_with_files_follow_the_reviewed_chat_order() {
     let (mut rt, _) = blocked(true, true);
     assert!(
         line(
             &rt,
-            "Retry 2 unsent messages in order on this model · 1 attachment"
+            "Retry 2 unsent messages in order on this model · 2 attachments"
         )
         .is_some()
     );
@@ -143,6 +145,7 @@ fn two_quota_messages_follow_the_reviewed_order_after_a_delayed_picture_upload()
     assert_eq!(sends.len(), 2);
     assert_eq!(sends[1].replacing(), Some("later"));
     assert_eq!(sends[1].text, "Now explain it");
+    assert_eq!(sends[1].files.len(), 1);
     assert!(!sends[1].steer);
 }
 

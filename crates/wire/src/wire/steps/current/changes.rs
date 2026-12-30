@@ -2,7 +2,7 @@
 //! cursor. A replacement can be off screen, so even an empty page can
 //! invalidate a chart and the open details of its chat.
 
-use super::{BTreeSet, Cursor, Deserialize, Mini, Snapshot, decode};
+use super::{BTreeSet, Cursor, Deserialize, Mini, Snapshot, Version, decode, read_reply};
 use serde_json::{Value, json};
 
 #[derive(Debug, Deserialize)]
@@ -30,6 +30,7 @@ pub struct Interval {
     after: Cursor,
     seen: Vec<Cursor>,
     changes: Option<Changes>,
+    version: Version,
 }
 
 #[derive(Debug)]
@@ -71,6 +72,7 @@ impl Interval {
         Self {
             after,
             seen: Vec::new(),
+            version: Version::V1,
             changes: until.map(|snapshot| Changes {
                 through: snapshot.through.clone(),
                 as_of_ms: snapshot.as_of_ms,
@@ -83,6 +85,11 @@ impl Interval {
         }
     }
 
+    pub fn with_version(mut self, version: Version) -> Self {
+        self.version = version;
+        self
+    }
+
     pub fn params(&self, limit: Option<u32>) -> Value {
         let mut params = json!({"view":"changes", "after":self.after});
         if let Some(changes) = &self.changes {
@@ -91,11 +98,14 @@ impl Interval {
         if let Some(limit) = limit {
             params["limit"] = limit.into();
         }
+        if let Some(version) = self.version.parameter() {
+            params["version"] = version.into();
+        }
         params
     }
 
     pub fn read(&mut self, bytes: &[u8]) -> Result<Option<Changes>, String> {
-        let page: Page = decode(bytes).map_err(|e| e.to_string())?;
+        let page: Page = read_reply(bytes)?;
         if self
             .changes
             .as_ref()

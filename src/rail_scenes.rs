@@ -365,6 +365,51 @@ pub(crate) const SESSION_SCENES: &[Scene] = &[
     }),
 ];
 
+pub(crate) const PAUSE_SCENES: &[Scene] = &[
+    ("fleet-before-pause", |s| pause_fleet(s, false)),
+    ("fleet-paused", |s| pause_fleet(s, true)),
+    ("fleet-paused-long", |s| {
+        pause_fleet(s, true);
+        agent(s, "Mae").name =
+            "Mae of the Intercontinental Release and Readiness Observatory".into();
+    }),
+];
+
+pub(crate) const PAUSE_NEXT: i64 = 1_798_931_700_000;
+
+/// A fixed date keeps the retry line the same each time the scene is drawn.
+pub(crate) fn pause_fleet(s: &mut App, paused: bool) {
+    use alfonso_core::model::AgentState;
+    use alfonso_core::wire::residence::TurnPause;
+
+    s.pin_sample_time(1_798_634_520_000);
+    s.show_page("Fleet");
+    *s.windows.scene_mut().rail_open = true;
+    s.model
+        .agents
+        .retain(|agent| ["Colin", "Mae", "Celia"].contains(&agent.id.as_str()));
+    s.model.asks.clear();
+    let since = s.model.now - 16 * 60_000;
+    for row in &mut s.model.agents {
+        row.workspace = Some(Workspace {
+            id: "cloud".into(),
+            name: "Cloud".into(),
+        });
+    }
+    let mae = agent(s, "Mae");
+    mae.since = since;
+    mae.state = if paused {
+        AgentState::Paused
+    } else {
+        AgentState::Working
+    };
+    mae.paused = paused.then(|| TurnPause {
+        reason: "account_limit".into(),
+        since_ms: since,
+        next_ms: Some(PAUSE_NEXT),
+    });
+}
+
 fn untitled_sessions(s: &mut App) {
     use crate::source::quick_sessions::{Line, Rail, WindowChoice};
     use alfonso_core::panes::quick_sessions::{OwnerKey, RowKey};

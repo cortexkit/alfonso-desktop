@@ -115,7 +115,7 @@ fn a_plugin_matches_only_the_connection_naming_its_package() {
 #[test]
 fn a_service_behind_a_proxy_that_fails_says_what_to_do() {
     let overview = decode_overview(fixture_bytes!(
-        "connections-app-v1.23/overview-problems.json"
+        "plexus-0.1.23-pretag/reasons-v1/overview-certificate.json"
     ))
     .unwrap();
     let shown = |package| {

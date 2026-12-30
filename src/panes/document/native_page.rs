@@ -242,6 +242,7 @@ fn document_in(dialog: &Dialog) -> Option<&Opened> {
         | Dialog::QuickFolder(_)
         | Dialog::Setup(_)
         | Dialog::Update(_)
+        | Dialog::RestartPart(_)
         | Dialog::Doctor(_)
         | Dialog::DeviceApproval(_)
         | Dialog::Presence(_)
@@ -306,6 +307,7 @@ fn document_in(dialog: &Dialog) -> Option<&Opened> {
         | Dialog::SpeechModel(_)
         | Dialog::AddPhone(_)
         | Dialog::AccountRemoval(_)
+        | Dialog::ConnectComputer(_)
         | Dialog::PaidChoice(_)
         | Dialog::Restore(_) => None,
     }

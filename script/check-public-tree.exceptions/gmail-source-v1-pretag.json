@@ -1,0 +1,8 @@
+[
+  {
+    "path": "fixtures/gmail-source-v1-pretag/state-sign-in-here.json",
+    "category": "account-id",
+    "sha256": "18c786236387fa3d7ddef6bc6f44254620419a0cb6a4432cee0a17d0f00ab08e",
+    "reason": "The producer's invented sign-in, named work"
+  }
+]

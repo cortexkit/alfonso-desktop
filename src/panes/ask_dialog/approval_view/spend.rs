@@ -3,6 +3,8 @@
 //! name), and for a project's or a sign-in's limit, which one. An id this
 //! app can't name draws nothing.
 
+use alfonso_core::model::Agent;
+use alfonso_core::panes::ask_dialog::approval::media;
 use alfonso_core::wire::consent::{Card, Spending};
 use rune::{El, col, row};
 
@@ -43,12 +45,38 @@ pub(super) fn sign_in_name(s: &App, id: &str) -> Option<String> {
         .map(|row| row.name)
 }
 
+/// Spending Tracker names the requesting Fonso in the quote's scope,
+/// not in the usual asker field.
+pub(super) fn media_agent<'a>(s: &'a App, card: &Card) -> Option<&'a Agent> {
+    s.model.agent(media::scope(card)?.agent_id.as_deref()?)
+}
+
+pub(super) fn media_quote(s: &App, card: &Card) -> Option<media::Quote> {
+    media::show(media::scope(card)?, |what, id| match what {
+        "alfonso" => s.model.agent(id).map(|agent| agent.name.clone()),
+        "project" => project_name(s, id),
+        "workspace" => s
+            .data
+            .projects
+            .registry
+            .as_ref()?
+            .workspaces
+            .as_ref()?
+            .iter()
+            .find(|space| space.workspace_id.as_deref() == Some(id))
+            .map(|space| space.name.trim().to_owned()),
+        "sign_in" => sign_in_name(s, id),
+        _ => None,
+    })
+}
+
 /// The card's own lines, before its question; none on other cards.
 pub(super) fn lines(s: &App, card: Option<&Card>) -> Option<El> {
     let scope = card.and_then(|card| card.spend_scope.as_ref())?;
     let p = &s.palette;
     let mut lines = Vec::new();
     if let Some(agent) = scope.agent_id.as_deref().and_then(|id| s.model.agent(id)) {
+        super::spoken::line(&format!("For {}", agent.name));
         lines.push(
             row()
                 .key("approval-spend-for")
@@ -76,6 +104,7 @@ pub(super) fn lines(s: &App, card: Option<&Card>) -> Option<El> {
         _ => None,
     };
     if let Some((glyph, name)) = named {
+        super::spoken::line(&name);
         lines.push(
             row()
                 .key("approval-spend-limit")

@@ -169,6 +169,16 @@ impl App {
         packages: Vec<String>,
         land: impl FnOnce(&mut Data, Sorted) + Send + 'static,
     ) {
+        if !self.data.signs_shared_permissions() {
+            let answers = packages
+                .into_iter()
+                .map(|package| (package, Answer::ThisComputerOnly));
+            let epoch = self.data.page_epoch().unwrap_or_default();
+            return land(
+                &mut self.data,
+                plugins::sort(&fonso, epoch, answers.collect()),
+            );
+        }
         #[cfg(test)]
         if let Some(calls) = &mut self.data.agent_dialogs.calls {
             let answers = packages.into_iter().map(|package| {
@@ -193,6 +203,7 @@ impl App {
             return land(&mut self.data, plugins::sort(&fonso, 0, answers));
         };
         let epoch = consumer.current_epoch();
+        let revision = self.data.approval_keys.settings.features().revision;
         let out = live.out.clone();
         live.runtime.spawn(async move {
             let asked: Vec<_> = packages
@@ -213,7 +224,14 @@ impl App {
                 let broken = || Answer::Refused(plugin_access::Refusal::NotPrepared);
                 answers.push((package, answer.await.unwrap_or_else(|_| broken())));
             }
-            out.change(move |data| land(data, plugins::sort(&fonso, epoch, answers)));
+            out.change(move |data| {
+                if data.approval_keys.settings.features().revision != revision {
+                    for (_, answer) in &mut answers {
+                        *answer = Answer::Refused(plugin_access::Refusal::GrantChanged);
+                    }
+                }
+                land(data, plugins::sort(&fonso, epoch, answers));
+            });
         });
     }
 
@@ -425,6 +443,7 @@ impl App {
             .make_approval_if_absent(&store::slot())
             .unwrap();
         let keys = &mut self.data.approval_keys;
+        keys.settings.test_account(true);
         keys.opener = store::Opener::Memory(memory, form, guard);
         keys.store = store::Store::default();
         keys.store.check_in_memory = Some(std::sync::Arc::new(move |_| {

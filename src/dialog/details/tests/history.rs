@@ -67,7 +67,7 @@ fn details_rename_holds_history_still_until_it_closes() {
     );
     assert!(matches!(
         opened(&rt.state, FIRST).map(|opened| &opened.page),
-        Some(Page::Rename(_))
+        Some(Page::Identity(_))
     ));
     // Leaving Rename makes the details a reading again. Opening Rename was
     // no step, so one Back closes them and nothing is left behind.

@@ -30,13 +30,31 @@
 use std::time::{Duration, Instant};
 
 use alfonso_core::gate::{
-    Gate, ModelPick, ModelPickAnswer, ModelPickToken, Operation, PickToken, Press,
+    Awaiting, Gate, ModelPick, ModelPickAnswer, ModelPickToken, Operation, PickToken,
+    PresenceFacts, Press,
 };
+use alfonso_core::wire::consent::{Card, transient_preview::Opened as PreviewText};
 use alfonso_core::wire::model_change::Moment;
 use rune::Tx;
 
 use crate::source::screen_reader;
 use crate::state::{App, Which, WindowId};
+
+/// A prepared answer to an already-read preview. Moving it through the gate
+/// consumes the read proof; it cannot be used with a different request body.
+pub(crate) struct ReadPreview<T> {
+    window: WindowId,
+    opening: u64,
+    card: Box<Card>,
+    operation: Operation,
+    answer: T,
+}
+
+pub(crate) enum PreviewPress {
+    Answer,
+    Authorize,
+    ExpectPresence(PresenceFacts, Awaiting),
+}
 
 /// Gate decisions and holds must agree on how much time has elapsed.
 pub fn now(_s: &App) -> Instant {
@@ -300,10 +318,16 @@ impl App {
     /// [`App::allows_press`].
     pub fn press_kind(&mut self, control: &str, tx: &Tx) -> Press {
         screen_reader::settle(self, tx.window_key());
-        // Only a pointer's press has a place; a key's has none.
-        let at = tx.press_point().map(|at| [at.window_x, at.window_y]);
-        let when = now(self);
+        // Only a person's direct pointer press can count toward a double
+        // click. Keep accessibility activations out of that sequence.
         let own = screen_reader::persons_own(self, tx);
+        let at = if own {
+            tx.press_point().map(|at| [at.window_x, at.window_y])
+        } else {
+            None
+        };
+        let when = now(self);
+        let window = self.windows.id_of(tx.window_key());
         let kind = self
             .windows
             .get_mut(tx.window_key())
@@ -311,7 +335,15 @@ impl App {
             .kind(control, at, when);
         match kind {
             Press::Direct if own => Press::Direct,
-            Press::Direct if !tx.key_repeat() => Press::Assistive,
+            Press::Direct if !tx.key_repeat() => {
+                let focus = if tx.assistive_press() {
+                    control
+                } else {
+                    tx.focused().unwrap_or(control)
+                };
+                self.screen_reader.pressed(window, focus);
+                Press::Assistive
+            }
             _ => Press::Refused,
         }
     }
@@ -322,7 +354,13 @@ impl App {
     pub(crate) fn key_press(&mut self, tx: &Tx) -> Press {
         screen_reader::settle(self, tx.window_key());
         match Press::of_key(tx.key_repeat()) {
-            Press::Direct if !screen_reader::persons_own(self, tx) => Press::Assistive,
+            Press::Direct if !screen_reader::persons_own(self, tx) => {
+                if let Some(key) = tx.focused() {
+                    self.screen_reader
+                        .pressed(self.windows.id_of(tx.window_key()), key);
+                }
+                Press::Assistive
+            }
             press => press,
         }
     }
@@ -376,14 +414,101 @@ impl App {
     /// The gate of the window `which`, for a press that makes `operation`. It
     /// is told first whether the press answers an approval card whose end the
     /// person hasn't had in sight there, which it then refuses. Every press
-    /// that comes to a gate for an answer comes to it here, so no control, key
-    /// or screen reader has a way around that.
+    /// on a fresh answer comes here. Only a kept answer with a read receipt
+    /// can use the layout it was originally pressed on instead.
     pub(crate) fn gate_for(&mut self, which: impl Which, operation: &Operation) -> &mut Gate {
         let window = self.windows.id_of(which);
         let unread = crate::panes::ask_dialog::sight::withholds(self, window, operation);
         let gate = &mut self.windows.get_mut(window).gate;
         gate.set_unread(unread);
         gate
+    }
+
+    /// Capture the read-to-end proof and prepare its answer while the exact
+    /// temporary text is still present. The password prompt may hide that
+    /// text; it cannot change the challenge already built into the answer.
+    pub(crate) fn read_preview<T>(
+        &self,
+        window: WindowId,
+        operation: &Operation,
+        choice: &str,
+        prepare: impl FnOnce(&Card, &PreviewText) -> Result<T, String>,
+    ) -> Result<ReadPreview<T>, String> {
+        use crate::panes::ask_dialog::{preview, sight};
+        let changed = || "This request changed. Read it again.".to_owned();
+        let owner = self.windows.get(window);
+        let Some(crate::dialog::Dialog::Ask(opened)) = &*owner.dialog else {
+            return Err(changed());
+        };
+        let card = self
+            .data
+            .approvals
+            .cards
+            .get(&opened.id)
+            .ok_or_else(changed)?;
+        if !operation.answers_card()
+            || !card
+                .options
+                .iter()
+                .any(|option| option.id == choice && option.effect == "grant")
+            || sight::unread(self, window)
+            || owner.gate.check_press(Press::Assistive, now(self)).is_err()
+        {
+            return Err(changed());
+        }
+        let text = preview::allows(self, window, opened, card).ok_or_else(changed)?;
+        let answer = prepare(card, text)?;
+        Ok(ReadPreview {
+            window,
+            opening: opened.serial(),
+            card: Box::new(card.clone()),
+            operation: operation.clone(),
+            answer,
+        })
+    }
+
+    /// This proof substitutes only for measuring the preview again. The gate
+    /// still has to take a live, unused confirmation for the same operation.
+    pub(crate) fn admit_read_preview<T>(
+        &mut self,
+        window: WindowId,
+        control: &str,
+        operation: &Operation,
+        how: PreviewPress,
+        read: ReadPreview<T>,
+    ) -> Option<T> {
+        let ReadPreview {
+            window: owner,
+            opening,
+            card,
+            operation: reviewed,
+            answer,
+        } = read;
+        if window != owner
+            || *operation != reviewed
+            || !matches!(&*self.windows.get(window).dialog,
+                Some(crate::dialog::Dialog::Ask(opened)) if opened.serial() == opening && opened.id == card.id)
+            || self.data.approvals.cards.get(&card.id) != Some(&*card)
+            || !self.confirmed(window, operation, Press::Assistive)
+        {
+            return None;
+        }
+        crate::source::settings_reads::shared::window_unsettled(self, window);
+        let now = now(self);
+        #[cfg(any(test, feature = "test-support"))]
+        ATTEMPTED.with_borrow_mut(|attempted| attempted.push(operation.clone()));
+        let gate = &mut self.windows.get_mut(window).gate;
+        gate.set_unread(false);
+        let press = Press::Assistive;
+        let result = match how {
+            PreviewPress::Answer => gate.press(operation, press, now),
+            PreviewPress::Authorize => gate.authorize(operation.clone(), press, now),
+            PreviewPress::ExpectPresence(facts, awaiting) => {
+                gate.press_expecting_presence(operation, press, facts, awaiting, now)
+            }
+        };
+        self.admitted(window, control, operation, result)
+            .then_some(answer)
     }
 
     /// [`App::allows_press`] for Approve on a full review, whose answer
@@ -436,7 +561,21 @@ impl App {
         crate::source::settings_reads::shared::window_unsettled(self, window);
         #[cfg(any(test, feature = "test-support"))]
         ATTEMPTED.with_borrow_mut(|attempted| attempted.push(operation.clone()));
-        match self.gate_for(which, operation).press(operation, press, now) {
+        let result = self.gate_for(which, operation).press(operation, press, now);
+        self.admitted(window, control, operation, result)
+    }
+
+    fn admitted(
+        &mut self,
+        window: WindowId,
+        control: &str,
+        operation: &Operation,
+        result: Result<(), alfonso_core::gate::Refusal>,
+    ) -> bool {
+        // Only the tests keep a record of what passed.
+        #[cfg(not(any(test, feature = "test-support")))]
+        let _ = operation;
+        match result {
             Ok(()) => {
                 #[cfg(any(test, feature = "test-support"))]
                 passed(operation.clone());

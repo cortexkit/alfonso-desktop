@@ -316,6 +316,10 @@ impl MarkdownCache {
 
 /// The document and the transient state of its view.
 pub struct Opened {
+    /// A tool call's file is read as source, without probing for a folder.
+    call_file: bool,
+    call_anchor: Option<rules::line_anchor::Anchor>,
+    changed_line: bool,
     /// History keeps the item opened, not transient state such as a shown version.
     pub(crate) original: Document,
     /// The chat pane that opened a card with the pointer, even if another
@@ -502,11 +506,7 @@ impl Opened {
             && let Some(history) = rules::attachment_history(&document, &s.model.asks)
         {
             view.last_opened = history.initially_compare(&document, last(s, ask, *index));
-            // A revised picture opens as the picture: it has no changes to show.
-            view.compare_from = view
-                .last_opened
-                .clone()
-                .filter(|_| rules::compares_as_text(&document));
+            view.compare_from = view.last_opened.clone().filter(|_| view.offers_changes());
         }
         if let Some(reply) = cached(&mut s.data, address.as_ref(), &document, &s.model.asks) {
             view.started = true;
@@ -522,6 +522,9 @@ impl Opened {
         state.serial += 1;
         let (title, detail) = rules::initial_head(&document);
         Self {
+            call_file: false,
+            call_anchor: None,
+            changed_line: false,
             original: document.clone(),
             return_to_pane: None,
             document,
@@ -620,10 +623,18 @@ impl Opened {
     pub(super) fn page_source(&self) -> Option<alfonso_core::wire::page::Source> {
         // A page is asked for by its question, which the module that keeps the file
         // refuses for one that another Fonso has. The reader shows its source.
-        if self.is_paired_persona() || self.apart {
+        if self.call_file || self.is_paired_persona() || self.apart {
             return None;
         }
         rules::page_source_named(&self.document, &self.title, self.mime.as_deref())
+    }
+
+    /// Whether the reader offers what changed between the file's versions. A
+    /// picture has no changes to show. A page is read as the page: what changed in
+    /// its HTML belongs to its source.
+    fn offers_changes(&self) -> bool {
+        rules::compares_as_text(&self.document)
+            && (self.source_face || self.page_source().is_none())
     }
 
     fn show(&mut self, reply: Reply, data: Held<'_>, model: &alfonso_core::model::Model) {
@@ -652,6 +663,10 @@ impl Opened {
                     return;
                 };
                 self.detail = rules::file_detail(path, bytes.len() as u64);
+                if self.call_file {
+                    self.show_call_file(&bytes, *line);
+                    return;
+                }
                 self.show_bytes(None, &bytes, Some(&bytes), *line, data, model);
             }
             Reply::ChatFile(mime, bytes) => {
@@ -686,6 +701,35 @@ impl Opened {
                 }
             }
         }
+    }
+
+    fn show_call_file(&mut self, bytes: &[u8], line: Option<u32>) {
+        let shape = rules::call_file_shape(
+            &self.title,
+            bytes,
+            self.call_anchor
+                .as_ref()
+                .is_some_and(rules::line_anchor::Anchor::expects_replacement),
+        );
+        let body = match &shape {
+            rules::Shape::Image(_) => Body::Picture {
+                bytes: Arc::from(bytes),
+                size: alfonso_core::attachments::pixel_size(bytes),
+            },
+            rules::Shape::Source | rules::Shape::Markdown => {
+                let located = self.call_anchor.as_ref().map(|anchor| anchor.locate(bytes));
+                self.changed_line = located.is_some_and(|(_, changed)| changed);
+                Body::source(bytes, located.map(|(line, _)| line).or(line))
+            }
+            rules::Shape::Unknown(words) => Body::Say(words.clone(), false),
+            // These previews run a player or renderer. A call's page opens
+            // text, not the programs a file could normally be read with.
+            rules::Shape::Pdf | rules::Shape::Video(_) => {
+                Body::Say(rules::not_text(bytes.len() as u64), false)
+            }
+        };
+        self.shape = Some(shape);
+        self.set_body(body);
     }
 
     fn byte_shape(&self, mime: Option<&str>, bytes: &[u8]) -> rules::Shape {
@@ -1016,6 +1060,10 @@ fn open_with_artifact(s: &mut App, document: Document, id: Option<String>, tx: O
         None => s.windows.first_id(),
     };
     let view = Opened::new_with_held_id(s, document, id);
+    cover(s, window, view, tx);
+}
+
+fn cover(s: &mut App, window: WindowId, view: Opened, tx: Option<&mut Tx>) {
     s.cover_with_reader(
         window,
         Dialog::Document(Box::new(view)),
@@ -1025,6 +1073,37 @@ fn open_with_artifact(s: &mut App, document: Document, id: Option<String>, tx: O
         tx.instant();
         crate::ui::focus(tx, SURFACE);
     }
+}
+
+/// A tool page has already checked that the path is absolute and is on this
+/// computer. Send it through the reader's existing local file read only.
+pub(crate) fn open_call_file(
+    s: &mut App,
+    path: String,
+    anchor: Option<rules::line_anchor::Anchor>,
+    tx: &mut Tx,
+) {
+    let window = s.windows.id_of(tx.window_key());
+    let view = call_file_reader(s, path, anchor);
+    cover(s, window, view, Some(tx));
+}
+
+fn call_file_reader(
+    s: &mut App,
+    path: String,
+    anchor: Option<rules::line_anchor::Anchor>,
+) -> Opened {
+    let document = Document::File {
+        path,
+        line: anchor.as_ref().map(|anchor| anchor.line),
+        last_line: None,
+        from: None,
+    };
+    let mut view = Opened::with_serial(&mut s.documents, document);
+    view.call_file = true;
+    view.call_anchor = anchor;
+    view.probe_folder = false;
+    view
 }
 
 /// Open a file whose bytes are already held, returning to the covered
@@ -1466,9 +1545,7 @@ pub(crate) fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
     match rules::version_key(&letter, comparing) {
         Some(rules::VersionKey::Older) => select(s, tx.window_key(), history.older(artifact), None),
-        Some(rules::VersionKey::Compare) if !rules::compares_as_text(&view.document) => {
-            return false;
-        }
+        Some(rules::VersionKey::Compare) if !view.offers_changes() => return false,
         Some(rules::VersionKey::Compare) => {
             let compare = view
                 .compare_from
@@ -1531,6 +1608,7 @@ fn select(s: &mut App, which: impl Which, document: Document, compare: Option<St
         next.time_open(&s.model.asks);
         next.original = view.original.clone();
         next.last_opened = view.last_opened.take();
+        next.source_face = view.source_face;
         if compare.is_none() {
             next.find = std::mem::take(&mut view.find);
         }

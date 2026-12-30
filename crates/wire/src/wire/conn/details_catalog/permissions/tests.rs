@@ -269,12 +269,12 @@ async fn paired_permission_dispatch_uses_fixed_methods_and_typed_payloads_once()
         [
             sent(
                 list,
-                json!({"method":"permissions.list_all", "params":{"clientFeatures":["email-scope", "email-scope-replies", "last-read-permissions", "incomplete-permissions", "permissions-went-back"]}}),
+                json!({"method":"permissions.list_all", "params":{"clientFeatures":["email-scope", "email-scope-replies", "last-read-permissions", "incomplete-permissions", "permissions-went-back", "permissions-sign"]}}),
                 &[]
             ),
             sent(
                 list,
-                json!({"method":"permissions.list_all", "params":{"clientFeatures":["email-scope", "email-scope-replies", "last-read-permissions", "incomplete-permissions", "permissions-went-back"], "since_version":"v"}}),
+                json!({"method":"permissions.list_all", "params":{"clientFeatures":["email-scope", "email-scope-replies", "last-read-permissions", "incomplete-permissions", "permissions-went-back", "permissions-sign"], "since_version":"v"}}),
                 &[]
             ),
             sent(

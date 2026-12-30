@@ -14,6 +14,7 @@ use crate::screen_tests::{click, rect_of, window_of};
 use crate::state::App;
 
 mod ask_for_access;
+mod rules_button;
 
 thread_local! {
     /// The vault's writes the window started, by kind.

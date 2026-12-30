@@ -220,6 +220,7 @@ fn a_send_mode_the_chat_does_not_offer_sends_nothing() {
                     modes: vec!["steer".into()],
                     promote: false,
                     take_back: false,
+                    retry_unsent: None,
                 }),
                 attachments: None,
             },

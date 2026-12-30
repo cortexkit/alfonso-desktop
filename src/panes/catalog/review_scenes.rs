@@ -192,6 +192,19 @@ pub(crate) const SCENES: &[crate::Scene] = &[
         permissions::rescope(s, Accounts::Other)
     }),
     ("catalog-review-lasting", lasting::show),
+    ("catalog-review-setup-before", |s| lasting::setup(s, None)),
+    ("catalog-review-setup", |s| {
+        lasting::setup(
+            s,
+            Some(alfonso_core::approval_registration::LocalState::Off),
+        );
+    }),
+    ("catalog-review-setup-running", |s| {
+        lasting::setup(
+            s,
+            Some(alfonso_core::approval_registration::LocalState::SettingUp),
+        );
+    }),
     ("catalog-installed-permission-one", |s| {
         permissions::after_install(s, Installed::One)
     }),

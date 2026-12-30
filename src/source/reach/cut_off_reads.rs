@@ -39,7 +39,7 @@ const STARTS: [(&str, usize); 16] = [
     ("agent_dialogs/plan_change.rs", 1),
     ("agent_dialogs/switch.rs", 1),
     ("agent_reads.rs", 6),
-    ("cache_history.rs", 1),
+    ("cache_history.rs", 2),
     ("cache_reads.rs", 1),
     ("call_words.rs", 1),
     ("chat_files.rs", 2),
@@ -176,6 +176,9 @@ fn begin_all(data: &mut Data, agent: &str) {
     data.stored_steps
         .begin(agent.into(), stored(agent))
         .expect("the stored steps are due");
+    data.stored_steps
+        .begin_compact(agent.into(), stored(agent), false)
+        .expect("the short bars are due");
     data.boards.ask(agent, 5).expect("the board is due");
     data.details.ask(agent, 5).expect("the details are due");
     data.details.begin_more(agent, None);
@@ -232,6 +235,7 @@ fn waits(data: &mut Data, agent: &str) -> Vec<&'static str> {
         ("summarizer", data.summarizers.asked(&session)),
         ("work breakdown", data.work_breakdowns.asked(&session)),
         ("stored steps", !data.stored_steps.due(agent)),
+        ("short bars", data.stored_steps.compact_waits(agent)),
         ("board", !data.boards.wants(agent, 5)),
         ("details", !data.details.wants(agent, 5)),
         ("older work", older.is_some_and(|older| older.reading)),
@@ -357,7 +361,7 @@ fn two() -> Data {
 }
 
 /// How many reads [`waits`] and how many holdings [`holds`] know of.
-const WAITS: usize = 20;
+const WAITS: usize = 21;
 const HOLDINGS: usize = 21;
 
 /// The planner read from the workshop, with every read of it and of the scout

@@ -54,6 +54,7 @@ pub(crate) fn poll(s: &mut App) -> bool {
 fn receive(s: &mut App) -> bool {
     let epoch = current(s);
     let live = Shown::quiet(&mut s.live);
+    let mut answered = false;
     let next = if let (Some(epoch), Some(live)) = (epoch, live.as_mut()) {
         if live
             .software
@@ -73,6 +74,7 @@ fn receive(s: &mut App) -> bool {
         let Some(next) = live.software.as_mut().and_then(Feed::take) else {
             return false;
         };
+        answered = !matches!(next.0, Report::Opening);
         next
     } else {
         if let Some(live) = live.as_mut() {
@@ -87,8 +89,16 @@ fn receive(s: &mut App) -> bool {
     if let (Report::Snapshot(_), Report::Opening | Report::Unavailable) = (&held.0, &next.0) {
         next.0 = held.0.clone();
     }
+    let before = crate::shown::write_stamp();
+    if answered {
+        Shown::apply(&mut s.data.updates, |source| {
+            source
+                .as_mut()
+                .is_some_and(|source| source.software_answered())
+        });
+    }
     if *held == next {
-        return false;
+        return crate::shown::write_stamp() != before;
     }
     *s.data.software = next;
     true

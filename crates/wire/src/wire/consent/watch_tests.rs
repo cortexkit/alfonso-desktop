@@ -5,6 +5,54 @@ use tokio::sync::{mpsc, oneshot};
 use super::*;
 use crate::wire::conn::{PairedError, PairedFuture, PairedLink, PairedStream};
 
+#[test]
+fn the_watch_rereads_then_follows_changes_and_removals_by_cursor() {
+    let vector = |text: &str| serde_json::from_str::<Value>(text).unwrap();
+    let watched = vector(fixture!("consent-watch-pending-v1/live-request.json"));
+    assert_eq!(watched["method"], "consent.watch_pending");
+    let item = |file: &[u8]| item(file).unwrap();
+    assert_eq!(
+        item(fixture_bytes!(
+            "consent-watch-pending-v1/live-01-reread.json"
+        )),
+        Item::Reread
+    );
+    assert_eq!(
+        item(fixture_bytes!(
+            "consent-watch-pending-v1/stale-cursor-reread.json"
+        )),
+        Item::Reread
+    );
+    let mut approvals = Approvals::default();
+    approvals.apply(Update::All(Vec::new()));
+    let Item::Changed { card, cursor, .. } = item(fixture_bytes!(
+        "consent-watch-pending-v1/live-02-created.json"
+    )) else {
+        panic!("a change")
+    };
+    approvals.apply(Update::Changed(card));
+    assert_eq!(approvals.cards.keys().collect::<Vec<_>>(), ["el_1"]);
+    // The cursor is sent back exactly as it came, to replay what was missed.
+    let replay = vector(fixture!("consent-watch-pending-v1/replay-request.json"));
+    assert_eq!(cursor["instance"], replay["params"]["cursor"]["instance"]);
+    let Item::Changed { card, .. } = item(fixture_bytes!(
+        "consent-watch-pending-v1/live-03-answered.json"
+    )) else {
+        panic!("a change")
+    };
+    approvals.apply(Update::Changed(card));
+    assert!(
+        approvals.cards.is_empty(),
+        "an answered card is no longer waiting"
+    );
+    let Item::Removed { id, .. } = item(fixture_bytes!(
+        "consent-watch-pending-v1/live-06-pruned.json"
+    )) else {
+        panic!("a removal")
+    };
+    assert_eq!(id, "el_1");
+}
+
 /// Stops between observing the end and checking its terminal result. The
 /// paired stream cannot supply the local client's RouteDead error variant.
 pub(super) struct HeldEnd {
@@ -68,7 +116,7 @@ async fn retirement_precedes_ended_and_route_dead_does_not_report_a_display_fail
         },
         Received::default(),
         move |delivery| send.send(delivery).is_ok(),
-        false,
+        Features::default().for_route(true),
         Some(HeldEnd {
             resume,
             local_error: Some(super::super::route_dead_for_test()),
@@ -366,7 +414,7 @@ mod fleet {
             },
             Received::default(),
             move |delivery| send.send(delivery).is_ok(),
-            false,
+            Features::default().for_route(true),
             held,
         ));
         openings.recv().await.unwrap();
@@ -403,7 +451,7 @@ mod fleet {
             },
             Received::default(),
             move |delivery| send.send(delivery).is_ok(),
-            false,
+            Features::default().for_route(true),
             Some(HeldEnd {
                 resume,
                 local_error: None,
@@ -678,7 +726,7 @@ mod fleet {
             },
             order.clone(),
             move |delivery| send.send(delivery).is_ok(),
-            false,
+            Features::default().for_route(true),
             None,
         ));
         next.send(item(json!({"type": "reread"}))).unwrap();
@@ -890,7 +938,7 @@ impl PairedLink for Asking {
 #[tokio::test(start_paused = true)]
 async fn the_list_here_asks_for_settings_cards_while_they_can_be_approved_here() {
     let (open, mut openings) = mpsc::unbounded_channel();
-    let (asks, settings) = tokio::sync::watch::channel(false);
+    let (asks, settings) = tokio::sync::watch::channel(Features::default());
     let (send, mut deliveries) = mpsc::unbounded_channel();
     let conn = Conn::Paired {
         fingerprint: "stands-in-for-this-computer".into(),
@@ -901,25 +949,43 @@ async fn the_list_here_asks_for_settings_cards_while_they_can_be_approved_here()
         conn,
         Received::default(),
         settings,
-        move |delivery| send.send(delivery).is_ok(),
+        move |delivery, _| send.send(delivery).is_ok(),
     ));
     let feature = crate::settings_card_approval::FEATURE;
-    for on in [false, true, false] {
-        asks.send_replace(on);
+    for (revision, on, joined) in [
+        (0, false, false),
+        (0, true, false),
+        (1, true, true),
+        (2, true, false),
+        (2, false, false),
+    ] {
+        let declaration = Features {
+            settings: on,
+            option_grants: joined,
+            revision,
+            ..Features::default()
+        };
+        asks.send_replace(declaration);
         let mut asked = openings.recv().await.unwrap();
         // The first watch may have opened before it was told anything.
-        while asked["clientFeatures"] != serde_json::json!(features_on(on)) {
+        while asked["clientFeatures"] != serde_json::json!(features_on(declaration)) {
             asked = openings.recv().await.unwrap();
         }
         let features = asked["clientFeatures"].as_array().unwrap();
         assert_eq!(features.iter().any(|one| one == feature), on);
+        assert_eq!(
+            features
+                .iter()
+                .any(|one| one == crate::permission_sign::answer::FEATURE),
+            joined
+        );
         assert!(asked.get("cursor").is_none());
     }
     let retired = deliveries.recv().await.unwrap();
     assert!(matches!(retired.event, WatchEvent::Retire(None)));
     // The local capability must not be baked into the common features.
     assert!(!list_features().contains(&feature));
-    assert!(features_on(include_settings(true, false)).contains(&feature));
+    assert!(features_on(Features::default().for_route(true)).contains(&feature));
     drop(asks);
     task.await.unwrap();
 }
@@ -937,13 +1003,19 @@ fn a_list_asks_for_a_settings_plans_files_only_while_that_is_on() {
             } else {
                 &[FEATURE]
             };
-            let asked = features_on(true);
-            assert_eq!(asked.strip_prefix(list_features()), Some(expected));
+            let declaration = Features {
+                settings: true,
+                ..Features::default()
+            };
+            let asked = features_on(declaration);
             assert_eq!(
-                watch_params(None, true)["clientFeatures"],
+                asked.strip_prefix(features_on(Features::default()).as_slice()),
+                Some(expected)
+            );
+            assert_eq!(
+                watch_params(None, declaration)["clientFeatures"],
                 serde_json::json!(asked)
             );
-            assert_eq!(features_on(false), list_features());
         });
     }
 }

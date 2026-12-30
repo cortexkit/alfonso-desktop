@@ -108,7 +108,7 @@ fn offers_and_the_switch_read_again_stay_as_they_were() {
     });
     settle(&mut rt, 4);
     let mut still = Still::at_rest(&mut rt, "Updates with offers");
-    assert!(still.shows("Review update…"));
+    assert!(still.shows("CTO persona"));
     assert!(!still.shows("Unavailable"));
     type Step = Box<dyn FnOnce(&mut App)>;
     let steps: [(&str, Step); 6] = [

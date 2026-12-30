@@ -16,6 +16,8 @@ pub mod flows;
 pub mod folder_browser;
 pub mod folders;
 pub mod harness;
+mod identity;
+pub mod mail;
 mod persona;
 pub mod remote_actions;
 pub mod remote_archive;
@@ -23,6 +25,7 @@ mod retire;
 pub mod shown_source;
 pub mod window;
 pub use avatar::*;
+pub use identity::*;
 pub use persona::*;
 pub use retire::*;
 
@@ -122,8 +125,7 @@ pub fn home_computer<'a>(agent: &'a Agent, here: Option<&'a str>) -> Option<&'a 
 pub enum Page {
     #[default]
     Rows,
-    Rename(Rename),
-    Avatar(AvatarPicker),
+    Identity(Box<IdentityEdit>),
     Persona(Browser),
     /// The Harness row open in place to choose where the Alfonso moves.
     Harness(harness::Chooser),
@@ -301,6 +303,21 @@ pub struct Rename {
 }
 
 impl Rename {
+    fn can_reconcile(&self, current: &str) -> bool {
+        self.failure == Some(Failure::Unanswered)
+            && self
+                .attempt
+                .as_ref()
+                .is_some_and(|(name, _)| name == current)
+    }
+
+    pub fn reconcile(&mut self, current: &str) {
+        if self.can_reconcile(current) {
+            self.failure = None;
+            self.attempt = None;
+        }
+    }
+
     pub fn valid(name: &str) -> bool {
         (1..=24).contains(&name.trim().chars().count())
     }
@@ -368,11 +385,7 @@ impl Rename {
         }
         self.sending = false;
         self.failure = match result {
-            Ok(reply)
-                if reply.agent.name == *name && reply.agent.agent_id == req.operation().target =>
-            {
-                None
-            }
+            Ok(reply) if renamed_as(req, &reply) && reply.agent.name == *name => None,
             Ok(_) => Some(Failure::Unanswered),
             Err(error) => Some(error.after(self.uncertain)),
         };
@@ -420,6 +433,15 @@ impl Rename {
         }
         let (words, error) = self.note(name);
         (words.into(), error)
+    }
+
+    pub fn error_with_prompt(
+        &self,
+        name: &str,
+        prompt: Option<&OperatorPrompt>,
+    ) -> Option<Cow<'static, str>> {
+        let (words, error) = self.note_with_prompt(name, prompt);
+        error.then_some(words)
     }
 
     /// Whether the last rename was refused because this computer couldn't

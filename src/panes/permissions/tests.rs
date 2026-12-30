@@ -428,7 +428,7 @@ fn a_failed_device_check_keeps_the_mail_block_and_refreshes_once() {
             revoke_request("apple-mail-deny"),
             (
                 Op::PermissionsList,
-                json!({"method":"permissions.list_all","params":{"clientFeatures":["email-scope", "email-scope-replies", "last-read-permissions", "incomplete-permissions", "permissions-went-back"],"since_version":"apple-deny"}})
+                json!({"method":"permissions.list_all","params":{"clientFeatures":["email-scope", "email-scope-replies", "last-read-permissions", "incomplete-permissions", "permissions-went-back", "permissions-sign"],"since_version":"apple-deny"}})
             )
         ]
     );
@@ -559,7 +559,7 @@ fn restored_permissions_need_a_press_on_the_current_notice() {
         Some(notice)
     );
     let mut next: Value = serde_json::from_str(include_str!(
-        "../../../fixtures/permissions-went-back-v1-pretag/list-local-desktop.json"
+        "../../../fixtures/permissions-went-back-v1/list-local-desktop.json"
     ))
     .unwrap();
     next["reply"]["went_back"]["noticed_at_ms"] = (notice.noticed_at_ms + 1).into();
@@ -768,7 +768,7 @@ fn every_revoke_outcome_reads_again_and_only_the_read_can_remove_a_row() {
                 revoke_request("grt_02"),
                 (
                     Op::PermissionsList,
-                    json!({"method":"permissions.list_all", "params":{"clientFeatures":["email-scope", "email-scope-replies", "last-read-permissions", "incomplete-permissions", "permissions-went-back"],"since_version":version}})
+                    json!({"method":"permissions.list_all", "params":{"clientFeatures":["email-scope", "email-scope-replies", "last-read-permissions", "incomplete-permissions", "permissions-went-back", "permissions-sign"],"since_version":version}})
                 ),
             ],
             "a revoke outcome always reads, never writes again"
@@ -1617,7 +1617,7 @@ fn a_pending_revoke_names_the_wait_over_the_list_and_reads_again() {
                 revoke_request("grt_02"),
                 (
                     Op::PermissionsList,
-                    json!({"method":"permissions.list_all", "params":{"clientFeatures":["email-scope", "email-scope-replies", "last-read-permissions", "incomplete-permissions", "permissions-went-back"]}})
+                    json!({"method":"permissions.list_all", "params":{"clientFeatures":["email-scope", "email-scope-replies", "last-read-permissions", "incomplete-permissions", "permissions-went-back", "permissions-sign"]}})
                 ),
             ],
             "a pending revoke requests the full list once, never writes again"

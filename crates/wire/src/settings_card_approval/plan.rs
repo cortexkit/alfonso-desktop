@@ -141,8 +141,8 @@ pub struct Plan {
     /// What declining does, from the approval card. It can change
     /// the review, never the material to sign.
     pub answer_note: Option<&'static str>,
-    /// Only the service that requested approval can say that declining restores a file.
-    pub restores_file: bool,
+    /// Only the service that requested approval can say what declining does.
+    pub decline_does: phone_approval::NoDoes,
 }
 
 impl Plan {
@@ -155,12 +155,21 @@ impl Plan {
                 .as_object()
                 .map_or_else(|| (Parts::default(), Ok(())), Parts::read);
             let signable = around(card).and_then(|()| signable(&served, &parts, told));
+            let answer_note = answer_note(card);
+            use phone_approval::NoDoes;
+            let decline_does = match card.get("declineDoes") {
+                Some(effect) if effect == "restores_the_file" => NoDoes::PutsBack,
+                Some(effect) if effect == "leaves_the_file" => NoDoes::LeavesTheFile,
+                None if answer_note.is_some() => NoDoes::LeavesTheFile,
+                None if card.get("answerNote").is_none() => NoDoes::NotSaid,
+                _ => NoDoes::NotKnown,
+            };
             Arc::new(Self {
                 served,
                 parts,
                 signable,
-                answer_note: answer_note(card),
-                restores_file: card["declineDoes"] == "restores_the_file",
+                answer_note,
+                decline_does,
             })
         })
     }
@@ -181,6 +190,18 @@ impl Plan {
 
     pub fn has_digest(&self, digest: &str) -> bool {
         self.signable().is_ok_and(|plan| plan.digest == digest)
+    }
+
+    /// A card can point to the local file review even when the card itself
+    /// can't say enough to approve. The card's digest and revision are only
+    /// a link; the file review reads its own plan before offering a write.
+    pub fn points_to_file_change(&self, digest: &str, revision: u64) -> bool {
+        self.answer_note.is_none()
+            && self.served["plan_digest"].as_str() == Some(digest)
+            && self.served["base_revision"]
+                .as_str()
+                .and_then(|value| value.parse().ok())
+                == Some(revision)
     }
 
     /// What the plan asks for besides its changes, as far as it reads.

@@ -86,7 +86,7 @@ fn a_grant_replacement_refuses_a_press_on_the_still_drawn_ordinary_choice() {
         // handled, with the old model and its readied choice still drawn.
         s.data.approvals.apply(Update::Changed(Box::new(grant)));
         send::option_pressed(s, 0, Press::Direct, tx);
-        send::give_approval(s, tx.window_key(), option, "option-1", Press::Direct);
+        send::give_approval(s, option, "option-1", Press::Direct, tx);
         s.model.asks = crate::source::model(&s.data, s.model.now).asks;
     });
     assert_eq!(

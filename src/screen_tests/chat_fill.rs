@@ -91,7 +91,7 @@ fn conversation_starts_thinking_before_the_new_message_arrives() {
     rt.update(|s, _| chat.stands(s, json!({"running": running})));
     settle(&mut rt, 6);
     wait(&mut rt, "the still-running call the reader names", |rt| {
-        top_of(rt, "Using bash…").is_some()
+        top_of(rt, "Running a command…").is_some()
     });
     assert!(top_of(&rt, OLD).is_none() && top_of(&rt, READY).is_none());
 }

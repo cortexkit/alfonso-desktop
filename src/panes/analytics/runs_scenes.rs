@@ -1106,8 +1106,8 @@ pub(crate) fn credit(s: &mut App, detail: bool) {
         )
     };
     runs_tab(s);
-    let (period, listed) = reply(recorded!("paid-extras-v1-pretag", "runs-list"));
-    let (narrow, opened) = reply(recorded!("paid-extras-v1-pretag", "runs-detail"));
+    let (period, listed) = reply(recorded!("paid-extras-v1", "runs-list"));
+    let (narrow, opened) = reply(recorded!("paid-extras-v1", "runs-detail"));
     let (range, body) = if detail {
         (narrow, recorded_list(&[&opened]))
     } else {

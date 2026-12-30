@@ -45,6 +45,8 @@ use crate::chat::pane::Titles;
 use crate::chat::ring::Controls;
 use crate::chat::subject::Subject;
 use crate::shown::{Shown, ShownBy};
+
+mod listed_retry;
 use crate::source::call_dialog::running::{self, Inputs};
 use crate::source::chat_list::Lists;
 
@@ -81,6 +83,7 @@ pub(crate) struct ChatBeside {
     /// What this app says under each of them, and under those it couldn't
     /// delete, by the message's name.
     sent: HashMap<String, SentHere>,
+    listed_reset_wakes: HashMap<String, i64>,
     /// The asks its rows name.
     asks: BTreeSet<String>,
     /// What the rows were last told of.
@@ -96,13 +99,10 @@ pub(crate) struct ChatBeside {
     /// How often it was looked for.
     #[cfg(test)]
     pub(crate) looked_since: usize,
-    /// What the running call does, for a line that stands for the work.
+    /// What the turn's newest step does, for a line that stands for the work.
+    /// It stays while the model thinks again, until the next step begins.
     pub doing: String,
     doing_from: Option<Inputs>,
-    /// Only the gap before thinking can borrow the last call's words. A new
-    /// call takes their place at once. The clock starts when the words appear.
-    readable: Option<Readable>,
-    last_reply: Option<(Arc<str>, usize)>,
     /// The words of a wait that counts down. They have a cell of their own, so
     /// that a second passing draws one line again.
     pub countdown: Shown<String>,
@@ -117,13 +117,6 @@ pub(crate) struct ChatBeside {
     pub titles: Arc<Titles>,
     pub(crate) searches: crate::source::call_dialog::Searches,
 }
-
-struct Readable {
-    until: Instant,
-    run: Option<String>,
-}
-
-const READ_FOR: Duration = Duration::from_millis(1500);
 
 impl ChatBeside {
     /// Since when the turn runs, in Unix milliseconds. None while none does, and
@@ -241,6 +234,7 @@ impl ChatsBeside {
 pub(super) struct Here<'a> {
     of: &'a Reading,
     kept: &'a ChatBeside,
+    data: &'a crate::source::Data,
     names: &'a alfonso_core::model::Model,
     calls: &'a AskCalls,
     waiting: &'a HashSet<String>,
@@ -259,6 +253,7 @@ pub(super) struct Here<'a> {
     /// The words of a wait that counts down, and when they change.
     pub countdown: RefCell<String>,
     pub due: Cell<Option<Duration>>,
+    listed_reset_wakes: RefCell<HashMap<String, i64>>,
 }
 
 impl Outside for Here<'_> {
@@ -294,7 +289,11 @@ impl Outside for Here<'_> {
     }
 
     fn sent(&self, message: &str) -> Option<SentHere> {
-        self.kept.sent.get(message).cloned()
+        self.kept
+            .sent
+            .get(message)
+            .cloned()
+            .or_else(|| listed_retry::standing(self, message))
     }
 
     fn model(&self, id: &str) -> Option<ModelName> {
@@ -439,7 +438,8 @@ fn standing_of(item: &Item) -> Option<SentHere> {
 impl App {
     /// Brings what stands beside each of `chats` up to date, and tells the
     /// screens what they have to ask again. Once in every poll, before the pass.
-    pub(super) fn refresh_chat_beside(&mut self, chats: &[OnScreen]) {
+    pub(super) fn refresh_chat_beside(&mut self, chats: &[OnScreen]) -> Option<Duration> {
+        let mut reset_due = None;
         for OnScreen { of, subject } in chats {
             let chat = &of.chat;
             let setting = self.chat_setting(chat, subject);
@@ -447,11 +447,11 @@ impl App {
             let (unsent, sent) = match subject {
                 Subject::Alfonso(agent) => {
                     let sent = self.data.outbox.for_agent(agent).collect();
-                    self.chat_unsent(chat, agent, sent)
+                    self.chat_unsent(chat, agent, sent, &mut reset_due)
                 }
                 Subject::Quick(_) => {
                     let sent = self.data.quick_sessions.chats.sent.for_agent(subject.key());
-                    self.chat_unsent(chat, subject.key(), sent.collect())
+                    self.chat_unsent(chat, subject.key(), sent.collect(), &mut reset_due)
                 }
                 _ => Default::default(),
             };
@@ -462,6 +462,7 @@ impl App {
                 computer: computer.clone(),
                 unsent: Vec::new(),
                 sent: HashMap::new(),
+                listed_reset_wakes: HashMap::new(),
                 asks: BTreeSet::new(),
                 told: Versions::default(),
                 views: HashMap::new(),
@@ -472,8 +473,6 @@ impl App {
                 looked_since: 0,
                 doing: String::new(),
                 doing_from: None,
-                readable: None,
-                last_reply: None,
                 countdown: Shown::default(),
                 shows: false,
                 controls: Arc::default(),
@@ -528,6 +527,7 @@ impl App {
             }
         }
         self.tell_chat_screens();
+        reset_due
     }
 
     /// Tells every chat that was on a screen what it was made with and is
@@ -598,8 +598,10 @@ impl App {
                 Subject::Quick(_) => "the session".to_owned(),
                 _ => name.clone(),
             },
-            // Only a Fonso’s chat can resend a refusal from another device.
+            // Quick and worker sessions cannot edit or delete another device's refusal.
             takes_back: matches!(subject, Subject::Alfonso(_)),
+            retries_unsent: matches!(subject, Subject::Alfonso(agent)
+                if super::chat_writes::offers_listed_retry(&self.data, agent, chat)),
             withdraws_waiting: match subject {
                 Subject::Alfonso(agent) => !self.data.out_of_hand(agent),
                 Subject::Quick(_) => subject
@@ -629,7 +631,7 @@ impl App {
                 .days
                 .get(chat)
                 .copied()
-                .unwrap_or(self.model.now),
+                .unwrap_or_else(|| self.app_clock_ms()),
         }
     }
 
@@ -642,6 +644,7 @@ impl App {
         chat: &Key,
         agent: &str,
         sent: Vec<&outbox::Sent>,
+        reset_due: &mut Option<Duration>,
     ) -> (Vec<Unsent>, HashMap<String, SentHere>) {
         let mut standings = HashMap::new();
         let held = self.data.held_chat_list(chat).map(|follow| follow.held());
@@ -673,10 +676,42 @@ impl App {
         let unsent = in_order
             .into_iter()
             .filter_map(|sent| {
+                // A local outbox caption is not timed by the shared list.
+                // Wake the chat display at a change of wording, not the sender.
+                if let Some(reset) = sent.account_reset() {
+                    reset_wake(reset_due, reset, self.clock.now(), self.zone());
+                }
                 let item = match alfonso_core::wire::quick_chat::listed_computer(chat) {
-                    Some(_) => self.quick_sent_row(chat, held, sent),
-                    None => self.sent_row(chat, agent, held, sent),
+                    Some(_) => self.quick_sent_row(chat, held, sent, reset_due),
+                    None => self.sent_row(chat, agent, held, sent, reset_due),
                 };
+                if sent.is_listed_retry() {
+                    // This device has no content for a second outgoing row.
+                    // Keep the original contents and show only the retry's status.
+                    if let Some(old) = sent.replacing()
+                        && held.is_some_and(|list| list.entry(old).is_some())
+                        && let Some(mut standing) = standing_of(&item)
+                    {
+                        if let Some(sending) = &mut standing.standing {
+                            let can_retry = super::chat_writes::can_send_listed(
+                                &self.data,
+                                agent,
+                                chat,
+                                old,
+                                self.clock.now(),
+                            );
+                            sending.actions.retain(|action| {
+                                can_retry && action.does == Some(chat::items::Does::TryAgain)
+                            });
+                            if !can_retry {
+                                sending.press = None;
+                                sending.tip = None;
+                            }
+                        }
+                        standings.insert(old.to_owned(), standing);
+                    }
+                    return None;
+                }
                 if let Some(mut standing) = standing_of(&item) {
                     // Chat Views withdraws the refusal and lists its replacement
                     // together. Until then keep a single row at the original place.
@@ -688,7 +723,10 @@ impl App {
                                 | outbox::SendState::Taken
                         )
                         && held.is_some_and(|list| {
-                            list.entry(&sent.id).is_none() && outbox::QuotaRetry::refused(list, old)
+                            list.entry(&sent.id).is_none()
+                                && list.entry(old).is_some_and(|entry| {
+                                    entry.kind == Kind::Person && entry.state == State::Refused
+                                })
                         })
                     {
                         standings.insert(old.to_owned(), standing);
@@ -709,7 +747,14 @@ impl App {
     }
 
     /// One message this app sent, as the chat shows it.
-    fn sent_row(&self, chat: &Key, agent: &str, held: Option<&Held>, sent: &outbox::Sent) -> Item {
+    fn sent_row(
+        &self,
+        chat: &Key,
+        agent: &str,
+        held: Option<&Held>,
+        sent: &outbox::Sent,
+        reset_due: &mut Option<Duration>,
+    ) -> Item {
         let name = self.model.agent(agent).map(|agent| agent.name.as_str());
         let name = name.unwrap_or("This Fonso");
         let same =
@@ -724,17 +769,7 @@ impl App {
                 name: name.to_owned(),
                 send_now: now.promotable_ids(entry.into_iter()).next().is_some(),
             });
-        let waits_for = entry
-            .filter(|entry| entry.kind == Kind::Person && entry.state == State::Waiting)
-            .and_then(QueuedSend::of_entry)
-            .and_then(|send| {
-                send.waits(
-                    name,
-                    self.model.now,
-                    self.zone(),
-                    sentences::Language::English,
-                )
-            });
+        let waits_for = self.queued_words(entry, name, reset_due);
         // Send again on a refused placement goes only to the chat the message
         // went to, while it is still where it goes.
         let moved = sent.placement_refusal().is_some() && !self.data.placement_destination(sent);
@@ -751,7 +786,9 @@ impl App {
             sent.computer.is_some(),
             sentences::Language::English,
         );
-        let blocked = (sent.quota_refused() || sent.replacing().is_some())
+        let blocked = (sent.quota_refused()
+            || sent.replacing().is_some()
+            || entry.is_some_and(|entry| entry.state == State::Refused))
             && super::chat_writes::guarded_retry(&self.data, agent, chat, &sent.id).is_err();
         let item = chat::live::outgoing(
             sent,
@@ -782,7 +819,13 @@ impl App {
 
     /// The same for one that a quick session's computer took. There is one place
     /// it can have gone to, and nobody sends it again.
-    fn quick_sent_row(&self, chat: &Key, held: Option<&Held>, sent: &outbox::Sent) -> Item {
+    fn quick_sent_row(
+        &self,
+        chat: &Key,
+        held: Option<&Held>,
+        sent: &outbox::Sent,
+        reset_due: &mut Option<Duration>,
+    ) -> Item {
         const SESSION: &str = "The session";
         let entry = held.and_then(|held| held.entry(&sent.id));
         let now = self.data.chat_now(chat);
@@ -793,17 +836,7 @@ impl App {
                 name: "the session".to_owned(),
                 send_now: now.promotable_ids(entry.into_iter()).next().is_some(),
             });
-        let waits_for = entry
-            .filter(|entry| entry.kind == Kind::Person && entry.state == State::Waiting)
-            .and_then(QueuedSend::of_entry)
-            .and_then(|send| {
-                send.waits(
-                    SESSION,
-                    self.model.now,
-                    self.zone(),
-                    sentences::Language::English,
-                )
-            });
+        let waits_for = self.queued_words(entry, SESSION, reset_due);
         // A script's window draws the row and offers nothing, and so does one
         // whose session can't be proved or reached.
         let offers = self.data.quick_sessions.chats.listed(chat);
@@ -827,6 +860,24 @@ impl App {
             self.model.now,
             &self.clock,
         )
+    }
+
+    fn queued_words(
+        &self,
+        entry: Option<&alfonso_chat::list::shared::Entry>,
+        name: &str,
+        reset_due: &mut Option<Duration>,
+    ) -> Option<alfonso_core::wire::transcript::Waits> {
+        let entry =
+            entry.filter(|entry| entry.kind == Kind::Person && entry.state == State::Waiting)?;
+        let sent = QueuedSend::of_entry(entry)?;
+        let zone = self.zone();
+        let now = sent.account_limit_reset().map_or(self.model.now, |reset| {
+            let now = self.clock.now();
+            reset_wake(reset_due, reset, now, zone);
+            now
+        });
+        sent.waits(name, now, zone, sentences::Language::English)
     }
 
     /// Whether nothing can be written to this quick session now: there is no way
@@ -890,6 +941,21 @@ impl App {
             .map(|on| self.chat_served_by(&on.subject))
             .collect();
         let mut screens = std::mem::take(&mut self.data.chat_drawn);
+        for on in chats {
+            if let Some(kept) = self.chats_beside.by.get_mut(&on.of) {
+                let mut due = Vec::new();
+                kept.listed_reset_wakes.retain(|id, when| {
+                    if *when > at {
+                        return true;
+                    }
+                    due.push(id.clone());
+                    false
+                });
+                if !due.is_empty() {
+                    screens.heard(&on.of, &Heard::Of(About::Sent, due));
+                }
+            }
+        }
         let data = &self.data;
         let here: Vec<Here<'_>> = chats
             .iter()
@@ -899,6 +965,7 @@ impl App {
                 Some(Here {
                     of,
                     kept: self.chats_beside.by.get(of)?,
+                    data,
                     names: ShownBy::peek(&self.model),
                     calls: Shown::peek(&data.ask_calls),
                     waiting: &self.chats_beside.waiting.0,
@@ -913,6 +980,7 @@ impl App {
                     over: RefCell::default(),
                     countdown: RefCell::default(),
                     due: Cell::new(None),
+                    listed_reset_wakes: RefCell::default(),
                 })
             })
             .collect();
@@ -931,17 +999,27 @@ impl App {
             let (countdown, asked) = (here.countdown.into_inner(), here.asked.into_inner());
             over.extend(here.over.into_inner());
             passed.due = passed.due.into_iter().chain(here.due.get()).min();
-            said.push((here.of.clone(), countdown, asked));
+            said.push((
+                here.of.clone(),
+                countdown,
+                asked,
+                here.listed_reset_wakes.into_inner(),
+            ));
         }
         self.data.chat_drawn = screens;
         if Shown::peek(&self.data.ask_calls).is_news(over.iter()) {
             self.data.ask_calls.over(&over);
         }
         let mut counted = false;
-        for (of, countdown, asked) in said {
+        for (of, countdown, asked, wakes) in said {
             counted |= self.chats_beside.count_down(&of, countdown);
             if let Some(kept) = self.chats_beside.by.get_mut(&of) {
                 kept.asks.extend(asked);
+                kept.listed_reset_wakes.extend(wakes);
+                if let Some(when) = kept.listed_reset_wakes.values().min() {
+                    let wake = Duration::from_millis(when.saturating_sub(at).max(1) as u64);
+                    passed.due = passed.due.into_iter().chain(Some(wake)).min();
+                }
             }
         }
         (passed, counted)
@@ -950,9 +1028,7 @@ impl App {
     /// Finds what the line at the end of each of `chats` says, from the state the
     /// pass has just taken. For how long the turn has run isn't among it: that
     /// goes on while nothing comes in ([`super::running_calls`]).
-    pub(super) fn word_chat_lines(&mut self, chats: &[OnScreen]) -> Option<Duration> {
-        let clock = self.reveal_clock();
-        let mut due = None;
+    pub(super) fn word_chat_lines(&mut self, chats: &[OnScreen]) {
         for OnScreen { of, subject } in chats {
             let chat = &of.chat;
             let Some(now) = self.data.chat_drawn.now(chat) else {
@@ -999,15 +1075,13 @@ impl App {
                     })
                 });
             // Only a pane that hides the work names it in this line.
-            let names = now.calls_run()
-                && !intake
+            let names = !intake
                 && match subject {
                     Subject::Alfonso(agent) => self.some_chat_pane_hides_work(agent),
                     Subject::Quick(_) => self.quick_chat_hides_work(subject),
                     _ => false,
                 };
-            let running = now.running().filter(|_| names);
-            let run = now.newest_run().map(|(id, _)| id);
+            let step = now.newest_step().filter(|_| names && now.calls_run());
             let Some(kept) = self.chats_beside.by.get_mut(of) else {
                 continue;
             };
@@ -1020,50 +1094,41 @@ impl App {
             kept.works_since = works;
             kept.shows |= !intake && self.data.chat_drawn.things(of).next().is_some();
             gather(kept, of, &self.data.chat_drawn, &self.data.call_cache);
-            if running.is_none() {
-                if names
-                    && let Some(last) = &kept.readable
-                    && last.run.as_deref() == run
-                    && clock < last.until
-                {
-                    due = due.into_iter().chain([last.until - clock]).min();
-                    continue;
-                }
-                kept.readable = None;
-            }
             let dialogs = || running::dialogs_on(&self.windows, chat);
             let is_same = kept
                 .doing_from
                 .as_ref()
-                .is_some_and(|from| from.hold(chat, running, &self.data.call_cache, dialogs));
+                .is_some_and(|from| from.hold(chat, step, &self.data.call_cache, dialogs));
             if !is_same {
-                let open: Vec<_> = running.iter().flat_map(|_| dialogs()).collect();
+                let open: Vec<_> = step.iter().flat_map(|_| dialogs()).collect();
                 let cache = &self.data.call_cache;
-                let row = running.and_then(|_| now.doing(&kept.setting, &NoAnswers));
+                let named = StepNames(ShownBy::peek(&self.model));
+                let row = step.and_then(|_| now.doing(&kept.setting, &named));
                 let doing = row.unwrap_or_else(|| {
                     let displays = open.iter().map(|(_, _, display)| *display);
-                    running::words(chat, now, running, cache, displays)
+                    running::words(chat, now, step, cache, displays)
                 });
-                if running.is_some()
-                    && (doing != kept.doing
-                        || kept.doing_from.as_ref().and_then(Inputs::call_key)
-                            != running.map(|call| call.call_key.as_str()))
-                {
-                    kept.readable = Some(Readable {
-                        until: clock + READ_FOR,
-                        run: run.map(str::to_owned),
-                    });
-                }
                 kept.doing = doing;
-                kept.doing_from = Some(Inputs::of(chat, running, cache, &open));
+                kept.doing_from = Some(Inputs::of(chat, step, cache, &open));
             }
         }
-        due
     }
 }
 
 /// Notes which views the calls of a chat name, and which stored messages its
 /// rows show.
+fn reset_wake(
+    due: &mut Option<Duration>,
+    reset: alfonso_core::wire::transcript::AccountLimitReset,
+    now: i64,
+    zone: alfonso_core::clock::Zone,
+) {
+    if let Some(next) = reset.next_wake(now, zone) {
+        let next = Duration::from_millis(next.saturating_sub(now) as u64);
+        *due = Some(due.map_or(next, |other| other.min(next)));
+    }
+}
+
 fn gather(kept: &mut ChatBeside, of: &Reading, screens: &Screens, cache: &Cache) {
     let number = screens.newest_number(of);
     if kept.gathered == number {
@@ -1071,14 +1136,8 @@ fn gather(kept: &mut ChatBeside, of: &Reading, screens: &Screens, cache: &Cache)
     }
     kept.gathered = number;
     let mut messages: Vec<&str> = Vec::new();
-    let mut reply = None;
     let mut named = HashSet::new();
     for part in screens.parts(of) {
-        if let Thing::Item(item) = &part.what
-            && let Item::Said(said) | Item::Reply(said) = &**item
-        {
-            reply = Some((&part.key, said.markdown.len()));
-        }
         if let Some(message) = part.origin.as_deref()
             && named.insert(message)
         {
@@ -1093,22 +1152,16 @@ fn gather(kept: &mut ChatBeside, of: &Reading, screens: &Screens, cache: &Cache)
             kept.views.insert(pinned.pin.clone(), revision);
         }
     }
-    // A reply cuts the reading time short, including when its first words
-    // and the end of the tool call came in the same watch update.
-    let reply = reply.map(|(key, len)| (key.clone(), len));
-    if kept.last_reply != reply {
-        kept.last_reply = reply;
-        kept.readable = None;
-    }
     kept.messages = messages.into_iter().map(str::to_owned).collect();
 }
 
-/// The words of a running call's own row hang on nothing beside it.
-struct NoAnswers;
+/// The words of a step hang on nothing beside its call but the name of the
+/// Fonso it writes to or asks.
+struct StepNames<'a>(&'a alfonso_core::model::Model);
 
-impl Outside for NoAnswers {
-    fn name(&self, _: &str) -> Option<String> {
-        None
+impl Outside for StepNames<'_> {
+    fn name(&self, agent: &str) -> Option<String> {
+        self.0.agent(agent).map(|agent| agent.name.clone())
     }
 
     fn standing(&self, _: &str) -> Standing {

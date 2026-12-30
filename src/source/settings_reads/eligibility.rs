@@ -11,6 +11,9 @@ use crate::source::module_catalog::Report;
 
 type Answer = Result<Reply, Failure>;
 
+// Motor's check can be refreshed without first letting the current one lapse.
+const RENEW_BEFORE: Duration = Duration::from_secs(30);
+
 #[derive(Clone, Copy)]
 struct Clock {
     wall_ms: i64,
@@ -53,6 +56,16 @@ impl Bound {
     fn expired_at(&self, now: Clock) -> bool {
         self.until <= now.mono || self.check.valid_until_ms() <= now.wall_ms
     }
+
+    fn deadline(&self, now: Clock) -> Instant {
+        let wall = Duration::from_millis(
+            self.check
+                .valid_until_ms()
+                .saturating_sub(now.wall_ms)
+                .max(0) as u64,
+        );
+        now.mono + wall.min(self.until.saturating_duration_since(now.mono))
+    }
 }
 
 #[derive(Default)]
@@ -94,8 +107,14 @@ pub(crate) struct Read {
     // A wall clock that went back cannot revive a reply that was already
     // expired, even one that was never usable enough to supply a check.
     greatest_wall_ms: i64,
+    // Keep what Settings can show separate from a check that permits a write.
+    account: Option<usize>,
+    account_revision: u64,
+    shown: bool,
+    display_mark: Option<String>,
     held: Option<usize>,
     revision: u64,
+    renewed: bool,
     /// The epoch a native window test observed its simulated catalog at.
     /// Only a poll with no connection uses it ([`offline`]).
     #[cfg(test)]
@@ -103,8 +122,8 @@ pub(crate) struct Read {
 }
 
 impl Read {
-    /// Settings uses this proof for visibility and to tie edits to the account
-    /// it showed. A renewal of the same proof does not change the revision.
+    /// A check for writes on the currently observed listing. A renewal before
+    /// the check lapses doesn't change the proof that a control was drawn with.
     pub(crate) fn proof_revision(&self) -> Option<u64> {
         self.held_revision().filter(|_| {
             self.catalog
@@ -113,19 +132,45 @@ impl Read {
         })
     }
 
+    /// Which account the visible rows belong to, even while its check is read
+    /// again. A draft can use this to stay with its account; a write cannot.
+    pub(crate) fn account_revision(&self) -> Option<u64> {
+        self.shown.then_some(self.account_revision)
+    }
+
+    pub(crate) fn shows(&self) -> bool {
+        self.display_mark.is_some()
+    }
+
+    pub(super) fn restore_display(&mut self, mark: Option<String>) {
+        self.display_mark = mark;
+    }
+
+    pub(crate) fn display_mark(&self) -> Option<&str> {
+        self.display_mark.as_deref()
+    }
+
     fn held_revision(&self) -> Option<u64> {
         self.held.map(|_| self.revision)
     }
 
-    fn hide(&mut self) {
+    fn clear_proof(&mut self) {
         self.held = None;
         self.wake = None;
+        self.renewed = false;
     }
 
     fn invalidate(&mut self) {
-        self.hide();
+        self.clear_proof();
         self.flight = None;
         self.due = true;
+    }
+
+    fn account_changed(&mut self) {
+        self.account = None;
+        self.shown = false;
+        self.display_mark = None;
+        self.invalidate();
     }
 
     fn suspend(&mut self) {
@@ -169,7 +214,7 @@ impl Read {
             return;
         };
         if bound.expired_at(now) {
-            self.hide();
+            self.clear_proof();
             self.due = true;
         }
     }
@@ -177,9 +222,20 @@ impl Read {
     fn accept(&mut self, answer: Answer, now: Clock) {
         let check = match answer.map(|reply| reply.at(now.wall_ms)) {
             Err(Failure::Timeout) => return,
-            Ok(Status::Positive(check)) if check.valid_until_ms() > self.greatest_wall_ms => check,
+            Ok(Status::Negative) => {
+                self.shown = false;
+                self.display_mark = None;
+                self.clear_proof();
+                return;
+            }
+            Ok(Status::Positive(check))
+                if self.local_account.joined != Some(false)
+                    && check.valid_until_ms() > self.greatest_wall_ms =>
+            {
+                check
+            }
             _ => {
-                self.hide();
+                self.clear_proof();
                 return;
             }
         };
@@ -198,17 +254,18 @@ impl Read {
             use std::cmp::Ordering::*;
             match check.checked_at_ms().cmp(&bound.check.checked_at_ms()) {
                 Less => {
-                    self.hide();
+                    self.clear_proof();
                     return;
                 }
                 Equal if bound.expired_at(now) => {
-                    self.hide();
+                    self.clear_proof();
                     return;
                 }
                 Equal => {}
                 Greater => {
                     *bound = fresh();
                     self.wake = None;
+                    self.renewed = false;
                 }
             }
             index
@@ -216,6 +273,16 @@ impl Read {
             self.bounds.push(fresh());
             self.bounds.len() - 1
         };
+        let changed_account = self.account != Some(index);
+        if changed_account {
+            self.account_revision = self.account_revision.wrapping_add(1);
+            self.account = Some(index);
+            self.renewed = false;
+        }
+        self.shown = true;
+        if self.display_mark.is_none() || changed_account {
+            self.display_mark = Some(check.display_mark());
+        }
         if self.held != Some(index) {
             self.revision = self.revision.wrapping_add(1);
             self.wake = None;
@@ -268,7 +335,19 @@ impl Read {
             return None;
         }
         let due = std::mem::take(&mut self.due);
-        let start = (entered || due) && !joined;
+        let renew = !self.renewed
+            && self.held.is_some_and(|index| {
+                self.bounds[index]
+                    .deadline(now)
+                    .saturating_duration_since(now.mono)
+                    <= RENEW_BEFORE
+            });
+        if renew && (!joined || self.flight.is_some()) {
+            // An equal check or a timeout leaves the old deadline in place.
+            // Ask ahead of it only once for that check, not on every poll.
+            self.renewed = true;
+        }
+        let start = (entered || due || renew) && !joined;
         if !start {
             return None;
         }
@@ -286,9 +365,12 @@ impl Read {
             return None;
         }
         let bound = &self.bounds[self.held?];
-        let remaining_ms = bound.check.valid_until_ms().saturating_sub(now.wall_ms) as u64;
-        let wall = Duration::from_millis(remaining_ms);
-        Some(now.mono + wall.min(bound.until.saturating_duration_since(now.mono)))
+        let end = bound.deadline(now);
+        Some(if self.renewed {
+            end
+        } else {
+            end - RENEW_BEFORE.min(end.saturating_duration_since(now.mono))
+        })
     }
 
     fn schedule_wake(&mut self, now: Clock, arm: impl FnOnce(Instant) -> AbortHandle) {
@@ -313,6 +395,8 @@ fn update(data: &mut Data, change: impl FnOnce(&mut Read)) {
         // The watch can invalidate its report on another thread. Still write
         // the tracked cell when the window takes the suspension notice.
         let before = read.held_revision();
+        let shown = read.account_revision();
+        let visible = read.shows();
         change(read);
         let changed = before != read.held_revision();
         if before.is_some() && changed {
@@ -326,11 +410,11 @@ fn update(data: &mut Data, change: impl FnOnce(&mut Read)) {
                     .retire_hidden(state, Visibility::default())
             });
         }
-        changed
+        changed || shown != read.account_revision() || visible != read.shows()
     });
 }
 
-pub(super) fn visibility(data: &Data) -> Visibility {
+pub(super) fn strict_visibility(data: &Data) -> Visibility {
     Visibility::new(Shown::peek(&data.remote_builds).proof_revision().is_some())
 }
 
@@ -359,8 +443,9 @@ pub(in crate::source) fn account_observed(
     computer: Option<&str>,
 ) {
     update(data, |read| {
-        if read.local_account.observe(joined, computer) {
-            read.invalidate();
+        let first_leave = joined == Some(false) && read.local_account.joined.is_none();
+        if read.local_account.observe(joined, computer) || first_leave {
+            read.account_changed();
         }
     });
 }

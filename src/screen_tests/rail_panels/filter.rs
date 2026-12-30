@@ -10,7 +10,7 @@ use super::{
     choose, click_on, click_row, click_starting, element, focused, keyboard, panel_open, placed,
     press, press_with, rail_window, starting, tree_row,
 };
-use crate::rail::head::TAG;
+use crate::rail::head::FILTER_DOT;
 use crate::rail::panel::filter::{APPLY, CANCEL, CLEAR, NONE_FOUND, SEARCH, TREE, draft_of};
 use crate::rail::panel::{FILTER_BUTTON, NEW_BUTTON, PANEL};
 use crate::screen_tests::{click, rect_of, settle, window_of};
@@ -85,7 +85,7 @@ fn project(id: &str) -> Choice {
 /// By pointer: the panel opens beside the rail, with the keyboard in its search and
 /// no ring; the tree lists the workspaces by name, the buckets last; each tick and
 /// the order are drafts, counted at the foot, until Apply puts them in place at
-/// once, names them in the tag and gives the keyboard back to Filter and sort.
+/// once, names them on the button and gives the keyboard back to Filter and sort.
 #[test]
 fn a_pointer_drafts_choices_and_an_order_until_apply() {
     let mut rt = rail_window(true, placed);
@@ -141,7 +141,7 @@ fn a_pointer_drafts_choices_and_an_order_until_apply() {
     assert_eq!(foot(&rt), "2 selected");
     assert!(applied(&rt).is_all(), "nothing is applied yet");
     assert_eq!(applied(&rt).sort, Sort::Asks);
-    assert!(element(&rt, TAG).is_none());
+    assert!(element(&rt, FILTER_DOT).is_none());
 
     let apply = starting(&rt, APPLY).expect("Apply");
     click(&mut rt, apply.rect);
@@ -155,8 +155,8 @@ fn a_pointer_drafts_choices_and_an_order_until_apply() {
         }
     );
     assert_eq!(
-        element(&rt, TAG).and_then(|e| e.label).as_deref(),
-        Some("2 projects")
+        element(&rt, FILTER_BUTTON).and_then(|e| e.label).as_deref(),
+        Some("Filter and sort. Showing trail-app and trail-maps.")
     );
     assert_eq!(keyboard(&rt).as_deref(), Some(FILTER_BUTTON));
     // It opens again on what is applied, the partly chosen workspace open.
@@ -332,8 +332,10 @@ fn long_duplicate_names_stay_apart_by_id() {
     click_starting(&mut rt, APPLY);
     settle(&mut rt, 2);
     assert_eq!(
-        element(&rt, TAG).and_then(|e| e.label).as_deref(),
-        Some(NAME)
+        element(&rt, FILTER_BUTTON).and_then(|e| e.label),
+        Some(format!(
+            "Filter and sort. Showing {NAME}. 2 hidden Fonsos wait for you."
+        ))
     );
 }
 

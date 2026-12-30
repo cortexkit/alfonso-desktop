@@ -8,7 +8,9 @@ use alfonso_core::wire::{Link, fleet::IdentityUpdate};
 use rune::{ElementInfo, Key, KeyEvent, Mods, Runtime};
 
 use super::{click, settle, top_of, window_of};
-use crate::rail::{CLEAR_FILTERS, NO_MATCHES, NO_MATCHES_CLEAR, RAIL_CLEAR};
+use crate::rail::head::{FILTER_DOT, FILTER_GLYPH, LISTS_GLYPH};
+use crate::rail::panel::{FILTER_BUTTON, LISTS_BUTTON};
+use crate::rail::{CLEAR_FILTERS, FILTER_SUMMARY, NO_MATCHES, SHOW_ALL};
 use crate::state::{App, FIRST, Frame};
 use crate::views::Component;
 
@@ -37,8 +39,7 @@ fn said(rt: &Runtime<App>, words: &str) -> usize {
         .count()
 }
 
-/// The control whose key starts `base`, as drawn now: a Clear filters
-/// button, whose key ends with a mark of the filter it was drawn for.
+/// A clear control's key ends with a mark of the filter it was drawn for.
 fn control(rt: &Runtime<App>, base: &str) -> Option<ElementInfo> {
     rt.elements().into_iter().find(|element| {
         !element.exiting
@@ -55,6 +56,7 @@ fn unmatched_window(frame: Frame, open: bool) -> Runtime<App> {
     let mut rt = window_of((1440., 900.));
     rt.update(move |s, _| {
         crate::workspace_scene(s);
+        s.show_pane_alone(String::new(), Component::RoomList);
         *s.frame = frame;
         *s.windows.first_mut().rail_open = open;
         *s.windows.first_mut().rail_list = unmatched("gone");
@@ -63,46 +65,176 @@ fn unmatched_window(frame: Frame, open: bool) -> Runtime<App> {
     rt
 }
 
-/// The collapsed rail has no room for words: one button says them when
-/// spoken or pointed at, and clears the filter. Rune kit's frame says them
-/// as the open rail does. Either keeps the order.
 #[test]
-fn the_collapsed_rail_and_the_kit_frame_offer_clear_filters_too() {
-    for (frame, open) in [(Frame::Own, false), (Frame::Kit, true)] {
-        let mut rt = unmatched_window(frame, open);
-        let button = control(&rt, RAIL_CLEAR).expect("a Clear filters button");
+fn both_open_frames_offer_show_all_but_the_collapsed_rail_only_marks_the_filter() {
+    for frame in [Frame::Own, Frame::Kit] {
+        let mut rt = unmatched_window(frame, true);
+        let button = control(&rt, SHOW_ALL).expect("a Show all button");
         assert!(!button.focused, "{frame:?}: it doesn't take the keyboard");
-        if open {
-            assert_eq!(said(&rt, NO_MATCHES), 1, "{frame:?}");
-            assert_eq!(button.label.as_deref(), Some(CLEAR_FILTERS));
-        } else {
-            assert_eq!(said(&rt, NO_MATCHES), 0, "no words fit collapsed");
-            assert_eq!(button.role, "button");
-            assert_eq!(button.label.as_deref(), Some(NO_MATCHES_CLEAR));
-            assert_eq!(button.help.as_deref(), Some(NO_MATCHES_CLEAR));
+        assert_eq!(said(&rt, NO_MATCHES), 0, "{frame:?}");
+        assert_eq!(button.role, "button");
+        assert_eq!(button.label.as_deref(), Some("Show all"));
+        if frame == Frame::Own {
+            // With no rows ahead of it, the first stop after New is Show all.
+            assert!(rt.accessibility_action(
+                crate::rail::panel::NEW_BUTTON,
+                rune::accesskit::Action::Focus,
+                None,
+            ));
+            settle(&mut rt, 2);
+            press_in(&mut rt, None, Key::Tab, false);
+            assert!(control(&rt, SHOW_ALL).unwrap().focused);
         }
         click(&mut rt, button.rect);
         settle(&mut rt, 3);
         assert_eq!(*rt.state.windows.first().rail_list, every_by_name());
-        assert!(control(&rt, RAIL_CLEAR).is_none(), "{frame:?}");
+        assert!(control(&rt, SHOW_ALL).is_none(), "{frame:?}");
     }
+    let rt = unmatched_window(Frame::Own, false);
+    assert!(control(&rt, FILTER_DOT).is_some());
+    assert!(control(&rt, SHOW_ALL).is_none());
+    assert_eq!(said(&rt, NO_MATCHES), 0);
 }
 
-/// A press that went down on Clear filters before another filter was
+#[test]
+fn the_rail_summary_counts_only_rows_left_out_as_fonsos_come_and_go() {
+    let mut rt = window_of((1440., 900.));
+    rt.update(|s, _| crate::rail::filter_scenes::open(s));
+    settle(&mut rt, 3);
+    assert_eq!(said(&rt, "9 more elsewhere"), 1);
+    assert!(rt.elements().iter().any(|e| {
+        !e.exiting
+            && e.path.contains(FILTER_SUMMARY)
+            && e.help.as_deref() == Some("9 more in other workspaces")
+    }));
+
+    rt.update(|s, _| {
+        let mut agent = s.model.agent("field-0").unwrap().clone();
+        agent.id = "another-field-fonso".into();
+        s.model.agents.push(agent);
+    });
+    settle(&mut rt, 3);
+    assert_eq!(said(&rt, "10 more elsewhere"), 1);
+
+    rt.update(|s, _| {
+        s.model.agents.retain(|a| {
+            a.workspace
+                .as_ref()
+                .is_some_and(|w| matches!(w.id.as_str(), "cloud" | "cortexkit"))
+                || a.id == "field-0"
+        });
+    });
+    settle(&mut rt, 3);
+    assert_eq!(said(&rt, "1 more elsewhere"), 1);
+
+    rt.update(|s, _| s.model.agents.retain(|a| a.id != "field-0"));
+    settle(&mut rt, 3);
+    assert!(control(&rt, FILTER_SUMMARY).is_none());
+    assert_eq!(
+        control(&rt, FILTER_DOT).unwrap().fill,
+        rt.state.palette.picked_mark
+    );
+}
+
+#[test]
+fn only_hidden_fonsos_that_wait_turn_the_rail_dot_amber() {
+    let mut rt = window_of((1440., 900.));
+    rt.update(|s, _| {
+        crate::rail::filter_scenes::open(s);
+        let visible = s
+            .model
+            .agents
+            .iter_mut()
+            .find(|a| a.workspace.as_ref().is_some_and(|w| w.id == "cloud"))
+            .unwrap();
+        visible.pending = Some(5);
+    });
+    settle(&mut rt, 3);
+    assert_eq!(
+        control(&rt, FILTER_DOT).unwrap().fill,
+        rt.state.palette.picked_mark,
+        "a visible Fonso waits"
+    );
+
+    rt.update(|s, _| {
+        for agent in &mut s.model.agents {
+            if matches!(agent.id.as_str(), "field-0" | "studio-0") {
+                agent.pending = Some(3);
+            }
+        }
+    });
+    settle(&mut rt, 3);
+    assert_eq!(said(&rt, "9 more, 2 wait for you"), 1);
+    let tree = rt.accessibility_tree();
+    assert!(
+        tree.nodes.iter().any(|(_, node)| {
+            node.label() == Some("9 more in other workspaces, 2 wait for you")
+        })
+    );
+
+    for (open, key, glyph, words) in [
+        (
+            true,
+            FILTER_BUTTON,
+            FILTER_GLYPH,
+            "Filter and sort. Showing CortexKit and Cloud. 2 hidden Fonsos wait for you.",
+        ),
+        (
+            false,
+            LISTS_BUTTON,
+            LISTS_GLYPH,
+            "Fonsos. Showing CortexKit and Cloud. 2 hidden Fonsos wait for you.",
+        ),
+    ] {
+        rt.update(move |s, _| *s.windows.first_mut().rail_open = open);
+        settle(&mut rt, 3);
+        let button = control(&rt, key).unwrap();
+        assert_eq!(button.label.as_deref(), Some(words));
+        assert_eq!(button.help, button.label);
+        let dot = control(&rt, FILTER_DOT).unwrap();
+        let [x, y, w, _] = control(&rt, glyph).unwrap().rect;
+        assert_eq!(dot.rect, [x + w - 3., y - 3., 6., 6.]);
+        assert_eq!(dot.fill, rt.state.palette.ask_ink);
+    }
+
+    rt.update(|s, _| {
+        let window = s.windows.first_mut();
+        *window.rail_open = true;
+        window.quick_sessions.sessions = true;
+    });
+    settle(&mut rt, 3);
+    assert!(control(&rt, FILTER_DOT).is_none());
+    assert!(control(&rt, FILTER_SUMMARY).is_none());
+
+    rt.update(|s, _| {
+        s.show_pane_alone("field-0".into(), Component::RoomList);
+        let window = s.windows.first_mut();
+        *window.rail_open = true;
+        window.quick_sessions.sessions = false;
+    });
+    settle(&mut rt, 3);
+    assert_eq!(said(&rt, "8 more, 1 waits for you"), 1);
+    assert_eq!(
+        control(&rt, FILTER_BUTTON).unwrap().label.as_deref(),
+        Some("Filter and sort. Showing CortexKit and Cloud. 1 hidden Fonso waits for you.")
+    );
+}
+
+/// A press that went down on Show all before another filter was
 /// applied, and came up after, leaves the new filter as it is, though the
 /// new one matches no one either and draws its own button in the same
 /// place. A whole press on that button then clears it.
 #[test]
 fn a_press_begun_before_another_filter_was_applied_leaves_that_filter() {
     let mut rt = unmatched_window(Frame::Own, true);
-    let rect = control(&rt, RAIL_CLEAR).expect("Clear filters").rect;
+    let rect = control(&rt, SHOW_ALL).expect("Show all").rect;
     let (x, y) = (rect[0] + rect[2] / 2., rect[1] + rect[3] / 2.);
     rt.pointer_move(x, y);
     rt.pointer_down(x, y);
     rt.frame(0.);
     rt.update(|s, _| *s.windows.first_mut().rail_list = unmatched("also-gone"));
     settle(&mut rt, 2);
-    let moved = control(&rt, RAIL_CLEAR).expect("the new filter's Clear filters");
+    let moved = control(&rt, SHOW_ALL).expect("the new filter's Show all");
     assert_eq!(
         moved.rect, rect,
         "the new button stands where the old one was"
@@ -116,9 +248,9 @@ fn a_press_begun_before_another_filter_was_applied_leaves_that_filter() {
 }
 
 /// Until the fleet's list has answered, and after it failed, an empty rail
-/// and Fleet mean nothing is known yet: neither says that nothing matches,
-/// and Fleet says why it shows no card. Once the list has answered, both
-/// say that nothing matches, and Fleet's Clear filters clears the filter.
+/// and Fleet mean nothing is known yet: the rail has no hidden count,
+/// and Fleet says why it shows no card. With an answer, the rail counts the
+/// hidden Fonso, and Fleet's clear button still clears the filter.
 #[test]
 fn nothing_matching_is_said_only_once_the_fleet_has_answered() {
     let mut rt = window_of((1100., 700.));
@@ -135,6 +267,7 @@ fn nothing_matching_is_said_only_once_the_fleet_has_answered() {
     settle(&mut rt, 3);
     assert!(top_of(&rt, "Reading…").is_some());
     assert_eq!(said(&rt, NO_MATCHES), 0, "while the fleet is read");
+    assert!(control(&rt, FILTER_SUMMARY).is_none());
 
     let failed = "Fonsos and Projects didn’t answer in time.";
     rt.update(|s, _| {
@@ -144,6 +277,7 @@ fn nothing_matching_is_said_only_once_the_fleet_has_answered() {
     settle(&mut rt, 2);
     assert!(top_of(&rt, failed).is_some());
     assert_eq!(said(&rt, NO_MATCHES), 0, "after the read failed");
+    assert!(control(&rt, FILTER_SUMMARY).is_none());
 
     // One Fonso, in no workspace the filter names. An empty list would put the
     // page for a person without a Fonso in Fleet's place.
@@ -157,7 +291,10 @@ fn nothing_matching_is_said_only_once_the_fleet_has_answered() {
     });
     settle(&mut rt, 2);
     assert!(top_of(&rt, failed).is_none());
-    assert_eq!(said(&rt, NO_MATCHES), 2, "the rail and Fleet");
+    // The window puts the newly arrived Fonso in an open pane; its row is
+    // therefore still listed under Also in this view even though Fleet is empty.
+    assert!(control(&rt, FILTER_SUMMARY).is_none());
+    assert_eq!(said(&rt, NO_MATCHES), 1, "only Fleet");
     let pane = rt
         .state
         .view_of(FIRST)
@@ -173,6 +310,7 @@ fn nothing_matching_is_said_only_once_the_fleet_has_answered() {
     settle(&mut rt, 3);
     assert_eq!(*rt.state.windows.first().rail_list, every_by_name());
     assert_eq!(said(&rt, NO_MATCHES), 0);
+    assert!(control(&rt, FILTER_SUMMARY).is_none());
 }
 
 /// Presses `key`, with the platform's shortcut key when `command`, in the

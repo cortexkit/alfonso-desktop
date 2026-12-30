@@ -440,7 +440,11 @@ fn a_key_forms_commands_take_the_shared_face_at_their_heights() {
     key(&mut rt, Key::Enter);
     assert!(shows(&rt, "Issuer ID"), "Return pressed Add key…");
     let choose = element(&rt, &super::draw::field_key(&store, 2));
-    assert_eq!(choose.label.as_deref(), Some(connect::CHOOSE_FILE));
+    assert_eq!(
+        choose.label.as_deref(),
+        Some("Private key (.p8): Choose file…"),
+        "a screen reader hears which field the file is for"
+    );
     assert_eq!(choose.rect[3], CONTROL_SMALL, "Choose file…");
     assert_eq!(choose.border_color, Some(p.action_rule));
     let cancel = element(&rt, &format!("connect-appstoreconnect-{REFERENCE}-cancel"));

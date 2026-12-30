@@ -75,6 +75,10 @@ pub enum Action {
     Alfonso(String),
     /// Open the details dialog about this Alfonso.
     Details(String),
+    /// Open the retirement review, without retiring the Alfonso.
+    Retire(String),
+    /// Open the archive review, without starting an archive.
+    Archive(String),
     /// Open the hire form for this project, by id.
     Hire(String),
     /// Set or end a hold on the Alfonso that was in view when the list opened.
@@ -115,6 +119,8 @@ impl Action {
     /// Search words that are useful but do not belong in the visible row.
     pub fn aliases(&self) -> Option<&'static str> {
         match self {
+            Self::Retire(_) => Some("delete remove end close down"),
+            Self::Archive(_) => Some("save put away keep"),
             Self::Hold {
                 kind: HoldKind::DoNotDisturb,
                 ..
@@ -200,6 +206,27 @@ pub fn details_row(agent: &Agent) -> Row {
         crate::panes::details_dialog::command_words(&agent.name),
         Lead::Creature(agent.id.clone()),
         Action::Details(agent.id.clone()),
+    )
+}
+
+/// A search-only command for the same retirement review as the details button.
+pub fn retire_row(agent: &Agent) -> Row {
+    Row::new(
+        format!(
+            "{}…",
+            crate::panes::details_dialog::retire_title(&agent.name)
+        ),
+        Lead::Creature(agent.id.clone()),
+        Action::Retire(agent.id.clone()),
+    )
+}
+
+/// A search-only command for the same archive review as the details button.
+pub fn archive_row(agent: &Agent) -> Row {
+    Row::new(
+        format!("{}…", crate::panes::archive::archive_button(&agent.name)),
+        Lead::Creature(agent.id.clone()),
+        Action::Archive(agent.id.clone()),
     )
 }
 
@@ -607,6 +634,46 @@ pub fn select_by(selected: Option<usize>, len: usize, step: isize) -> Option<usi
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retire_and_archive_reviews_match_everyday_words_without_displacing_project_removal() {
+        let agent = crate::dnd::test_agent();
+        let retire = retire_row(&agent);
+        let archive = archive_row(&agent);
+        assert_eq!(retire.action, Action::Retire(agent.id.clone()));
+        assert_eq!(archive.action, Action::Archive(agent.id.clone()));
+        let sections = [
+            Section::new("Fonsos", vec![retire, archive]),
+            Section::new(
+                "Projects",
+                vec![Row::new("Remove project…", Lead::Blank, Action::Settings)],
+            ),
+        ];
+        for (query, expected) in [
+            ("retire", "Retire Clio…"),
+            ("delete", "Retire Clio…"),
+            ("remove", "Retire Clio…"),
+            ("end", "Retire Clio…"),
+            ("close down", "Retire Clio…"),
+            ("archive", "Archive Clio…"),
+            ("save", "Archive Clio…"),
+            ("put away", "Archive Clio…"),
+            ("keep", "Archive Clio…"),
+        ] {
+            let found = filter(&sections, query, |r| (&r.label, r.action.aliases()));
+            assert!(
+                found
+                    .iter()
+                    .flat_map(|s| &s.entries)
+                    .any(|row| row.label == expected),
+                "{query}"
+            );
+        }
+        let found = filter(&sections, "remove project", |r| {
+            (&r.label, r.action.aliases())
+        });
+        assert_eq!(found[0].entries[0].label, "Remove project…");
+    }
 
     #[test]
     fn installing_a_server_is_offered_by_the_words_every_place_uses() {

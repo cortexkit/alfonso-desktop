@@ -4,6 +4,7 @@ use std::fmt;
 
 use serde::{Deserialize, Deserializer, de::Error as _};
 use serde_json::value::RawValue;
+use sha2::{Digest, Sha256};
 use subc_client_rs::{
     CallError, SubcConsumer,
     consumer::{NotSentCause, OutcomeUnknownCause},
@@ -34,6 +35,15 @@ impl Check {
 
     pub fn same_account(&self, other: &Self) -> bool {
         self.account_ref == other.account_ref
+    }
+
+    /// Marks a saved drawing without exposing the account reference or
+    /// preserving any of the check's authority.
+    pub fn display_mark(&self) -> String {
+        let mut mark = Sha256::new();
+        mark.update(b"Alfonso Settings list: Remote Builds account\0");
+        mark.update(self.account_ref.0);
+        format!("{:x}", mark.finalize())
     }
 }
 

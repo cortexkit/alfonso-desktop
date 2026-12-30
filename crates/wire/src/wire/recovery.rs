@@ -30,6 +30,7 @@
 pub mod import;
 pub mod passkey;
 pub mod password;
+pub mod transfer;
 
 #[cfg(feature = "test-support")]
 pub mod fixture_encoding {

@@ -26,8 +26,9 @@ use alfonso_core::approval_registration::{
     PreparedSetupAgain, Ticket,
 };
 use alfonso_core::gate::{Operation, Press};
-use alfonso_core::panes::approval_key::{Observer, RowAction};
+use alfonso_core::panes::approval_key::{KeyState, Observer, RowAction};
 use alfonso_core::panes::computers::LOCAL_ROW;
+use alfonso_core::panes::computers::approvers::Own;
 use alfonso_core::wire::paired_approval::PairingFacts;
 use alfonso_core::wire::paired_approval::registration::StatusReply;
 
@@ -35,6 +36,29 @@ use super::{ApprovalKeys, View, presses};
 use crate::dialog::Dialog;
 use crate::state::{App, WindowId};
 use crate::views::Component;
+
+pub(crate) fn here_approver(s: &App) -> Option<Own> {
+    let keys = &s.data.approval_keys;
+    let view = keys.here_view();
+    if view.state != LocalState::On || !matches!(view.key, KeyState::Found { .. }) {
+        return None;
+    }
+    // On establishes that Connected Devices registered the key we hold. The
+    // vault's own key, if any, belongs to the vault rather than to this app.
+    if view.vault {
+        return None;
+    }
+    s.data.approvers.own(keys.approval_fingerprint.as_deref()?)
+}
+
+impl ApprovalKeys {
+    pub(crate) fn scene_own_approver(&mut self, fingerprint: &str) {
+        if self.here_scene.is_some() {
+            self.approval_fingerprint = Some(fingerprint.to_owned());
+            self.changed();
+        }
+    }
+}
 
 pub(in crate::source::approval_key) mod grant_setup;
 pub(crate) use grant_setup::{GrantControl, capture_grant};
@@ -80,8 +104,14 @@ pub(crate) enum Surface {
     Row(u64),
     /// The paired card with this id, open in the ask dialog.
     Card(String),
+    CatalogReview(u64),
+    ConnectionRule(u64),
+    PermissionConfirm(u64),
     /// One opening of a permission review, not the ordinary approval card.
-    Grant { serial: u64, id: String },
+    Grant {
+        serial: u64,
+        id: String,
+    },
     /// The "Confirm it's you" dialog for this presence request, by its
     /// computer and request id.
     Dialog((String, String)),
@@ -397,6 +427,11 @@ fn persons_window(s: &App, window: WindowId) -> bool {
 fn shows(s: &App, dialog: &Dialog, surface: &Surface) -> bool {
     match (dialog, surface) {
         (Dialog::Ask(opened), Surface::Card(id)) => opened.id == *id,
+        (Dialog::CatalogReview(opened), Surface::CatalogReview(id)) => opened.opening_id() == *id,
+        (Dialog::ConnectionRules(opened), Surface::ConnectionRule(id)) => opened.shows_add(*id),
+        (Dialog::PermissionConfirm(opened), Surface::PermissionConfirm(id)) => {
+            opened.serial() == *id
+        }
         (Dialog::Ask(opened), Surface::Grant { serial, id }) => {
             opened.serial() == *serial && opened.id == *id && opened.permission_place(s).is_some()
         }

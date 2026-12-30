@@ -131,6 +131,26 @@ impl Status {
     }
 }
 
+fn answer_label(card: &Card, decision: Decision, zone: &Zone) -> String {
+    use alfonso_core::panes::ask_dialog::approval::permission as words;
+    if card.is_grant() {
+        return match decision {
+            Decision::Allow => words::project(card.grant_review().map(|review| &**review), zone)
+                .map_or_else(|_| "Allow".into(), |view| view.grant_label.into_owned()),
+            Decision::Decline => words::DECLINE.into(),
+        };
+    }
+    let (effect, default) = match decision {
+        Decision::Allow => ("grant", "Approve"),
+        Decision::Decline => ("decline", words::DECLINE),
+    };
+    card.options
+        .iter()
+        .find(|option| option.effect == effect)
+        .map_or(default, |option| option.label.as_str())
+        .to_owned()
+}
+
 /// What one window's permission review draws for answering, as the last
 /// poll that had cause to work it out found it. Each row is drawn under its
 /// binding, a number no other press has had, and a press names the binding
@@ -1008,6 +1028,7 @@ fn work(s: &mut App, now: i64) -> Vec<u64> {
         return Vec::new();
     };
     let data = &mut s.data;
+    let declarations = data.approval_declarations();
     let device = data.approval_keys.current_device();
     let routes = live.routes(
         &data.sign_ins_transport_epoch,
@@ -1187,11 +1208,7 @@ fn work(s: &mut App, now: i64) -> Vec<u64> {
                 if let Some(decision) = attempt.decision {
                     speech.push((
                         window,
-                        match decision {
-                            Decision::Allow => feedback::GRANTED,
-                            Decision::Decline => feedback::DECLINED,
-                        }
-                        .to_owned(),
+                        feedback::answered(&answer_label(&held.found.card, decision, &zone)),
                     ));
                 }
                 if confirmed {
@@ -1204,7 +1221,7 @@ fn work(s: &mut App, now: i64) -> Vec<u64> {
             }
             (Completion::Answered(AnswerOutcome::Refused, _), _) => {
                 held.note = Some(Note::Refused);
-                speech.push((window, feedback::answer_refused("")));
+                speech.push((window, feedback::answer_refused(Status::Refused.words())));
             }
             (Completion::Answered(AnswerOutcome::VaultRefused(why), _), _) => {
                 held.note = Some(Note::VaultRefused(why));
@@ -1246,7 +1263,9 @@ fn work(s: &mut App, now: i64) -> Vec<u64> {
             zone: &zone,
         };
         let reread = reread::settle(driver, live, &mut owners, now);
-        recover::reads(driver, live, &mut owners, now) || reread || !answered.is_empty()
+        recover::reads(driver, live, &mut owners, now, declarations)
+            || reread
+            || !answered.is_empty()
     });
     let current = Current {
         approvals: &data.approvals,
@@ -1318,7 +1337,7 @@ fn work(s: &mut App, now: i64) -> Vec<u64> {
         routes: &routes,
         zone: &zone,
     };
-    reread::begin(driver, live, &mut owners, now);
+    reread::begin(driver, live, &mut owners, now, declarations);
     recover::offer(driver);
     let drawn: BTreeMap<u64, Drawn> = {
         let driver = &*driver;
@@ -1925,6 +1944,7 @@ fn spend(s: &mut App, window: WindowId, press: GrantPress, by: By<'_>, at: Insta
         .confirmation()
         .and_then(|facts| signer(s, press.window, facts));
     let data = &mut s.data;
+    let declarations = data.approval_declarations();
     let device = data.approval_keys.current_device();
     let routes = live.routes(
         &data.sign_ins_transport_epoch,
@@ -2004,7 +2024,7 @@ fn spend(s: &mut App, window: WindowId, press: GrantPress, by: By<'_>, at: Insta
                 };
                 held.reread_due = false;
                 held.reading = Some(reread::Reading {
-                    number: live.read_grant_card(read, recover::Of::Review),
+                    number: live.read_grant_card(read, recover::Of::Review, declarations),
                     then: Some(reread::Press { job, signer }),
                 });
                 held.attempt = Some(Attempt {

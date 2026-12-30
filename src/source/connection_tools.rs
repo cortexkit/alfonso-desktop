@@ -27,7 +27,8 @@ use std::time::Duration;
 
 use alfonso_core::panes::connections::tools::shared::{Shared, Stamp};
 use alfonso_core::panes::connections::tools::target::Target;
-use alfonso_core::panes::connections::tools::write::{Batch, Write};
+use alfonso_core::panes::connections::tools::write::{Action, Batch, Write};
+use alfonso_core::wire::Op;
 use alfonso_core::wire::connections::Overview;
 use alfonso_core::wire::connections::tools::{self as wire, List, ListError, Refusal, Refused};
 
@@ -181,7 +182,12 @@ pub(crate) fn write(s: &mut App, write: Write) {
         return;
     };
     let request = write.request();
-    let options = write.deadline().options();
+    let op = if write.action == Action::Approve {
+        Op::ConnectionsToolsApprove
+    } else {
+        Op::ConnectionsToolsSet
+    };
+    let options = write.deadline().options(op);
     let went = connections::send_with(s, request, Duration::ZERO, options, move |reply| {
         Event::Wrote(sent, write.reply(reply))
     });
@@ -213,7 +219,7 @@ pub(crate) fn batch_going(s: &mut App, batch: &Batch) -> Option<Stamp> {
 /// Sends `batch`, noted at `sent` ([`batch_going`]), once.
 pub(crate) fn approve(s: &mut App, batch: Batch, sent: Stamp) {
     let request = batch.request();
-    let options = batch.deadline().options();
+    let options = batch.deadline().options(Op::ConnectionsToolsApprove);
     let went = connections::send_with(s, request, Duration::ZERO, options, move |reply| {
         Event::Approved(sent, batch.reply(reply))
     });

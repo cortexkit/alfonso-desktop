@@ -1,12 +1,6 @@
-//! The command list and links to a page or a setting. A row offered while
-//! the answer was held, and pressed after it was lost, does nothing: by a
-//! pointer on the row as it was drawn, by Return on the row still picked,
-//! or after the list closed but before the press was carried out. A press
-//! carried out once a denial, another account's answer, a sign-out or the
-//! answer's deadline had come does nothing either, even when it came while
-//! the press waited; a renewal of the same answer keeps it. A link to
-//! a withheld page, or to a setting of the group, opens and reveals
-//! nothing, and an edit through it changes nothing.
+//! Navigation isn't a write: a command can open its page while the same
+//! account's answer is being read again. It cannot navigate to a withheld
+//! page or follow a different account's answer.
 
 use super::*;
 
@@ -26,7 +20,7 @@ fn on_settings(rt: &Runtime<App>) -> bool {
     settings_pane(&rt.state, FIRST).is_some()
 }
 
-fn pending_under_a() -> (Runtime<App>, offline::Watch) {
+fn reading_in_another_window() -> (Runtime<App>, offline::Watch) {
     let (mut rt, watch) = away_with_answer();
     rt.update(|s, _| s.open_test_window("B"));
     rt.set_window_key(Some("B"));
@@ -35,6 +29,11 @@ fn pending_under_a() -> (Runtime<App>, offline::Watch) {
     settle(&mut rt, 3);
     assert!(settings_pane(&rt.state, Some("B")).is_some());
     assert!(!on_settings(&rt));
+    (rt, watch)
+}
+
+fn pending_under_a() -> (Runtime<App>, offline::Watch) {
+    let (mut rt, watch) = reading_in_another_window();
     prefrontal_row(&mut rt);
     rt.key(KeyEvent {
         key: Key::Enter,
@@ -86,7 +85,7 @@ fn remote_command_belongs_to_the_original_account() {
 /// retires the answer before the command picked under that answer is
 /// carried out.
 #[test]
-fn remote_command_waits_for_a_renewal_checked_after_the_clock() {
+fn remote_command_can_use_the_last_clear_answer_when_a_renewal_is_unusable() {
     let (mut rt, _watch) = pending_under_a();
     clock(&rt).set(START + 20);
     rt.frame(0.);
@@ -95,15 +94,13 @@ fn remote_command_waits_for_a_renewal_checked_after_the_clock() {
     rt.update(|s, _| assert!(offline::answer(&mut s.data, &positive(ACCOUNT, START + 10))));
     settle(&mut rt, 4);
     assert_eq!(proof(&rt), None);
-    assert!(!on_settings(&rt), "the command used the answer it renews");
+    assert!(on_settings(&rt), "the unusable reply did not hide the page");
 }
 
 /// The answer's deadline passes before the command is carried out. A
-/// renewal of the same account taken then follows an expired answer rather
-/// than continuing it, so it is a new answer, and the command picked under
-/// the old one does nothing.
+/// renewal of the same account still leaves the command with its account.
 #[test]
-fn remote_command_ends_with_its_answers_deadline() {
+fn remote_command_survives_its_answers_deadline() {
     let (mut rt, _watch) = pending_under_a();
     clock(&rt).set(START + VALID);
     rt.update(|s, _| {
@@ -114,7 +111,7 @@ fn remote_command_ends_with_its_answers_deadline() {
     });
     settle(&mut rt, 4);
     assert!(proof(&rt).is_some(), "the renewal is held");
-    assert!(!on_settings(&rt), "the command outlived its answer");
+    assert!(on_settings(&rt), "the account hasn't changed");
 }
 
 /// The computer's own account signs out, in the account's inbox before
@@ -176,12 +173,10 @@ fn enter_before_the_poll(s: &mut App, tx: &mut rune::Tx) {
 #[test]
 fn a_command_pressed_after_its_page_was_withheld_does_nothing() {
     // Return on the row still picked, before the list is refreshed.
-    let (mut rt, watch) = away_with_answer();
+    let (mut rt, watch) = reading_in_another_window();
     prefrontal_row(&mut rt);
-    rt.update(|s, tx| {
-        watch.end(&mut s.data);
-        enter_before_the_poll(s, tx);
-    });
+    deny(&mut rt, &watch);
+    rt.update(enter_before_the_poll);
     settle(&mut rt, 3);
     assert!(commands_open(&rt), "the list stays open");
     assert!(!on_settings(&rt), "the window stays where it was");
@@ -191,16 +186,16 @@ fn a_command_pressed_after_its_page_was_withheld_does_nothing() {
     );
 
     // A pointer where the row was drawn.
-    let (mut rt, watch) = away_with_answer();
+    let (mut rt, watch) = reading_in_another_window();
     let row = prefrontal_row(&mut rt);
-    rt.update(|s, _| watch.end(&mut s.data));
+    deny(&mut rt, &watch);
     click(&mut rt, row);
     settle(&mut rt, 3);
     assert!(commands_open(&rt), "the list stays open");
     assert!(!on_settings(&rt));
 
-    // Return with the answer held closes the list; the answer is lost
-    // before the press is carried out.
+    // Return with the answer held closes the list. A catalog suspension
+    // before the action runs isn't a denial and doesn't stop navigation.
     let (mut rt, watch) = away_with_answer();
     prefrontal_row(&mut rt);
     rt.key(KeyEvent {
@@ -213,7 +208,7 @@ fn a_command_pressed_after_its_page_was_withheld_does_nothing() {
     rt.update(|s, _| watch.end(&mut s.data));
     settle(&mut rt, 4);
     assert!(rt.state.windows.first().pending_command.is_none());
-    assert!(!on_settings(&rt), "the window stays where it was");
+    assert!(on_settings(&rt), "the window opened Settings");
 
     // With the answer held the same press opens the page.
     let (mut rt, _watch) = away_with_answer();
@@ -223,10 +218,9 @@ fn a_command_pressed_after_its_page_was_withheld_does_nothing() {
     assert_eq!(own_page(&rt), Page::Module(PREFRONTAL.into()));
 }
 
-/// Return made after the answer's deadline on the wall clock, before any
-/// poll noticed it, finds the row withheld: the list stays open.
+/// Return on an expired answer can still open the page without write proof.
 #[test]
-fn a_command_pressed_after_the_answers_deadline_does_nothing() {
+fn a_command_pressed_after_the_answers_deadline_opens_the_page() {
     let (mut rt, _watch) = away_with_answer();
     prefrontal_row(&mut rt);
     let wall = clock(&rt);
@@ -234,10 +228,9 @@ fn a_command_pressed_after_the_answers_deadline_does_nothing() {
         wall.set(START + VALID);
         enter_before_the_poll(s, tx);
     });
-    assert_eq!(proof(&rt), None);
     settle(&mut rt, 3);
-    assert!(commands_open(&rt), "the list stays open");
-    assert!(!on_settings(&rt));
+    assert_eq!(proof(&rt), None);
+    assert!(on_settings(&rt));
 }
 
 /// Without the answer a link to Remote Builds, to Prefrontal or to the
@@ -292,7 +285,7 @@ fn links_to_withheld_places_open_reveal_and_edit_nothing() {
         })
         .expect("the search finds the group's setting")
         .rect;
-    rt.update(|s, _| watch.end(&mut s.data));
+    deny(&mut rt, &watch);
     click(&mut rt, hit);
     settle(&mut rt, 3);
     assert!(!control(&rt, LIMIT));

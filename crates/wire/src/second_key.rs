@@ -25,7 +25,6 @@ use serde_json::json;
 use subc_client_rs::CallError;
 
 use crate::approval_registration::{ApprovalKey, Fingerprint};
-use crate::permission_sign::offered;
 use crate::wire::paired_approval::local::LocalPlan;
 use crate::wire::paired_approval::registration::ApprovalPublicKey;
 use crate::wire::paired_approval::tap_key::{
@@ -634,7 +633,7 @@ impl Rules {
         let Some((epoch, first)) = self.epoch.zip(self.first.clone()) else {
             return calls;
         };
-        if !offered() || !self.stands || self.served_at(epoch) != Some(BOTH) {
+        if !self.stands || self.served_at(epoch) != Some(BOTH) {
             return calls;
         }
         if self.vault.said == Vault::Unread && self.vault.pause.over(now_ms) {
@@ -784,11 +783,7 @@ impl Rules {
     /// approval key `first`, and Connected Devices there names it.
     pub fn ready(&self, first: &ApprovalKey, place: &Place, link: u64) -> Option<TapKey> {
         let epoch = self.epoch?;
-        if !offered()
-            || !self.stands
-            || self.first.as_ref() != Some(first)
-            || !self.served_at(epoch)?.vault
-        {
+        if !self.stands || self.first.as_ref() != Some(first) || !self.served_at(epoch)?.vault {
             return None;
         }
         let Vault::Held(statement) = &self.vault.said else {
@@ -827,8 +822,7 @@ impl Rules {
         let lately = self.tried.as_ref().is_some_and(|(key, tried)| {
             key == first && (0..NOT_AGAIN_MS).contains(&(now_ms - tried))
         });
-        let may = offered()
-            && self.stands
+        let may = self.stands
             && self.first.as_ref() == Some(first)
             && self.served_at(epoch) == Some(BOTH)
             && known

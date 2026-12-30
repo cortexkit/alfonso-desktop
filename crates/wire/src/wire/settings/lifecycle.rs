@@ -127,6 +127,8 @@ pub struct Description {
     pub plan_level_all: bool,
     /// Whole-computer restore is a service operation, not a file export.
     pub restore_run: bool,
+    /// Whether this daemon lists the operation that ends a part's current drain.
+    pub drain_now: bool,
 }
 
 impl Description {
@@ -147,6 +149,7 @@ pub async fn describe_typed(consumer: &SubcConsumer) -> Result<Description, Call
     let mut described =
         description(&reply.capabilities, reply.disk.as_ref()).with_machine_id(reply.machine_id);
     described.operator_prompt = reply.operator_prompt;
+    described.drain_now = crate::wire::health::offers_drain_now(&reply.subc_ops);
     Ok(described)
 }
 
@@ -166,6 +169,7 @@ pub fn description(
         settings_protection: serves(SETTINGS_PROTECTION),
         plan_level_all: serves(super::safety::PLAN_LEVEL_ALL),
         restore_run: serves(crate::wire::restore_run::CAPABILITY),
+        drain_now: false,
     }
 }
 

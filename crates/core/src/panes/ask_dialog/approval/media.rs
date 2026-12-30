@@ -3,20 +3,21 @@
 //! but take amounts only from the approval, never from today's budget.
 
 use crate::panes::spending::money;
-use crate::wire::consent::media::{Balance, Mode, Period, Reason, Rule, Subject};
-use crate::wire::consent::{SpendScope, Spending};
+use crate::wire::consent::media::{Balance, Period, Subject};
+use crate::wire::consent::{Card, SpendScope, Spending};
 
-pub const TITLE: &str = "Generated media";
-pub const APPROVE: &str = "Approve once";
-pub const DENY: &str = "Deny";
+pub(super) const DECLINE: &str = "Don’t allow";
 
-/// Both the terms and the button promise a one-time grant. Other choices
-/// keep their original wording on the ordinary approval sheet.
-pub fn one_time_choices(card: &crate::wire::consent::Card) -> bool {
+/// Only a recognized one-time request can replace the card's filed prose
+/// with the structured quote. Other requests keep their full wording.
+pub fn scope(card: &Card) -> Option<&SpendScope> {
+    let scope = card.spend_scope.as_ref()?;
     let [allow, deny] = card.options.as_slice() else {
-        return false;
+        return None;
     };
-    allow.id == "allow_once"
+    (matches!(scope.kind, Spending::Media(_))
+        && scope.agent_id.is_some()
+        && allow.id == "allow_once"
         && allow.effect == "grant"
         && allow.label == "Allow once"
         && deny.id == "deny"
@@ -25,19 +26,17 @@ pub fn one_time_choices(card: &crate::wire::consent::Card) -> bool {
         && card
             .options
             .iter()
-            .all(|choice| choice.detail.is_none() && !choice.danger)
+            .all(|choice| choice.detail.is_none() && !choice.danger))
+    .then_some(scope)
 }
 
-pub struct Card {
+pub struct Quote {
     pub headline: String,
-    pub agent: String,
     pub project: Option<String>,
     pub model: String,
-    pub estimate: String,
+    pub cost: String,
     pub reserve: Option<String>,
-    pub reason: String,
     pub crossings: Option<Crossings>,
-    pub terms: String,
 }
 
 pub struct Crossings {
@@ -86,32 +85,9 @@ fn left(balance: &Balance) -> String {
     )
 }
 
-fn rule_words(rule: &Rule, name: &impl Fn(&Subject) -> String) -> String {
-    let action = match rule.mode {
-        Mode::Ask => "Ask every time".to_owned(),
-        Mode::Limit {
-            period,
-            limit_nanos,
-            ..
-        } => {
-            let value = amount(limit_nanos);
-            match period {
-                Period::Once => format!("One-off {value}"),
-                Period::Day => format!("{value} a day"),
-                Period::Month => format!("{value} a month"),
-            }
-        }
-    };
-    format!(
-        "{} · {} · {action}",
-        name(&rule.subject),
-        kind(&rule.covers)
-    )
-}
-
 /// `lookup` reads a name by subject kind and exact id. A missing name is
 /// not evidence that the charge belongs to the person or another Alfonso.
-pub fn show(scope: &SpendScope, lookup: impl Fn(&str, &str) -> Option<String>) -> Option<Card> {
+pub fn show(scope: &SpendScope, lookup: impl Fn(&str, &str) -> Option<String>) -> Option<Quote> {
     let Spending::Media(request) = &scope.kind else {
         return None;
     };
@@ -137,11 +113,6 @@ pub fn show(scope: &SpendScope, lookup: impl Fn(&str, &str) -> Option<String>) -
             .and_then(|id| resolved(&subject.scope, id))
             .unwrap_or_else(|| fallback.into())
     };
-    let reason = match media.reason {
-        Reason::DefaultAsk => "No allowance set · Ask every time (default)".into(),
-        Reason::Limit => "Spending limit".into(),
-        Reason::RuleAsk | Reason::Allowance => rule_words(media.rule.as_ref()?, &name),
-    };
     let mut lines = Vec::new();
     for allowance in &media.allowances {
         let balance = &allowance.balance;
@@ -159,17 +130,16 @@ pub fn show(scope: &SpendScope, lookup: impl Fn(&str, &str) -> Option<String>) -
         } else {
             name(&balance.subject)
         };
-        lines.push(format!("{whose} · Spending limit: {}", left(balance)));
+        lines.push(format!("{whose}: {}", left(balance)));
     }
     let crossings = (!lines.is_empty()).then(|| {
         let heading = match (media.allowances.len(), media.limits.len()) {
-            (1, 0) => "This request exceeds a media allowance.",
-            (2, 0) => "This request exceeds two allowances.",
-            (_, 0) => "This request exceeds several allowances.",
-            (0, 1) => "This request exceeds a spending limit.",
-            (0, _) => "This request exceeds several spending limits.",
-            (1, 1) => "This request exceeds a media allowance and a spending limit.",
-            _ => "This request exceeds these allowances and spending limits.",
+            (1, 0) => "This goes over a media allowance.",
+            (_, 0) => "This goes over several media allowances.",
+            (0, 1) => "This goes over a spending limit.",
+            (0, _) => "This goes over several spending limits.",
+            (1, 1) => "This goes over a media allowance and a spending limit.",
+            _ => "This goes over several allowances and limits.",
         };
         Crossings { heading, lines }
     });
@@ -178,28 +148,19 @@ pub fn show(scope: &SpendScope, lookup: impl Fn(&str, &str) -> Option<String>) -
     let reserve = media
         .max_cost_nanos
         .filter(|hold| *hold > media.est_cost_nanos);
-    let mut terms = match media.kind.as_str() {
-        "video" | "image" | "speech" | "transcription" | "music" => {
-            "Approve once covers this request only.".to_owned()
-        }
-        _ => "Approve once covers this request only (unknown media type).".to_owned(),
-    };
-    if let Some(hold) = reserve {
-        terms.push_str(&format!(
-            " The provider may charge more than {}.",
-            price(hold)
-        ));
-    }
-    Some(Card {
+    let cost = price(media.est_cost_nanos);
+    Some(Quote {
         headline: format!("{agent} wants to make {}", media.output),
-        agent,
         project,
         model: format!("{} · {}", media.model, media.provider),
-        estimate: price(media.est_cost_nanos),
-        reserve: reserve.map(|hold| format!("· {} to reserve", price(hold))),
-        reason,
+        cost: if reserve.is_some() {
+            format!("About {cost}")
+        } else {
+            cost
+        },
+        reserve: reserve
+            .map(|hold| format!("{} is reserved. The provider may charge more.", price(hold))),
         crossings,
-        terms,
     })
 }
 

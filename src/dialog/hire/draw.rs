@@ -918,7 +918,7 @@ fn dropdown(
         .menu
         .as_ref()
         .is_some_and(|menu| menu.anchored_to(key));
-    crate::menu::trigger(choice(s, key, label, shown, open), menu_open)
+    crate::menu::trigger(choice(s, key, label, shown, None, open), menu_open)
 }
 
 /// A field of the Runs on row. A press, or Return or Space while it holds the
@@ -930,14 +930,20 @@ fn choice(
     key: &'static str,
     label: &'static str,
     shown: &Label,
+    note: Option<&str>,
     open: impl Fn(&mut App, &mut Tx) + 'static,
 ) -> El {
     let open = std::rc::Rc::new(open);
     let by_key = open.clone();
-    let field = menu_field::choice(&s.palette, &shown.name, shown.detail.as_deref(), true);
+    let field =
+        menu_field::choice_with_note(&s.palette, &shown.name, note, shown.detail.as_deref(), true);
+    let mut spoken = shown.spoken();
+    if let Some(note) = note {
+        spoken = spoken.replacen(&shown.name, &format!("{}, {note}", shown.name), 1);
+    }
     face(field)
         .key(key)
-        .label(format!("{label}, {}", shown.spoken()))
+        .label(format!("{label}, {spoken}"))
         .on_press(move |s: &mut App, tx: &mut Tx| open(s, tx))
         .on_key(move |s: &mut App, ev, tx| {
             let opens =
@@ -1094,6 +1100,7 @@ fn runs_on(s: &InWindow, opened: &Opened) -> Held {
                         name: "Choose a model…".into(),
                         detail: None,
                     }),
+                form.model_effort_note(),
                 for_form(opened, open_models),
             ))
         };

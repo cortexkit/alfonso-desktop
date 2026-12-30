@@ -63,6 +63,9 @@ pub(crate) struct Window {
     /// A picture of an open panel gives it the keyboard once it is laid
     /// out, as the press that opens it would.
     scene_focus: bool,
+    /// A rendered scene can show the filter button holding the keyboard
+    /// without opening its panel.
+    pub(super) scene_focus_filter: bool,
 }
 
 /// An open panel and the control that opened it, which the keyboard goes

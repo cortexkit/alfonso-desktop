@@ -1724,7 +1724,7 @@ mod signed_allow {
 
         /// What a list declares while the app answers no fleet card, written
         /// out: such a list hides them.
-        const HIDING: [&str; 20] = [
+        const HIDING: [&str; 22] = [
             "option-group",
             "secret-use-approval",
             "sandbox-escape-approval",
@@ -1743,12 +1743,14 @@ mod signed_allow {
             "flow-install-fleet-statements",
             "served-time",
             "secret-rule-port",
+            "folder-choice",
+            "option-grant",
             "config-plan",
             "config-plan-files",
         ];
 
         /// What it declares while the app answers them, written out.
-        const DECLARING: [&str; 25] = [
+        const DECLARING: [&str; 28] = [
             "option-group",
             "secret-use-approval",
             "sandbox-escape-approval",
@@ -1772,6 +1774,9 @@ mod signed_allow {
             "secret-hour",
             "grant-hour",
             "secret-sign-in",
+            "secret-program-input",
+            "folder-choice",
+            "option-grant",
             "config-plan",
             "config-plan-files",
         ];

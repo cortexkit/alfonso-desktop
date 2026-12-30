@@ -4,24 +4,52 @@
 
 use std::collections::{BTreeSet, HashSet};
 
-use cortexkit_usage_steps::{Cursor, StepSource, Verdict};
+use cortexkit_usage_steps::{Cause, Cursor, StepSource, Verdict};
 use serde::{Deserialize, Serialize};
 
 use super::{Bar, Session, Shared, decode};
 
 mod changes;
+mod feed;
 pub use changes::{Changed, Changes, Hosts, Interval};
+pub use feed::{follow, local_offer, paired_operation};
 
 const DEFAULT_BARS: usize = 50;
 const MAX_SESSIONS: usize = 200;
 const MAX_BARS: usize = 1_000;
 const MAX_TOTAL: usize = 10_000;
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Version {
+    #[default]
+    V1,
+    V2,
+}
+
+impl Version {
+    pub const fn capability(self) -> &'static str {
+        match self {
+            Self::V1 => "usage-steps-summary/v1",
+            Self::V2 => "usage-steps-summary/v2",
+        }
+    }
+
+    fn parameter(self) -> Option<u8> {
+        match self {
+            // Older trackers do not recognise the version member at all.
+            Self::V1 => None,
+            Self::V2 => Some(2),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize)]
 pub struct Request {
     sessions: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     limit: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    version: Option<u8>,
 }
 
 impl Request {
@@ -35,17 +63,26 @@ impl Request {
         let mut requests = Vec::new();
         loop {
             let sessions = ids.by_ref().take(count).collect();
-            requests.push(Self { sessions, limit });
+            requests.push(Self {
+                sessions,
+                limit,
+                version: None,
+            });
             if ids.len() == 0 {
                 return requests;
             }
         }
     }
 
+    pub fn with_version(mut self, version: Version) -> Self {
+        self.version = version.parameter();
+        self
+    }
+
     /// Check the entire selection before taking its position. A missing
     /// session is not the empty row the service sends for a quiet chat.
     pub fn read(&self, bytes: &[u8]) -> Result<Snapshot, String> {
-        let reply: Reply = decode(bytes).map_err(|error| error.to_string())?;
+        let reply: Reply = read_reply(bytes)?;
         let mut wanted: HashSet<_> = self.sessions.iter().map(String::as_str).collect();
         let mut sessions = Vec::with_capacity(wanted.len());
         let mut bounds = Vec::with_capacity(wanted.len());
@@ -86,7 +123,7 @@ impl Request {
                     || step.harness.is_empty()
                     || step.occurred_at_ms < oldest_ms
                     || position > (latest.occurred_at_ms, latest.order)
-                    || !seen.insert(step.step_ref.as_str())
+                    || !seen.insert((step.harness.as_str(), step.step_ref.as_str()))
                     || last.is_some_and(|p| p >= position)
                 {
                     return Err("invalid or unordered step in current chat".into());
@@ -196,7 +233,31 @@ pub struct Mini {
     #[serde(default)]
     pub estimated: Vec<String>,
     pub verdict: Verdict,
+    #[serde(flatten)]
+    pub(super) detail: Detail,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub(super) struct Detail {
+    pub turn: Option<String>,
+    pub service_tier_applied: Option<String>,
+    pub service_tier_served: Option<String>,
+    pub cause: Option<Cause>,
+    pub view_version: Option<u64>,
+}
+
+fn read_reply<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T, String> {
+    decode(bytes).map_err(|error| {
+        crate::wire::result_or_bare(bytes)
+            .ok()
+            .and_then(|value| {
+                super::refusal(&value).map(|(code, message)| format!("{code}: {message}"))
+            })
+            .unwrap_or_else(|| error.to_string())
+    })
 }
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod v2_preview;

@@ -12,9 +12,11 @@ alfonso-pdf-wire = { path = "../pdf-wire" }
 base64.workspace = true
 cause-words.workspace = true
 chat-outbox.workspace = true
+phone-approval.workspace = true
 sentences.workspace = true
 chrono.workspace = true
 cingulate-grant.workspace = true
+cingulate-statements = "=0.5.0"
 cortexkit-fleet-records.workspace = true
 dirs.workspace = true
 cortexkit-usage-steps.workspace = true
@@ -93,7 +95,6 @@ test-support = ["alfonso-chat/test-support"]
 # measurement program. Shipped builds have it, so nothing else may hang on it.
 page-samples = []
 # The app's feature of the same name.
-permissions-preview = []
 
 [dev-dependencies]
 alfonso-chat = { workspace = true, features = ["test-support"] }

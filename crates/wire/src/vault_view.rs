@@ -65,6 +65,8 @@ pub struct ItemView {
     /// A program's rows, as label and value; the command's value is drawn
     /// monospaced.
     pub rows: Vec<(String, String)>,
+    /// One run whose paths and argument lines must be shown separately.
+    pub program_input: Option<ProgramInputView>,
     /// What the agent says about what sudo will do, drawn apart and softer
     /// than the facts above: the agent's claims, not the statement's facts.
     pub claims: Vec<String>,
@@ -73,6 +75,12 @@ pub struct ItemView {
     /// The signed records behind some of the durations, when the request
     /// offers them ([`FleetUse::records`]); empty on every other request.
     pub records: Vec<RecordView>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProgramInputView {
+    pub paths: Vec<String>,
+    pub arguments: Vec<String>,
 }
 
 /// What allowing a request with one of its records means, where that differs
@@ -195,6 +203,7 @@ fn place(use_: &SecretUse, computer: impl FnOnce() -> String) -> Option<Place> {
                 },
                 under: format!("As {user}"),
             },
+            LocalTarget::ProgramInput(_) => return None,
         },
         SecretUse::Other(_) => return None,
     })
@@ -239,6 +248,9 @@ pub const ISSUED_BY: &str = "Issued by";
 pub const THIS_COMPUTER: &str = "This computer";
 /// The same for a paired computer whose name isn't known yet.
 pub const ANOTHER_COMPUTER: &str = "Another computer";
+/// What a vault approval says when its card is gone and the read can't say why.
+pub const LOOK_IN_PERMISSIONS: &str =
+    "Couldn’t confirm the approval. Look in Permissions to see whether it counts.";
 
 impl Route<'_> {
     /// The Computer row's value: this computer, the paired computer's name,
@@ -287,13 +299,13 @@ pub fn view_on(
         VaultCard::SecretUse { items } => {
             let local = match items.as_slice() {
                 [item] => match &item.decoded.use_ {
-                    SecretUse::Local(local) => Some(local),
+                    SecretUse::Local(local) => Some((local, &item.decoded)),
                     _ => None,
                 },
                 _ => None,
             };
-            let header = if let Some(local) = local {
-                local_header(local, names)
+            let header = if let Some((local, statement)) = local {
+                local_header(local, statement, names)
             } else if let [item] = items.as_slice() {
                 signs_in(&item.decoded)
                     .unwrap_or_else(|| wants(&item_view(&item.decoded, head, names)))
@@ -367,7 +379,7 @@ fn fleet_view(
     let header = match &statement.use_ {
         SecretUse::Local(local) => Some(match &local.target {
             LocalTarget::Sudo { .. } => sudo_question(&route.in_sentence()),
-            LocalTarget::Ssh { .. } => local_header(local, names),
+            _ => local_header(local, statement, names),
         }),
         _ => {
             signs_in(statement).or_else(|| named.then(|| wants(&item_view(statement, None, names))))
@@ -427,16 +439,22 @@ fn fleet_view(
         }
     }
     item.durations = narrowest_first(&item.durations);
-    item.rows = [
-        (COMPUTER.to_string(), route.row()),
-        (ISSUED_BY.to_string(), issuer),
-    ]
-    .into_iter()
-    .chain(match &statement.use_ {
-        SecretUse::Local(local) => program_rows(local),
-        _ => Vec::new(),
-    })
-    .collect();
+    let computer = if item.program_input.is_some() {
+        match route {
+            Route::Here => names.this_computer().unwrap_or_else(|| issuer.clone()),
+            Route::Paired(name) => name.map_or_else(|| issuer.clone(), str::to_owned),
+        }
+    } else {
+        route.row()
+    };
+    let shows_issuer = item.program_input.is_none() || computer != issuer;
+    item.rows = std::iter::once((COMPUTER.to_string(), computer))
+        .chain(shows_issuer.then(|| (ISSUED_BY.to_string(), issuer)))
+        .chain(match &statement.use_ {
+            SecretUse::Local(local) => program_rows(local),
+            _ => Vec::new(),
+        })
+        .collect();
     VaultView {
         kind: VaultKind::SecretUse,
         header,
@@ -558,6 +576,19 @@ fn item_view(statement: &SecretStatement, head: Option<&str>, names: &impl Names
     // A statement that names nobody has nobody to say it of.
     let who = agent.as_ref().filter(|_| statement.agent_id.is_some());
     let signs_in = who.and_then(|who| may_sign_in(statement, &who.text));
+    let program_input = match &statement.use_ {
+        SecretUse::Local(LocalUse {
+            target: LocalTarget::ProgramInput(run),
+            ..
+        }) => Some(ProgramInputView {
+            paths: std::iter::once(&run.path)
+                .chain(&run.file)
+                .cloned()
+                .collect(),
+            arguments: run.argument_lines.clone(),
+        }),
+        _ => None,
+    };
     ItemView {
         request_id: statement.request_id.clone(),
         expires_at: statement.request_expires_at_ms,
@@ -578,14 +609,20 @@ fn item_view(statement: &SecretStatement, head: Option<&str>, names: &impl Names
             (secret.name.clone(), under)
         }),
         place: place(&statement.use_, || computer_name(names)),
-        use_lines: match signs_in {
-            Some(sentence) => vec![sentence],
-            None => use_lines(&statement.use_, statement.version),
+        use_lines: match (&statement.use_, &statement.secret, signs_in) {
+            (SecretUse::Local(local), Some(secret), _) if program_input.is_some() => vec![format!(
+                "{} gets “{}” itself. CortexKit can’t check what it does with it.",
+                local.program,
+                crate::visible_text::confirmation(&secret.name)
+            )],
+            (_, _, Some(sentence)) => vec![sentence],
+            _ => use_lines(&statement.use_, statement.version),
         },
         rows: match &statement.use_ {
             SecretUse::Local(local) => local_rows(local, names),
             _ => Vec::new(),
         },
+        program_input,
         claims: match &statement.use_ {
             SecretUse::Local(local) => local_claims(local),
             _ => Vec::new(),
@@ -732,7 +769,7 @@ fn ssh_target(user: &str, host: &str, port: u64) -> String {
     }
 }
 
-fn local_header(local: &LocalUse, names: &impl Names) -> String {
+fn local_header(local: &LocalUse, statement: &SecretStatement, names: &impl Names) -> String {
     match &local.target {
         LocalTarget::Sudo { .. } => sudo_question(&computer_name(names)),
         LocalTarget::Ssh { user, host, port } => {
@@ -740,6 +777,26 @@ fn local_header(local: &LocalUse, names: &impl Names) -> String {
                 "Log in to {} with the ssh key?",
                 ssh_target(user, host, *port)
             )
+        }
+        LocalTarget::ProgramInput(_) => {
+            let password = crate::visible_text::confirmation(
+                statement
+                    .secret
+                    .as_ref()
+                    .map_or("", |secret| secret.name.as_str()),
+            );
+            let program = &local.program;
+            match statement.agent_id.as_deref() {
+                Some(id) => {
+                    let who = names
+                        .agent(id)
+                        .filter(|name| !name.is_empty())
+                        .unwrap_or_else(|| "A Fonso".into());
+                    let who = crate::visible_text::confirmation(&who);
+                    format!("{who} wants to run {program} with “{password}”")
+                }
+                None => format!("Run {program} with “{password}”?"),
+            }
         }
     }
 }
@@ -760,6 +817,7 @@ fn program_rows(local: &LocalUse) -> Vec<(String, String)> {
     let target = match &local.target {
         LocalTarget::Sudo { user } => user.clone(),
         LocalTarget::Ssh { user, host, port } => ssh_target(user, host, *port),
+        LocalTarget::ProgramInput(_) => return vec![("Folder".into(), local.workdir.clone())],
     };
     [
         ("Program", local.program.clone()),
@@ -791,7 +849,7 @@ fn local_lines(local: &LocalUse) -> Vec<String> {
             }
             lines
         }
-        (LocalTarget::Ssh { .. }, None) => Vec::new(),
+        (LocalTarget::Ssh { .. }, None) | (LocalTarget::ProgramInput(_), _) => Vec::new(),
     }
 }
 
@@ -1246,6 +1304,7 @@ mod tests {
             place: None,
             secret: None,
             rows: Vec::new(),
+            program_input: None,
             claims: Vec::new(),
             use_lines: Vec::new(),
             coverage: None,

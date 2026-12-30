@@ -167,7 +167,12 @@ pub(super) struct Feed<E = Event> {
     live: bool,
     unreadable: bool,
     /// Gives what the run numbered so said to the state that keeps it.
-    heard: fn(&mut Data, u64, Said<E>),
+    heard: Heard<E>,
+}
+
+enum Heard<E> {
+    Plain(fn(&mut Data, u64, Said<E>)),
+    Timed(fn(&mut Data, u64, Said<E>, i64)),
 }
 
 impl<E: Spoken> Feed<E> {
@@ -178,6 +183,20 @@ impl<E: Spoken> Feed<E> {
         live: bool,
         heard: fn(&mut Data, u64, Said<E>),
     ) -> Self {
+        Self::listening(name, out, run, live, Heard::Plain(heard))
+    }
+
+    pub(super) fn timed(
+        name: &'static str,
+        out: Out,
+        run: u64,
+        live: bool,
+        heard: fn(&mut Data, u64, Said<E>, i64),
+    ) -> Self {
+        Self::listening(name, out, run, live, Heard::Timed(heard))
+    }
+
+    fn listening(name: &'static str, out: Out, run: u64, live: bool, heard: Heard<E>) -> Self {
         Self {
             name,
             out,
@@ -211,8 +230,19 @@ impl<E: Spoken> Feed<E> {
     }
 
     fn say(&self, said: Said<E>) -> bool {
-        let (run, heard) = (self.run, self.heard);
-        self.out.change(move |data| heard(data, run, said))
+        let run = self.run;
+        match self.heard {
+            Heard::Plain(heard) => self.out.change(move |data| heard(data, run, said)),
+            Heard::Timed(heard) => {
+                // A live report's ages start when stdout is read, not when
+                // the window next has a chance to take the report.
+                let at = self
+                    .live
+                    .then(|| crate::state::opened().elapsed().as_millis() as i64);
+                self.out
+                    .change_at(move |data, now| heard(data, run, said, at.unwrap_or(now)))
+            }
+        }
     }
 }
 

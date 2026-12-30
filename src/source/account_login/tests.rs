@@ -207,7 +207,7 @@ fn a_program_that_is_not_there_ends_the_run_and_nothing_of_a_run_is_logged() {
             .build()
             .unwrap();
         let (send, arrived) = channel();
-        let held = Mutex::new(Held::default());
+        let held = ck::Process::default();
         let exit = runtime.block_on(follow(
             &held,
             &Out(send, Arc::new(|| {})),

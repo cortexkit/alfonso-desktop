@@ -10,6 +10,8 @@ Every chat operation (lists, reads, sends, uploads, Stop) goes through Occipital
 
 Each window reports which chats it shows on every poll (`src/state/chat_screens.rs`). Other information, such as whether a question from a Fonso still needs an answer, comes from `src/state/chat_beside.rs`. Chats for Fonsos, quick sessions, workers and runs use the same path on this computer and on paired computers. The available actions differ (`src/chat/subject.rs`). Chat Views limits the number of watches per connection. `watches.rs` in `alfonso-chat-facts` allocates them to chats. After ten seconds without a watch, a visible chat tells the person it isn’t receiving updates.
 
+A Fonso's pane can stay open after the fleet stops listing it. Once the pane no longer draws the Fonso, it no longer asks for its chat. Recent chats normally keep following out of sight, but not when both of the fleet's complete lists no longer name their Fonso. A chat service that doesn't know a session yet is not proof that the Fonso is gone. A Fonso that returns, or a transcript the person opens, can be followed again.
+
 `alfonso-chat-rows` builds rows at one of four levels of detail. It describes the icon and spacing for each row, and `src/chat/` draws them. When only the text of a reply grows, `list/grown.rs` examines just those passages and identifies the rows that changed. Other updates examine all the entries held for the chat, at most 3,000.
 
 Panes showing the same part of a chat share its entries but build their own rows. Rune, the UI framework, reuses a row until its inputs change. Each value a row reads from its pane must be part of its cache key or have a cell of its own (`reader_viewport` in `src/chat/pane.rs`). When several tool calls share a background, each row draws only the part behind its own call. Tests compare each incremental update with a fresh layout of the whole chat.
@@ -18,11 +20,29 @@ What is written appears a few words at a time (`list/pace.rs`). After five minut
 
 The files added to a message that isn't sent are kept with its words: under the message's own entry in `drafts.json` as `files`, each by name, type and SHA-256, with the bytes once in `drafts-files/`. So a file that changes on the disk later is still sent as it was added. A version from before this reads the words and quotes and passes the files over; the next save it makes drops them.
 
+Undo in a message box also brings back a removed file or quote, and Redo takes it out again. The box remembers the words at each removal so newer typing can be undone first. A shared draft shares its removals across windows, but each window still has its own typing undo. Each box remembers at most ten removals and 64 MiB of file bytes, only until the box is sent or cleared or the app quits. The removal history is never saved with the draft.
+
 Quick sessions keep a separate draft for each computer, runner, program, session and window. Opening the session restores the words, quotes and ready files, not a Send request. A message that may already have arrived stays blocked until edited. A missing file must be removed before sending.
 
 The sidebar switches between Fonsos and Sessions in every window. The New menu offers a quick session only when at least one computer advertises all the required Agent Coordination operations. Each computer's own module catalog decides its readiness; the operations are listed in `src/source/quick_sessions/readiness.rs`. If the connection to this computer explicitly refuses the list or watch as an unknown operation, the rail says where to update CortexKit when it has no rows to show.
 
 A question that a Fonso asked can be with the Fonso it reports to instead of the person. Every `ask.get` asks who has it (`with_recipient`), and the answer's `recipient` is `Ask::recipient`; a Prefrontal that doesn't know `with_recipient` yet answers `null` for such a question, as for one it no longer keeps, and the app guesses nothing from that. Such a question is drawn "Asked Ada" and "Waits for Ada", opens to be read only, and is in no list, badge or notification of what waits for the person. Its read holds until something says that it is over (`crates/wire/src/wire/ask_calls.rs`): the end of the call that filed it, or its arrival in the person's own list, when that Fonso passed it on; an open dialog then becomes the ordinary one in place (`src/panes/ask_dialog/passed_on.rs`). Its files are read by their own ids, as Prefrontal refuses the person a read that names such a question.
+
+## Opening a file from a tool call
+
+On a call's View, a file's head opens the whole file at its first shown line.
+A press on a line opens it at that line; dragging over the words still selects
+them. Tab reaches each file's head once, Up and Down pick a line, and Return
+opens it. Escape returns to the call at its previous scroll position.
+
+The call's detail identifies its project root and computer, with its record as
+a fallback. Older calls use the chat's known computer and, for relative paths,
+its known project folder. Another computer or an unknown one leaves the words
+plain. The app resolves relative paths within their root and uses the document
+reader's existing local file read, not a command, URL or share. If the whole
+line's text moved, the reader looks up to 200 lines either way. When it cannot
+find the text, it goes to the original line and says the file changed. A search
+snippet or a cut grep line opens at its number without comparing the text.
 
 ## Stored pictures
 
@@ -35,5 +55,7 @@ A picture's frame is decided when it is first drawn: by the size the message, th
 ## Running times and places
 
 The time beside "Working", those of running calls and "Running for" beside a transcript count to the present moment, never to the last arrival. Each is a text of its own that `src/state/running_calls.rs` writes again once a second while it is in sight, so no row is built for it, and a window that is hidden or covered isn't woken.
+
+A provider's published account reset can stand under the message that hit the limit. Shared chat rules choose and word the date from the reply. A local outbox caption is refreshed at the next change of wording, up to the reset itself; afterwards it keeps the past time without a countdown. A corrected refusal can lose its reset date without being refused afresh. None of these display changes counts as a receipt or changes when the message may be sent again.
 
 Each chat has a scroll area of its own, named by its pane and its chat (`viewport` in `src/chat/subject.rs`). A pane keeps where each of its chats was left as the entry at the top and how far it was scrolled into, while the app runs. A chat left at its end comes back at its end, and a place that is gone from the chat leads there, too.

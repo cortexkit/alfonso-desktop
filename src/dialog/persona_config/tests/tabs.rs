@@ -71,7 +71,7 @@ fn switching_tabs_changes_and_sends_nothing() {
     open_page(&mut rt);
     let _ = crate::gate::take_authorized();
     // This Fonso has no page about GitHub.
-    for part in alfonso_core::panes::details_dialog::window::parts(false) {
+    for part in alfonso_core::panes::details_dialog::window::parts(false, false) {
         crate::dialog::details::tests::turn_to(&mut rt, part);
     }
     for _ in Part::ALL {

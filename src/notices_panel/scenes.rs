@@ -14,6 +14,8 @@ pub(crate) const SCENES: &[crate::Scene] = &[
     ("notices-body-fits", |s| body(s, false)),
     ("notices-body-cut", |s| body(s, true)),
     ("notices-resolved", resolved),
+    ("notices-resolved-markdown", resolved_markdown),
+    ("notices-read-all-off-page", read_all_off_page),
     ("notices-said", |s| said(s, SAID, false)),
     ("notices-said-card", |s| said(s, SAID_CARD, true)),
     ("notices-said-long", said_long),
@@ -139,6 +141,26 @@ fn resolved(s: &mut App) {
             ..Panel::default()
         },
     );
+}
+
+fn resolved_markdown(s: &mut App) {
+    let notice = resolved_notice(
+        s,
+        1,
+        "Internet access on this Mac",
+        "Restored internet access **only on request** on this Mac.\n\nCheck `net_status` in [Settings](https://example.com).",
+    );
+    show(s, vec![notice], Panel::default());
+}
+
+fn read_all_off_page(s: &mut App) {
+    let mut read = resolved_notice(s, 1, "The map is corrected", "Done.");
+    read["state"] = "read".into();
+    show(s, vec![read], Panel::default());
+    crate::shown::ShownBy::apply(&mut s.data.residences, |fleet| {
+        fleet.unread_notices = Some(49);
+        crate::shown::Change::All
+    });
 }
 
 /// A notice an Alfonso said in its chat, reached so its actions show, with

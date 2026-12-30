@@ -36,7 +36,7 @@ use alfonso_core::panes::ask_dialog::{
     self as rules, AskLayout, OpeningPosition, approval, file_news, file_news::FileNews,
     notes_with_answer as with_notes,
 };
-use alfonso_core::panes::lasting::{OnCard, Switched};
+use alfonso_core::panes::lasting::{OnCard, Presented};
 use alfonso_core::panes::newest::Conversation;
 use alfonso_core::panes::words::LinkOrigin;
 use alfonso_core::wire::asks::{self, PhotoSend};
@@ -54,7 +54,7 @@ use crate::fonts::SERIF;
 use crate::shared_clock::Now;
 use crate::source::ClosedRead;
 use crate::source::reach::WritePlace;
-use crate::state::{App, InWindow, Which};
+use crate::state::{App, InWindow, Which, WindowId};
 use crate::ui::{accent, avatar};
 
 #[cfg(test)]
@@ -128,8 +128,10 @@ pub(crate) use proposal::{
 pub(crate) mod choice_scenes;
 pub(crate) mod fleet_scenes;
 pub(crate) mod paired_fleet_scenes;
+pub(crate) mod program_input_scenes;
 mod question_box;
 mod recovered;
+pub(crate) mod recovery_transfer_scenes;
 mod relink;
 mod reopen;
 pub(crate) mod reopen_scenes;
@@ -255,6 +257,79 @@ pub(crate) fn publish_mention(s: &mut App, which: impl Which, ask: &str, field: 
 /// window's editors over them.
 fn draft_at(ask: &str, field: &str) -> (String, String) {
     (ask.to_owned(), field.to_owned())
+}
+
+fn removals_mut<'a>(
+    s: &'a mut App,
+    ask: &str,
+    field: &str,
+) -> &'a mut alfonso_core::panes::chat_files::removals::History {
+    let shared = crate::shown::Shown::quiet(&mut s.panes.ask_dialog)
+        .drafts
+        .entry(draft_at(ask, field))
+        .or_insert_with(|| {
+            Shared::new(
+                s.drafts
+                    .get(&ask_key(ask, field))
+                    .cloned()
+                    .unwrap_or_default(),
+            )
+        });
+    &mut shared.removals
+}
+
+/// Only the live question and its displayed option labels can rank dictation hints.
+pub(crate) fn words_for_speech(
+    s: &App,
+    which: impl Which,
+    id: &str,
+    agent: &str,
+) -> Option<Vec<String>> {
+    let Some(Dialog::Ask(opened)) = &*s.windows.get(which).dialog else {
+        return None;
+    };
+    if opened.id != id
+        || opened.closed.is_some()
+        || opened.exchange.over.is_some()
+        || opened.is_approval()
+        || opened.is_proposal()
+    {
+        return None;
+    }
+    // A vanished or revised question can still be on screen for reading, but
+    // its old wording must not go with a newly finished recording.
+    let now = s.model.asks.iter().find(|ask| ask.id == id)?;
+    let drawn = opened.held.borrow();
+    let ordinary = |ask: &Ask| {
+        ask.kind == AskKind::Ask
+            && ask.agent == agent
+            && ask.recipient.is_none()
+            && ask.secret.is_none()
+            && ask.vault.is_none()
+            && ask.hire.is_none()
+    };
+    if !ordinary(now)
+        || !ordinary(&drawn)
+        || now.q != drawn.q
+        || now.options != drawn.options
+        || now.form.is_some() != drawn.form.is_some()
+    {
+        return None;
+    }
+    // Use the same plain text as the question and option controls, so hidden
+    // Markdown link destinations cannot affect the hints. A form does not
+    // display the ask's ordinary option labels at all.
+    Some(
+        std::iter::once(now.q.as_str())
+            .chain(
+                now.options
+                    .iter()
+                    .filter(|_| now.form.is_none())
+                    .map(|option| option.label.as_str()),
+            )
+            .map(alfonso_core::panes::notices_panel::words_with_lines)
+            .collect(),
+    )
 }
 
 /// Puts a voice message's words into ask `ask`'s question, or with
@@ -520,6 +595,7 @@ pub struct State {
     next_approval_recheck: u64,
     /// Vault grants kept even when their dialog closes.
     vault_answers: VaultAnswers,
+    next_vault_status: u64,
     /// Which fleet cards on this computer's list have an Allow under way,
     /// for every window, so no two presses start two, with each Allow a
     /// press issued and the window that pressed it, for the vault commit
@@ -562,6 +638,9 @@ pub struct State {
     approval_read: Option<send::ApprovalRead>,
     #[cfg(test)]
     vault_wire: Option<send::VaultWire>,
+    /// The get of a vault card after it left the list, as recorded by a test.
+    #[cfg(test)]
+    vault_status_wire: Option<send::VaultWire>,
     /// The test wire for the pending list read again after a fleet answer
     /// proved nothing; without it a test reads no list.
     #[cfg(test)]
@@ -905,6 +984,7 @@ pub struct Opened {
     )>,
     flow_keys: Option<alfonso_core::panes::ask_dialog::approval::flow_keys::CheckedFlowKeys>,
     approval_revision: Cell<u64>,
+    folders: approval_view::folder::State,
     /// How far the person has come with reading the card in this window.
     pub(crate) sight: sight::Sight,
     /// Which questions of its form were in sight.
@@ -912,6 +992,7 @@ pub struct Opened {
     /// The first painted position of this approval at the current window size.
     approval_top: RefCell<Option<ApprovalTop>>,
     armed_revision: u64,
+    armed_epoch: Option<u64>,
     sandbox_may_answer: bool,
     /// Whether the box under a command card's "Always allow these programs
     /// for this project" is ticked, extending that answer to the project's
@@ -941,6 +1022,8 @@ pub struct Opened {
     /// a press can act on, at its row's index, with the card it was drawn
     /// from; none while no such Approve is drawn.
     settings_drawn: RefCell<Option<(usize, alfonso_core::settings_card_approval::Review)>>,
+    recovery_transfer_drawn: RefCell<Option<approval_view::recovery_transfer::Drawn>>,
+    recovery_transfer_picture: Option<recovery_transfer_scenes::Picture>,
     /// The same for an Approve whose press sets this computer's approvals up
     /// first.
     settings_first: RefCell<
@@ -958,24 +1041,27 @@ pub struct Opened {
     /// picked on.
     card_picks: approval::picks::Chosen,
     /// The card's lasting permissions that count on several computers.
-    lasting: Switched<OnCard>,
+    lasting: Presented<OnCard>,
     /// What its ticks as they stand would sign, once Approvals prepared it.
     lasting_picked: Option<Vec<alfonso_core::permission_sign::permission::Permission>>,
     /// What each answer last drawn as one a press can act on would sign, at
     /// its row's index. A press signs only this, and only while it is still
     /// so.
     lasting_drawn: RefCell<Vec<(usize, alfonso_core::permission_sign::answer::Answer)>>,
+    approval_features_drawn: Cell<u64>,
     explanation_height: Option<f32>,
     /// The natural height of an ordinary card's dry run, as last laid out,
     /// which says whether it is long enough to fold.
     dry_run_height: Option<f32>,
     /// The answer row and round whose request is in flight.
     approval_sending: Option<(usize, u64)>,
+    spoken_answer: Option<(u64, String)>,
     /// How this page stands towards a card that takes its card's place.
     change: replaced::Change,
     approval_recheck: Option<send::Recheck>,
     /// The masked field belongs only to this open round, never to drafts.
     secret: Option<TextEdit>,
+    secret_revision: u64,
     /// The requests, duration and cursor chosen in the open vault card.
     vault: VaultChoices,
     /// What each form question's field holds besides its words, which live
@@ -1169,10 +1255,12 @@ impl Opened {
             flow_filing: None,
             flow_keys: None,
             approval_revision: Cell::new(0),
+            folders: approval_view::folder::State::default(),
             sight: Default::default(),
             form_sight: Default::default(),
             approval_top: RefCell::default(),
             armed_revision: 0,
+            armed_epoch: None,
             sandbox_may_answer: true,
             sandbox_worktrees: false,
             access_expanded: HashMap::new(),
@@ -1182,19 +1270,24 @@ impl Opened {
             fleet_decline_drawn: RefCell::new(None),
             fleet_paired_drawn: RefCell::new(None),
             settings_drawn: RefCell::default(),
+            recovery_transfer_drawn: RefCell::default(),
+            recovery_transfer_picture: None,
             settings_first: RefCell::default(),
             settings_sent: None,
             approval_folds: Default::default(),
             card_picks: Default::default(),
-            lasting: Switched::default(),
+            lasting: Presented::default(),
             lasting_picked: None,
             lasting_drawn: RefCell::default(),
+            approval_features_drawn: Cell::default(),
             explanation_height: None,
             dry_run_height: None,
             approval_sending: None,
+            spoken_answer: None,
             change: Default::default(),
             approval_recheck: None,
             secret: secret_editor(&ask),
+            secret_revision: 0,
             vault: VaultChoices::of(&ask),
             preview: Default::default(),
             picks,
@@ -1869,6 +1962,10 @@ pub fn open(s: &mut App, by: By<'_>, id: &str) -> bool {
     open_landed(s, by, id).is_some()
 }
 
+pub(crate) fn settings_card_busy(s: &App, id: &str) -> bool {
+    settings_card::busy(s, id)
+}
+
 /// Opens waiting ask `id` as [`open`] does, and says where it is.
 fn open_landed(s: &mut App, by: By<'_>, id: &str) -> Option<Landed> {
     let ask = s.model.asks.iter().find(|ask| ask.id == id)?;
@@ -2192,6 +2289,31 @@ pub(crate) fn names_a_package(s: &App, which: impl Which) -> bool {
     };
     let card = opened.approval_card.borrow();
     card.as_ref().is_some_and(|card| card.target_id.is_some())
+}
+
+fn card_check_key() -> alfonso_core::wire::settings::DraftKey {
+    use alfonso_core::wire::settings::{DraftKey, Level};
+    DraftKey::new("cingulate", Level::User)
+}
+
+/// Follow this computer's effective approval setting as soon as a card
+/// that can sign lasting permissions opens, without waiting for a press.
+pub(crate) fn card_check_level(
+    s: &App,
+    which: WindowId,
+) -> Option<alfonso_core::wire::settings::DraftKey> {
+    let window = s.windows.get(which);
+    let Some(Dialog::Ask(opened)) = &*window.dialog else {
+        return None;
+    };
+    (!window.gate.looks_only()
+        && opened.closed.is_none()
+        && s.data
+            .approvals
+            .cards
+            .get(&opened.id)
+            .is_some_and(|card| matches!(card.lasting, Some(Ok(_)))))
+    .then(card_check_key)
 }
 
 /// For a picture of the dialog: shows option `index` of the open ask
@@ -2534,7 +2656,7 @@ fn asks_anew(s: &App, was: &Ask, now: &Ask) -> bool {
 
 /// What the dialog says once the ask `opened` left every list: that the
 /// person allowed it here, that they gave the access an approval asked for,
-/// or that a request for settings ended without an answer, where its card
+/// or that the request ended without an answer, where its card or its list
 /// said so; or that it was answered or ended.
 fn left_words(s: &App, opened: &Opened) -> &'static str {
     let id = opened.id.as_str();
@@ -2549,6 +2671,11 @@ fn left_words(s: &App, opened: &Opened) -> &'static str {
         alfonso_core::wire::consent::ACCESS_ADDED
     } else if s.data.approvals.ended_unanswered(id) {
         alfonso_core::settings_card_approval::ENDED_UNANSWERED
+    } else if opened.is_approval()
+        && opened.change.unanswered()
+        && s.data.approvals.was_withdrawn(id, opened.card_computer())
+    {
+        rules::approval::replaced::WITHDRAWN
     } else {
         rules::NO_LONGER_WAITING
     }
@@ -2656,7 +2783,7 @@ pub(crate) fn draw(s: &InWindow, opened: &Opened, window: [f32; 2]) -> Drawing {
         return proposal::draw(s, opened).into();
     }
     if opened.is_approval() {
-        return approval_view::draw(s, opened, window).into();
+        return approval_view::draw(s, opened, window);
     }
     let p = &s.palette;
     let layout = s.panes.ask_dialog.layout;
@@ -3572,7 +3699,7 @@ fn key_foot(
                 ready: !draft.after.text.trim().is_empty(),
             },
             ASKED => FootFocus::Question {
-                ready: (!draft.after.text.trim().is_empty() || !draft.quotes.is_empty())
+                ready: closed_draft::question_holds(s, &opened.id)
                     && !s.panes.ask_dialog.sent_questions.contains_key(&opened.id),
             },
             _ => FootFocus::FormField,

@@ -60,7 +60,7 @@ const HIDING: [&str; 18] = [
 ];
 
 /// What it declares while the app answers them, written out.
-const DECLARING: [&str; 23] = [
+const DECLARING: [&str; 24] = [
     "option-group",
     "secret-use-approval",
     "sandbox-escape-approval",
@@ -84,6 +84,7 @@ const DECLARING: [&str; 23] = [
     "secret-hour",
     "grant-hour",
     "secret-sign-in",
+    "secret-program-input",
 ];
 
 fn listed(on: bool) -> &'static [&'static str] {
@@ -93,7 +94,18 @@ fn listed(on: bool) -> &'static [&'static str] {
 /// What a read of the lists here declares. Every one goes over a paired
 /// computer's link, where settings cards are always asked for, too.
 fn declared(on: bool) -> Value {
-    json!([listed(on), &["config-plan", "config-plan-files"]].concat())
+    json!(
+        [
+            listed(on),
+            &[
+                "folder-choice",
+                "option-grant",
+                "config-plan",
+                "config-plan-files"
+            ]
+        ]
+        .concat()
+    )
 }
 
 const ROUTES: [Route; 2] = [Route::Local, Route::Paired];
@@ -289,7 +301,11 @@ async fn followed(conn: &Conn, route: Route) -> Approvals {
 /// Reads the list `conn` reaches once for `target`, as the app does after
 /// an answer whose reply proved nothing.
 async fn read_back(conn: &Conn, target: Target) -> Readback {
-    let mut fold = Fold::new(target, 0, conn.paired_fingerprint().is_some());
+    let mut fold = Fold::new(
+        target,
+        0,
+        crate::wire::consent::Features::default().for_route(conn.paired_fingerprint().is_some()),
+    );
     let mut params = fold.first();
     loop {
         let reply = conn.call(Op::ConsentList, &params, call_options()).await;
@@ -789,10 +805,15 @@ async fn an_ordinary_cards_recheck_declares_what_the_list_declares_and_finds_the
         last["elicitationId"] = json!("el_last");
         let service = Service::holding(vec![ordinary(), record("v4-get.json"), last]);
         let conn = service.conn("workshop");
-        let found = recheck_answer(&conn, "el_last", false).await.unwrap();
+        let found = recheck_answer(&conn, "el_last", crate::wire::consent::Features::default())
+            .await
+            .unwrap();
         assert_eq!(found.0.map(|card| card.id), Some("el_last".to_owned()));
         assert_eq!(
-            recheck_answer(&conn, "el_gone", false).await.unwrap().0,
+            recheck_answer(&conn, "el_gone", crate::wire::consent::Features::default())
+                .await
+                .unwrap()
+                .0,
             None
         );
         let asked = service.asked("consent.list_pending");

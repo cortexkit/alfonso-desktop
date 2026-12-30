@@ -10,6 +10,8 @@ use crate::dialog::details::{
     tests::{Calls, default_reply, element, key, press, sent, show, text, window},
 };
 
+mod saves;
+
 const PRESENT_BYTE: u8 = 51;
 
 fn avatar_window() -> (Runtime<App>, String, Calls) {
@@ -69,13 +71,12 @@ fn ready(s: &App) -> bool {
 fn details_avatar_sends_one_exact_candidate_from_return() {
     let (mut rt, id, calls) = avatar_window();
     show(&mut rt, &id);
-    press(&mut rt, CHANGE);
+    press(&mut rt, RENAME);
+    key(&mut rt, Key::Tab);
     key(&mut rt, Key::Right);
     assert!(focused(&rt, &tile_key(1)));
     key(&mut rt, Key::Text("r".into()));
-    rt.update(|_, tx| tx.focus(USE, true));
-    crate::screen_tests::settle(&mut rt, 2);
-    assert!(focused(&rt, USE));
+    assert!(focused(&rt, &tile_key(1)));
     key(&mut rt, Key::Enter);
     let requests = sent(&calls, Op::AgentSetAvatar);
     assert_eq!(requests.len(), 1, "one Return must send one avatar change");
@@ -100,8 +101,15 @@ fn details_avatar_sends_one_exact_candidate_from_return() {
 #[test]
 fn details_avatar_keeps_the_stored_version_until_a_new_avatar_is_chosen() {
     for kind in avatar::types() {
-        let version = if kind.wire == avatar::WILD { 6 } else { 4 };
-        for stored in [version - 1, version] {
+        let version = match kind.wire {
+            avatar::WILD => 6,
+            "creature.folded-paper" => 1,
+            _ => 4,
+        };
+        for stored in [version - 1, version]
+            .into_iter()
+            .filter(|stored| *stored > 0)
+        {
             let present = Avatar {
                 wire: kind.wire.into(),
                 version: stored,
@@ -176,10 +184,10 @@ fn details_avatar_writes_the_catalogues_current_versions() {
 fn details_avatar_cannot_leave_without_the_gate() {
     let (mut rt, id, calls) = avatar_window();
     show(&mut rt, &id);
-    press(&mut rt, CHANGE);
+    press(&mut rt, RENAME);
     press(&mut rt, &tile_key(1));
     rt.update(|s, _| *s.windows.first_mut().gate = Gate::just_activated(crate::gate::now(s)));
-    press(&mut rt, USE);
+    press(&mut rt, SAVE);
     assert!(
         sent(&calls, Op::AgentSetAvatar).is_empty(),
         "an avatar left while the input gate refused its press"
@@ -196,9 +204,9 @@ fn details_avatar_look_only_reads_but_does_not_send() {
         1,
         "look-only still reads its memory pack"
     );
-    press(&mut rt, CHANGE);
+    press(&mut rt, RENAME);
     press(&mut rt, &tile_key(1));
-    press(&mut rt, USE);
+    press(&mut rt, SAVE);
     assert!(
         sent(&calls, Op::AgentSetAvatar).is_empty(),
         "a look-only window sent an avatar write"
@@ -209,13 +217,13 @@ fn details_avatar_look_only_reads_but_does_not_send() {
 fn details_avatar_refusal_keeps_the_row_open_and_the_candidate() {
     let (mut rt, id, calls) = avatar_window();
     show(&mut rt, &id);
-    press(&mut rt, CHANGE);
+    press(&mut rt, RENAME);
     press(&mut rt, &tile_key(1));
     let candidate = picker(&rt.state, crate::state::FIRST)
         .unwrap()
         .candidate()
         .clone();
-    press(&mut rt, USE);
+    press(&mut rt, SAVE);
     assert_eq!(sent(&calls, Op::AgentSetAvatar).len(), 1);
     assert!(
         text(
@@ -248,10 +256,10 @@ fn details_avatar_present_is_not_offered_and_escape_discards_the_candidate() {
             .is_none()
     );
     assert!(element(&rt, |e| e.key.as_deref() == Some("details-avatar-preview")).is_none());
-    press(&mut rt, CHANGE);
-    assert!(focused(&rt, &tile_key(0)));
-    assert!(element(&rt, |e| e.key.as_deref() == Some(USE) && !e.focusable).is_some());
-    press(&mut rt, USE);
+    press(&mut rt, RENAME);
+    assert!(focused(&rt, NAME));
+    assert!(element(&rt, |e| e.key.as_deref() == Some(SAVE) && !e.focusable).is_some());
+    press(&mut rt, SAVE);
     assert!(sent(&calls, Op::AgentSetAvatar).is_empty());
     press(&mut rt, &tile_key(1));
     assert!(picker(&rt.state, crate::state::FIRST).unwrap().enabled());
@@ -268,7 +276,7 @@ fn details_avatar_present_is_not_offered_and_escape_discards_the_candidate() {
             .is_none()
     );
     assert!(element(&rt, |e| e.key.as_deref() == Some("details-avatar-preview")).is_none());
-    assert!(focused(&rt, CHANGE));
+    assert!(focused(&rt, RENAME));
     assert!(
         sent(&calls, Op::AgentSetAvatar).is_empty(),
         "Escape must not send the candidate"
@@ -293,15 +301,15 @@ fn details_avatar_success_shows_the_returned_avatar_and_restores_focus() {
         }));
     });
     show(&mut rt, &id);
-    press(&mut rt, CHANGE);
+    press(&mut rt, RENAME);
     press(&mut rt, &tile_key(1));
-    press(&mut rt, USE);
+    press(&mut rt, SAVE);
     assert_eq!(sent(&calls, Op::AgentSetAvatar).len(), 1);
     assert!(matches!(
         opened(&rt.state, crate::state::FIRST).unwrap().page,
         Page::Rows
     ));
-    assert!(focused(&rt, CHANGE));
+    assert!(focused(&rt, RENAME));
     let name = rt.state.agent(&id).unwrap().name.clone();
     let words = rules::window::name_line(&name, Some(returned.label));
     assert!(text(&rt, &words), "{words}");
@@ -325,34 +333,38 @@ fn details_avatar_success_shows_the_returned_avatar_and_restores_focus() {
 }
 
 #[test]
-fn details_avatar_pictures_arrive_and_all_controls_take_the_keyboard() {
+fn details_identity_tab_order_and_types_have_one_stop() {
     let (mut rt, id, _) = avatar_window();
     show(&mut rt, &id);
-    press(&mut rt, CHANGE);
+    press(&mut rt, RENAME);
+    assert!(focused(&rt, NAME));
+    key(&mut rt, Key::Tab);
     until(&mut rt, ready);
     for (at, kind) in AVATAR_KINDS.iter().enumerate() {
         let tile = element(&rt, |e| e.key.as_deref() == Some(tile_key(at).as_str())).unwrap();
         assert_eq!(tile.role, "radio");
         assert_eq!(tile.label.as_deref(), Some(kind.label));
         assert!(tile.focused, "tab did not reach {}", kind.label);
-        key(&mut rt, Key::Tab);
+        if at + 1 < AVATAR_KINDS.len() {
+            key(&mut rt, Key::Right);
+        }
     }
+    key(&mut rt, Key::Tab);
     assert!(focused(&rt, RANDOMIZE));
     key(&mut rt, Key::Enter);
     until(&mut rt, ready);
     key(&mut rt, Key::Tab);
-    assert!(focused(&rt, "details-avatar-earlier-0"));
-    key(&mut rt, Key::Tab);
     assert!(focused(&rt, CANCEL));
     key(&mut rt, Key::Tab);
-    assert!(focused(&rt, USE));
+    assert!(focused(&rt, SAVE));
 }
 
 #[test]
-fn details_avatar_preview_tiles_and_earlier_do_not_scale_a_smaller_picture() {
+fn details_avatar_preview_and_tiles_do_not_scale_a_smaller_picture() {
     let (mut rt, id, _) = avatar_window();
     show(&mut rt, &id);
-    press(&mut rt, CHANGE);
+    press(&mut rt, RENAME);
+    key(&mut rt, Key::Tab);
     key(&mut rt, Key::Text("r".into()));
     until(&mut rt, ready);
 
@@ -383,12 +395,6 @@ fn details_avatar_preview_tiles_and_earlier_do_not_scale_a_smaller_picture() {
             40.,
         );
     }
-    expect(
-        "details-avatar-earlier-picture-0",
-        &picker.earlier()[0],
-        PickerSize::Earlier,
-        28.,
-    );
 }
 
 #[cfg(not(debug_assertions))]
@@ -399,7 +405,8 @@ fn details_avatar_randomize_release_frame_measurement() {
 
     let (mut rt, id, _) = avatar_window();
     show(&mut rt, &id);
-    press(&mut rt, CHANGE);
+    press(&mut rt, RENAME);
+    key(&mut rt, Key::Tab);
     until(&mut rt, ready);
     let saved = picker(&rt.state, crate::state::FIRST)
         .unwrap()

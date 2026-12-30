@@ -79,6 +79,7 @@ pub(crate) mod address_scenes;
 pub(crate) mod change_scenes;
 mod draw;
 pub(crate) mod mail_access;
+pub(crate) mod mail_limit;
 pub(super) use draw::{NOTE, SAVE_KEYS, in_details, save_action, tab_place};
 pub(super) use one_list::{add_button, escape};
 pub(crate) mod flow_scenes;
@@ -169,6 +170,8 @@ pub(crate) fn plugin_key_at(at: &AccessAt, package: &str, part: &str) -> String 
 
 /// The key of one of an ability row's controls: its check, the line that
 /// opens its lists, one option of a list…
+pub(in crate::dialog) const LEGACY_MAIL: &str = "@cortexkit/ability-mail-address";
+
 pub(crate) fn ability_key(ability: &str, part: &str) -> String {
     format!("persona-config-ability-{ability}-{part}")
 }
@@ -1144,6 +1147,11 @@ pub(crate) fn toggle_plugin(s: &mut App, package: &str, drawn: &AccessAt, tx: &m
     if !showing(s, Tab::Abilities, tx) {
         return;
     }
+    if opened(s, tx.window_key())
+        .is_some_and(|page| mail_limit::for_row(s, page, package).is_some())
+    {
+        return;
+    }
     let Some((at, list)) = opened(s, tx.window_key())
         .filter(|page| !plugin_sign::waits(page))
         .and_then(|opened| plugin_list(s, opened))
@@ -1387,6 +1395,11 @@ fn ability_list_at(s: &mut App, drawn: &AccessAt, tx: &Tx) -> Option<(String, Ve
 /// so the keyboard stays on the switch.
 pub(crate) fn toggle_ability(s: &mut App, ability: &str, drawn: &AccessAt, tx: &mut Tx) {
     if !showing(s, Tab::Abilities, tx) {
+        return;
+    }
+    if opened(s, tx.window_key())
+        .is_some_and(|page| mail_limit::for_row(s, page, ability).is_some())
+    {
         return;
     }
     let Some((agent, list)) = ability_list_at(s, drawn, tx) else {
@@ -1919,7 +1932,10 @@ pub(crate) fn save(s: &mut App, tx: &mut Tx) {
     // A plugin turned on here can have a permission to sign, which counts on
     // all of the person's computers. A paired computer is asked for none: its
     // Service Connections checks the person as before.
-    if switches_at == AccessAt::Here && switches.iter().any(|switch| switch.on) {
+    if switches_at == AccessAt::Here
+        && s.data.signs_shared_permissions()
+        && switches.iter().any(|switch| switch.on)
+    {
         let save = HeldSave {
             opening,
             fonso: plugin_sign::fonso(s, &agent),
@@ -2238,6 +2254,7 @@ pub(super) fn answered(s: &mut App, here: WindowId, reply: Reply, tx: &mut Tx) -
 /// window's dialog cell counts as a write, and would rebuild whatever dialog
 /// is open on every poll, this page or not.
 pub(super) fn poll(s: &mut App, tx: &mut Tx) -> bool {
+    let lift = mail_limit::poll(s, tx);
     let here = s.windows.id_of(tx.window_key());
     read_again(s, here, tx);
     let forgot = follow_routes(s, here)
@@ -2247,7 +2264,8 @@ pub(super) fn poll(s: &mut App, tx: &mut Tx) -> bool {
         | flows::settle_marks(s, here)
         | grant_batch::route_changed(s, here)
         | plugin_sign::poll(s, here)
-        | one_list::poll(s, here);
+        | one_list::poll(s, here)
+        | lift;
     leave_check(s, here, tx);
     let Some(page) = opened(s, here) else {
         return forgot;

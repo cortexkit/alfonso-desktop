@@ -214,7 +214,7 @@ fn alfonso_cache_polls_follow_the_measured_views_tab_and_alfonso() {
                 version,
             })
             .collect();
-        drew(&InWindow::new(s, FIRST), 2, agent, views);
+        drew(&InWindow::new(s, FIRST), 2, agent, views, true, true);
     };
     let expect = |s: &mut App, reads: &[(SessionRef, Vec<u64>)]| {
         poll(s);

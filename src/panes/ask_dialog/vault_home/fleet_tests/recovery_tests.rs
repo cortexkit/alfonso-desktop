@@ -34,7 +34,7 @@ type Asked = Rc<RefCell<Vec<(Value, Option<Reply>)>>>;
 
 /// What a list declared before this app asked for fleet cards to be listed,
 /// written out: such a list hides them.
-const HIDING: [&str; 18] = [
+const HIDING: [&str; 20] = [
     "option-group",
     "secret-use-approval",
     "sandbox-escape-approval",
@@ -53,11 +53,13 @@ const HIDING: [&str; 18] = [
     "flow-install-fleet-statements",
     "served-time",
     "secret-rule-port",
+    "folder-choice",
+    "option-grant",
 ];
 
 /// What the app's own list declares while it answers fleet cards, written
 /// out.
-const DECLARING: [&str; 23] = [
+const DECLARING: [&str; 26] = [
     "option-group",
     "secret-use-approval",
     "sandbox-escape-approval",
@@ -81,6 +83,9 @@ const DECLARING: [&str; 23] = [
     "secret-hour",
     "grant-hour",
     "secret-sign-in",
+    "secret-program-input",
+    "folder-choice",
+    "option-grant",
 ];
 
 fn page(records: &[&Value], next: Option<&str>) -> Value {
@@ -111,6 +116,8 @@ impl Lists {
         let log = Rc::new(RefCell::new(Vec::new()));
         let seen = log.clone();
         w.update(move |s| {
+            // Only an Alfonso in the account declares the shared answers.
+            s.data.approval_keys.settings.test_account(true);
             s.panes.ask_dialog.fleet_list_wire = Some(Rc::new(move |op, body| {
                 assert_eq!(op, Op::ConsentList, "only a list is read");
                 let (reply, answer) = tokio::sync::oneshot::channel();
@@ -490,7 +497,8 @@ fn a_list_declaring_the_envelope_tells_a_lost_declines_filing_gone_or_waiting() 
 /// A commit whose reply was lost, and a choice after a grant whose reply
 /// was lost, are each read back once: a list that hides fleet cards tells
 /// nothing, and a list declaring the envelope tells the filing gone or
-/// waiting. No second commit, choice or Decline ever follows.
+/// waiting. If the commit was lost, only the card's own status can tell why
+/// the filing is gone. No second commit, choice or Decline ever follows.
 #[test]
 fn a_lost_commit_or_choice_is_read_back_and_never_sent_again() {
     let _on = fleet_secret_card::allow_for_tests();
@@ -514,9 +522,12 @@ fn a_lost_commit_or_choice_is_read_back_and_never_sent_again() {
         lists.reply(&mut w, Ok(page(&[], None)));
         assert_eq!(
             (listed(&w).is_none(), over(&w).is_some()),
-            (declaring, declaring),
+            (declaring, false),
             "gone only from a list declaring the envelope"
         );
+        if declaring {
+            assert!(w.reads(alfonso_core::vault_view::LOOK_IN_PERMISSIONS));
+        }
         w.sends_nothing_more("after a lost commit");
         assert_eq!((w.commits(), w.choices().len()), (1, 0));
     }

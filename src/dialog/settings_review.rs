@@ -451,6 +451,26 @@ pub(super) fn draw(s: &InWindow, opened: &Opened) -> Frame {
             primary: Primary::Revise(None),
         },
     };
+    let visibility = Driver::review_visibility(&s.data, key);
+    let complete = visibility.draft_edits_visible(&s.data.settings, key);
+    let all_changes = view.changes.len();
+    view.changes
+        .retain(|change| visibility.edit_allowed(&key.module_id, &change.path));
+    if !complete || view.changes.len() != all_changes {
+        // A retained comparison or receipt can outlast the check. It may
+        // not show withheld settings or offer to apply a partial list.
+        match &mut view.primary {
+            Primary::Apply { approve, .. } => *approve = None,
+            Primary::Revise(revision) => *revision = None,
+            Primary::ReadAgain => {}
+        }
+        view.troubles.clear();
+        if crate::panes::settings::visibility(s).draft_edits_visible(&s.data.settings, key)
+            && !Driver::remote_builds_draft_replaced(&s.data, key)
+        {
+            view.status = Some(alfonso_core::panes::settings::MODULE_READING.into());
+        }
+    }
     for change in &mut view.changes {
         change.name_models(&s.data.model_names);
     }

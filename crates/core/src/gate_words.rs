@@ -5,8 +5,8 @@
 //!
 //! The system shows the line outside the app's window, so it has to say by
 //! itself what was pressed. It names a thing by the name the app shows for
-//! it, never by an id, and it never repeats what the person typed or what
-//! someone wrote to them.
+//! it, never by an id. It doesn't repeat messages or other drafts; a rename
+//! names the new name because that's what the press changes.
 //!
 //! A new kind of operation needs a line here, or a row in one of the tables
 //! of [`crate::gate::unasked`] if it is never asked about. A development
@@ -31,6 +31,8 @@ pub enum Thing {
     Room,
     /// The device a request for approval is about, or its removal.
     Request,
+    /// A device in this computer's list of devices that may approve.
+    Approver,
 }
 
 /// The names the app shows, for the ids an operation carries.
@@ -68,6 +70,12 @@ enum Line {
     /// As `Named`, with words after the name.
     Around(&'static str, Thing, &'static str, &'static str),
     FonsoModel,
+    FonsoIdentity {
+        name: bool,
+        avatar: bool,
+    },
+    SecretEdit,
+    OwnBot(&'static str, &'static str),
     /// Saves this many settings, where the operation spells them out.
     Settings(usize),
 }
@@ -109,6 +117,15 @@ fn single(operation: &Operation, names: &dyn Names) -> Option<String> {
         Line::Says(words) => words.to_owned(),
         Line::Named(does, thing, or) => format!("{does} {}", name(thing, or)),
         Line::Around(does, thing, or, after) => format!("{does} {}{after}", name(thing, or)),
+        Line::OwnBot(does, at) => {
+            let target = name(Thing::Fonso, "this Fonso");
+            let what = operation.choice.lines().next().unwrap_or_default();
+            if what.is_empty() {
+                format!("{does} for {target}")
+            } else {
+                format!("{does} for {target} {at} {}", clipped(what, NAME_MAX))
+            }
+        }
         Line::FonsoModel => {
             #[derive(serde::Deserialize)]
             struct Request {
@@ -122,6 +139,32 @@ fn single(operation: &Operation, names: &dyn Names) -> Option<String> {
                     fonso_model_at(&request.agent_id, &request.model, request.model_from, names)
                 }
                 Err(_) => "Change a Fonso’s model".to_owned(),
+            }
+        }
+        Line::FonsoIdentity {
+            name: rename,
+            avatar,
+        } => {
+            let target = name(Thing::Fonso, "this Fonso");
+            if rename {
+                let request = operation.choice.lines().next()?;
+                let request: serde_json::Value = serde_json::from_str(request).ok()?;
+                let new_name = clipped(request["params"]["name"].as_str()?, NAME_MAX);
+                let tail = if avatar { ", and its avatar" } else { "" };
+                format!("Change {target}’s name to {new_name}{tail}")
+            } else {
+                format!("Change {target}’s avatar")
+            }
+        }
+        Line::SecretEdit => {
+            let choice = serde_json::from_str::<serde_json::Value>(&operation.choice).ok();
+            let part = choice.as_ref().and_then(|choice| choice["part"].as_str());
+            let name = clipped(&operation.target, NAME_MAX);
+            match part {
+                Some("websites") => format!("Save the websites for {name}"),
+                Some("key") => format!("Replace the key for {name}"),
+                Some("password") => format!("Replace the password for {name}"),
+                _ => "Edit a saved secret".to_owned(),
             }
         }
         Line::Settings(1) => "Save 1 setting".to_owned(),
@@ -226,13 +269,26 @@ fn answer(choice: &str) -> &'static str {
 }
 
 fn line(operation: &Operation) -> Option<Line> {
-    use Line::{Around, Named, Says, Settings};
+    use Line::{Around, Named, OwnBot, Says, Settings};
     use Thing::{Computer, Fonso, Project, Request, Room, Workspace};
     let choice = operation.choice.as_str();
     let a_fonso = "a Fonso";
     let a_computer = "a computer";
     Some(match operation.kind {
         // Questions and requests.
+        "approver.decide" => {
+            let (action, _) = choice.split_once(':').unwrap_or_default();
+            let (verb, after) = match action {
+                "allow" => ("Allow", " to approve on this computer"),
+                "deny" => ("Don’t allow", " to approve on this computer"),
+                "remove" => (
+                    "Remove",
+                    " from the devices that may approve on this computer",
+                ),
+                _ => return Some(Says("Change whether a device may approve on this computer")),
+            };
+            Around(verb, Thing::Approver, "this device", after)
+        }
         "ask.answer" => Says(answer(choice)),
         "lasting_card.press" => Says("Always allow what this card asks for"),
         // A proposal's operation names its whole request, whose answer is one
@@ -281,10 +337,63 @@ fn line(operation: &Operation) -> Option<Line> {
             Says("Replace this computer\u{2019}s approval key")
         }
         "permissions.revoke" => Says("Revoke the selected permission"),
+        "permission.request" => Says(match choice {
+            "screen-recording" => "Turn on screen recording",
+            "calendars" => "Turn on calendar access",
+            "reminders" => "Turn on reminders access",
+            "contacts" => "Turn on contacts access",
+            _ => "Turn on the selected computer permission",
+        }),
         "permissions.went_back_seen" => Says("Dismiss the notice about restored permissions"),
         "permissions.confirm" | "permissions.switch_on" => Says("Confirm the permissions shown"),
         "permissions.lift" => Says("Let a Fonso ask again for what it isn\u{2019}t allowed"),
         "rules.add" | "rules.add_for_all" => Says("Add a rule for a connection"),
+        "own_bot.create" => OwnBot("Create a GitHub bot", "in"),
+        "own_bot.restart" => OwnBot("Start creating a GitHub bot again", "in"),
+        "own_bot.continue" | "own_bot.continue_details" => {
+            OwnBot("Continue setting up a GitHub bot", "named")
+        }
+        "own_bot.reopen" => Named("Open the GitHub setup page again for", Fonso, a_fonso),
+        "own_bot.approval" => Named(
+            "Show the GitHub bot’s permission request for",
+            Fonso,
+            a_fonso,
+        ),
+        "own_bot.app" => Named("Open the GitHub bot for", Fonso, a_fonso),
+        "own_bot.repositories" => Named(
+            "Open the GitHub page to choose repositories for",
+            Fonso,
+            a_fonso,
+        ),
+        "own_bot.apps" => Named("Open your GitHub apps to check the bot for", Fonso, a_fonso),
+        "own_bot.relay_retry" => OwnBot("Try connecting GitHub notices again", "for the bot named"),
+        "own_bot.relay_updates" => Named(
+            "Open Updates to try GitHub notices again for",
+            Fonso,
+            a_fonso,
+        ),
+        "own_bot.updates" => Named(
+            "Open Updates to continue setting up the bot for",
+            Fonso,
+            a_fonso,
+        ),
+        "desktop.mail_review" => match operation.choice.lines().next() {
+            Some("assign") => Named("Assign a mail address to", Thing::Fonso, "this Fonso"),
+            Some("move") => Named("Move a mail address to", Thing::Fonso, "this Fonso"),
+            Some("limit") => Named(
+                "Limit mailbox access and assign an address to",
+                Thing::Fonso,
+                "this Fonso",
+            ),
+            Some("unassign") => Named("Unassign a mail address from", Thing::Fonso, "this Fonso"),
+            Some("lift") => Named("Allow all mail for", Thing::Fonso, "this Fonso"),
+            _ => Named("Save mail rules for", Thing::Fonso, "this Fonso"),
+        },
+        "desktop.mail_gap" => Named(
+            "Dismiss a missed mail notice for",
+            Thing::Fonso,
+            "this Fonso",
+        ),
         "policies.set" => Says("Change what a connection may do"),
 
         // Chats, commands and runs.
@@ -338,14 +447,25 @@ fn line(operation: &Operation) -> Option<Line> {
         "rooms.repair" => Named("Repair", Room, "the selected room"),
         "rooms.dismiss_rejected" => Says("Remove a rejected room post"),
         "notice.read" => Says("Mark a notice as read"),
+        "notice.read_all" => Says(crate::panes::notices_panel::MARK_ALL_SPOKEN),
         "notice.dismiss" => Says("Dismiss a notice"),
         "notice.mute" => Says("Mute a notice"),
         "notice.unmute" => Says("Unmute a notice"),
 
         // Fonsos.
         "agent.hire" | "alfonso.new" => Says("Hire a new Fonso"),
-        "agent.rename" => Named("Rename", Fonso, a_fonso),
-        "agent.set_avatar" => Named("Change the picture of", Fonso, a_fonso),
+        "agent.rename" => Line::FonsoIdentity {
+            name: true,
+            avatar: false,
+        },
+        "agent.set_avatar" => Line::FonsoIdentity {
+            name: false,
+            avatar: true,
+        },
+        crate::panes::details_dialog::RENAME_AND_SET_AVATAR => Line::FonsoIdentity {
+            name: true,
+            avatar: true,
+        },
         "agent.configure" => Named("Change the settings of", Fonso, a_fonso),
         "agent.set_persona" => Named("Change the persona of", Fonso, a_fonso),
         "persona.save_for_agent" => Named("Save instructions for", Fonso, a_fonso),
@@ -457,6 +577,7 @@ fn line(operation: &Operation) -> Option<Line> {
             Says("Change which computers keep a key")
         }
         "admin.secret_put" => Says("Save a secret"),
+        "admin.secret_edit" => Line::SecretEdit,
         "admin.secret_revoke_grant" => Says("Take away access to a secret"),
         "secret.delete" => Says("Delete a secret"),
         "secret.approve" | "secret.approve_batch" | "access.approve" => {
@@ -470,7 +591,10 @@ fn line(operation: &Operation) -> Option<Line> {
         "recovery.passkey_prepare" => Says("Make a passkey file for the recovery key"),
         "recovery.password_file_create" => Says("Make a password file for the recovery key"),
         "recovery.key_import" => Says("Use the recovery key of another computer"),
+        "recovery.transfer_start" => Says("Use the recovery key of another computer"),
+        "recovery.transfer_cancel" => Says("Cancel the recovery key request"),
         "supervisor.restart" => Says("Restart the vault"),
+        "supervisor.drain_now" => Says("Restart the part now"),
 
         // Connections.
         "connections.add_mcp" | "apikey.create+connections.add_mcp" => {
@@ -528,10 +652,15 @@ fn line(operation: &Operation) -> Option<Line> {
         // Computers, phones and the account.
         "callosum.unpair" => Named("Unpair", Computer, a_computer),
         "callosum.introduce" => Says("Pair two of your computers with each other"),
-        "callosum.account_removal_start" => {
+        crate::wire::start_anew::KIND => Says("Start as a new computer"),
+        crate::wire::shared_permissions_use::KIND => {
+            Says(crate::panes::computers::shared_permissions::ALLOW)
+        }
+        "callosum.device_removal_other_start" => {
             Around("Remove", Computer, "a device", " from the account")
         }
-        "callosum.account_removal_cancel" => Says("Stop removing a device from the account"),
+        "callosum.device_removal_other_cancel" => Says("Stop removing a device from the account"),
+        "callosum.device_removal_other_confirm" => Says("Remove this device from the account"),
         "callosum.rename" => Named("Rename", Computer, a_computer),
         "callosum.sharing_set" => Named("Change what is shared with", Computer, a_computer),
         "callosum.vault_hold_clear" => Around(

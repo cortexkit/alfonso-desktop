@@ -199,16 +199,9 @@ fn assert_unknown_card_reads_decline_only(
         .unwrap()
         .options[allow_index]
         .clone();
-    let window_id = rt.state.windows.first_id();
     let key = send::option_key(allow_index);
-    rt.update(move |s, _| {
-        send::give_approval(
-            s,
-            window_id,
-            ask_option,
-            &key,
-            alfonso_core::gate::Press::Direct,
-        );
+    rt.update(move |s, tx| {
+        send::give_approval(s, ask_option, &key, alfonso_core::gate::Press::Direct, tx);
     });
     assert!(wire.borrow().is_empty(), "a forced Allow reached the wire");
     assert!(

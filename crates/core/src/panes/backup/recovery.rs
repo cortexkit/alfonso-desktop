@@ -25,21 +25,14 @@ pub const MOVE: &str = "Move to my recovery key\u{2026}";
 /// The button that opens the vault's Recovery key strip on Sign-ins & keys.
 pub const OPEN_SIGN_INS: &str = "Open Sign-ins & keys";
 
-/// The vault's recovery key seals the recovery copy. It says what works
-/// today: the words alone bring no backups back yet, and a computer that
-/// still has them can.
+/// The vault's recovery key seals the recovery copy.
 pub fn sealed() -> String {
-    format!(
-        "If you lose all your computers, you will need your recovery key\u{2019}s 24 words to \
-         get these backups back.{} While one of your computers still runs, a new one can use \
-         them from there.",
-        super::setup::NOT_YET
-    )
+    "Keep your recovery key safe. If you lose all your computers, it brings these backups back, with a later version of CortexKit.".into()
 }
 
 /// The old code still seals the copy, and every computer can read a moved
 /// one.
-pub const READY: &str = "These backups are still protected by the old Backup and Restore code. Move them to your recovery key, so that you only need to keep its 24 words. The old code then stops working.";
+pub const READY: &str = "These backups are still protected by the old Backup and Restore code. Move them to your recovery key, so that you only need to keep that key. The old code then stops working.";
 
 /// Under Move, once the person cancelled this computer's check for it.
 pub const DECLINED: &str = concat!(

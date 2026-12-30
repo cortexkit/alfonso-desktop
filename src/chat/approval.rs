@@ -4,7 +4,7 @@
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use alfonso_core::panes::approvals_panel::{REVIEW, Review};
-use rune::{Cursor, El, Tx, col, row, text};
+use rune::{Cursor, El, Key, Mods, Tx, col, row, text};
 
 use crate::dialog::one_holder::By;
 use crate::icons;
@@ -43,6 +43,7 @@ pub(super) fn header(s: &InWindow, pane: u64, agent: &str) -> Option<El> {
         has_detail = true;
     }
     let window = s.id();
+    let message = super::composer::words_key(pane, agent);
     Some(
         row()
             .key(key(pane, &header.review))
@@ -52,6 +53,14 @@ pub(super) fn header(s: &InWindow, pane: u64, agent: &str) -> Option<El> {
             .keyboard_focus_only()
             .preserve_focus_on_press(true)
             .press_on_return()
+            .on_key_preview(move |_: &mut App, ev, tx| {
+                if ev.key == Key::Tab && ev.mods == Mods::default() {
+                    crate::ui::focus(tx, message.clone());
+                    true
+                } else {
+                    false
+                }
+            })
             .cursor(Cursor::Pointer)
             .w_full()
             .min_w(0.)
@@ -103,7 +112,13 @@ pub(super) fn header(s: &InWindow, pane: u64, agent: &str) -> Option<El> {
 pub(crate) fn key(pane: u64, review: &Review) -> String {
     let mut stamp = DefaultHasher::new();
     review.hash(&mut stamp);
-    format!("chat-approval-{pane}-{:x}", stamp.finish())
+    format!("{KEY_PREFIX}{pane}-{:x}", stamp.finish())
+}
+
+const KEY_PREFIX: &str = "chat-approval-";
+
+pub(crate) fn has_focus(tx: &Tx) -> bool {
+    tx.focused().is_some_and(|key| key.starts_with(KEY_PREFIX))
 }
 
 fn open(s: &mut App, pane: u64, shown: &Review, tx: &mut Tx) {

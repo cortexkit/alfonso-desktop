@@ -18,6 +18,8 @@ mod platform;
 #[cfg(windows)]
 #[path = "windows.rs"]
 mod platform;
+#[cfg(any(windows, test))]
+mod windows_match;
 
 #[cfg(windows)]
 pub use platform::{MB_ICONERROR, finish_setup, message_box};
@@ -53,6 +55,24 @@ pub fn show_open_copy(copy: OpenCopy) -> Shown {
         || platform::bring_forward(copy),
         |title, text| platform::tell(copy.name, title, text),
     )
+}
+
+/// Shows Alfonso after the service says it is already running. On Windows,
+/// the service may be running a private copy rather than the installed file.
+pub fn show_running_alfonso(copy: OpenCopy, pid: Option<u32>) -> Shown {
+    #[cfg(windows)]
+    {
+        show_with(
+            copy.name,
+            || platform::bring_alfonso_forward(copy.program, pid),
+            |title, text| platform::tell(copy.name, title, text),
+        )
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = pid;
+        show_open_copy(copy)
+    }
 }
 
 /// [`show_open_copy`] with the two things it asks of the system: `forward`

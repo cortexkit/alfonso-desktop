@@ -11,7 +11,7 @@ mod paired;
 fn a_restore_waits_for_the_password_prompt_not_the_read_deadline() {
     assert_eq!(
         options(Op::AgentArchive).timeout,
-        crate::wire::confirmation_options().timeout
+        std::time::Duration::from_secs(300)
     );
     assert_eq!(
         options(Op::AgentArchiveStatus).timeout,
@@ -19,7 +19,7 @@ fn a_restore_waits_for_the_password_prompt_not_the_read_deadline() {
     );
     assert_eq!(
         options(Op::AgentRestore).timeout,
-        crate::wire::confirmation_options().timeout
+        std::time::Duration::from_secs(300)
     );
     assert_eq!(
         options(Op::AgentRestoreStatus).timeout,

@@ -7,8 +7,8 @@ use serde_json::Value;
 use crate::panes::settings::state::SettingsState;
 use crate::wire::health::ModuleNames;
 use crate::wire::settings::{
-    DraftKey, DraftPart, Field, ModuleRow, Modules, RefusalReason, RefusedFiles, Schema, Show,
-    Status, displayed,
+    DraftKey, DraftPart, Field, ModuleRow, Modules, NO_DESCRIPTION, RefusalReason, RefusedFiles,
+    Schema, Show, Status, displayed,
 };
 
 pub mod about;
@@ -210,14 +210,24 @@ pub struct ModuleEntry {
     pub module_id: String,
     /// The name the person reads, by [`module_title`].
     pub title: String,
+    pub icon: Option<String>,
     pub gated: bool,
 }
 
 impl ModuleEntry {
-    fn new(row: &ModuleRow, names: &ModuleNames) -> Self {
+    fn new(row: &ModuleRow, names: &ModuleNames, before: Option<&Self>) -> Self {
+        // A module can still have a settings file while it isn't registered.
+        // Neither the file's older title nor an absent icon replaces its label.
         Self {
             module_id: row.module_id.clone(),
-            title: module_title(row, names),
+            title: catalog_title(row, names)
+                .map(str::to_owned)
+                .or_else(|| before.map(|entry| entry.title.clone()))
+                .unwrap_or_else(|| module_name(row)),
+            icon: names
+                .icon_name(&row.module_id)
+                .map(str::to_owned)
+                .or_else(|| before.and_then(|entry| entry.icon.clone())),
             gated: row.gated,
         }
     }
@@ -230,7 +240,43 @@ impl ModuleEntry {
 /// What navigation and the open page remember when a module stops answering.
 /// No generations, plans or other evidence used to approve a write are kept here.
 #[derive(Default)]
-pub struct ModuleEntries(Vec<ModuleEntry>);
+pub struct ModuleEntries {
+    remembered: Vec<ModuleEntry>,
+    published: Option<Vec<ModuleEntry>>,
+}
+
+/// A saved listing only draws the navigation. It never supplies a module's
+/// settings, managed-file flag, or any proof that a write is allowed.
+pub fn start_module_entries(state: &mut SettingsState, entries: Vec<ModuleEntry>) {
+    state.module_entries.remembered = entries.clone();
+    state.module_entries.published = Some(entries);
+}
+
+pub fn publish_module_entries(
+    state: &mut SettingsState,
+    names: &ModuleNames,
+    release_new: bool,
+    answered: impl Fn(&ModuleEntry) -> bool,
+) -> bool {
+    let Some(before) = &state.module_entries.published else {
+        return false;
+    };
+    let mut next = candidate_modules(state, names);
+    next.retain(|entry| {
+        let id = &entry.module_id;
+        let no_description_while_running = names.runs(id) == Some(true)
+            && matches!(state.schemas.get(id), Some(Err(why)) if why == NO_DESCRIPTION);
+        !no_description_while_running
+            && has_settings(state, id)
+            && (before.iter().any(|old| old.module_id == entry.module_id)
+                || release_new && answered(entry))
+    });
+    if *before == next {
+        return false;
+    }
+    state.module_entries.published = Some(next);
+    true
+}
 
 /// Keep an earlier entry until a known daemon roster no longer has it.
 pub fn remember_modules(
@@ -238,14 +284,14 @@ pub fn remember_modules(
     names: &ModuleNames,
     still_known: impl Fn(&str) -> bool,
 ) -> bool {
-    let mut entries = displayed_modules(state, names);
+    let mut entries = candidate_modules(state, names);
     entries.retain(|entry| {
         module_row(state, &entry.module_id).is_some() || still_known(&entry.module_id)
     });
-    if entries == state.module_entries.0 {
+    if entries == state.module_entries.remembered {
         return false;
     }
-    state.module_entries.0 = entries;
+    state.module_entries.remembered = entries;
     true
 }
 
@@ -255,27 +301,33 @@ pub fn displayed_module(
     names: &ModuleNames,
     id: &str,
 ) -> Option<ModuleEntry> {
+    if let Some(published) = &state.module_entries.published {
+        return published
+            .iter()
+            .find(|entry| entry.module_id == id)
+            .cloned();
+    }
+    let before = state
+        .module_entries
+        .remembered
+        .iter()
+        .find(|entry| entry.module_id == id);
     module_row(state, id)
-        .map(|row| ModuleEntry::new(row, names))
-        .or_else(|| {
-            state
-                .module_entries
-                .0
-                .iter()
-                .find(|entry| entry.module_id == id)
-                .cloned()
-        })
+        .map(|row| ModuleEntry::new(row, names, before))
+        .or_else(|| before.cloned())
 }
 
-fn displayed_modules(state: &SettingsState, names: &ModuleNames) -> Vec<ModuleEntry> {
-    let remembered = &state.module_entries.0;
+fn candidate_modules(state: &SettingsState, names: &ModuleNames) -> Vec<ModuleEntry> {
+    let remembered = &state.module_entries.remembered;
     // Start in the previous order so two equal titles don't swap places
     // just because one module drops out of the newest settings list.
     let mut modules: Vec<_> = remembered
         .iter()
         .map(|entry| {
-            module_row(state, &entry.module_id)
-                .map_or_else(|| entry.clone(), |row| ModuleEntry::new(row, names))
+            module_row(state, &entry.module_id).map_or_else(
+                || entry.clone(),
+                |row| ModuleEntry::new(row, names, Some(entry)),
+            )
         })
         .collect();
     modules.extend(
@@ -286,7 +338,7 @@ fn displayed_modules(state: &SettingsState, names: &ModuleNames) -> Vec<ModuleEn
                     .iter()
                     .any(|entry| entry.module_id == row.module_id)
             })
-            .map(|row| ModuleEntry::new(row, names)),
+            .map(|row| ModuleEntry::new(row, names, None)),
     );
     modules.sort_by_cached_key(|module| module.title.to_lowercase());
     modules
@@ -313,7 +365,11 @@ fn ordered_modules_where(
     names: &ModuleNames,
     has_page: impl Fn(&str) -> bool,
 ) -> Vec<ModuleEntry> {
-    let mut modules = displayed_modules(state, names);
+    let mut modules = state
+        .module_entries
+        .published
+        .clone()
+        .unwrap_or_else(|| candidate_modules(state, names));
     modules.retain(|module| has_page(&module.module_id));
     modules
 }
@@ -995,10 +1051,13 @@ fn module_name(row: &ModuleRow) -> String {
 /// The catalog names the module. Its settings document can still have an
 /// older title such as “Broca” even when the app calls it “Model Runner”.
 pub fn module_title(row: &ModuleRow, names: &ModuleNames) -> String {
+    catalog_title(row, names).map_or_else(|| module_name(row), str::to_owned)
+}
+
+fn catalog_title<'a>(row: &ModuleRow, names: &'a ModuleNames) -> Option<&'a str> {
     names
         .display_name(&row.module_id)
         .filter(|name| !name.trim().is_empty())
-        .map_or_else(|| module_name(row), str::to_owned)
 }
 
 /// The module's id written as words for the settings list.

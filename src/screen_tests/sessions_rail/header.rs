@@ -6,9 +6,9 @@
 use alfonso_core::panes::rail::Choice;
 
 use super::*;
-use crate::rail::head::{HEAD, TAG};
+use crate::rail::head::{FILTER_DOT, HEAD};
 use crate::rail::panel::{FILTER_BUTTON, NEW_BUTTON, PANEL};
-use crate::ui::scale::{RAIL_HEAD, RAIL_HEAD_TAGGED};
+use crate::ui::scale::RAIL_HEAD;
 
 /// The three window sizes the rail is checked at.
 const SIZES: [(f32, f32); 3] = [(980., 640.), (1280., 800.), (1728., 1080.)];
@@ -148,7 +148,7 @@ fn new_keeps_its_button_and_its_menu_on_the_sessions_list() {
 }
 
 /// On the Sessions list, Filter and sort becomes Sort sessions by, and the
-/// Fonso filter's tag goes from the header while the filter itself stays,
+/// Fonso filter's dot goes from the header while the filter itself stays,
 /// coming back with the Fonsos.
 #[test]
 fn the_sessions_header_sorts_and_leaves_the_fonso_filter_alone() {
@@ -161,14 +161,17 @@ fn the_sessions_header_sorts_and_leaves_the_fonso_filter_alone() {
     });
     settle(&mut rig.rt, 2);
     assert_eq!(rect_of(&rig.rt, HEAD).unwrap()[3], RAIL_HEAD);
-    assert!(element(&rig.rt, TAG).is_none());
-    assert!(element(&rig.rt, "rail-no-matches").is_none());
+    assert!(element(&rig.rt, FILTER_DOT).is_none());
+    assert!(element(&rig.rt, crate::rail::FILTER_SUMMARY).is_none());
     assert_eq!(drawn(&rig).len(), 4, "the filter leaves the sessions alone");
     press_switch(&mut rig, FONSOS);
-    assert_eq!(rect_of(&rig.rt, HEAD).unwrap()[3], RAIL_HEAD_TAGGED);
-    assert!(element(&rig.rt, TAG).is_some());
+    assert_eq!(rect_of(&rig.rt, HEAD).unwrap()[3], RAIL_HEAD);
+    assert!(element(&rig.rt, FILTER_DOT).is_some());
     let filter = element(&rig.rt, FILTER_BUTTON).unwrap();
-    assert_eq!(filter.label.as_deref(), Some("Filter and sort"));
+    assert_eq!(
+        filter.label.as_deref(),
+        Some("Filter and sort. Showing No workspace.")
+    );
     press_switch(&mut rig, SESSIONS);
     assert_eq!(
         rig.rt.state.windows.first().rail_list.choices,

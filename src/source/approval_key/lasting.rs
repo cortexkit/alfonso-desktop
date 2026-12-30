@@ -118,6 +118,9 @@ impl App {
         let _ = data.approval_keys.seen();
         let registration = &data.approval_keys.registration;
         let Some(computer) = computer else {
+            if !data.signs_shared_permissions() {
+                return None;
+            }
             let key = registration.signing_key()?;
             return (Some(key.epoch()) == data.page_epoch()).then_some(Key::Here(key));
         };

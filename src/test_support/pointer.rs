@@ -213,6 +213,10 @@ pub(crate) fn shape_over(
     Some(rt.cursor())
 }
 
+/// How far the accessibility tree's bounds can be off: it gives them with one
+/// decimal, each edge rounded for itself.
+const ROUNDED: f32 = 0.1;
+
 pub(crate) fn pressable_rects(rt: &Runtime<App>, things: &[Pressable]) -> Vec<[f32; 4]> {
     let mut drawn: BTreeMap<_, Vec<_>> = BTreeMap::new();
     for element in rt.elements().into_iter().filter(|e| !e.exiting) {
@@ -244,7 +248,10 @@ pub(crate) fn pressable_rects(rt: &Runtime<App>, things: &[Pressable]) -> Vec<[f
                         .copied()
                         .min_by(|a, b| distance(*a).total_cmp(&distance(*b)))
                 })
-                .unwrap_or(thing.bounds)
+                .unwrap_or_else(|| {
+                    let [x, y, w, h] = thing.bounds;
+                    [x - ROUNDED, y - ROUNDED, w + 2. * ROUNDED, h + 2. * ROUNDED]
+                })
         })
         .collect()
 }

@@ -203,7 +203,7 @@ fn park_a_closed_question_then_unpark_names_each_revision() {
     parked["result"]["id"] = json!(ID);
     parked["result"]["kept_for_later"]["note"] = json!("ok");
     recorder.reply(PARK, bytes(&parked));
-    let mut open = reply!("get-reopened");
+    let mut open = reply!("get-parked");
     open["result"]["kept_for_later"] = parked["result"]["kept_for_later"].clone();
     open_row(&recorder, &w.agent, open);
     physical_return(&mut w.rt);

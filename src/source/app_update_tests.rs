@@ -290,15 +290,17 @@ fn set_facts(s: &mut App, updates: Updates) {
 fn waits_for(version: Option<&str>) -> Updates {
     Updates {
         checked_at: None,
-        computer: match version {
-            Some(version) => Section::Known(facts::Computer {
-                restart: Some(facts::Ready {
-                    name: facts::ALFONSO_NAME.into(),
-                    version: version.into(),
-                }),
-                ..Default::default()
+        computer: if version.is_some() {
+            Section::Known(facts::Computer::default())
+        } else {
+            Section::Unavailable
+        },
+        own: facts::Own {
+            restart: version.map(|version| facts::Ready {
+                name: facts::ALFONSO_NAME.into(),
+                version: version.into(),
             }),
-            None => Section::Unavailable,
+            ..Default::default()
         },
         catalog: Section::Unavailable,
     }

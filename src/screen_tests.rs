@@ -28,6 +28,7 @@ fn a_window_keeps_bulk_state_off_the_stack() {
 }
 
 mod accent;
+tests_in! { screens_chat: mod archived_page; }
 tests_in! { screens_chat: mod after_click; }
 tests_in! { screens: mod app_icon; }
 tests_in! { screens_chat: mod arrival_cards; }

@@ -144,7 +144,11 @@ fn target(s: &App, opened: &Opened, drawn: Option<&Body>) -> Option<Target> {
     Some(Target { path, elsewhere })
 }
 
-fn project_folder<'a>(s: &'a App, opened: &'a Opened, agent: Option<&str>) -> Option<&'a Path> {
+pub(super) fn project_folder<'a>(
+    s: &'a App,
+    opened: &'a Opened,
+    agent: Option<&str>,
+) -> Option<&'a Path> {
     // A quick session runs in the one folder it was opened in.
     if opened.quick().is_some() {
         let folder = opened.folder.as_deref().map(Path::new);

@@ -858,12 +858,20 @@ pub fn avatar_for(
             None => disc,
         }
     };
-    match s.creatures.of(agent, mood, source, size) {
+    let drawn = s.creatures.of(agent, mood, source, size);
+    #[cfg(test)]
+    let ready = matches!(drawn, Drawn::Picture(_));
+    let avatar = match drawn {
         Drawn::Picture(image) => avatar_picture(image, size),
         Drawn::NotYet => disc(None),
         Drawn::None => disc(Some(initials(&agent.name))),
         Drawn::Cannot => frame,
+    };
+    #[cfg(test)]
+    if s.creatures.uses_test_disk() {
+        return avatar.key(format!("cached-creature-{size}-{}-{ready}", agent.id));
     }
+    avatar
 }
 
 pub(crate) fn avatar_picture(image: &rune::Image, size: f32) -> El {

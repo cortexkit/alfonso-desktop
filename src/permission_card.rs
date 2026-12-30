@@ -101,6 +101,7 @@ pub(crate) struct State {
 /// System Settings was asked to open, and the card waits for its window.
 struct Opening {
     handoff: Handoff,
+    guide: rules::Guide,
     /// The screen the press was on.
     home: Option<Display>,
     found: Receiver<Option<Rect>>,
@@ -173,6 +174,10 @@ fn looks_only(s: &App) -> bool {
 /// Opens System Settings at the list `handoff` is for, and the card beside
 /// it. A card that is already open gives way to the new one.
 pub(crate) fn open(handoff: Handoff, s: &mut App, tx: &mut Tx) {
+    open_listed(handoff, false, s, tx);
+}
+
+pub(crate) fn open_listed(handoff: Handoff, listed: bool, s: &mut App, tx: &mut Tx) {
     if looks_only(s) {
         return;
     }
@@ -188,7 +193,11 @@ pub(crate) fn open(handoff: Handoff, s: &mut App, tx: &mut Tx) {
     let home = Shown::peek(&s.window_place)
         .window_handle(number)
         .and_then(|window| window.display());
-    let guide = Shown::peek(&s.data.permission_setup).guide(handoff.feature, handoff.permission);
+    let guide = if listed {
+        rules::Guide::Listed
+    } else {
+        Shown::peek(&s.data.permission_setup).guide(handoff.feature, handoff.permission)
+    };
     if !system.open_list(guide.address(handoff.permission)) {
         // The card still helps a person who opens System Settings by hand.
         alfonso_core::log_line!("permission card: System Settings didn't open");
@@ -215,6 +224,7 @@ pub(crate) fn open(handoff: Handoff, s: &mut App, tx: &mut Tx) {
     }
     Shown::quiet(&mut s.permission_card).opening = Some(Opening {
         handoff,
+        guide,
         home,
         found: answer,
     });
@@ -299,7 +309,12 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
 }
 
 fn show(s: &mut App, opening: Opening, settings: Option<Rect>, tx: &mut Tx) {
-    let Opening { handoff, home, .. } = opening;
+    let Opening {
+        handoff,
+        guide,
+        home,
+        ..
+    } = opening;
     let displays = rune::displays();
     let home = displays
         .iter()
@@ -307,7 +322,6 @@ fn show(s: &mut App, opening: Opening, settings: Option<Rect>, tx: &mut Tx) {
         .or_else(|| displays.iter().position(|display| display.primary))
         .unwrap_or(0);
     let screens: Vec<Screen> = displays.iter().map(screen).collect();
-    let guide = Shown::peek(&s.data.permission_setup).guide(handoff.feature, handoff.permission);
     let at = rules::place(settings, &screens, home, guide);
     let state = Shown::quiet(&mut s.permission_card);
     let system = state.system();

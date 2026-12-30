@@ -63,7 +63,6 @@ fn key_here() -> Key {
 
 #[test]
 fn a_review_is_asked_for_with_its_permissions_and_its_ticks_as_recorded() {
-    let _offered = offer_for_tests(true);
     let (asked, _) = exchange("review", "two-sections-with-grants");
     let id = review().review_id;
     assert_eq!(params(&accepting_signed_picks(wire::get(&id))), asked);
@@ -80,7 +79,6 @@ fn a_review_is_asked_for_with_its_permissions_and_its_ticks_as_recorded() {
 
 #[test]
 fn the_records_of_the_ticks_are_taken_only_as_the_review_offers_them() {
-    let _offered = offer_for_tests(true);
     assert_eq!(picked("ticked-fonsos").permissions().len(), 3);
     assert!(picked("no-ticks").permissions().is_empty());
     let (asked, reply) = exchange("picked-grants", "ticked-fonsos");
@@ -133,7 +131,6 @@ fn the_records_of_the_ticks_are_taken_only_as_the_review_offers_them() {
 
 #[test]
 fn a_lists_offer_counts_only_for_its_own_options() {
-    let _offered = offer_for_tests(true);
     let (_, reply) = exchange("review", "two-sections-with-grants");
     let readable = |reply: &Value| {
         let picks = read_review(reply).picks.unwrap().sections;
@@ -161,7 +158,6 @@ fn a_lists_offer_counts_only_for_its_own_options() {
 /// calls are compared with the recorded signatures in them.
 #[test]
 fn what_goes_with_the_apply_is_each_recorded_call_byte_for_byte() {
-    let _offered = offer_for_tests(true);
     for case in ["one-container", "several-containers-from-a-computer"] {
         let (asked, _) = exchange("apply", case);
         let ticks = selections(&asked);
@@ -206,7 +202,6 @@ fn what_goes_with_the_apply_is_each_recorded_call_byte_for_byte() {
 
 #[test]
 fn one_press_signs_every_ticks_permission_once_for_exactly_what_it_named() {
-    let _offered = offer_for_tests(true);
     let picked = picked("ticked-fonsos");
     let key = key_here();
     let install = || Install::of(&picked, &now(&key)).map(Option::unwrap);
@@ -307,7 +302,6 @@ fn ticked(sizes: &[usize], heavy: bool) -> Result<Option<Refusal>, NotPicked> {
 
 #[test]
 fn more_than_one_press_can_sign_or_send_is_said_before_the_press() {
-    let _offered = offer_for_tests(true);
     assert_eq!(ticked(&[32], false), Ok(None));
     // As many as one signature covers, from one list or from several.
     assert_eq!(ticked(&[45], false), Ok(None));
@@ -324,12 +318,42 @@ fn more_than_one_press_can_sign_or_send_is_said_before_the_press() {
     assert_eq!(refused, Some(Refusal::NoList));
 }
 
-/// While the app doesn't offer such permissions, it reads a review as before:
-/// one whose lists carry them, which it never asks for, can't be read.
 #[test]
-fn switched_off_a_review_with_permissions_is_one_the_app_doesnt_know() {
-    assert!(!offered());
-    let (_, reply) = exchange("review", "two-sections-with-grants");
-    let read = review_reply(crate::wire::Op::CatalogReviewGet, Ok(answer(reply)));
-    assert!(matches!(read, Reply::Unreadable(_)));
+fn older_reviews_keep_their_picks_without_permissions_to_sign() {
+    let (_, mut reply) = exchange("review", "two-sections-with-grants");
+    let with_grants = read_review(&reply).picks.unwrap();
+    assert!(with_grants.sections.iter().all(|list| list.grant.is_some()));
+    for list in reply["result"]["picks"]["sections"].as_array_mut().unwrap() {
+        list.as_object_mut().unwrap().remove("grant");
+    }
+    let ordinary = read_review(&reply).picks.unwrap();
+    assert_eq!(ordinary.sections.len(), with_grants.sections.len());
+    for (older, current) in ordinary.sections.iter().zip(&with_grants.sections) {
+        assert_eq!(older.key, current.key);
+        assert_eq!(older.options, current.options);
+        assert!(older.grant.is_none());
+    }
+}
+
+#[test]
+fn a_new_install_check_description_does_not_change_its_grant_offer() {
+    let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures");
+    let read = |folder: &str, file: &str| {
+        let body = std::fs::read(fixtures.join(folder).join(file)).unwrap();
+        let exchange: Value = serde_json::from_slice(&body).unwrap();
+        crate::wire::result_or_bare(&serde_json::to_vec(&exchange["reply"]).unwrap()).unwrap()
+    };
+    for (file, packages) in [("check-one-plugin.json", 1), ("check-two-plugins.json", 2)] {
+        let earlier = read("shared-permissions-writing-v1.2", file);
+        let current = read("plexus-0.1.23-pretag/shared-permissions-writing-v1", file);
+        assert_ne!(earlier["card_section"], current["card_section"]);
+        assert_eq!(earlier["picks_digest"], current["picks_digest"]);
+        assert_eq!(earlier["card_picks"], current["card_picks"]);
+        let offer = &current["card_picks"]["sections"][0]["grant"];
+        assert_eq!(offer["access"].as_array().unwrap().len(), packages);
+        assert!(
+            cingulate_grant::PickedGrant::decode(offer).is_ok(),
+            "{file}"
+        );
+    }
 }

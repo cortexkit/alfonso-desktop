@@ -17,6 +17,7 @@ mod pointer_cursor;
 mod return_press;
 mod spoken_names;
 mod start;
+mod start_still;
 
 /// Has the windows of these tests draw what the program's own do. Each test
 /// calls it before it asks for a window or a scene.

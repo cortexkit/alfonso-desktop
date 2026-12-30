@@ -61,7 +61,10 @@ pub(super) fn column(s: &InWindow, pane: u64, fit: Fit) -> El {
     }
     let width = fit.width;
     let shown = shown_page(s);
-    let page = match (&searching, &shown) {
+    let waiting = super::opening_page(s, s.id())
+        .and_then(|page| crate::panes::first_picture::settings_body(s, pane, page));
+    let opening = waiting.is_some();
+    let page = waiting.unwrap_or_else(|| match (&searching, &shown) {
         (Some(_), _) => super::search_page::page(s, pane),
         // Spending is the list's link to Budgets in Analytics, never a page
         // a window shows ([`super::go`]).
@@ -86,10 +89,12 @@ pub(super) fn column(s: &InWindow, pane: u64, fit: Fit) -> El {
         (None, Page::License { name, version }) => {
             super::licenses_page::project_page(s, pane, name, version)
         }
-    };
+    });
     let key = key_for(s, s.id());
     own.record_draw(s, key.clone().filter(|_| searching.is_none()));
-    let foot = if searching.is_none() && shown == Page::Safety {
+    let foot = if opening {
+        None
+    } else if searching.is_none() && shown == Page::Safety {
         super::safety_page::foot(s, pane)
     } else {
         // A project's page holds two drafts, of the project file and of the
@@ -109,7 +114,9 @@ pub(super) fn column(s: &InWindow, pane: u64, fit: Fit) -> El {
         .h_full()
         .child(super::toolbar::bar(s, pane, fit))
         .children(
-            super::approval_page::invite(s, s.id())
+            (!opening)
+                .then(|| super::approval_page::invite(s, s.id()))
+                .flatten()
                 .map(|offer| centred(offer, fit).pt(if fit.folded { S12 } else { S16 })),
         )
         .children(held.map(|held| {
@@ -124,10 +131,19 @@ pub(super) fn column(s: &InWindow, pane: u64, fit: Fit) -> El {
                 .grow(1.)
                 .min_h(0.)
                 .scroll(ScrollSpec::default())
-                .child(centred(page.w_full().min_w(0.), fit).pt(S4).pb(END)),
+                .child(
+                    centred(page.w_full().min_w(0.), fit)
+                        .key("settings-results")
+                        .pt(S4)
+                        .pb(END),
+                ),
         )
         .children(foot.map(|foot| review::frame_foot(foot, fit.side, &s.palette)))
-        .children(super::routing_page::bar(s, pane, fit))
+        .children(
+            (!opening)
+                .then(|| super::routing_page::bar(s, pane, fit))
+                .flatten(),
+        )
 }
 
 /// `content` in the page's column: as wide as the pane allows up to the
@@ -280,9 +296,7 @@ fn head(s: &InWindow, pane: u64, fit: Fit, shown: &Page, searching: bool) -> Opt
             }
         }
     };
-    // The Updates page's title has the button that checks again at its
-    // end, and the line that says when updates were last checked under it.
-    // Computer permissions has a button that checks again too.
+    // Updates and Computer permissions have Check again at the end of the title.
     let updates = !searching && *shown == Page::Updates;
     let permissions = !searching && *shown == Page::ComputerPermissions;
     // Settings protection says beside its title whether it is on.
@@ -312,11 +326,7 @@ fn head(s: &InWindow, pane: u64, fit: Fit, shown: &Page, searching: bool) -> Opt
         .children(scope.then(|| super::scope_picker::button(s, pane, fit.folded)))
         .children(updates.then(|| super::updates_page::check_again(s, pane)))
         .children(permissions.then(|| super::computer_permissions::check_again(s, pane)));
-    let caption = if updates {
-        super::updates_page::checked(s)
-    } else {
-        (!searching && *shown == Page::Licenses).then(|| super::about_page::version(s))
-    };
+    let caption = (!searching && *shown == Page::Licenses).then(|| super::about_page::version(s));
     let name = match caption {
         Some(caption) => col().w_full().min_w(0.).gap(S6).child(name).child(caption),
         None => name,
@@ -439,6 +449,28 @@ fn display_module(s: &App, id: &str) -> Option<rules::ModuleEntry> {
     rules::displayed_module(&s.data.settings, &s.data.module_names, id)
 }
 
+pub(super) fn module_answered(s: &App, window: WindowId, id: &str) -> bool {
+    let state = &s.data.settings;
+    if matches!(state.modules, Some(Err(_))) {
+        return true;
+    }
+    let Some(row) = rules::module_row(state, id) else {
+        return state.modules.is_some();
+    };
+    if !row.gated {
+        return true;
+    }
+    match state.schemas.get(id) {
+        Some(Ok(schema)) if !schema.fields.is_empty() => {
+            let key = DraftKey::new(id, views(s, window).level.clone());
+            let reads = Driver::level_reads(&s.data);
+            reads.shown(state, &key).is_some() || reads.status(&key).retry_reason().is_some()
+        }
+        Some(_) => true,
+        None => false,
+    }
+}
+
 /// A module's schema as its page lays out rows, without what the Remote
 /// Builds rule hides now. Edits, plans and comparisons keep the schema as
 /// read.
@@ -530,10 +562,10 @@ pub(super) fn module_page(s: &InWindow, pane: u64, id: &str, width: f32) -> El {
     let Some(module) = display_module(s, id) else {
         // Until Subconscious lists its modules, a module page is still
         // loading, as one whose schema hasn't been read is; it isn't gone.
-        let words = if rules::module_list(state).is_ok() {
-            rules::MODULE_GONE
-        } else {
-            rules::MODULE_READING
+        let words = match &state.modules {
+            Some(Ok(_)) => rules::MODULE_GONE,
+            Some(Err(why)) => why,
+            None => rules::MODULE_READING,
         };
         return col().child(notice(s, pane, words));
     };
@@ -543,21 +575,26 @@ pub(super) fn module_page(s: &InWindow, pane: u64, id: &str, width: f32) -> El {
         .gap(S16)
         .children(super::programs::part(s, pane, id, width));
     if !module.gated {
-        return page
-            .children(
-                rules::module_row(state, id)
-                    .is_none()
-                    .then(|| note(reading(s), p)),
-            )
-            .child(note(rules::MODULE_NOT_MANAGED, p))
-            .children((id == rules::MAGIC_CONTEXT).then(|| {
+        // A saved name keeps the module in navigation, but doesn't say
+        // whether its settings are still managed outside the app.
+        if rules::module_row(state, id).is_none() {
+            let words = match &state.modules {
+                Some(Ok(_)) => rules::MODULE_GONE,
+                Some(Err(why)) => why,
+                None => reading(s),
+            };
+            return page.child(note(words, p));
+        }
+        return page.child(note(rules::MODULE_NOT_MANAGED, p)).children(
+            (id == rules::MAGIC_CONTEXT).then(|| {
                 row().child(
                     fields::button(rules::DASHBOARD_LABEL, false, p)
                         .key("settings-dashboard")
                         .role("button")
                         .label(rules::DASHBOARD_LABEL),
                 )
-            }));
+            }),
+        );
     }
     let key = DraftKey::new(id, views(s, s.id()).level.clone());
     let reads = Driver::level_reads(&s.data);
@@ -803,7 +840,7 @@ fn module_lines(s: &App, window: WindowId, key: &DraftKey, schema: &Schema) -> R
     // the lines kept for it say which rows it left out too, and the answer
     // the rows it can hide were drawn with ([`super::pin_key`]).
     let shows = super::visibility(s).cache_key(&key.module_id);
-    let proof = super::drawn_proof(s, &key.module_id);
+    let proof = super::drawn_account(s, &key.module_id);
     let version = format!(
         "module#{}#{}#{at:?}#{:?}#{folds:?}#{faulty:?}#{hidden:?}#{needed:?}#{reveal:?}#{routing_page}#{fallback:?}#{project:?}#{stranded}#{shows}#{proof:?}",
         key.module_id, schema.schema_digest, key.level
@@ -1467,7 +1504,7 @@ fn feature_card(s: &App, window: WindowId, key: &DraftKey, section: &str) -> Opt
                 .map_or(0, |field| field.children.len());
             let title = feature.title.clone();
             let turned_on = s.panes.settings.feature_turned_on.as_deref() == Some(&feature.id);
-            let drawn = super::drawn_proof(s, &key.module_id);
+            let drawn = super::drawn_account(s, &key.module_id);
             let face = fields::switch(on, p)
                 .label(&title)
                 .focusable(enabled)
@@ -1531,11 +1568,9 @@ fn feature_card(s: &App, window: WindowId, key: &DraftKey, section: &str) -> Opt
 /// turns the feature the other way while the window may change the draft.
 /// A switch that can change a setting the Remote Builds rule can hide
 /// ([`super::feature_hideable`]) acts only with the answer it was drawn
-/// with: a press that reaches it after the window took another account's
-/// answer, or the answer was lost and given again, does nothing, such as a
-/// click that arrives in the same frame as the new answer, before the
-/// switch is drawn again. A renewal of the same answer keeps the switch
-/// acting. Any other feature's switch is bound to no answer.
+/// with: a press that reaches it after the account changed does nothing,
+/// even if it arrives before the switch is drawn again. Reading the same
+/// account again doesn't stop drafting.
 pub(super) fn press_feature_drawn(
     s: &mut App,
     which: impl Which,
@@ -1547,7 +1582,7 @@ pub(super) fn press_feature_drawn(
     if !s.windows.has(which) {
         return;
     }
-    let pressed = super::pressed_proof(s, &key.module_id);
+    let pressed = super::drawn_account(s, &key.module_id);
     if (super::feature_hideable(&key.module_id, feature) && pressed != drawn)
         || !super::editable(s, which, key)
     {

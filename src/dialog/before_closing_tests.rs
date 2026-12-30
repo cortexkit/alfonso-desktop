@@ -9,18 +9,23 @@ use super::{Dialog, new_room};
 use crate::placement::WindowFile;
 use crate::screen_tests::{click, rect_of, settle, top_of};
 use crate::state::{App, FIRST, OPTIONS, Options};
+use crate::test_support::shortcut;
 
 const FIELD: &str = "room-title";
 
 /// The app as its start sets it up, with what runs when a window closes.
 fn started() -> Runtime<App> {
+    started_with(crate::app())
+}
+
+fn started_with(app: rune::App<App>) -> Runtime<App> {
     let _ = OPTIONS.set(Options {
         sample: true,
         ..Options::default()
     });
     crate::windows::let_tests_open_windows();
     let file = WindowFile::chosen(None, Vec::new());
-    let app = crate::placement::start(crate::app(), file, &[], false);
+    let app = crate::placement::start(app, file, &[], false);
     let mut rt = app.headless_runtime((1280., 800.), Env::new(false, 1.));
     rt.frame(0.);
     rt
@@ -180,6 +185,69 @@ fn quit_asks_too_and_a_logout_never_waits() {
         let mut rt = started();
         half_a_room(&mut rt);
         assert_eq!(rt.request_quit(reason), QuitResponse::Quit, "{reason:?}");
+    }
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn ctrl_q_in_a_dialog_asks_once_while_held() {
+    let mut rt = started();
+    half_a_room(&mut rt);
+    let quit = || shortcut('q');
+
+    rt.repeat_key(quit());
+    settle(&mut rt, 3);
+    assert!(matches!(
+        &*rt.state.windows.first().dialog,
+        Some(Dialog::NewRoom(_))
+    ));
+    assert_eq!(rt.shell_request, None);
+
+    rt.key(quit());
+    settle(&mut rt, 3);
+    assert!(asks(&rt, rules::CLOSE_ALFONSO));
+    for _ in 0..3 {
+        rt.repeat_key(quit());
+        settle(&mut rt, 3);
+        assert!(asks(&rt, rules::CLOSE_ALFONSO));
+        assert_eq!(rt.state.windows.first().covered_dialogs.len(), 1);
+        assert_eq!(rt.shell_request, None);
+    }
+
+    rt.key(quit());
+    settle(&mut rt, 3);
+    assert_eq!(rt.state.windows.first().covered_dialogs.len(), 1);
+    press(&mut rt, CLOSE_ANYWAY);
+    assert_eq!(rt.shell_request, Some(Shell::Quit));
+}
+
+#[test]
+fn ctrl_q_is_taken_only_on_linux() {
+    type Capture = fn(&mut App, &KeyEvent, &mut rune::Tx) -> bool;
+    let systems: [(&str, Capture); 3] = [
+        ("linux", |s, ev, tx| {
+            crate::windows::capture_key_on(s, ev, tx, "linux")
+        }),
+        ("windows", |s, ev, tx| {
+            assert!(!crate::windows::capture_key_on(s, ev, tx, "windows"));
+            false
+        }),
+        ("macos", |s, ev, tx| {
+            assert!(!crate::windows::capture_key_on(s, ev, tx, "macos"));
+            false
+        }),
+    ];
+    for (system, capture) in systems {
+        let mut rt = started_with(crate::app().on_key_capture(capture));
+        let mut ev = shortcut('q');
+        ev.mods.ctrl = true;
+        if system == "macos" {
+            ev.key = Key::Text("q".into());
+            ev.mods.cmd = false;
+        }
+        rt.key(ev);
+        rt.frame(0.);
+        assert_eq!(rt.shell_request, (system == "linux").then_some(Shell::Quit));
     }
 }
 

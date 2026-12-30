@@ -15,7 +15,11 @@ use crate::views::Component;
 pub(crate) const SCENES: &[crate::Scene] = &[
     ("permission-history-you", you),
     ("permission-history-opened", opened),
+    ("permission-history-program-input", |s| {
+        program_input(s, "el_1")
+    }),
     ("permission-history-always", always),
+    ("permission-history-folder-choice", folder_choice),
     ("permission-history-everybody", everybody),
     ("permission-history-removed", removed),
     ("permission-history-members", members),
@@ -148,8 +152,46 @@ fn you(s: &mut App) {
 fn opened(s: &mut App) {
     one(s, Answers::You, Some("el_7"), answered);
 }
+
+pub(super) fn program_input(s: &mut App, open: &str) {
+    if s.sample() {
+        s.pick_theme(alfonso_core::appearance::Theme::Light);
+    }
+    one(s, Answers::You, Some(open), |_| {
+        use crate::panes::ask_dialog::program_input_scenes::routes;
+        let routes = routes();
+        let desktop = &routes["local-desktop"];
+        let mut allowed = desktop["history"]["reply"]["result"].clone();
+        join(
+            &mut allowed,
+            desktop["declineHistory"]["reply"]["result"].clone(),
+        );
+        allowed
+    });
+}
 fn always(s: &mut App) {
     one(s, Answers::You, Some("acc_9"), answered);
+}
+
+fn folder_choice(s: &mut App) {
+    one(s, Answers::You, Some("acc_7"), |s| {
+        let recording: Value = serde_json::from_str(include_str!(
+            "../../../../fixtures/folder-choice-v1/answers.json"
+        ))
+        .expect("the folder answer recording");
+        let mut wider = recording["wider"]["history"]["reply"]["result"].clone();
+        wider["entries"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|row| row["id"] == "acc_7");
+        let mut ordinary = answered(s);
+        ordinary["entries"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|row| row["id"] == "acc_9");
+        join(&mut wider, ordinary);
+        wider
+    });
 }
 
 fn everybody(s: &mut App) {

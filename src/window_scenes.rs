@@ -82,6 +82,8 @@ pub(crate) fn live_fleet_scene(s: &mut App) {
     )
     .expect("pinned step rows in one complete page");
     data.steps.apply(steps::Event::Reply(reply));
+    data.steps
+        .apply(steps::Event::State(steps::FeedState::Live));
 
     let pending: Value =
         serde_json::from_slice(include_bytes!("../fixtures/ask-head-agent-v1/records.json"))
@@ -670,7 +672,7 @@ pub(crate) fn device_approvals_unreadable(s: &mut App) {
     live_permission_readings(s);
     device_approval_sample(
         s,
-        include_str!("../fixtures/device-approval-ops-v1.8-pretag/cases.json"),
+        include_str!("../fixtures/device-approval-ops-v1.8/cases.json"),
         "read_counts_what_it_cannot_read",
     );
     s.show_view_keyed("Computers");

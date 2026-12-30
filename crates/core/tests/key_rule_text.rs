@@ -7,15 +7,16 @@ const RULE: &str = "crates/wire/src/wire/secret_rule.rs";
 
 /// The files that name a rule's `path_prefix`, and what for. A new one that
 /// shows a rule calls that module's `text`, `address` or `used_on`.
-const NAMES_A_PREFIX: [&str; 8] = [
+const NAMES_A_PREFIX: [&str; 9] = [
     RULE,
-    "crates/wire/src/wire/secrets.rs", // Reads the list; its methods call the module.
-    "crates/wire/src/wire/secrets/put.rs", // Sends a rule; its methods call the module.
-    "crates/wire/src/wire/vault_cards.rs", // Reads and checks a card's rules.
+    "crates/catalog/src/sign_ins/secrets/edit.rs", // Reads what was typed.
+    "crates/wire/src/wire/secrets.rs",             // Reads the list; its methods call the module.
+    "crates/wire/src/wire/secrets/put.rs",         // Sends a rule; its methods call the module.
+    "crates/wire/src/wire/vault_cards.rs",         // Reads and checks a card's rules.
     "crates/wire/src/wire/vault_cards/flow_review.rs", // Holds a checked rule's parts.
     "crates/wire/src/wire/vault_cards/flow_review/grant.rs", // Fills them.
-    "crates/wire/src/vault_view.rs",   // The line under an address: "Only /v1".
-    "src/panes/sign_ins/secrets/form.rs", // Reads what was typed.
+    "crates/wire/src/vault_view.rs",               // The line under an address: "Only /v1".
+    "src/panes/sign_ins/secrets/form.rs",          // Reads what was typed.
 ];
 
 fn sources(folder: &Path, found: &mut Vec<std::path::PathBuf>) {

@@ -84,6 +84,7 @@ fn served(work: &[Work]) -> Report {
 
 fn hold(held: &mut Analytics, key: ReportKey, report: Report, by_day: Option<ByDay>) {
     held.reports.by.entry(key).or_default().answer = Some(Answer {
+        bytes: 0,
         result: Ok(report),
         coverage: None,
         by_day,
@@ -367,6 +368,7 @@ fn a_time_zone_with_a_half_hour_reads_single_days_by_the_day() {
     let at = DateTime::parse_from_rfc3339("2026-12-25T14:05:00+05:30").unwrap();
     let clock = Instant::now();
     let key = ReportKey {
+        computers: Computers::This,
         span: Span::Today,
         previous: false,
         groups: vec![Grouping::Model],

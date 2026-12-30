@@ -5,7 +5,7 @@ use super::*;
 use crate::wire::connectors::cost::{Allowance, Unit};
 
 fn exchanges() -> [Value; 5] {
-    serde_json::from_slice(&recording("budget-screen-v1-pretag", "exchanges.json")).unwrap()
+    serde_json::from_slice(&recording("budget-screen-v1", "exchanges.json")).unwrap()
 }
 
 fn reply(exchange: &Value) -> Vec<u8> {

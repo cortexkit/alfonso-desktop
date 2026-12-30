@@ -68,6 +68,7 @@ pub struct Draft {
     /// so only items entered or changed here are judged by the rule.
     provenance: entry_rules::Provenance,
     pub(super) personal_binding: Option<std::sync::Arc<super::levels::PersonalBinding>>,
+    remote_builds_account: Option<u64>,
 }
 
 impl Draft {
@@ -87,6 +88,7 @@ impl Draft {
             named_maps: named_maps::Intents::default(),
             provenance: entry_rules::Provenance::default(),
             personal_binding: None,
+            remote_builds_account: None,
         }
     }
 
@@ -96,6 +98,27 @@ impl Draft {
 
     pub fn held(&self) -> &[Edit] {
         &self.held
+    }
+
+    /// Keep affected edits with the account in which they began. Removing
+    /// every affected edit frees a mixed draft to take edits for a new account.
+    pub fn bind_remote_builds(&mut self, key: &DraftKey, account: Option<u64>) {
+        if self.edits_remote_builds(key) {
+            self.remote_builds_account = self.remote_builds_account.or(account);
+        } else {
+            self.remote_builds_account = None;
+        }
+    }
+
+    pub fn edits_remote_builds(&self, key: &DraftKey) -> bool {
+        key.part == DraftPart::Module
+            && !self.every_edit_path(|path| {
+                super::Visibility::default().edit_allowed(&key.module_id, path)
+            })
+    }
+
+    pub fn remote_builds_account(&self) -> Option<u64> {
+        self.remote_builds_account
     }
 
     /// The last verified name of this draft's own project, not the current

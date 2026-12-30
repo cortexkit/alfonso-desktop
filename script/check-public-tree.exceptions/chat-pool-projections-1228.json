@@ -1,0 +1,14 @@
+[
+  {
+    "path": "fixtures/chat-pool-projections-1228/broca-pool-012.json",
+    "category": "execution-id",
+    "sha256": "8f5fee4c211f413eb97eeab26c18cb62a440a7ae5845524e325636d317a1f393",
+    "reason": "These execution IDs were made by Model Runner’s test program, not a person’s session. The recording uses the fixed test clock 1800000000000 and the messages contain only the case names, such as dated and count-only."
+  },
+  {
+    "path": "fixtures/chat-pool-projections-1228/broca-pool-8708d283.json",
+    "category": "execution-id",
+    "sha256": "ddf982c53cece2abbd3f9f598aedf0ab14171e879edb268a60a0870fe03dcb8f",
+    "reason": "These execution IDs were made by Model Runner’s test program, not a person’s session. The recording uses the fixed test clock 1800000000000 and the messages contain only the case names, such as dated and count-only."
+  }
+]

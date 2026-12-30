@@ -11,15 +11,11 @@ fn notice(list: &Permissions) -> Option<Restored> {
 
 #[test]
 fn a_restore_and_its_acknowledgement_change_the_list_even_with_the_same_grants() {
-    let local = sample(fixture!(
-        "permissions-went-back-v1-pretag/list-local-desktop.json"
-    ));
-    let unchanged = sample(fixture!("permissions-went-back-v1-pretag/unchanged.json"));
-    let older = sample(fixture!("permissions-went-back-v1-pretag/seen-again.json"));
-    let seen = sample(fixture!("permissions-went-back-v1-pretag/seen.json"));
-    let after = sample(fixture!(
-        "permissions-went-back-v1-pretag/list-after-seen.json"
-    ));
+    let local = sample(fixture!("permissions-went-back-v1/list-local-desktop.json"));
+    let unchanged = sample(fixture!("permissions-went-back-v1/unchanged.json"));
+    let older = sample(fixture!("permissions-went-back-v1/seen-again.json"));
+    let seen = sample(fixture!("permissions-went-back-v1/seen.json"));
+    let after = sample(fixture!("permissions-went-back-v1/list-after-seen.json"));
     let mut list = Permissions::default();
     assert!(list.apply_read(inventory(&local["reply"])));
     let expected = Restored {
@@ -44,9 +40,7 @@ fn a_restore_and_its_acknowledgement_change_the_list_even_with_the_same_grants()
 
 #[test]
 fn two_restores_keep_the_earliest_date_but_not_the_old_acknowledgement() {
-    let two = sample(fixture!(
-        "permissions-went-back-v1-pretag/two-restores.json"
-    ));
+    let two = sample(fixture!("permissions-went-back-v1/two-restores.json"));
     let mut list = Permissions::default();
     assert!(list.apply_read(inventory(&two["first_notice"]["reply"])));
     let first = notice(&list).unwrap();

@@ -83,23 +83,23 @@ fn what_cortexkit_cant_install_keeps_its_chats_out() {
         // The first service that installs OpenCode, before, during and after,
         // and with a list that names only a version it is too old for.
         (
-            reply!("thalamus-harness-install-v1.5-pretag/opencode-before"),
+            reply!("thalamus-harness-install-v1.5/opencode-before"),
             vec![PI_PROGRAM],
         ),
         (
-            reply!("thalamus-harness-install-v1.5-pretag/opencode-in-progress"),
+            reply!("thalamus-harness-install-v1.5/opencode-in-progress"),
             vec![PI_PROGRAM],
         ),
         (
-            reply!("thalamus-harness-install-v1.5-pretag/opencode-ready"),
+            reply!("thalamus-harness-install-v1.5/opencode-ready"),
             vec![PI_PROGRAM],
         ),
         (
-            reply!("thalamus-harness-install-v1.5-pretag/opencode-too-new"),
+            reply!("thalamus-harness-install-v1.5/opencode-too-new"),
             vec![OPENCODE, PI_PROGRAM],
         ),
         (
-            reply!("thalamus-harness-install-v1.5-pretag/status-no-list"),
+            reply!("thalamus-harness-install-v1.5/status-no-list"),
             vec![OPENCODE, PI_PROGRAM],
         ),
         (

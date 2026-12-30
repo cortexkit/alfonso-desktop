@@ -132,7 +132,7 @@ fn stands<'a>(s: &'a App, computer: &Candidate) -> Stands<'a> {
 }
 
 /// The strip of `computer` in pane `pane` of `which`, while it is on its way.
-fn view(s: &App, which: WindowId, pane: u64, computer: &Candidate) -> Option<Strip> {
+pub(super) fn view(s: &App, which: WindowId, pane: u64, computer: &Candidate) -> Option<Strip> {
     let id = computer.fingerprint.as_str();
     let way = s.panes.computers.onward.of(&s.data.computer_pairing, id)?;
     let inventory = s.data.computers.inventory.as_ref();

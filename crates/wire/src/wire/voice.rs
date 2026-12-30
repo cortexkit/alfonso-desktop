@@ -45,27 +45,18 @@ pub const PIECE: usize = 1024 * 1024;
 #[derive(Clone, Debug, PartialEq)]
 pub struct Pack {
     pub audio: Audio,
-    /// The terms exactly as Colliculus gave them, `{text, weight}` in its
-    /// order, sent back unchanged with a recording.
+    /// The version covers both the word list and its privacy settings.
+    pub version: Option<String>,
+    pub bias_remote: bool,
+    /// Keep the service's order in the cache. Each recording ranks its own copy.
     pub terms: Vec<Value>,
-}
-
-impl Pack {
-    /// The list's words in its order, for this computer's recognizer.
-    pub fn words(&self) -> Vec<String> {
-        self.terms
-            .iter()
-            .filter_map(|term| term.get("text").and_then(Value::as_str))
-            .filter(|text| !text.trim().is_empty())
-            .map(str::to_owned)
-            .collect()
-    }
 }
 
 #[derive(Deserialize)]
 struct PackReply {
     privacy: PrivacyReply,
     terms: Vec<Value>,
+    version: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -76,10 +67,21 @@ struct PrivacyReply {
 #[derive(Deserialize)]
 struct Transcribe {
     media: String,
+    /// A service that does not state this permission cannot send hints online.
+    #[serde(default)]
+    bias_remote: bool,
 }
 
 pub fn pack_params(agent: &str) -> Value {
     json!({ "agent_id": agent, "purpose": "bias" })
+}
+
+fn refresh_params(agent: &str, previous: Option<&Pack>) -> Value {
+    let mut params = pack_params(agent);
+    if let Some(version) = previous.and_then(|pack| pack.version.as_deref()) {
+        params["if_version"] = json!(version);
+    }
+    params
 }
 
 /// Reads `context.for_agent`'s reply.
@@ -87,22 +89,38 @@ pub fn pack(body: &[u8]) -> Result<Pack, serde_json::Error> {
     let reply: PackReply = decode(body)?;
     Ok(Pack {
         audio: Audio::from_wire(&reply.privacy.transcribe.media),
+        version: reply.version.filter(|v| !v.trim().is_empty()),
+        bias_remote: reply.privacy.transcribe.bias_remote,
         terms: reply.terms,
     })
 }
 
+fn refreshed(body: &[u8], previous: Option<Pack>) -> Option<Pack> {
+    let result: Value = decode(body).ok()?;
+    if let Some(unchanged) = result.get("unchanged") {
+        let version = result["version"].as_str();
+        return previous.filter(|old| {
+            unchanged == true
+                && version.is_some()
+                && version == old.version.as_deref()
+                && result.get("terms").is_none()
+                && result.get("privacy").is_none()
+        });
+    }
+    pack(body).ok()
+}
+
 /// Reads an Alfonso's word list and privacy.
-pub async fn read_pack(conn: &Conn, agent: &str) -> Result<Pack, String> {
+pub async fn read_pack(conn: &Conn, agent: &str, previous: Option<Pack>) -> Option<Pack> {
     let body = conn
         .call(
             Op::ColliculusContextForAgent,
-            &pack_params(agent),
+            &refresh_params(agent, previous.as_ref()),
             call_options(),
         )
         .await
-        .map_err(|error| format!("Voice & Media's word list for {agent}: {error}"))?;
-    pack(&body)
-        .map_err(|error| format!("Voice & Media's word list for {agent} is unreadable: {error}"))
+        .ok()?;
+    refreshed(&body, previous)
 }
 
 /// This computer's recognizer, as routing weighs it beside remote engines.
@@ -307,7 +325,7 @@ pub fn upload_params(upload_id: &str) -> Value {
 }
 
 /// One recording handed to Voice & Media under routing's `decision`.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub struct Job<'a> {
     /// The box's Alfonso, whose word list it is.
     pub agent: Option<&'a str>,
@@ -319,6 +337,22 @@ pub struct Job<'a> {
     pub bytes: usize,
     pub sha256: &'a str,
     pub terms: &'a [Value],
+    /// The successful selection specifically required an engine that takes hints.
+    pub bias_required: bool,
+    pub bias_remote: bool,
+}
+
+impl<'a> Job<'a> {
+    fn permitted_terms(&self) -> &'a [Value] {
+        if self.bias_required
+            && self.decision.module.as_deref() == Some(MEDIA)
+            && (self.bias_remote || self.decision.runs_here.is_some())
+        {
+            self.terms
+        } else {
+            &[]
+        }
+    }
 }
 
 pub fn submit_params(job: &Job) -> Value {
@@ -330,8 +364,9 @@ pub fn submit_params(job: &Job) -> Value {
             "sha256": job.sha256,
         },
     });
-    if !job.terms.is_empty() {
-        input["bias"] = json!({ "terms": job.terms });
+    let terms = job.permitted_terms();
+    if !terms.is_empty() {
+        input["bias"] = json!({ "terms": terms });
     }
     let mut params = json!({
         "client_job_id": job.client_job_id,
@@ -522,6 +557,10 @@ async fn run(
         sha256: &digest,
         ..job
     };
+    log_line!(
+        "voice: submitting {} spelling hints",
+        job.permitted_terms().len()
+    );
     let submitted: Submitted = match write
         .call(Op::ColliculusSubmit, &submit_params(&job), call_options())
         .await
@@ -544,9 +583,14 @@ async fn run(
             Next::Read => break,
             Next::Failed => {
                 log_line!(
-                    "voice: Voice & Media's job ended {}: {:?}",
+                    "voice: Voice & Media's job ended {}: {}",
                     state.status,
-                    state.failure
+                    state
+                        .failure
+                        .as_ref()
+                        .and_then(|failure| failure.get("code"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("no code")
                 );
                 return Err(job_failed(state.failure.as_ref()));
             }
@@ -582,14 +626,19 @@ async fn step<T: serde::de::DeserializeOwned>(
 }
 
 fn decoded<T: serde::de::DeserializeOwned>(op: Op, reply: &[u8]) -> Result<T, End> {
-    decode(reply).map_err(|error| {
-        log_line!("voice: {}'s answer is unreadable: {error}", op.name());
+    decode(reply).map_err(|_| {
+        log_line!("voice: {}'s answer is unreadable", op.name());
         End::Failed
     })
 }
 
 fn failed(op: Op, error: &CallError) -> End {
-    log_line!("voice: {} failed: {error}", op.name());
+    // A speech service's words can quote what it was given, including a
+    // spelling hint, so only its code is written down.
+    match error {
+        CallError::Module(refusal) => log_line!("voice: {} failed: {}", op.name(), refusal.code),
+        error => log_line!("voice: {} failed: {error}", op.name()),
+    }
     End::Failed
 }
 

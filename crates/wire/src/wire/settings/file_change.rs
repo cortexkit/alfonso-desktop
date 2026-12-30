@@ -14,6 +14,30 @@ use super::{PlanView, member, optional, reencoded};
 
 mod capture;
 pub use capture::{SkippedFile, capture_files, skipped_files};
+pub mod programs;
+
+/// A reason this app recognises for a settings change waiting without a card.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoCardCode {
+    NoApprovingDevice,
+    OnlyThisComputer,
+    TooManyChanges,
+}
+
+impl NoCardCode {
+    pub(super) fn from_status(
+        status: &Value,
+        has_card: bool,
+    ) -> Result<Option<Self>, serde_json::Error> {
+        let code = optional::<String>(status, "pending_settings_card_code")?;
+        Ok(match (has_card, code.as_deref()) {
+            (false, Some("no_approving_device")) => Some(Self::NoApprovingDevice),
+            (false, Some("only_this_computer")) => Some(Self::OnlyThisComputer),
+            (false, Some("too_many_changes")) => Some(Self::TooManyChanges),
+            _ => None,
+        })
+    }
+}
 
 /// What `config.status` says about a change waiting in the settings files.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -24,7 +48,46 @@ pub struct StatusCard {
     /// Why Subconscious filed no card for the change that waits, in its own
     /// words, such as a change too big for the phone's card.
     pub no_card: Option<String>,
+    /// Why no card was filed, if the service gives a code this app knows.
+    pub no_card_code: Option<NoCardCode>,
     pub waiting_project_files: Vec<WaitingProjectFile>,
+}
+
+impl StatusCard {
+    /// There can be a waiting plan even if status has no proposal count.
+    pub fn reports_no_card(&self) -> bool {
+        self.card.is_none()
+            && (self.no_card_code.is_some()
+                || self
+                    .no_card
+                    .as_ref()
+                    .is_some_and(|why| !why.trim().is_empty()))
+    }
+}
+
+/// A repeat read of the same status does not need another capture if neither
+/// a card nor a module row can name the change.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CaptureStatus {
+    pub base_revision: u64,
+    pub revision: u64,
+    pub proposals: u64,
+    pub programs: Vec<(String, String)>,
+}
+
+pub fn capture_status_of(status: &ConfigStatus) -> CaptureStatus {
+    let mut programs: Vec<_> = status
+        .waiting_programs
+        .iter()
+        .map(|program| (program.module_id.clone(), program.reason.code.clone()))
+        .collect();
+    programs.sort();
+    CaptureStatus {
+        base_revision: status.base_revision,
+        revision: status.revision,
+        proposals: status.pending_proposals,
+        programs,
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -43,8 +106,10 @@ pub fn status_of(status: ConfigStatus) -> Result<StatusCard, serde_json::Error> 
 pub fn decode_status(body: &[u8]) -> Result<StatusCard, serde_json::Error> {
     let reply: Value = serde_json::from_slice(body)?;
     let status: Value = member(&reply, "status")?;
+    let card: Option<String> = optional(&status, "pending_settings_card")?;
     Ok(StatusCard {
-        card: optional(&status, "pending_settings_card")?,
+        no_card_code: NoCardCode::from_status(&status, card.is_some())?,
+        card,
         no_card: optional(&status, "pending_settings_card_reason")?,
         waiting_project_files: optional(&status, "waiting_project_files")?.unwrap_or_default(),
     })
@@ -206,6 +271,35 @@ mod tests {
         assert_eq!(
             status.no_card.as_deref(),
             Some("too many changes for the phone card")
+        );
+    }
+
+    #[test]
+    fn config_plan_fallback_has_the_live_waiting_program_and_revision() {
+        let mut reply = sample("settings-card-open.json")["reply"].clone();
+        let status = &mut reply["status"];
+        status
+            .as_object_mut()
+            .unwrap()
+            .remove("pending_settings_card");
+        status["revision"] = 4.into();
+        status["base_revision"] = 1.into();
+        status["pending_proposals"] = 1.into();
+        status["waiting_programs"] = serde_json::json!([
+            {"module_id":"example","code":"needs_approval","message":"A program was replaced"}
+        ]);
+        let ConfigControlResponse::Status { status } = serde_json::from_value(reply).unwrap()
+        else {
+            panic!("expected a bare config.status reply");
+        };
+        assert_eq!(
+            capture_status_of(&status),
+            CaptureStatus {
+                base_revision: 1,
+                revision: 4,
+                proposals: 1,
+                programs: vec![("example".into(), "needs_approval".into())],
+            }
         );
     }
 

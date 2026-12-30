@@ -9,7 +9,7 @@ use alfonso_core::wire::secrets::Failure;
 use super::*;
 
 /// Answers the one waiting request, `method`, as a call that ran out of time.
-fn unanswered(rt: &mut Runtime<App>, method: &str) {
+pub(super) fn unanswered(rt: &mut Runtime<App>, method: &str) {
     let (purpose, message) = REQUESTS.with_borrow_mut(|requests| {
         assert_eq!(requests.len(), 1, "exactly one request waits");
         requests.pop().unwrap()

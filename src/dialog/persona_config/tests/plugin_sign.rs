@@ -20,7 +20,6 @@ use alfonso_core::permission_sign::samples::plugins::{
     NOW, answer_for, edited, record_in, recorded,
 };
 use alfonso_core::permission_sign::samples::{decoded, published};
-use alfonso_core::permission_sign::{Offered, offer_for_tests};
 use alfonso_core::wire::Op;
 use rune::{Key, Runtime};
 use serde_json::{Value, json};
@@ -239,6 +238,36 @@ impl Page {
         let title = package.rsplit('/').next().unwrap();
         self.says(&refusal_words(refusal, title, true))
     }
+}
+
+#[test]
+fn older_service_connections_turns_on_the_plugin_without_a_for_all_dialog() {
+    let mut page = Page::open(CheckOutcome::Approved);
+    page.service.borrow_mut().prepares.insert(
+        DRIVE.into(),
+        json!({"error": {"code": "unknown_method", "message": "no such method"}}),
+    );
+    page.saves(&[DRIVE]);
+    assert_eq!(page.prepares(), 1);
+    assert!(!page.asks());
+    assert_eq!(page.counts(), [0, 0, 1]);
+    let sent = page.grants();
+    assert_eq!(sent[0]["package"], DRIVE);
+    assert!(sent[0].get("container_b64url").is_none());
+}
+
+#[test]
+fn a_plugin_turns_on_here_without_preparing_when_alfonso_has_not_joined() {
+    let mut page = Page::open(CheckOutcome::Approved);
+    page.rt
+        .update(|s, _| s.data.approval_keys.settings.test_account(false));
+    page.saves(&[DRIVE]);
+    assert_eq!(page.prepares(), 0);
+    assert!(!page.asks());
+    assert_eq!(page.counts(), [0, 0, 1]);
+    let sent = page.grants();
+    assert_eq!(sent[0]["package"], DRIVE);
+    assert!(sent[0].get("container_b64url").is_none());
 }
 
 #[test]
@@ -568,12 +597,10 @@ fn signing(agent: &str, package: &str, id: u8, word: &str) -> Value {
 struct WithKey {
     page: Page,
     services: Arc<Services>,
-    _offered: Offered,
 }
 
 impl WithKey {
     fn open() -> Self {
-        let offered = offer_for_tests(true);
         let mut page = Page::open(CheckOutcome::Approved);
         let first = page.rt.state.lasting_key(None).expect("the approval key");
         let first = hex::encode(first.approval_key().fingerprint());
@@ -583,11 +610,7 @@ impl WithKey {
         page.rt.update(move |s, _| s.test_second_key(&own));
         settle(&mut page.rt, 3);
         services.asked();
-        let mut with = Self {
-            page,
-            services,
-            _offered: offered,
-        };
+        let mut with = Self { page, services };
         with.says(DRIVE, "tap");
         with.says(MAPS, "tap");
         with

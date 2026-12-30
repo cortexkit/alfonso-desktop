@@ -590,6 +590,19 @@ pub fn action_request(action: Action<'_>) -> super::Request {
     super::request(Op::VaultOperator, &params)
 }
 
+/// Local sign-in changes share `operator.op`. The two dismissals only take
+/// away a lost row or stop a pending move; neither can prompt. Leave time for
+/// a check on the other changes, even when the vault's safety level is unknown.
+pub fn operator_action_options(body: &[u8]) -> subc_client_rs::CallOptions {
+    let may_ask = !serde_json::from_slice::<Value>(body).is_ok_and(|body| {
+        matches!(
+            body["params"]["op"].as_str(),
+            Some("admin.lost_login_drop" | "admin.login_move_cancel")
+        )
+    });
+    super::operation_options(Op::VaultOperator, super::call_options(), Some(may_ask))
+}
+
 /// The list, not the action reply, reports the resulting row and plan.
 pub fn decode_ack(body: &[u8]) -> Result<(), ReplyError> {
     let result = super::decode::<Value>(body).map_err(|_| ReplyError::Unreadable)?;

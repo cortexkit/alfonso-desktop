@@ -79,7 +79,7 @@ mod tests {
     }
 
     fn ready() -> Value {
-        serde_json::from_str(fixture!("chat-hosts-v1-pretag/all-ready.json")).unwrap()
+        serde_json::from_str(fixture!("chat-hosts-v1/all-ready.json")).unwrap()
     }
 
     #[test]
@@ -103,7 +103,7 @@ mod tests {
         );
         assert_eq!(list[3].runner, "thalamus-harness");
         assert!(
-            read(serde_json::from_str(fixture!("chat-hosts-v1-pretag/new-computer.json")).unwrap())
+            read(serde_json::from_str(fixture!("chat-hosts-v1/new-computer.json")).unwrap())
                 .is_empty()
         );
         assert!(decode_hosts(br#"{"result":{}}"#).is_err());
@@ -113,7 +113,7 @@ mod tests {
     fn only_a_ready_program_can_start_either_kind_of_chat() {
         use HostState::*;
         let pages: Vec<Value> =
-            serde_json::from_str(fixture!("chat-hosts-v1-pretag/one-of-each-state.json")).unwrap();
+            serde_json::from_str(fixture!("chat-hosts-v1/one-of-each-state.json")).unwrap();
         let lists: Vec<_> = pages.into_iter().map(read).collect();
         assert_eq!(lists.len(), 5);
         assert_eq!(lists[3][2].state, NoModels);
@@ -126,8 +126,7 @@ mod tests {
             assert!(!host.can_open() && !host.can_hire());
         }
         let partial = read(
-            serde_json::from_str(fixture!("chat-hosts-v1-pretag/runner-not-answering.json"))
-                .unwrap(),
+            serde_json::from_str(fixture!("chat-hosts-v1/runner-not-answering.json")).unwrap(),
         );
         assert_eq!(partial[0].can_leave, None);
         assert_eq!(partial[1].can_leave, Some(true));

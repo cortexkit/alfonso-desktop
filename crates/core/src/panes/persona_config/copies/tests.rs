@@ -463,18 +463,22 @@ fn the_scheduled_instant_does_not_end_the_catch_up_window() {
 }
 
 #[test]
-fn a_reminder_without_a_recorded_run_needs_attention_at_expiry_not_at_its_trigger() {
+fn a_reminder_still_without_a_run_after_time_to_catch_up_needs_attention() {
     let half_past = MIDNIGHT + 30 * MINUTE;
     let one = MIDNIGHT + 60 * MINUTE;
     let active = (Home::Active, None, Some(1));
-    let expired = (Home::Attention, Some(Attention::Expired), Some(0));
+    // Keep saying why the reminder needs attention after expiry too: expiry
+    // doesn't tell the person that the scheduled run never completed.
+    let passed = (Home::Attention, Some(Attention::TimePassed), Some(0));
     for (now, expected) in [
         (MIDNIGHT, &active),
         (half_past - 1, &active),
         (half_past, &active),
-        (half_past + 15 * MINUTE, &active),
-        (one - 1, &active),
-        (one, &expired),
+        (half_past + 3 * MINUTE, &active),
+        (half_past + 3 * MINUTE + 1, &passed),
+        (one - 1, &passed),
+        (one, &passed),
+        (one + 1, &passed),
     ] {
         assert_eq!(
             &remind_at_home(MIDNIGHT, now),

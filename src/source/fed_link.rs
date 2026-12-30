@@ -39,6 +39,11 @@ impl PairedLink for FedLink {
         Some(Box::new(Offers(self.0.catalog(operations))))
     }
 
+    fn steps_catalog(&self) -> Option<Box<dyn PairedCatalogWatch>> {
+        let op = alfonso_core::wire::steps::current::paired_operation();
+        Some(Box::new(Offers(self.0.catalog([fed_operation(op)].into()))))
+    }
+
     fn second_key_catalog(&self) -> Option<Box<dyn PairedCatalogWatch>> {
         let operations = CatalogOp::second_key().map(fed_operation).into();
         Some(Box::new(Offers(self.0.catalog(operations))))
@@ -175,6 +180,10 @@ impl PairedCatalogView for View {
 
     fn offers(&self, op: CatalogOp) -> bool {
         self.0.offers(fed_operation(op))
+    }
+
+    fn provides(&self, module: &str, capability: &str) -> bool {
+        self.0.provides(module, capability)
     }
 
     fn recheck(&self, required: &[CatalogOp]) -> Result<(), PairedError> {

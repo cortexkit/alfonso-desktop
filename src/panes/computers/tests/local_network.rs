@@ -108,7 +108,7 @@ fn the_local_network_line_comes_and_goes_with_callosums_word() {
 /// it nowhere, and another row that is open has none.
 #[test]
 fn no_other_computer_has_the_local_network_line() {
-    let (mut rt, _) = pane();
+    let (mut rt, pane) = pane();
     let mut theirs = notice();
     for device in theirs["devices"].as_array_mut().unwrap() {
         device["local_network"] = "refused".into();
@@ -118,7 +118,24 @@ fn no_other_computer_has_the_local_network_line() {
     press(&mut rt, Key::Down);
     press(&mut rt, Key::Enter);
     settle(&mut rt, 2);
-    assert!(top_of(&rt, "Pairing id").is_some(), "Office Mac is open");
+    let office = rt
+        .state
+        .data
+        .computers
+        .read
+        .as_ref()
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .devices
+        .iter()
+        .find(|computer| computer.name == "Office Mac")
+        .unwrap();
+    assert_eq!(
+        rt.state.windows.first().panes.computers.open(pane),
+        Some(office.fingerprint.as_str()),
+        "Office Mac is open"
+    );
     assert_eq!(lines(&rt), 0);
     theirs["self"]["local_network"] = "refused".into();
     tell(&mut rt, &theirs);

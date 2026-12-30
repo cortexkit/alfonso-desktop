@@ -10,7 +10,10 @@ use alfonso_core::panes::computers::{
 use rune::{El, Tx, col, row};
 
 use super::pairing::{command_line, open_from_card};
-use super::{control, cursor, hub_move, identity, line, main_computer, narrow, sheet};
+use super::{
+    control, cursor, hub_move, identity, line, main_computer, narrow, shared_permissions, sheet,
+    start_anew,
+};
 use crate::ui::action::Size;
 use crate::ui::scale::{S6, S8, S10, S12, S16};
 use crate::{
@@ -38,10 +41,11 @@ pub(super) fn stop(s: &App) -> Option<&'static str> {
 
 /// The cursor's stops on all the cards above the list, in their order.
 pub(super) fn stops(s: &App, which: impl Which, pane: u64) -> Vec<String> {
-    let identity = identity::stop(s);
+    let identity = identity::stop(s).filter(|_| s.data.start_anew.card().is_none());
     let pair = stop(s);
-    identity
-        .into_iter()
+    start_anew::stops(s)
+        .chain(shared_permissions::stops(s))
+        .chain(identity)
         .chain(pair)
         .map(str::to_owned)
         .chain(hub_move::stops(s))
@@ -64,8 +68,10 @@ pub(super) fn cards(s: &InWindow, pane: u64) -> Vec<El> {
             .map(|card| conflict(s, pane, card))
             .collect()
     };
-    identity::draw(s, pane)
+    start_anew::draw(s, pane)
         .into_iter()
+        .chain(shared_permissions::draw(s, pane))
+        .chain(identity::draw(s, pane).filter(|_| s.data.start_anew.card().is_none()))
         .chain(unpaired_card(s).map(|card| unpaired(s, pane, card)))
         .chain(hub_move::draw(s, pane))
         .chain(conflicts)

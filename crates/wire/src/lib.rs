@@ -91,6 +91,7 @@ pub mod presence_approval;
 pub mod presence_system;
 pub mod quick_sessions;
 pub mod reader_timing;
+pub mod recovery_transfer_card;
 pub mod references;
 pub mod saved_login_sign_in;
 pub mod second_key;

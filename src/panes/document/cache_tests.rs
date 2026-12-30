@@ -35,24 +35,20 @@ pub(super) struct Calls(Vec<(String, Op)>);
 impl Calls {
     pub(super) fn read(&mut self, address: &Address) -> Result<ReadContent, String> {
         let id = address.artifact_id();
-        let (index, bytes, digest) = match id {
+        let (bytes, digest) = match id {
             SCRIPT => (
-                0,
                 JAVASCRIPT,
                 "804b74c1f9b10a518ca6b3a14adba4001a232d46d11a7ca82ddce31ffa7387f1",
             ),
             FIRST => (
-                0,
                 &b"# First file\n"[..],
                 "5e35b8d0c362ecf5f493a90bc5e75e90097724c49fc1d2d23114a1a71b1ad7ef",
             ),
             SECOND => (
-                1,
                 &b"# Second file\n"[..],
                 "bfe73892344961026bdf846fcac5150aaec2d03f9e2260988607c3e8535256e3",
             ),
             REVISED => (
-                0,
                 &b"# Revised first file\n"[..],
                 "3eed95ceb010a825058aca3e8530cc35343fbc46377432e851a763e03fa09179",
             ),
@@ -64,7 +60,7 @@ impl Calls {
             "text/markdown"
         };
         let mut read = pin!(artifacts::read_content_with(address, |op, params| {
-            assert_eq!(params["index"], index);
+            assert_eq!(params["artifactId"], id);
             assert_eq!(params["requestID"], "ask_504c414e");
             let reply = match op {
                 Op::CoreArtifactStat => serde_json::to_vec(&json!({"result": {

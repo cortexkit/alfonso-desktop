@@ -108,6 +108,26 @@ fn offered_toggle(detail: &DetailView<'_>) -> Option<flows::Toggle> {
 }
 
 #[test]
+fn flows_history_uses_the_producer_reason_for_an_unknown_cause_and_needs_a_reason() {
+    let reply: Value =
+        serde_json::from_str(fixture!("flows-causes-v1-pretag4/phone-undo-reminder.json")).unwrap();
+    let mut row = reply["overview"]["flows"][0].clone();
+    let sentence = "Its schedule was withdrawn.";
+    row["causes"][0]["code"] = json!("schedule_withdrawn");
+    row["over_reason"] = json!(sentence);
+    let reason = |row: &Value| {
+        let (overview, unreadable) = flows::overview(&json!({"flows":[row]})).unwrap();
+        assert!(unreadable.is_empty());
+        over_words(&overview.flows[0]).map(str::to_owned)
+    };
+    assert_eq!(reason(&row).as_deref(), Some(sentence));
+
+    row["causes"] = reply["overview"]["flows"][0]["causes"].clone();
+    row.as_object_mut().unwrap().remove("over_reason");
+    assert_eq!(reason(&row), None);
+}
+
+#[test]
 fn a_late_reminder_may_run_on_resume_but_the_schedule_alone_cannot_promise_it() {
     let sample: Value =
         serde_json::from_str(fixture!("flows-phone-v1.13/overview-own-remind-at.json")).unwrap();

@@ -146,6 +146,35 @@ fn whole() -> Bench {
 }
 
 #[test]
+fn the_opened_folder_history_shows_the_recorded_coverage_beside_the_answer() {
+    let answers: Value = serde_json::from_str(fixture!("folder-choice-v1/answers.json")).unwrap();
+    for (story, folder) in [("suggested", "~/Work/orchard"), ("wider", "~/Work")] {
+        let recording = &answers[story];
+        let id = recording["answer"]["request"]["params"]["elicitationId"]
+            .as_str()
+            .unwrap();
+        let mut bench = Bench::one(page(&recording["history"]["reply"]));
+        let opened = bench.opened(id);
+        assert_eq!(opened.answer, "Always allowed");
+        assert_eq!(opened.caption, "Your answer");
+        let covers: Vec<_> = opened
+            .facts
+            .iter()
+            .filter(|fact| fact.label == "Covers")
+            .collect();
+        assert_eq!(covers.len(), 1);
+        assert_eq!(covers[0].value, format!("{folder} and everything in it"));
+        assert!(opened.details.is_empty());
+        let row = bench
+            .rows()
+            .into_iter()
+            .find(|row| row.key.entry == id)
+            .unwrap();
+        assert_eq!(row.answer, "Always allowed");
+    }
+}
+
+#[test]
 fn the_recorded_answers_read_as_rows() {
     let rows = whole().rows();
     let line = |row: &Row| {

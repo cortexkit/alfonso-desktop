@@ -1,0 +1,14 @@
+## New
+
+- **Agent Coordination runs on Macs with an Intel processor.** It has a package of its own for them, signed and checked by Apple like the other one.
+- **A private persona can use skill folders of this computer.** Its editor offers them beside the skills from the Catalog. When a folder is gone, the Fonso goes on without it. Such a persona can't be published before those skills are packages. Alfonso shows them from its next version on.
+- **The backup holds what a Fonso without a project makes.** Its own folder is backed up and comes back with a restore. Please update Backup and Restore to 0.1.2 or newer as well: an older one can stop the whole backup when such a folder is very large.
+
+## Fixed
+
+- **Lookups can search public code on GitHub again.** Since the search tool's list lost a detail, every lookup went without it, and about a third of its web searches was refused, because those were questions about source code. That needs Service Connections, as before.
+- `board` shows the details of several lanes at once when a Fonso names several.
+- A Fonso's list of all its questions says which ones are parked.
+- **A new coding worker waits for the code tools.** When CortexKit or the Agent Foundational Toolkit was just restarting, the worker's start failed at once. It now tries again for about a minute and a half.
+- A specification refused for its size names its ten largest files instead of all of them.
+- The first request after the Credential Vault restarted no longer fails.

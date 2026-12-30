@@ -57,6 +57,8 @@ pub enum Held {
     },
     /// Stopping everything one Alfonso started, by the Alfonso's id.
     StopEverything(String),
+    /// The one wider mail access review for a Fonso.
+    MailLimit(String),
     /// A paired computer's presence request, by computer and request id.
     Presence(String, String),
     /// What Alfonsos may do with one of Service Connections' connections, by

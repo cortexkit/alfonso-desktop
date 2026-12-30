@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 
 use alfonso_core::computer_labels::Called;
 use alfonso_core::panes::computers::{
-    self as rules, Control, Detail, DeviceRow, Disclosure, Navigation, Switch, SwitchTone, View,
+    self as rules, Control, Detail, DeviceRow, Disclosure, Navigation, View,
     desktop::{Gain, GainAction, Joining},
 };
 use alfonso_core::panes::computers::{actions as access, remote::Adding};
@@ -36,10 +36,12 @@ const NOTICE_INSET: f32 = 42.;
 
 mod actions;
 mod approvals;
+mod approvers;
 #[cfg(test)]
 pub(crate) use approvals::review_key;
 pub(crate) mod approvals_scenes;
 pub(crate) use approvals_scenes::SCENES as APPROVAL_SCENES;
+pub(crate) use approvers::scenes::SCENES as APPROVER_LIST_SCENES;
 pub(crate) mod desktop;
 mod device_access;
 mod hub;
@@ -47,18 +49,24 @@ pub(crate) mod hub_move;
 pub(crate) mod identity;
 mod introductions;
 mod list;
+mod local_card;
 pub(crate) mod local_network;
 pub(crate) mod main_computer;
 mod missing;
 pub(crate) mod one_step;
 mod onward;
+mod paired_controls;
 mod pairing;
+mod programs;
 mod remote;
 pub(crate) mod removal;
 mod rename;
 mod scenes;
+pub(crate) mod shared_permissions;
 mod sight;
+pub(crate) mod start_anew;
 mod unpair;
+pub(crate) use account_only::scenes::SCENES as ACCOUNT_ONLY_SCENES;
 pub(crate) use actions::{Access, poll};
 pub(crate) use approvals::take_unshown;
 pub(crate) use desktop::add_here_scenes::SCENES as ADD_HERE_SCENES;
@@ -77,6 +85,8 @@ pub(crate) use unpair::scenes::SCENES as UNPAIR_SCENES;
 #[cfg(test)]
 tests_in! { computers: mod tests; }
 
+pub(crate) mod account_only;
+
 /// What the Computers panes share in every window: an Add under way, its
 /// match code's second press, and what the poll follows. Each pane's own
 /// cursor, disclosure and removed-computer filter are each window's
@@ -89,10 +99,13 @@ pub struct State {
     adding: Option<(WindowId, u64, Adding)>,
     candidates_due: bool,
     match_armed: Option<f64>,
+    last_share: Option<(String, String, String)>,
+    last_permission: Option<(String, String)>,
     preview_hold: Option<(String, f32)>,
     linked: HashSet<String>,
     storyboard: Option<Storyboard>,
     access_visible: device_access::Visibility,
+    approver_visits: approvers::Visits,
     access_story: Option<device_access::scenes::Story>,
     /// What each pane last drew of computers that introduce each other.
     introductions: introductions::Drawings,
@@ -112,9 +125,7 @@ pub struct State {
     pub(crate) account: crate::source::desktop_account::Driver,
     /// Putting this computer into the account the app is in.
     pub(crate) add_here: crate::source::account_login::Driver,
-    /// The devices being removed from the account, and those removed whose
-    /// keys are still to be changed.
-    removals: Vec<removal::Followed>,
+    pub(crate) account_computers: crate::source::account_login::devices::Driver,
 }
 
 #[derive(Default)]
@@ -125,6 +136,7 @@ struct Pick {
     approval_buttons: std::cell::RefCell<approvals::Buttons>,
     show_removed: bool,
     armed: Option<(String, f64)>,
+    permission_ready: Option<String>,
     /// The question about unpairing a computer that added phones or apps
     /// here, while it is open.
     unpair: Option<unpair::Asking>,
@@ -245,12 +257,12 @@ pub(crate) fn visible_open(s: &App, which: impl Which, pane: u64) -> Option<&str
 }
 
 /// The bare pairing id of the row open in `pane` in the window `which`,
-/// when that row shows one: this computer's or another computer's. A
+/// when that row offers Copy pairing id: this computer's or another computer's. A
 /// phone's or an app's row has none.
 fn open_pairing_id(s: &App, which: impl Which, pane: u64) -> Option<String> {
     let pick = s.windows.get(which).panes.computers.panes.get(&pane)?;
     let id = pick.open.as_deref()?;
-    if !rules::shows_computer(&s.data.computers, pick.show_removed, id) {
+    if removal::on_way(s, id) || !rules::shows_computer(&s.data.computers, pick.show_removed, id) {
         return None;
     }
     if id == rules::LOCAL_ROW {
@@ -266,7 +278,7 @@ fn open_pairing_id(s: &App, which: impl Which, pane: u64) -> Option<String> {
 }
 
 /// The keys the status bar names for `pane`: the copy key joins them while
-/// the open row shows a pairing id, and renaming's keys while this
+/// the open row offers it, and renaming's keys while this
 /// computer's row can be renamed or its field is open.
 pub(crate) fn hints(s: &InWindow, pane: u64) -> alfonso_core::pane_keys::Hints {
     if let Some(hints) = rename::hints(s, pane) {
@@ -401,6 +413,15 @@ fn disclose(s: &mut App, which: impl Which, pane: u64, id: &str, action: Disclos
 }
 
 fn put_away(s: &mut App, which: impl Which, pane: u64, next: Option<String>) {
+    let window = s.windows.id_of(which);
+    crate::source::harness_programs::paired::close(s, window, pane);
+    let paired = next
+        .as_deref()
+        .filter(|id| {
+            !s.panes.computers.account.pairings_ended.contains(*id)
+                && pairing::computer(s, id).is_some_and(|computer| computer.state == "paired")
+        })
+        .map(str::to_owned);
     let own = &s.windows.get(which).panes.computers;
     if let Some(was) = own.open(pane).map(str::to_owned) {
         if was == rules::LOCAL_ROW && next.as_deref() != Some(rules::LOCAL_ROW) {
@@ -444,11 +465,15 @@ fn put_away(s: &mut App, which: impl Which, pane: u64, next: Option<String>) {
     pick.open = next;
     pick.pair_again = None;
     pick.armed = None;
+    pick.permission_ready = None;
     pick.unpair = None;
     pick.access = Default::default();
     pick.offered.borrow_mut().close();
     pick.shows_all = false;
     pick.sight.close_row();
+    if let Some(id) = paired {
+        crate::source::harness_programs::paired::open(s, window, pane, &id);
+    }
     s.wake_for_poll();
 }
 
@@ -467,7 +492,8 @@ fn toggle_removed(s: &mut App, which: impl Which, pane: u64) {
 /// Draws the Computers pane, independent of which Alfonso the window shows.
 pub fn pane(s: &InWindow, pane: u64) -> Option<Drawn> {
     let held = &s.data.computers;
-    let (local, message, list) = match rules::view(held, Some(())) {
+    let account_computers = &s.panes.computers.account_computers.rows;
+    let (local, message, list) = match rules::view(held, Some(()), account_computers) {
         View::Notice(message) => {
             return Some(notice(s, pane, Component::Computers, message.words()));
         }
@@ -478,7 +504,12 @@ pub fn pane(s: &InWindow, pane: u64) -> Option<Drawn> {
             ..
         } => (
             local,
-            message.map(|message| message.while_joining(s.panes.computers.add_here.settling())),
+            message
+                .filter(|message| {
+                    !matches!(message, rules::Notice::Failed(_))
+                        || s.data.start_anew.card().is_none()
+                })
+                .map(|message| message.while_joining(s.panes.computers.add_here.settling())),
             list,
         ),
     };
@@ -504,6 +535,7 @@ pub fn pane(s: &InWindow, pane: u64) -> Option<Drawn> {
             pane,
             local,
             shown,
+            account_computers,
             list.and_then(|list| rules::removed_fold(list, removed)),
         ))
         .children(introductions::lines(s, pane))
@@ -537,11 +569,13 @@ pub fn pane(s: &InWindow, pane: u64) -> Option<Drawn> {
             ),
         });
     }
-    content = content.child(account_area(
-        s,
-        pane,
-        list.map_or(&[], |list| &list.devices),
-    ));
+    content = content
+        .children(removal::missing_ends(s, pane))
+        .child(account_area(
+            s,
+            pane,
+            list.map_or(&[], |list| &list.devices),
+        ));
     let scroll =
         sight::follow(s, s.id(), pane, viewport(pane, format!("computers-{pane}"))).child(content);
     Some(Drawn {
@@ -785,7 +819,7 @@ fn computer_detail(
     pane: u64,
     id: &str,
     name: &str,
-    detail: Detail,
+    mut detail: Detail,
     narrow: bool,
     approval_room: Option<f32>,
 ) -> El {
@@ -803,26 +837,20 @@ fn computer_detail(
     // While the computer is being removed from the account, nothing else on
     // its row can be pressed.
     let off = removal::on_way(s, id);
-    let buttons: Vec<_> = detail
-        .buttons
+    let paired = !detail.buttons.is_empty();
+    let buttons: Vec<_> = std::mem::take(&mut detail.buttons)
         .into_iter()
         .filter_map(|button| {
             let cap = button.cap;
             let drawn = match button.action {
-                rules::RowAction::Remove => removal::row_button(s, pane, id),
                 rules::RowAction::Add if !s.panes.computers.adding_open(&s.data.remote_pairing) => {
                     let id = id.to_owned();
-                    let key = format!("computers-{pane}-add-to-{id}");
+                    let key = paired_controls::add_key(pane, &id);
+                    let enabled = button.enabled && !off;
                     press_if(
-                        button.enabled,
-                        control_if(
-                            button.label,
-                            &Control::Plain,
-                            Size::Compact,
-                            button.enabled,
-                            p,
-                        )
-                        .key(key),
+                        enabled,
+                        control_if(button.label, &Control::Plain, Size::Compact, enabled, p)
+                            .key(key),
                         move |s: &mut App, tx: &mut Tx| {
                             actions::start(s, pane, &id, tx);
                             crate::ui::focus(tx, pane_key(pane));
@@ -833,7 +861,7 @@ fn computer_detail(
                 rules::RowAction::Unpair if question.is_some() => return None,
                 rules::RowAction::Unpair => {
                     let id = id.to_owned();
-                    let enabled = button.enabled && !changes.unpair_waits;
+                    let enabled = button.enabled && !changes.unpair_waits && !off;
                     let armed = armed && enabled;
                     let label = access::unpair_label(&button.label, armed, changes.unpairing);
                     let face = if armed {
@@ -845,6 +873,11 @@ fn computer_detail(
                     .shrink()
                     .focus_on_press()
                     .press_on_return();
+                    let face = if !armed && !changes.unpairing {
+                        face.label(format!("Unpair {name}"))
+                    } else {
+                        face
+                    };
                     press_if(
                         enabled,
                         face.key(unpair::computer_key(pane, &id)),
@@ -856,140 +889,37 @@ fn computer_detail(
             Some(removal::with_cap(drawn, cap, p))
         })
         .collect();
-    let status = access::permission_status(&s.data.remote_pairing, id);
-    let changing = matches!(status, access::AccessStatus::Changing);
-    let after = detail.switches.len() + detail.permissions.len();
-    let adds_computers = rules::introductions::computer_switch(
-        &s.data.computers,
-        id,
-        after,
-        changing,
-        local_name(s),
-    );
-    let permissions: Vec<_> = detail
-        .permissions
-        .into_iter()
-        .map(|(class, item)| (Access::Permission(id.into(), class), item))
-        .chain(adds_computers.map(|item| (Access::Computers(id.into()), item)))
-        .collect();
+    let permissions = paired_controls::draw(s, pane, id, &mut detail, off);
     col()
         .min_w(0.)
         .gap(S8)
-        .child(
-            col()
-                .min_w(0.)
-                .gap(S2)
-                .child(list::fact(rules::CONNECTION, detail.connection, false, p))
-                .children(
-                    detail
-                        .heard
-                        .map(|heard| line(heard, 11.5, REGULAR, p.ink_3).wrap()),
-                )
-                .children(
-                    detail
-                        .version
-                        .map(|version| list::fact(rules::VERSION, version, false, p)),
-                )
-                .child(list::pairing_id(
-                    s,
-                    list::copy_key(pane, id),
-                    detail.pairing_id,
-                    id.to_owned(),
-                    true,
-                ))
-                .children(introductions::paired_through(s, id)),
-        )
-        .children(detail.sharing_caption.map(|caption| {
-            col()
-                .min_w(0.)
-                .gap(S6)
-                .child(super::flows::caption(&caption, p).min_w(0.).wrap_anywhere())
-                .children(detail.switches.into_iter().enumerate().map(
-                    |(index, (share, resting))| {
-                        let id = id.to_owned();
-                        let sending =
-                            changes.sharing == Some((share.module.as_str(), share.share.as_str()));
-                        let item = if sending {
-                            rules::share_switch(&share, index, true)
-                        } else {
-                            resting
-                        };
-                        let button = press_if(
-                            !off,
-                            control_if(item.action, &item.control, Size::Compact, !off, p).key(
-                                format!(
-                                    "computers-{pane}-share-{id}-{}-{}",
-                                    share.module, share.share
-                                ),
-                            ),
-                            move |s: &mut App, tx: &mut Tx| {
-                                if !sending {
-                                    actions::share(s, &id, share.clone(), tx);
-                                }
-                            },
-                        )
-                        .label(spoken::about(
-                            item.action,
-                            &item.label,
-                            sentences::Language::English,
-                        ));
-                        switch(item, button, p)
-                    },
-                ))
-                .children(permissions.into_iter().map(|(target, item)| {
-                    let words = match &item.control {
-                        _ if changing => access::CHANGING,
-                        Control::Hold if !off => remote::hold_words(s, item.action, &target),
-                        _ => item.action,
-                    };
-                    let button = if changing {
-                        control(access::CHANGING, &Control::Plain, Size::Compact, p)
-                    } else if off {
-                        control_if(item.action, &Control::Plain, Size::Compact, false, p)
-                    } else if matches!(item.control, Control::Hold) {
-                        remote::hold_control(s, pane, item.action, target)
-                    } else {
-                        control(item.action, &Control::Plain, Size::Compact, p)
-                            .key(target.button(pane))
-                            .on_press(move |s: &mut App, tx: &mut Tx| {
-                                let press = actions::press_kind(s, &target.key(), tx);
-                                actions::access(
-                                    s,
-                                    pane,
-                                    target.clone(),
-                                    actions::AccessInput::Press,
-                                    press,
-                                    tx,
-                                );
-                            })
-                    };
-                    let button = button.label(spoken::about(
-                        words,
-                        &item.label,
-                        sentences::Language::English,
-                    ));
-                    switch(item, button, p)
-                }))
-                .children(access_feedback(status, p))
-        }))
+        .children(paired.then(|| programs::draw(s, pane, id, name)).flatten())
+        .children((!paired).then(|| list::fact(rules::CONNECTION, detail.connection, false, p)))
         .children(
-            (!off)
-                .then(|| approvals::section(s, pane, id, name, approval_room))
-                .flatten(),
+            detail
+                .heard
+                .map(|heard| line(heard, 11.5, REGULAR, p.ink_3).wrap()),
         )
         .children(
-            changes
-                .sharing_failure
-                .map(|reason| line(reason, 11.5, REGULAR, p.write_failure(reason)).wrap()),
+            detail
+                .version
+                .map(|version| list::fact(rules::VERSION, version, false, p)),
         )
-        .children((!buttons.is_empty()).then(|| {
-            let group = if narrow {
-                col().items_start()
-            } else {
-                row().flex_wrap()
-            };
-            group.gap(S8).min_w(0.).shrink().children(buttons)
+        .children((!paired).then(|| {
+            list::pairing_id(
+                s,
+                list::copy_key(pane, id),
+                detail.pairing_id,
+                id.to_owned(),
+                true,
+            )
         }))
+        .children(introductions::paired_through(s, id))
+        .children(permissions)
+        .children(
+            (!buttons.is_empty())
+                .then(|| row().gap(S8).min_w(0.).shrink().pt(S4).children(buttons)),
+        )
         // A computer that added nothing here has no question behind Unpair,
         // only its second press, so its lines stand under that.
         .children(
@@ -1003,12 +933,17 @@ fn computer_detail(
                 .then(|| removal::from_unpair(s, pane, id))
                 .flatten(),
         )
-        .children(match question {
+        .children(match question.filter(|_| !off) {
             Some(question) => Some(unpair::block(s, pane, question, &changes, narrow)),
             None => changes
                 .unpair_failure
                 .map(|reason| line(reason, 11.5, REGULAR, p.write_failure(reason)).wrap()),
         })
+        .children(
+            (!off)
+                .then(|| approvals::section(s, pane, id, name, approval_room))
+                .flatten(),
+        )
 }
 
 fn access_feedback(status: access::AccessStatus, p: &Palette) -> Option<El> {
@@ -1022,29 +957,6 @@ fn access_feedback(status: access::AccessStatus, p: &Palette) -> Option<El> {
         }
         access::AccessStatus::Ready => None,
     }
-}
-
-fn switch(switch: Switch, button: El, p: &Palette) -> El {
-    let tone = match switch.tone {
-        SwitchTone::Off => p.ink_3,
-        SwitchTone::On => p.ok,
-        SwitchTone::Review => p.page_warning,
-    };
-    row()
-        .min_w(0.)
-        .shrink()
-        .gap(S10)
-        .center_y()
-        .child(
-            col()
-                .min_w(0.)
-                .shrink()
-                .grow(1.)
-                .child(line(switch.label, 12.5, REGULAR, p.ink).wrap())
-                .child(line(switch.status, 11., REGULAR, tone).wrap()),
-        )
-        .children(switch.key.map(|key| key_cap(key, p)))
-        .child(button)
 }
 
 /// Under a phone's name: why this computer doesn't confirm it, and the button
@@ -1261,8 +1173,19 @@ fn control_face(label: String, look: &Control, p: &Palette, mark: Option<El>) ->
 /// to the next pane.
 pub(crate) fn tab_key(s: &App, pane: u64, back: bool, tx: &mut Tx) -> bool {
     let window = s.windows.id_of(tx.window_key());
-    let mut controls = unpair::controls(s, window, pane);
+    let approvers = approvers::controls(s, window, pane);
+    let mut controls: Vec<_> = approvers.iter().map(|(key, _)| key.clone()).collect();
+    controls.extend(paired_controls::tab_stops(s, window, pane));
+    controls.extend(unpair::controls(s, window, pane));
     controls.extend(introductions::controls(s, window, pane));
+    controls.extend(
+        s.panes
+            .computers
+            .account_computers
+            .rows
+            .iter()
+            .map(|one| account_only::button_key(pane, one)),
+    );
     controls.extend(desktop::controls(s, pane));
     let in_list = controls.len();
     device_access::foot_controls(&InWindow::new(s, window), pane, &mut controls);
@@ -1277,6 +1200,26 @@ pub(crate) fn tab_key(s: &App, pane: u64, back: bool, tx: &mut Tx) -> bool {
     let Some((at, key)) = next.and_then(|at| controls.get(at).map(|key| (at, key))) else {
         return false;
     };
+    if let Some((_, row)) = approvers.get(at) {
+        tx.scroll_into_view_in(format!("computers-{pane}"), row.clone());
+        crate::ui::focus_when_shown(tx, key.clone());
+        return true;
+    }
+    if let Some(one) = s
+        .panes
+        .computers
+        .account_computers
+        .rows
+        .iter()
+        .find(|one| account_only::button_key(pane, one) == *key)
+    {
+        tx.scroll_into_view_in(
+            format!("computers-{pane}"),
+            list::row_key(pane, &account_only::row_id(one)),
+        );
+        crate::ui::focus_when_shown(tx, key.clone());
+        return true;
+    }
     crate::ui::focus(tx, key.clone());
     if at < in_list {
         tx.scroll_into_view_in(format!("computers-{pane}"), key.clone());
@@ -1288,6 +1231,13 @@ pub(crate) fn tab_key(s: &App, pane: u64, back: bool, tx: &mut Tx) -> bool {
 pub fn key(s: &mut App, pane: u64, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if ev.mods != Mods::default() {
         return false;
+    }
+    if ev.key == Key::ContextMenu
+        && let Some(id) = cursor_computer(s, tx.window_key(), pane)
+            .filter(|computer| computer.state == "paired")
+            .map(|computer| computer.fingerprint.to_owned())
+    {
+        return list::pairing_menu(s, pane, &id, None, tx);
     }
     let key = match &ev.key {
         Key::Down => "down",
@@ -1301,6 +1251,9 @@ pub fn key(s: &mut App, pane: u64, ev: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Text(letter) => letter.as_str(),
         _ => return false,
     };
+    if key == "enter" && account_only::enter(s, pane, tx) {
+        return true;
+    }
     if removal::key(s, pane, key, tx) || onward::key(s, pane, key, tx) {
         return true;
     }
@@ -1314,6 +1267,9 @@ pub fn key(s: &mut App, pane: u64, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     let window = s.windows.id_of(tx.window_key());
+    if key == "escape" && paired_controls::clear_ready(s, pane, tx) {
+        return true;
+    }
     if key == "escape" && unpair::question(s, window, pane).is_some() {
         if !tx.key_repeat() {
             unpair::close(s, pane, tx);
@@ -1323,7 +1279,9 @@ pub fn key(s: &mut App, pane: u64, ev: &KeyEvent, tx: &mut Tx) -> bool {
     // Enter on a card's stop presses its button, as a click does.
     if key == "enter"
         && let Some(stop) = cursor(s, window, pane).map(str::to_owned)
-        && (identity::press_stop(s, pane, &stop, tx)
+        && (start_anew::press_stop(s, pane, &stop, tx)
+            || shared_permissions::press_stop(s, pane, &stop, tx)
+            || identity::press_stop(s, pane, &stop, tx)
             || hub_move::press_stop(s, pane, &stop, tx)
             || main_computer::press_stop(s, pane, &stop, tx))
     {
@@ -1397,7 +1355,9 @@ pub fn key(s: &mut App, pane: u64, ev: &KeyEvent, tx: &mut Tx) -> bool {
             ) {
                 let target = if id == rules::hub::PAIR_STOP {
                     hub::pair_key(pane)
-                } else if let Some(key) = identity::stop_key(pane, &id)
+                } else if let Some(key) = start_anew::stop_key(pane, &id)
+                    .or_else(|| shared_permissions::stop_key(pane, &id))
+                    .or_else(|| identity::stop_key(pane, &id))
                     .or_else(|| hub_move::stop_key(pane, &id))
                     .or_else(|| main_computer::stop_key(pane, &id))
                 {

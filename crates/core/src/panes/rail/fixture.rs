@@ -24,6 +24,7 @@ pub(super) fn alfonso(id: &str, name: &str) -> Agent {
         model: String::new(),
         mc: false,
         state: AgentState::Idle,
+        paused: None,
         since: 0,
         pending: None,
         creature: None,

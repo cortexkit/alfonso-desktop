@@ -49,6 +49,7 @@ fn own_key(pane: u64) -> String {
 fn facts(checked_at: Option<i64>) -> Updates {
     Updates {
         checked_at,
+        own: Default::default(),
         computer: Section::Known(Computer::default()),
         catalog: Section::Known(vec![PackageUpdate {
             name: "Meeting Notes".into(),

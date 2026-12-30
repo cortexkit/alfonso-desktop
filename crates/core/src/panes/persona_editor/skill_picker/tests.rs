@@ -14,7 +14,7 @@ use crate::wire::projects::{kinds, publishers::Publisher, review::Code};
 
 fn sample(name: &str) -> Value {
     let data: Value = serde_json::from_str(include_str!(
-        "../../../../../../fixtures/persona-folder-skills-v1-pretag/folder-skills.json"
+        "../../../../../../fixtures/persona-authoring-v1.7/folder-skills.json"
     ))
     .unwrap();
     data["samples"][name].clone()
@@ -117,12 +117,36 @@ fn recorded_folder_persona_saves_and_reopens_without_a_package_requirement() {
 fn recorded_fonso_page_still_takes_skills_only_from_the_inventory() {
     let mut reply = sample("page-after")["reply"].clone();
     assert!(reply["result"]["skills"][0]["delivery"].is_null());
+    reply["result"]
+        .as_object_mut()
+        .unwrap()
+        .remove("skillInventory");
     reply["result"]["persona"] = json!({"id":"local:persona-folder-skills", "version":null});
     for kind in ["capabilities", "flows"] {
         reply["result"][kind] = json!([]);
         reply["result"]["other"][kind] = json!([]);
     }
     let page = agent_configuration_reply(Ok(serde_json::to_vec(&reply).unwrap())).unwrap();
+    assert!(page.skill_inventory.is_none());
+    assert_eq!(page.skills().count(), 0);
+}
+
+#[test]
+fn shortened_fonso_page_does_not_claim_a_complete_inventory() {
+    let mut reply = sample("page-after")["reply"].clone();
+    reply["result"]["persona"] = json!({"id":"local:persona-folder-skills", "version":null});
+    for kind in ["capabilities", "flows"] {
+        reply["result"][kind] = json!([]);
+        reply["result"]["other"][kind] = json!([]);
+    }
+    let page = agent_configuration_reply(Ok(serde_json::to_vec(&reply).unwrap())).unwrap();
+    // The producer's handler always supplies unavailableSources; this recording
+    // was shortened and cannot establish a complete inventory without it.
+    assert!(
+        reply["result"]["skillInventory"]
+            .get("unavailableSources")
+            .is_none()
+    );
     assert!(page.skill_inventory.is_none());
     assert_eq!(page.skills().count(), 0);
 }

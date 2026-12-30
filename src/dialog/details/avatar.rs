@@ -1,10 +1,10 @@
 use alfonso_core::{
-    model::Agent,
+    model::{Agent, Place},
     wire::{agent_details::Avatar, avatars::StoredGenome},
 };
-use rune::{KeyEvent, LiveRegion, Tx};
+use rune::{Key, KeyEvent, LiveRegion, TextEdit, Tx};
 
-use super::{Call, Opened, Page, opened, opened_mut, rules, send};
+use super::{Call, NAME, Opened, Page, RENAME, SAVE, opened, opened_mut, rules, send};
 use crate::dialog::avatar_picker::{self as shared, Actions, Artwork, Keys, fill, random_result};
 use crate::state::Which;
 use crate::{
@@ -15,27 +15,23 @@ use crate::{
 mod draw;
 pub(super) use draw::{editor, kind, large, small};
 
-pub(super) const CHANGE: &str = "details-change-avatar";
 const RANDOMIZE: &str = "details-avatar-randomize";
-const CANCEL: &str = "details-avatar-cancel";
-const USE: &str = "details-avatar-use";
+const CANCEL: &str = "details-cancel-name";
 
 /// The keys of the picker's parts in an Alfonso's details.
 const KEYS: Keys = Keys {
     prefix: "details-avatar",
     randomize: RANDOMIZE,
     cancel: CANCEL,
-    use_it: USE,
+    use_it: SAVE,
 };
 
-/// What the picker's controls do in an Alfonso's details: Use this avatar
-/// sends the change, and Cancel goes back to the rows.
 const ACTIONS: Actions = Actions {
     pick: picked,
     randomize,
     recall,
     cancel,
-    use_it: use_avatar,
+    use_it: |_, _| {},
 };
 
 #[derive(Default)]
@@ -47,6 +43,9 @@ pub(super) struct State {
     /// pictures the app draws of each.
     large: Artwork,
     large_of: Option<Avatar>,
+    edit_place: Option<Place>,
+    observed_name: String,
+    edit_revision: usize,
 }
 
 struct PickerArt {
@@ -73,7 +72,9 @@ fn genome<'a>(s: &'a App, agent: &Agent) -> Option<&'a StoredGenome> {
 }
 
 fn current(s: &App, opened: &Opened, agent: &Agent) -> Option<Avatar> {
-    if let Some(saved) = &opened.avatar.saved {
+    if let Some(saved) = &opened.avatar.saved
+        && (agent.creature == saved.old_fingerprint || genome(s, agent).is_none())
+    {
         return Some(saved.avatar.clone());
     }
     let genome = genome(s, agent)?;
@@ -85,8 +86,7 @@ fn current(s: &App, opened: &Opened, agent: &Agent) -> Option<Avatar> {
 }
 
 pub(super) fn can_change(s: &App, opened: &Opened) -> bool {
-    let agent = s.agent(opened.agent()).unwrap_or(&opened.original);
-    opened.avatar.saved.is_some() || genome(s, agent).is_some_and(|one| one.version.is_some())
+    s.agent(opened.agent()).is_some() || current(s, opened, &opened.original).is_some()
 }
 
 pub(super) fn open(s: &mut App, tx: &mut Tx) {
@@ -94,41 +94,58 @@ pub(super) fn open(s: &mut App, tx: &mut Tx) {
         return;
     };
     let agent = s.agent(held.agent()).unwrap_or(&held.original);
-    let Some(present) = current(s, held, agent) else {
+    // Both changes go to the hub, including for paired Fonsos. A name
+    // needs a fleet identity; an avatar also needs a versioned genome.
+    let name = s.agent(held.agent()).map(|agent| agent.name.clone());
+    let picker = current(s, held, agent).and_then(|present| {
+        random_result(rules::AvatarPicker::new(present, &AVATAR_KINDS, |bytes| {
+            fill(bytes, 19)
+        }))
+    });
+    if name.is_none() && picker.is_none() {
         return;
-    };
+    }
+    let place = agent.place.clone();
+    let observed = agent.name.clone();
     let old_fingerprint = held.avatar.saved.as_ref().map_or_else(
         || agent.creature.clone(),
         |saved| saved.old_fingerprint.clone(),
     );
-    let Some(picker) = random_result(rules::AvatarPicker::new(present, &AVATAR_KINDS, |bytes| {
-        fill(bytes, 19)
-    })) else {
-        return;
-    };
-    let first = picker.picked().unwrap_or(0);
+    let first = picker.as_ref().map(|picker| picker.picked().unwrap_or(0));
     let held = opened_mut(s, tx.window_key()).expect("the avatar row is open");
-    held.change_page(Page::Avatar(picker));
-    held.avatar.picker = Some(PickerArt {
+    held.edit = TextEdit::new(name.as_deref().unwrap_or_default());
+    held.edit.anchor = 0;
+    held.edit.focus = held.edit.text.len();
+    held.change_page(Page::Identity(Box::new(rules::IdentityEdit::new(
+        name.is_some(),
+        picker,
+    ))));
+    held.avatar.edit_place = place;
+    held.avatar.observed_name = observed;
+    held.avatar.picker = first.map(|_| PickerArt {
         old_fingerprint,
         art: Artwork::default(),
         scene: false,
     });
     refresh(s, tx.window_key());
-    crate::ui::focus_when_shown(tx, tile_key(first));
+    if name.is_some() {
+        crate::ui::focus_when_shown(tx, NAME);
+    } else if let Some(at) = first {
+        crate::ui::focus_when_shown(tx, tile_key(at));
+    }
     tx.instant();
 }
 
 fn picker(s: &App, which: impl Which) -> Option<&rules::AvatarPicker> {
     match &opened(s, which)?.page {
-        Page::Avatar(picker) => Some(picker),
+        Page::Identity(edit) if !edit.sending() => edit.avatar.as_ref(),
         _ => None,
     }
 }
 
 fn picker_mut(s: &mut App, which: impl Which) -> Option<&mut rules::AvatarPicker> {
     match &mut opened_mut(s, which)?.page {
-        Page::Avatar(picker) => Some(picker),
+        Page::Identity(edit) if !edit.sending() => edit.avatar.as_mut(),
         _ => None,
     }
 }
@@ -171,6 +188,9 @@ fn cancel(s: &mut App, tx: &mut Tx) {
 }
 
 fn changed(s: &mut App, tx: &mut Tx) {
+    if let Some(held) = opened_mut(s, tx.window_key()) {
+        held.avatar.edit_revision += 1;
+    }
     if let Some(kind) =
         picker(s, tx.window_key()).and_then(|held| avatar_kind(&held.candidate().wire))
     {
@@ -185,6 +205,25 @@ fn changed(s: &mut App, tx: &mut Tx) {
 
 pub(super) fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let which = s.windows.id_of(tx.window_key());
+    if !tx
+        .focused()
+        .is_some_and(|key| key.starts_with("details-avatar-type-"))
+    {
+        return false;
+    }
+    // Up and Down choose the same column in the other row.
+    let by = match ev.key {
+        Key::Up => -4,
+        Key::Down => 4,
+        _ => 0,
+    };
+    if by != 0 {
+        if let Some(at) = picker(s, which).and_then(|picker| picker.step(by)) {
+            picked(s, at, tx);
+            crate::ui::focus(tx, tile_key(at));
+        }
+        return true;
+    }
     shared::key(
         s,
         ev,
@@ -199,27 +238,84 @@ pub(super) fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     )
 }
 
-fn use_avatar(s: &mut App, tx: &mut Tx) {
+#[derive(Clone, PartialEq, Eq)]
+struct DrawnEdit {
+    opening: String,
+    phase: usize,
+    revision: usize,
+    place: Option<Place>,
+    name: String,
+    draft: String,
+    fingerprint: Option<String>,
+    candidate: Option<Avatar>,
+}
+
+fn for_save(s: &App, held: &Opened, edit: &rules::IdentityEdit) -> Option<DrawnEdit> {
+    let agent = s.agent(held.agent()).unwrap_or(&held.original);
+    let present = current(s, held, agent);
+    let avatar_known = edit.avatar.as_ref().is_none_or(|picker| {
+        present.as_ref() == Some(picker.present())
+            || held.avatar.picker.as_ref().is_some_and(|art| art.scene)
+    });
+    let name = edit.current_name(&agent.name);
+    if agent.place != held.avatar.edit_place
+        || !edit.ready(&held.edit.text, &agent.name, avatar_known)
+    {
+        return None;
+    }
+    Some(DrawnEdit {
+        opening: held.opening.clone(),
+        phase: held.phase,
+        revision: held.avatar.edit_revision,
+        place: agent.place.clone(),
+        name: name.to_owned(),
+        draft: held.edit.text.trim().to_owned(),
+        fingerprint: agent.creature.clone(),
+        candidate: edit.avatar.as_ref().map(|p| p.candidate().clone()),
+    })
+}
+
+fn save(s: &mut App, tx: &mut Tx, drawn: Option<&DrawnEdit>) {
+    let Some(drawn) = drawn else { return };
     let Some(held) = opened(s, tx.window_key()) else {
         return;
     };
-    let Some((op, request)) = picker(s, tx.window_key())
-        .and_then(|picker| picker.request(held.agent(), super::outbox::new_id))
-    else {
+    let Page::Identity(edit) = &held.page else {
         return;
     };
-    if !s.allows(USE, &op, tx) {
+    if for_save(s, held, edit).as_ref() != Some(drawn) {
         return;
     }
-    picker_mut(s, tx.window_key())
-        .expect("the picker is open")
-        .start(request.clone());
-    send(s, Call::Agent(request), tx);
+    let agent = s.agent(held.agent()).unwrap_or(&held.original);
+    let observed_name = agent.name.clone();
+    let Some(write) = edit.write(
+        held.agent(),
+        &held.edit.text,
+        &observed_name,
+        true,
+        super::outbox::new_id,
+    ) else {
+        return;
+    };
+    if !s.allows(SAVE, &write.operation(), tx) {
+        return;
+    }
+    let held = opened_mut(s, tx.window_key()).expect("the identity editor is open");
+    held.avatar.observed_name = observed_name;
+    held.avatar.edit_revision += 1;
+    if let Page::Identity(edit) = &mut held.page {
+        edit.start(&held.edit.text, &write);
+    }
+    send(s, Call::Identity(Box::new(write)), tx);
 }
 
 fn refresh(s: &mut App, which: impl Which) {
-    let Some(held) = picker(s, which) else { return };
-    let plans = shared::wanted(held);
+    let Some(held) = opened(s, which) else { return };
+    let Page::Identity(edit) = &held.page else {
+        return;
+    };
+    let Some(picker) = &edit.avatar else { return };
+    let plans = shared::wanted(picker);
     let scale = s.creatures.drawn_scale();
     let wake = s.poll_waker();
     if let Some(picker) = opened_mut(s, which).and_then(|held| held.avatar.picker.as_mut()) {
@@ -227,10 +323,10 @@ fn refresh(s: &mut App, which: impl Which) {
     }
 }
 
-pub(super) fn applied(s: &mut App, avatar: Avatar, tx: &mut Tx) {
+fn applied(s: &mut App, which: impl Which, avatar: Avatar) {
     let scale = s.creatures.drawn_scale();
     let wake = s.poll_waker();
-    let held = opened_mut(s, tx.window_key()).expect("the dialog received the avatar reply");
+    let held = opened_mut(s, which).expect("the dialog received the avatar reply");
     let picker = held
         .avatar
         .picker
@@ -244,8 +340,40 @@ pub(super) fn applied(s: &mut App, avatar: Avatar, tx: &mut Tx) {
         avatar,
         art,
     });
-    held.change_page(Page::Rows);
-    crate::ui::focus_when_shown(tx, CHANGE);
+}
+
+pub(super) fn answered(
+    s: &mut App,
+    which: impl Which,
+    answer: super::source::SavedIdentity,
+    tx: &mut Tx,
+) -> bool {
+    let Some(held) = opened(s, which) else {
+        return false;
+    };
+    let observed = held.avatar.observed_name.clone();
+    let complete = answer.saved();
+    let held = opened_mut(s, which).expect("the dialog received its identity reply");
+    let Page::Identity(edit) = &mut held.page else {
+        return false;
+    };
+    if let Some((req, result)) = answer.write.name.zip(answer.name) {
+        edit.finish_name(&req, result, &observed);
+    }
+    let avatar = answer
+        .write
+        .avatar
+        .and_then(|req| edit.finish_avatar(&req, answer.avatar));
+    if let Some(avatar) = avatar {
+        applied(s, which, avatar);
+    }
+    if complete {
+        opened_mut(s, which)
+            .expect("the identity editor is open")
+            .change_page(Page::Rows);
+        crate::ui::focus_when_shown(tx, RENAME);
+    }
+    true
 }
 
 /// The avatar the large picture is drawn from. The sample's creatures are
@@ -284,8 +412,63 @@ fn poll_large(s: &mut App, which: impl Which) -> bool {
 }
 
 pub(super) fn poll(s: &mut App, which: impl Which) -> bool {
+    let observed = observe(s, which);
     let large = poll_large(s, which);
-    poll_small(s, which) || large
+    poll_small(s, which) || large || observed
+}
+
+fn observe(s: &mut App, which: impl Which) -> bool {
+    let Some(held) = opened(s, which) else {
+        return false;
+    };
+    let Page::Identity(edit) = &held.page else {
+        return false;
+    };
+    if edit.sending() || held.avatar.picker.as_ref().is_some_and(|art| art.scene) {
+        return false;
+    }
+    let agent = s.agent(held.agent()).unwrap_or(&held.original);
+    let place_changed = agent.place != held.avatar.edit_place;
+    let present = current(s, held, agent).filter(|present| {
+        edit.avatar
+            .as_ref()
+            .is_some_and(|picker| picker.present() != present)
+    });
+    let name = &agent.name;
+    let name_changed = *name != held.avatar.observed_name || edit.name_needs_observation(name);
+    if !name_changed && !place_changed && present.is_none() {
+        return false;
+    }
+    let (name, fingerprint, place) = (name.clone(), agent.creature.clone(), agent.place.clone());
+    let held = opened_mut(s, which).expect("the identity editor is open");
+    let Page::Identity(edit) = &mut held.page else {
+        unreachable!()
+    };
+    // Both writes still belong to the same hub after a move, but a Save
+    // drawn for the previous place must not spend its press.
+    held.avatar.edit_place = place;
+    held.avatar.edit_revision += 1;
+    if name_changed {
+        let untouched = !edit.name_differs(&held.edit.text, &held.avatar.observed_name);
+        edit.observed_name(&name);
+        if untouched && edit.name.is_some() && held.edit.text != edit.current_name(&name) {
+            held.edit = TextEdit::new(edit.current_name(&name));
+            held.edit.anchor = 0;
+            held.edit.focus = held.edit.text.len();
+        }
+        held.avatar.observed_name = name;
+    }
+    if let Some(present) = present {
+        edit.avatar
+            .as_mut()
+            .expect("the editor has a picker")
+            .observed(present);
+        if let Some(art) = &mut held.avatar.picker {
+            art.old_fingerprint = fingerprint;
+        }
+        refresh(s, which);
+    }
+    true
 }
 
 fn poll_small(s: &mut App, which: impl Which) -> bool {
@@ -344,12 +527,23 @@ fn poll_small(s: &mut App, which: impl Which) -> bool {
 }
 
 pub(super) fn scene(s: &mut App, picker: rules::AvatarPicker, ready: bool) {
+    let Some(before) = opened(s, s.windows.first_id()) else {
+        return;
+    };
+    let agent = s.agent(before.agent()).unwrap_or(&before.original);
+    let name = agent.name.clone();
+    let place = agent.place.clone();
     let held = opened_mut(s, s.windows.first_id()).expect("the scene opened the details dialog");
     let mut art = Artwork::default();
     if ready {
         art.scene(shared::wanted(&picker));
     }
-    held.change_page(Page::Avatar(picker));
+    held.edit = TextEdit::new(name);
+    held.change_page(Page::Identity(Box::new(rules::IdentityEdit::new(
+        true,
+        Some(picker),
+    ))));
+    held.avatar.edit_place = place;
     held.avatar.picker = Some(PickerArt {
         old_fingerprint: None,
         art,

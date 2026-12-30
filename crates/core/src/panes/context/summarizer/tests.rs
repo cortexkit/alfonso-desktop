@@ -402,7 +402,7 @@ fn scheduled() -> AttemptState {
 #[test]
 fn a_changed_spending_approval_is_not_a_failed_run_or_a_scheduled_retry() {
     let mut read = read(fixture!(
-        "mc-app-read-summarizer-cause-v2-pretag/spending-placement-changed.session-data.reply.json"
+        "mc-app-read-summarizer-cause-v2/spending-placement-changed.session-data.reply.json"
     ));
     assert_eq!(
         read.state,

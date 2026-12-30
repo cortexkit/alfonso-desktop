@@ -803,6 +803,16 @@ pub struct Read<'a> {
 /// The section for the Alfonso's plugins as `read`, with the person's
 /// `switches` on top.
 pub fn section(read: &Read<'_>, catalog: &Catalog<'_>, switches: &Switches) -> Section {
+    section_with_off(read, catalog, switches, None)
+}
+
+/// A separate mail limit can turn a tool off without changing its saved grant.
+pub fn section_with_off(
+    read: &Read<'_>,
+    catalog: &Catalog<'_>,
+    switches: &Switches,
+    off: Option<&str>,
+) -> Section {
     let unread = |words: &str| Section {
         count: None,
         body: Body::Unread(words.to_owned()),
@@ -826,7 +836,7 @@ pub fn section(read: &Read<'_>, catalog: &Catalog<'_>, switches: &Switches) -> S
         .collect();
     let on = list
         .iter()
-        .filter(|access| switches.on(access) == Some(true))
+        .filter(|access| off != Some(access.package.as_str()) && switches.on(access) == Some(true))
         .count();
     Section {
         count: Some(count(on, list.len())),

@@ -1,0 +1,43 @@
+[
+  {
+    "result": {
+      "addresses": [
+        {
+          "account_name": "Office",
+          "address": "bill.ing+orders@example.org",
+          "address_id": "9ecf56f1a86e2524fa127b55b7307d713a9f7c99a450b20fe9278c0315891131",
+          "can_assign": true
+        },
+        {
+          "account_name": "",
+          "address": "other@example.org",
+          "address_id": "6553b14404dd3fdd3f2dbe0ffe94378da0c98a418087351a98fb0d57188f5005",
+          "can_assign": false,
+          "reason": "not_readable"
+        }
+      ],
+      "source": "apple_mail"
+    }
+  },
+  {
+    "result": {
+      "addresses": [
+        {
+          "account_name": "Office",
+          "address": "bill.ing+orders@example.org",
+          "address_id": "9ecf56f1a86e2524fa127b55b7307d713a9f7c99a450b20fe9278c0315891131",
+          "can_assign": false,
+          "reason": "not_readable"
+        },
+        {
+          "account_name": "",
+          "address": "",
+          "address_id": "523d89815c392691536d2430b2891b93234cba7daa0a9ba5f8ed314a4ab72700",
+          "can_assign": false,
+          "reason": "not_readable"
+        }
+      ],
+      "source": "apple_mail"
+    }
+  }
+]

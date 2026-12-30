@@ -1,0 +1,14 @@
+[
+  {
+    "path": "fixtures/manage-phone-v1.2/README.md",
+    "category": "account-id",
+    "sha256": "275918e3234ef22fe3eb2af80ccda1a91a7c1bbfaece2d5742071d9ae634643e",
+    "reason": "Made up: ids of a fixture vault's rows, whose endings such as manage-login and manage-copy name the case they show"
+  },
+  {
+    "path": "fixtures/manage-phone-v1.2/cases.json",
+    "category": "account-id",
+    "sha256": "85645a5e6fa3a0c6568e6d156073515519afe309bdd13177a0d35604139ef3e8",
+    "reason": "Made up: ids of a fixture vault's rows, whose endings such as manage-login and manage-copy name the case they show"
+  }
+]

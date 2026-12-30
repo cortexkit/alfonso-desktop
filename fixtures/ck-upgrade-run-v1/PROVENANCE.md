@@ -1,15 +1,15 @@
 # Recordings of `ck upgrade`
 
 These are the recordings from `vectors/ck-upgrade-run-v1` in CortexKit's
-`subconscious` repository at tag `ck-upgrade-run-v1-v1.7` (a lightweight tag on
-commit `94352e0e6cdcb0d139fa250c90d54cd5ab5886e8`), copied byte for byte.
+`subconscious` repository at tag `ck-upgrade-run-v1-v1.9` (a lightweight tag on
+commit `cf92fa7bcfc36896a5c6a8eee37bad4708baba9d`), copied byte for byte.
 
-- 66 files from Subconscious: `README.md`, `SHA256SUMS`, 37 `.jsonl` streams and
-  27 `.json` documents.
-- `SHA256SUMS` lists the 64 sample and document files, not `README.md`. Its own
-  SHA-256 is `c01aca23ad4bf52a33fdc1692390f5fdb8a9f73d1057379bd7c38a7f32e18262`
+- 74 files from Subconscious: `README.md`, `SHA256SUMS`, 42 `.jsonl` streams and
+  30 `.json` documents.
+- `SHA256SUMS` lists the 72 sample and document files, not `README.md`. Its own
+  SHA-256 is `9b6714c0835010b8b04edcc94cda05973fbaa922186cfe7aaafbc6bdf451e360`
   and `README.md`'s is
-  `3271a8b8b0f3a941ac44c91f1c12cfdef216debd4fe55d8cf4b8953aa20503de`.
+  `96c35856fa68efe9d25a3203d4755e53417ee54b78ffc3cea179fa7ee04e4c3a`.
   `crates/core/tests/pin_checksums.rs` verifies both.
 
 Against v1.2, which this folder held before, v1.7 adds `in_place` on a plan
@@ -20,6 +20,9 @@ Against v1.2, which this folder held before, v1.7 adds `in_place` on a plan
 and `asks` on reviews (`review-asks.json`, and explicit `asks` on older review
 samples). Its `needs_approval` recordings carry settings protection's name
 ("Settings protection is on…").
+
+Version 1.9 adds stopped runs, stop refusals, service replacement outcomes,
+stop permission, and structured causes on reasons and errors.
 
 The wire contract is `docs/ck-json.md` at that commit, under `Updates` and
 `ck.upgrade/v1`.

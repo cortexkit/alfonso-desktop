@@ -3,7 +3,9 @@
 
 use alfonso_core::gate::DWELL;
 use alfonso_core::panes::ask_dialog::NO_LONGER_WAITING;
-use alfonso_core::panes::ask_dialog::approval::replaced::{CHANGED, CHANGED_BEFORE_ANSWER, WAIT};
+use alfonso_core::panes::ask_dialog::approval::replaced::{
+    CHANGED, CHANGED_BEFORE_ANSWER, WAIT, WITHDRAWN,
+};
 use alfonso_core::wire::consent::WITHDRAWN_FIRST;
 
 use super::*;
@@ -143,23 +145,23 @@ fn a_press_that_went_down_on_the_old_card_sends_nothing_on_the_new_one() {
 }
 
 #[test]
-fn nobody_replaces_it_and_the_old_words_come_after_the_second() {
+fn nobody_replaces_it_and_the_page_says_so_after_the_second() {
     let mut w = window(CheckOutcome::Approved, true, None);
     let old = w.id.clone();
     crate::screen_tests::quiet_motion(&mut w.rt);
     withdraw(&mut w, &old);
-    assert!(!w.says(NO_LONGER_WAITING));
+    assert!(!w.says(NO_LONGER_WAITING) && !w.says(WITHDRAWN));
     let clock = w.rt.state.gate_clock;
     let due = w.rt.wake_deadline().expect("the window asks for a frame");
     assert!(due <= clock + WAIT.as_secs_f64() + 0.1, "{due} at {clock}");
     wait(&mut w, WAIT);
     assert_eq!(open_id(&w), old);
-    assert!(w.says(NO_LONGER_WAITING) && !w.says(CHANGED));
+    assert!(w.says(WITHDRAWN) && !w.says(NO_LONGER_WAITING) && !w.says(CHANGED));
     // A card that comes later still takes the place.
     wait(&mut w, WAIT * 5);
     replace(&mut w, "second", &[&old]);
     assert_eq!(open_id(&w), "second");
-    assert!(w.says(CHANGED) && !w.says(NO_LONGER_WAITING));
+    assert!(w.says(CHANGED) && !w.says(WITHDRAWN));
 }
 
 #[test]
@@ -197,7 +199,7 @@ fn a_card_of_another_computer_does_not_take_the_place() {
     assert_eq!(open_id(&w), old);
     wait(&mut w, WAIT);
     assert_eq!(open_id(&w), old);
-    assert!(w.says(NO_LONGER_WAITING));
+    assert!(w.says(WITHDRAWN));
 }
 
 /// An answer on its way belongs to the old card. The page waits for its reply:

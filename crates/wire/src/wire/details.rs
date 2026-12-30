@@ -32,6 +32,8 @@ pub struct Details {
     /// The rows Prefrontal lists as executing now, then its page of the rest,
     /// each in Prefrontal's order, which its contract gives as newest first.
     pub work: Vec<Work>,
+    /// State words by work ID, including launches whose history row is on an older page.
+    pub model_waits: HashMap<String, String>,
     /// In Prefrontal's order, which its contract gives as newest first.
     pub timeline: Vec<Event>,
     /// The runner that hosts the Alfonso, and the model, effort and tier it
@@ -172,6 +174,14 @@ pub fn details(body: &[u8]) -> Result<(Details, Vec<String>), String> {
             Err(line) => unreadable.push(line),
         }
     }
+    // The work page has the row; only the separate waiting list has its cause.
+    let model_waits: HashMap<_, _> = rows("waiting")
+        .iter()
+        .filter_map(|row| Some((row.get("id")?.as_str()?.to_owned(), model_wait(row)?)))
+        .collect();
+    for row in &mut work {
+        row.model_wait = model_waits.get(&row.id).cloned();
+    }
     let events = reply
         .pointer("/timeline/events")
         .and_then(Value::as_array)
@@ -203,6 +213,7 @@ pub fn details(body: &[u8]) -> Result<(Details, Vec<String>), String> {
                 .map(str::to_owned),
             released_here,
             work,
+            model_waits,
             timeline,
             head,
             applied_head_model: reply
@@ -390,6 +401,7 @@ pub fn work_row(row: &Value, running: bool) -> Result<Work, String> {
             .map(|state| serde_json::from_value(state.clone()))
             .transpose()
             .map_err(|error| format!("work {id} has an unreadable run state: {error}"))?,
+        model_wait: model_wait(row),
         spend_limit: row
             .get("spendLimit")
             .map(|limit| serde_json::from_value(limit.clone()))
@@ -400,6 +412,37 @@ pub fn work_row(row: &Value, running: bool) -> Result<Work, String> {
         started_at: row.get("startedAtMs").and_then(Value::as_i64),
         ended_at: row.get("endedAtMs").and_then(Value::as_i64),
     })
+}
+
+fn model_wait(row: &Value) -> Option<String> {
+    let wait = row
+        .pointer("/wait/causes")?
+        .as_array()?
+        .iter()
+        .find(|cause| cause["code"] == "task_waits_for_model")?;
+    // The cause-word reader requires `reason`, but the displayed state
+    // depends only on `waits_for`. Don't retain the producer's diagnostic.
+    let mut cause = serde_json::json!({
+        "code": "task_waits_for_model", "group": "wait", "values": {"reason": "unknown"}
+    });
+    if let Some(awaited) = wait.pointer("/values/waits_for").and_then(Value::as_str) {
+        cause["values"]["waits_for"] = awaited.into();
+    }
+    let cause = serde_json::from_value(cause).ok()?;
+    let asked = cause_words::Asked {
+        module: "prefrontal",
+        changes: false,
+        same_again: false,
+        on: cause_words::Where::Here,
+    };
+    let reader = cause_words::Reader {
+        language: sentences::Language::English,
+        names: &(),
+    };
+    cause_words::tell(&[cause], &asked, &reader)
+        .into_iter()
+        .find(|words| words.is_known)
+        .map(|words| sentences::text(&words.says))
 }
 
 /// A work kind as the app names it; a kind it doesn't know keeps
@@ -845,6 +888,11 @@ impl AgentDetails {
         for older in every.into_iter().chain(kinds) {
             let new = older.rows.iter().filter(|row| names.insert(name(row)));
             all.extend(new.cloned());
+        }
+        // Only the latest first page can say what a launch still waits for.
+        let waits = self.by_agent.get(agent).map(|details| &details.model_waits);
+        for row in &mut all {
+            row.model_wait = waits.and_then(|waits| waits.get(&row.id)).cloned();
         }
         all
     }
@@ -1872,6 +1920,49 @@ mod tests {
     }
 
     #[test]
+    fn a_model_wait_follows_the_latest_read_even_when_the_work_row_is_on_an_older_page() {
+        const ID: &str = "wi_bg_c_queued";
+        let decode = |raw: &str| {
+            let sample: Value = serde_json::from_str(raw).unwrap();
+            details(sample["reply"].to_string().as_bytes()).unwrap()
+        };
+        let mut first = decode(fixture!(
+            "agent-details-waits-0115-pretag/waiting-launch.json"
+        ));
+        let at = first.0.work.iter().position(|row| row.id == ID).unwrap();
+        let work = first.0.work.remove(at);
+        let mut read = AgentDetails::default();
+        read.apply("sample".into(), Ok(first));
+        read.apply_more(
+            "sample",
+            None,
+            Ok((
+                Details {
+                    work: vec![work],
+                    ..Details::default()
+                },
+                Vec::new(),
+            )),
+        );
+        let waiting = |read: &AgentDetails| {
+            read.listed("sample")
+                .into_iter()
+                .find(|row| row.id == ID)
+                .unwrap()
+        };
+        assert_eq!(
+            waiting(&read).model_wait.as_deref(),
+            Some("Waits for your decision about a pay-per-use key.")
+        );
+
+        let started = decode(fixture!(
+            "agent-details-waits-0115-pretag/waiting-launch-started.json"
+        ));
+        read.apply("sample".into(), Ok(started));
+        assert_eq!(waiting(&read).model_wait, None);
+    }
+
+    #[test]
     fn older_pages_let_go_leave_the_first_page_and_whose_chats_they_named() {
         let page = |ids: std::ops::Range<usize>, more: &str| {
             let work: Vec<_> = ids
@@ -2198,6 +2289,22 @@ mod tests {
                 .all(|w| (w.state == "paused") == w.paused.is_some()),
             "only paused work names a pause"
         );
+    }
+
+    #[test]
+    fn paused_fonso_object_does_not_hide_agent_details() {
+        let body = reply(fixture!("agent-details-v1/paused-work.json"));
+        let mut reply: Value = crate::wire::decode(&body).unwrap();
+        reply.as_object_mut().unwrap().remove("paused");
+        let mut wrapped = serde_json::json!({"result": reply});
+        let (expected, _) = details(&serde_json::to_vec(&wrapped).unwrap()).unwrap();
+        assert!(!expected.work.is_empty());
+
+        wrapped["result"]["paused"] =
+            serde_json::json!({"reason": "account_limit", "since_ms": 700});
+        let (actual, unreadable) = details(&serde_json::to_vec(&wrapped).unwrap()).unwrap();
+        assert!(unreadable.is_empty(), "{unreadable:?}");
+        assert_eq!(actual, expected);
     }
 
     #[test]

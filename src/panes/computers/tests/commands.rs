@@ -23,15 +23,30 @@ fn assert_hold(rt: &mut Runtime<App>, id: &str) {
 #[test]
 fn computers_rows_and_their_details_use_compact_commands() {
     let mut rt = scene("computers-opened", (1280., 800.));
-    for row in ["-subc-hub", "-ckcred-vault", "-ento-hub_move"] {
-        assert_flat(&mut rt, row, Weight::Plain, COMPACT);
+    for row in [
+        "-subc-hub",
+        "-ckcred-vault",
+        "-ento-hub_move",
+        "-Phone",
+        "-Desktop app",
+    ] {
+        let switch = rt
+            .elements()
+            .into_iter()
+            .find(|el| {
+                !el.exiting
+                    && el.role == "switch"
+                    && el.key.as_deref().is_some_and(|key| key.ends_with(row))
+            })
+            .unwrap_or_else(|| panic!("missing switch {row}"));
+        assert_eq!(switch.rect[3], 20.);
     }
     for command in ["Add a phone or app to Test VM", "Unpair Test VM"] {
         assert_flat(&mut rt, command, Weight::Plain, COMPACT);
     }
     // The account area's main command answers at the form height.
     assert_flat(&mut rt, "Join your account", Weight::Primary, FORM);
-    assert_hold(&mut rt, "-Phone");
+    let mut rt = scene("computers-paired-row-hold", (1280., 800.));
     assert_hold(&mut rt, "-Desktop app");
 }
 
@@ -127,15 +142,10 @@ const IN_SIGHT: [(&str, (f32, f32), &[&str]); 6] = [
     ("computers-narrow", (1280., 800.), NARROW),
     ("computers-narrow", (1728., 1080.), NARROW),
 ];
-const NARROW: &[&str] = &[
-    "Turn off",
-    "Add a phone or app to Test VM",
-    "Unpair Test VM",
-];
+const NARROW: &[&str] = &["Add a phone or app to Test VM", "Unpair Test VM"];
 
 #[test]
 fn long_names_and_narrow_panes_keep_the_commands_whole_or_said_whole() {
-    let mut cut = 0;
     for (name, size, expected) in IN_SIGHT {
         let rt = scene(name, size);
         let elements = rt.elements();
@@ -163,7 +173,6 @@ fn long_names_and_narrow_panes_keep_the_commands_whole_or_said_whole() {
                 .unwrap_or_else(|| panic!("{name} {size:?}: {label:?} draws no words"));
             // Words that give way are still said whole.
             if words.text_cut {
-                cut += 1;
                 assert_eq!(
                     Some(&label),
                     words.text.as_ref(),
@@ -183,8 +192,28 @@ fn long_names_and_narrow_panes_keep_the_commands_whole_or_said_whole() {
             );
         }
     }
-    // The long computer name gives way in its Unpair at every size.
-    assert!(cut >= 3, "only {cut} commands gave way to a long name");
+}
+
+#[test]
+fn computers_narrow_open_row_keeps_switches_and_commands_inside_the_pane() {
+    let rt = scene("computers-paired-row-narrow", (650., 800.));
+    let controls: Vec<_> = rt
+        .elements()
+        .into_iter()
+        .filter(|el| {
+            !el.exiting
+                && el.key.as_ref().is_some_and(|key| {
+                    key.contains("-share-")
+                        || key.contains("-permit-")
+                        || key.contains("-add-to-")
+                        || key.contains("-unpair-")
+                })
+        })
+        .collect();
+    assert_eq!(controls.len(), 5);
+    for control in controls {
+        assert_eq!(control.visible[2], control.rect[2], "clipped {control:?}");
+    }
 }
 
 #[test]

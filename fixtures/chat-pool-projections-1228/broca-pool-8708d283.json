@@ -1,0 +1,516 @@
+{
+  "caller-bearing-initial": {
+    "dated": {
+      "direct": {
+        "code": "runner_refused",
+        "detail": {
+          "class": "transient",
+          "poolReset": {
+            "accounts": 1,
+            "limitWindow": "seven_day",
+            "resetsAtMs": 1800259200000
+          },
+          "retryAfterMs": 900000,
+          "runnerCode": "account_limit_exhausted"
+        },
+        "message": "the runner answered account_limit_exhausted: the routing module refused to choose a provider account for this send (account_pool_exhausted); retry after 900 s"
+      },
+      "queued": {
+        "atMs": 1800000000000,
+        "content": {
+          "acceptedAtMs": 1800000000000,
+          "effectId": "app-5aa1a08fb627e8d8c45a6866400d048e0f276bec40df8bf28f7244841590fada",
+          "endedAtMs": 1800000000000,
+          "parts": [],
+          "poolReset": {
+            "accounts": 1,
+            "limitWindow": "seven_day",
+            "resetsAtMs": 1800259200000
+          },
+          "reason": "error",
+          "retryAfterMs": 900000,
+          "runnerCode": "account_limit_exhausted",
+          "state": "unsent",
+          "text": "dated"
+        },
+        "id": "dated",
+        "kind": "person",
+        "place": "~001800000000000",
+        "rev": 0,
+        "simple": true,
+        "state": "refused"
+      }
+    }
+  },
+  "previous": {
+    "count-only": {
+      "lastRun": {
+        "reason": "completed",
+        "runId": "run-sid-wv5MxjDsCFywKBTH0AZqg2",
+        "state": "completed"
+      },
+      "queued": {
+        "atMs": 1800000000000,
+        "content": {
+          "acceptedAtMs": 1800000000000,
+          "effectId": "app-a1f7ecb45b9a09c1375cd82b342a0508489f814431483c5c1cee319718d24d60",
+          "endedAtMs": 1800000000000,
+          "parts": [],
+          "poolReset": {
+            "accounts": 1
+          },
+          "reason": "error",
+          "retryAfterMs": 300000,
+          "runnerCode": "account_limit_exhausted",
+          "state": "unsent",
+          "text": "count-only"
+        },
+        "id": "count-only",
+        "kind": "person",
+        "place": "~001800000000000",
+        "rev": 0,
+        "simple": true,
+        "state": "refused"
+      }
+    },
+    "dated": {
+      "lastRun": {
+        "reason": "completed",
+        "runId": "run-sid-wv5MxjDsCFywKBTH0AZqg2",
+        "state": "completed"
+      },
+      "queued": {
+        "atMs": 1800000000000,
+        "content": {
+          "acceptedAtMs": 1800000000000,
+          "effectId": "app-5aa1a08fb627e8d8c45a6866400d048e0f276bec40df8bf28f7244841590fada",
+          "endedAtMs": 1800000000000,
+          "parts": [],
+          "poolReset": {
+            "accounts": 1,
+            "limitWindow": "seven_day",
+            "resetsAtMs": 1800259200000
+          },
+          "reason": "error",
+          "retryAfterMs": 900000,
+          "runnerCode": "account_limit_exhausted",
+          "state": "unsent",
+          "text": "dated"
+        },
+        "id": "dated",
+        "kind": "person",
+        "place": "~001800000000000",
+        "rev": 0,
+        "simple": true,
+        "state": "refused"
+      }
+    },
+    "without-member": {
+      "lastRun": {
+        "reason": "completed",
+        "runId": "run-sid-wv5MxjDsCFywKBTH0AZqg2",
+        "state": "completed"
+      },
+      "queued": {
+        "atMs": 1800000000000,
+        "content": {
+          "acceptedAtMs": 1800000000000,
+          "effectId": "app-4a0c2fb036dff31eb30ca6e4d282b3b7f7c589f06b5198515e347207788731c9",
+          "endedAtMs": 1800000000000,
+          "parts": [],
+          "reason": "error",
+          "retryAfterMs": 900000,
+          "runnerCode": "account_limit_exhausted",
+          "state": "unsent",
+          "text": "without-member"
+        },
+        "id": "without-member",
+        "kind": "person",
+        "place": "~001800000000000",
+        "rev": 0,
+        "simple": true,
+        "state": "refused"
+      }
+    }
+  },
+  "quota-hold": {
+    "count-only": {
+      "lastRun": {
+        "awaits": {
+          "message": {
+            "from": "provider",
+            "text": "This request would exceed your account's rate limit. Please try again later."
+          },
+          "nextMs": 1800604800000,
+          "party": "caller",
+          "sinceMs": 1800000000000
+        },
+        "error": {
+          "class": "transient",
+          "limitWindow": "seven_day",
+          "poolReset": {
+            "accounts": 1
+          },
+          "providerCode": "account_limit_exhausted",
+          "resetsAtMs": 4102444800000,
+          "retryAfterSecs": 604800.0
+        },
+        "reason": "error",
+        "runId": "run-sid-bdKu0VPL4Nfo8fbwfShAL",
+        "state": "error"
+      }
+    },
+    "dated": {
+      "lastRun": {
+        "awaits": {
+          "message": {
+            "from": "provider",
+            "text": "This request would exceed your account's rate limit. Please try again later."
+          },
+          "nextMs": 1800259200000,
+          "party": "caller",
+          "sinceMs": 1800000000000
+        },
+        "error": {
+          "class": "transient",
+          "limitWindow": "seven_day",
+          "poolReset": {
+            "accounts": 1,
+            "limitWindow": "seven_day",
+            "resetsAtMs": 1800259200000
+          },
+          "providerCode": "account_limit_exhausted",
+          "resetsAtMs": 4102444800000,
+          "retryAfterSecs": 259200.0
+        },
+        "reason": "error",
+        "runId": "run-sid-7uUTxHrGlyvjf2mmrXK6f",
+        "state": "error"
+      }
+    },
+    "without-member": {
+      "lastRun": {
+        "awaits": {
+          "message": {
+            "from": "provider",
+            "text": "This request would exceed your account's rate limit. Please try again later."
+          },
+          "nextMs": 1800259200000,
+          "party": "caller",
+          "sinceMs": 1800000000000
+        },
+        "error": {
+          "class": "transient",
+          "limitWindow": "seven_day",
+          "providerCode": "account_limit_exhausted",
+          "resetsAtMs": 4102444800000,
+          "retryAfterSecs": 259200.0
+        },
+        "reason": "error",
+        "runId": "run-sid-ajnvykYQTS7Bg5wMp0b2t",
+        "state": "error"
+      }
+    }
+  },
+  "quota-initial": {
+    "count-only": {
+      "direct": {
+        "code": "runner_refused",
+        "detail": {
+          "class": "transient",
+          "poolReset": {
+            "accounts": 1
+          },
+          "retryAfterMs": 300000,
+          "runnerCode": "account_limit_exhausted"
+        },
+        "message": "the runner answered account_limit_exhausted: the routing module refused to choose a provider account for this send (account_pool_exhausted); retry after 300 s"
+      },
+      "queued": {
+        "atMs": 1800000000000,
+        "content": {
+          "acceptedAtMs": 1800000000000,
+          "effectId": "app-a1f7ecb45b9a09c1375cd82b342a0508489f814431483c5c1cee319718d24d60",
+          "endedAtMs": 1800000000000,
+          "parts": [],
+          "poolReset": {
+            "accounts": 1
+          },
+          "reason": "error",
+          "retryAfterMs": 300000,
+          "runnerCode": "account_limit_exhausted",
+          "state": "unsent",
+          "text": "count-only"
+        },
+        "id": "count-only",
+        "kind": "person",
+        "place": "~001800000000000",
+        "rev": 0,
+        "simple": true,
+        "state": "refused"
+      }
+    },
+    "dated": {
+      "direct": {
+        "code": "runner_refused",
+        "detail": {
+          "class": "transient",
+          "poolReset": {
+            "accounts": 1,
+            "limitWindow": "seven_day",
+            "resetsAtMs": 1800259200000
+          },
+          "retryAfterMs": 900000,
+          "runnerCode": "account_limit_exhausted"
+        },
+        "message": "the runner answered account_limit_exhausted: the routing module refused to choose a provider account for this send (account_pool_exhausted); retry after 900 s"
+      },
+      "queued": {
+        "atMs": 1800000000000,
+        "content": {
+          "acceptedAtMs": 1800000000000,
+          "effectId": "app-5aa1a08fb627e8d8c45a6866400d048e0f276bec40df8bf28f7244841590fada",
+          "endedAtMs": 1800000000000,
+          "parts": [],
+          "poolReset": {
+            "accounts": 1,
+            "limitWindow": "seven_day",
+            "resetsAtMs": 1800259200000
+          },
+          "reason": "error",
+          "retryAfterMs": 900000,
+          "runnerCode": "account_limit_exhausted",
+          "state": "unsent",
+          "text": "dated"
+        },
+        "id": "dated",
+        "kind": "person",
+        "place": "~001800000000000",
+        "rev": 0,
+        "simple": true,
+        "state": "refused"
+      }
+    },
+    "without-member": {
+      "direct": {
+        "code": "runner_refused",
+        "detail": {
+          "class": "transient",
+          "retryAfterMs": 900000,
+          "runnerCode": "account_limit_exhausted"
+        },
+        "message": "the runner answered account_limit_exhausted: the routing module refused to choose a provider account for this send (account_pool_exhausted); retry after 900 s"
+      },
+      "queued": {
+        "atMs": 1800000000000,
+        "content": {
+          "acceptedAtMs": 1800000000000,
+          "effectId": "app-4a0c2fb036dff31eb30ca6e4d282b3b7f7c589f06b5198515e347207788731c9",
+          "endedAtMs": 1800000000000,
+          "parts": [],
+          "reason": "error",
+          "retryAfterMs": 900000,
+          "runnerCode": "account_limit_exhausted",
+          "state": "unsent",
+          "text": "without-member"
+        },
+        "id": "without-member",
+        "kind": "person",
+        "place": "~001800000000000",
+        "rev": 0,
+        "simple": true,
+        "state": "refused"
+      }
+    }
+  },
+  "reserve-hold": {
+    "count-only": {
+      "lastRun": {
+        "awaits": {
+          "message": {
+            "from": "provider",
+            "text": "This request would exceed your account's rate limit. Please try again later."
+          },
+          "nextMs": 1800604800000,
+          "party": "caller",
+          "sinceMs": 1800000000000
+        },
+        "error": {
+          "class": "transient",
+          "limitWindow": "seven_day",
+          "poolReset": {
+            "accounts": 2
+          },
+          "providerCode": "account_limit_exhausted",
+          "resetsAtMs": 4102444800000,
+          "retryAfterSecs": 604800.0
+        },
+        "reason": "error",
+        "runId": "run-sid-nPY4Z4qf7bqUJpfKj3Yqv5",
+        "state": "error"
+      }
+    },
+    "dated": {
+      "lastRun": {
+        "awaits": {
+          "message": {
+            "from": "provider",
+            "text": "This request would exceed your account's rate limit. Please try again later."
+          },
+          "nextMs": 1800259200000,
+          "party": "caller",
+          "sinceMs": 1800000000000
+        },
+        "error": {
+          "class": "transient",
+          "limitWindow": "seven_day",
+          "poolReset": {
+            "accounts": 2,
+            "limitWindow": "seven_day",
+            "resetsAtMs": 1800259200000
+          },
+          "providerCode": "account_limit_exhausted",
+          "resetsAtMs": 4102444800000,
+          "retryAfterSecs": 259200.0
+        },
+        "reason": "error",
+        "runId": "run-sid-pTACtxCVqcw4AFRCNfYTV6",
+        "state": "error"
+      }
+    },
+    "without-member": {
+      "lastRun": {
+        "awaits": {
+          "message": {
+            "from": "provider",
+            "text": "This request would exceed your account's rate limit. Please try again later."
+          },
+          "nextMs": 1800259200000,
+          "party": "caller",
+          "sinceMs": 1800000000000
+        },
+        "error": {
+          "class": "transient",
+          "limitWindow": "seven_day",
+          "providerCode": "account_limit_exhausted",
+          "resetsAtMs": 4102444800000,
+          "retryAfterSecs": 259200.0
+        },
+        "reason": "error",
+        "runId": "run-sid-eHQ5Tn7ArZUPXoSY6larF1",
+        "state": "error"
+      }
+    }
+  },
+  "reserve-initial": {
+    "count-only": {
+      "direct": {
+        "code": "runner_refused",
+        "detail": {
+          "class": "transient",
+          "poolReset": {
+            "accounts": 1
+          },
+          "retryAfterMs": 300000,
+          "runnerCode": "account_limit_exhausted"
+        },
+        "message": "the runner answered account_limit_exhausted: the routing module refused to choose a provider account for this send (account_pool_reserve_limited); retry after 300 s"
+      },
+      "queued": {
+        "atMs": 1800000000000,
+        "content": {
+          "acceptedAtMs": 1800000000000,
+          "effectId": "app-a1f7ecb45b9a09c1375cd82b342a0508489f814431483c5c1cee319718d24d60",
+          "endedAtMs": 1800000000000,
+          "parts": [],
+          "poolReset": {
+            "accounts": 1
+          },
+          "reason": "error",
+          "retryAfterMs": 300000,
+          "runnerCode": "account_limit_exhausted",
+          "state": "unsent",
+          "text": "count-only"
+        },
+        "id": "count-only",
+        "kind": "person",
+        "place": "~001800000000000",
+        "rev": 0,
+        "simple": true,
+        "state": "refused"
+      }
+    },
+    "dated": {
+      "direct": {
+        "code": "runner_refused",
+        "detail": {
+          "class": "transient",
+          "poolReset": {
+            "accounts": 1,
+            "limitWindow": "seven_day",
+            "resetsAtMs": 1800259200000
+          },
+          "retryAfterMs": 900000,
+          "runnerCode": "account_limit_exhausted"
+        },
+        "message": "the runner answered account_limit_exhausted: the routing module refused to choose a provider account for this send (account_pool_reserve_limited); retry after 900 s"
+      },
+      "queued": {
+        "atMs": 1800000000000,
+        "content": {
+          "acceptedAtMs": 1800000000000,
+          "effectId": "app-5aa1a08fb627e8d8c45a6866400d048e0f276bec40df8bf28f7244841590fada",
+          "endedAtMs": 1800000000000,
+          "parts": [],
+          "poolReset": {
+            "accounts": 1,
+            "limitWindow": "seven_day",
+            "resetsAtMs": 1800259200000
+          },
+          "reason": "error",
+          "retryAfterMs": 900000,
+          "runnerCode": "account_limit_exhausted",
+          "state": "unsent",
+          "text": "dated"
+        },
+        "id": "dated",
+        "kind": "person",
+        "place": "~001800000000000",
+        "rev": 0,
+        "simple": true,
+        "state": "refused"
+      }
+    },
+    "without-member": {
+      "direct": {
+        "code": "runner_refused",
+        "detail": {
+          "class": "transient",
+          "retryAfterMs": 900000,
+          "runnerCode": "account_limit_exhausted"
+        },
+        "message": "the runner answered account_limit_exhausted: the routing module refused to choose a provider account for this send (account_pool_reserve_limited); retry after 900 s"
+      },
+      "queued": {
+        "atMs": 1800000000000,
+        "content": {
+          "acceptedAtMs": 1800000000000,
+          "effectId": "app-4a0c2fb036dff31eb30ca6e4d282b3b7f7c589f06b5198515e347207788731c9",
+          "endedAtMs": 1800000000000,
+          "parts": [],
+          "reason": "error",
+          "retryAfterMs": 900000,
+          "runnerCode": "account_limit_exhausted",
+          "state": "unsent",
+          "text": "without-member"
+        },
+        "id": "without-member",
+        "kind": "person",
+        "place": "~001800000000000",
+        "rev": 0,
+        "simple": true,
+        "state": "refused"
+      }
+    }
+  }
+}

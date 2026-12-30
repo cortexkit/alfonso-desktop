@@ -1,4 +1,5 @@
 use super::*;
+use alfonso_core::panes::backup::setup::{AT_LIMIT, Limit};
 use rune::ElementInfo;
 
 const WIDE: (f32, f32) = (1280., 800.);
@@ -48,11 +49,6 @@ fn backup_setup_scenes_draw_the_right_controls_and_page() {
         ),
         (
             "off-declined",
-            "Backup is off",
-            &["setup-storage-choice", TURN_ON][..],
-        ),
-        (
-            "off-no-prices",
             "Backup is off",
             &["setup-storage-choice", TURN_ON][..],
         ),
@@ -172,17 +168,10 @@ fn backup_setup_scenes_draw_the_right_controls_and_page() {
         if name == "off-declined" {
             assert_shows(&rt, &["You declined, so nothing changed."]);
         }
-        if name == "off-no-prices" {
-            assert!(!rt.elements().iter().any(|e| {
-                e.text
-                    .as_deref()
-                    .is_some_and(|text| text.starts_with("Storing a full"))
-            }));
-        }
         if name.starts_with("copied") && name != "copied-dialog" && name != "copied-long-dialog" {
             assert!(!shows(
                 &rt,
-                "Everything is encrypted before it leaves the computer. Only the computers you add and your recovery key can open it."
+                "Everything is encrypted before it leaves this computer. Only your own computers and your recovery key can open it."
             ));
             assert_eq!(
                 boxed(&rt, "setup-verify-badge").is_some(),
@@ -234,12 +223,9 @@ fn backup_setup_scenes_draw_the_right_controls_and_page() {
             assert!(shows(&rt, "Open Alfonso on studio to go on.") || name == "copied-long-dialog");
         }
         let words: &[&str] = match name {
-            "off" => &[
-                "At the limit, new backups stop until you raise it. Nothing is deleted.",
-                "Your recovery key will open your backups on a new computer, even if you lose every other one. Alfonso can’t do that yet.",
-            ],
+            "off" => &["At the limit, new backups stop and nothing is deleted."],
             "needs-key" => &[
-                "Create your recovery key first. It will open your backups on a new computer, even if you lose every other one. Alfonso can’t do that yet.",
+                "Create your recovery key first. With a later version of CortexKit, it can bring your backups back even if you lose every computer.",
             ],
             "join-ready" => &[
                 "Use them here too, and this computer is backed up with them. Every computer in your backup can read everything in it.",
@@ -310,7 +296,7 @@ fn backup_setup_scenes_draw_the_right_controls_and_page() {
                 "A backup from Mon 21 Sep 2026 at 14:13 that wasn’t uploaded yet is replaced by a new one.",
             ],
             "back-alone" => &[
-                "This computer lost its backup keys. No other computer has them. Your recovery key will open your backups. Alfonso can’t do that yet.",
+                "This computer lost its backup keys. No other computer has them. Your recovery key can bring your backups back with a later version of CortexKit.",
             ],
             "back-disagree" | "back-disagree-old" => &[
                 "These two computers know different histories of your account, so nothing was changed. Try another computer.",
@@ -352,6 +338,25 @@ fn key(rt: &mut Runtime<App>, key: Key) {
     rt.frame(0.);
 }
 
+#[test]
+fn backup_the_first_card_offers_only_storage_choices_within_the_account_maximum() {
+    let mut rt = window_of((1400., 900.));
+    rt.update(|s, _| {
+        scenes::setup::show(s, "off");
+        s.data.backup.usage =
+            Some(serde_json::from_value(json!({"maxQuotaBytes": 25_000_000_000_u64})).unwrap());
+    });
+    until(&mut rt, |rt| boxed(rt, "setup-storage-choice").is_some());
+    assert_shows(&rt, &["10 GB", "25 GB"]);
+    assert!(!shows(&rt, "50 GB"));
+    let turn_on = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.test_id.as_deref() == Some(TURN_ON) && !e.exiting)
+        .unwrap();
+    assert!(turn_on.disabled);
+}
+
 fn tab_to(rt: &mut Runtime<App>, control: &str) {
     for _ in 0..80 {
         if rt.elements().iter().any(|e| {
@@ -370,20 +375,11 @@ fn tab_to(rt: &mut Runtime<App>, control: &str) {
 fn backup_setup_keyboard_selects_a_limit_and_reaches_turn_on() {
     let mut rt = show("off", WIDE);
     tab_to(&mut rt, "backup-setup-storage");
-    key(&mut rt, Key::Left);
-    assert_shows(
-        &rt,
-        &[
-            "Storing a full 25 GB costs about $0.38 a month. Backing up and restoring also use some credit. You have $5.00.",
-        ],
-    );
-    key(&mut rt, Key::Left);
-    assert_shows(
-        &rt,
-        &[
-            "Storing a full 10 GB costs about $0.15 a month. Backing up and restoring also use some credit. You have $5.00.",
-        ],
-    );
+    for limit in [Limit::TwentyFive, Limit::Ten] {
+        key(&mut rt, Key::Left);
+        assert_eq!(own(&rt.state, FIRST).setup_choice.limit, limit);
+    }
+    assert_shows(&rt, &[AT_LIMIT]);
     tab_to(&mut rt, TURN_ON);
     key(&mut rt, Key::Enter);
     assert_boxes(&rt, &[TURN_ON]);
@@ -566,7 +562,13 @@ fn backup_setup_absent_preserves_the_restore_page_element_tree() {
     let before = tree(&rt);
     assert!(before.len() > 25);
     rt.update(|s, _| {
-        s.data.backup.setup.notice(Some(Default::default()));
+        s.data
+            .backup
+            .setup
+            .notice(Some(alfonso_core::wire::backup::setup::Setup {
+                state: alfonso_core::wire::backup::setup::State::SettingUp,
+                ..Default::default()
+            }));
     });
     until(&mut rt, |rt| boxed(rt, "backup-setup").is_some());
     rt.update(|s, _| {

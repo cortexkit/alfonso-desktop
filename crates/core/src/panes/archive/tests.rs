@@ -1,6 +1,34 @@
 use serde_json::json;
 
 use super::*;
+
+#[test]
+fn archived_since_says_only_what_the_archive_and_place_name() {
+    let ms = |date: &str| {
+        chrono::DateTime::parse_from_rfc3339(date)
+            .unwrap()
+            .timestamp_millis()
+    };
+    let now = ms("2026-11-13T16:30:00Z");
+    let since = |date, computer| archived_since(date, computer, now, crate::clock::Zone::Utc);
+    assert_eq!(
+        since(Some(ms("2026-11-13T14:08:00Z")), Some("Kitchen table")).as_deref(),
+        Some("Since 14:08 today, on Kitchen table")
+    );
+    assert_eq!(
+        since(Some(ms("2026-11-12T14:08:00Z")), Some("Kitchen table")).as_deref(),
+        Some("Since 12 November, on Kitchen table")
+    );
+    assert_eq!(
+        since(Some(ms("2025-11-12T14:08:00Z")), None).as_deref(),
+        Some("Since 12 November 2025")
+    );
+    assert_eq!(
+        since(None, Some("Kitchen table")).as_deref(),
+        Some("Archived on Kitchen table")
+    );
+    assert_eq!(since(None, None), None);
+}
 use crate::wire::archive::{Error, Kind, Stage, Status, Turn, body};
 
 #[test]
@@ -516,8 +544,8 @@ fn restore_password_and_compatibility_refusals_keep_distinct_words() {
         )
     );
     assert_eq!(
-        compatible_computers(&["mac-garden", "Test VM"], "OpenCode").as_deref(),
-        Some("mac-garden and Test VM, which run OpenCode")
+        compatible_computers(&["mac-garden", "Test VM"]).as_deref(),
+        Some("mac-garden and Test VM")
     );
 }
 

@@ -388,7 +388,12 @@ fn the_open_question_follows_the_list_and_keeps_each_tick_with_its_device() {
 }
 
 fn open_by_keyboard(rt: &mut Runtime<App>) {
-    tab(rt);
+    for _ in 0..4 {
+        tab(rt);
+        if focused(rt).0 == "Unpair Laptop" {
+            break;
+        }
+    }
     assert_eq!(focused(rt), ("Unpair Laptop".into(), true));
     press(rt, Key::Enter);
 }

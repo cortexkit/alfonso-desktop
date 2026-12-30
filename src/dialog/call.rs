@@ -68,6 +68,7 @@ use crate::{
 };
 
 mod draw;
+mod file_open;
 pub(crate) mod files;
 mod parts;
 pub(crate) mod scenes;
@@ -75,6 +76,10 @@ pub(crate) mod scenes;
 tests_in! { call: mod tests; }
 pub(super) mod view;
 pub(super) use draw::draw;
+
+pub(crate) fn wants_file_computer(s: &App) -> bool {
+    file_open::wants_computer(s)
+}
 
 /// What Magic Context did to a call, as its head says it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -253,6 +258,7 @@ pub struct Opened {
     /// The heading is the call's own, and not only its tool's.
     headed: bool,
     files: files::Files,
+    file_open: file_open::State,
     author: String,
     pub(crate) agent: Option<String>,
     /// The chat the call was opened in, as the window shows it: an
@@ -390,6 +396,7 @@ impl Opened {
         self.heading.trailing = None;
         self.heading.mark.tokens = 0;
         self.files.clear();
+        self.file_open.clear();
         self.scene_page = None;
         *self.page_shell.get_mut() = None;
         self.scene_view = None;
@@ -508,6 +515,7 @@ impl Opened {
             page_drawn: view::page::Drawn::default(),
             page_press: std::cell::Cell::new(None),
             view_scroll: Live::new(0.),
+            file_open: file_open::State::default(),
             page_shell: RefCell::default(),
             scene_page: None,
             #[cfg(test)]
@@ -1760,6 +1768,7 @@ impl Opened {
         self.part = part;
         self.heading = heading;
         self.files.clear();
+        self.file_open.clear();
         self.tab = None;
         self.all_input = false;
         self.all_output = false;

@@ -137,6 +137,7 @@ pub enum Part {
     #[default]
     About,
     Abilities,
+    Mail,
     Skills,
     Automations,
     Permissions,
@@ -148,9 +149,10 @@ pub enum Part {
 }
 
 impl Part {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::About,
         Self::Abilities,
+        Self::Mail,
         Self::Skills,
         Self::Automations,
         Self::Permissions,
@@ -165,6 +167,7 @@ impl Part {
         match self {
             Self::About => "About",
             Self::Abilities => "Abilities",
+            Self::Mail => super::mail::MAIL,
             Self::Skills => "Skills",
             Self::Automations => "Automations",
             Self::Permissions => "Permissions",
@@ -185,7 +188,12 @@ impl Part {
             Self::Automations => Some(Tab::Flows),
             Self::Tools => Some(Tab::Tools),
             Self::Workers => Some(Tab::Workers),
-            Self::About | Self::Permissions | Self::Folders | Self::GitHub | Self::Memory => None,
+            Self::About
+            | Self::Mail
+            | Self::Permissions
+            | Self::Folders
+            | Self::GitHub
+            | Self::Memory => None,
         }
     }
 
@@ -206,16 +214,18 @@ impl Part {
     }
 }
 
-/// The pages the list has, in order: GitHub only where the Fonso has it.
-pub fn parts(github: bool) -> impl Iterator<Item = Part> + Clone {
-    Part::ALL
-        .into_iter()
-        .filter(move |part| github || *part != Part::GitHub)
+/// A Fonso's GitHub page and the receiving page each need their own offer.
+pub fn parts(github: bool, mail: bool) -> impl Iterator<Item = Part> + Clone {
+    Part::ALL.into_iter().filter(move |part| match part {
+        Part::GitHub => github,
+        Part::Mail => mail,
+        _ => true,
+    })
 }
 
 /// The page above or below `at` in the list, which ends at its ends.
-pub fn beside(at: Part, down: bool, github: bool) -> Part {
-    let list: Vec<Part> = parts(github).collect();
+pub fn beside(at: Part, down: bool, github: bool, mail: bool) -> Part {
+    let list: Vec<Part> = parts(github, mail).collect();
     let now = list.iter().position(|part| *part == at).unwrap_or(0);
     let to = if down {
         (now + 1).min(list.len() - 1)
@@ -226,9 +236,9 @@ pub fn beside(at: Part, down: bool, github: bool) -> Part {
 }
 
 /// The page the digit `key` opens while the list has the keyboard.
-pub fn by_digit(key: &str, github: bool) -> Option<Part> {
+pub fn by_digit(key: &str, github: bool, mail: bool) -> Option<Part> {
     let at: usize = key.parse().ok().filter(|at| (1..=9).contains(at))?;
-    parts(github).nth(at - 1)
+    parts(github, mail).nth(at - 1)
 }
 
 /// How many skills reach the Fonso now, whether its persona asks for them or
@@ -252,14 +262,28 @@ pub fn skills_on(config: &Configuration) -> Option<usize> {
 /// How many abilities are on, services and this computer's own together:
 /// known only once both lists are.
 pub fn abilities_on(plugins: Option<&[Access]>, abilities: Option<&[Ability]>) -> Option<usize> {
+    abilities_on_except(plugins, abilities, &[])
+}
+
+/// A tool can keep its own permission while a separate setting turns it off.
+pub fn abilities_on_except(
+    plugins: Option<&[Access]>,
+    abilities: Option<&[Ability]>,
+    off: &[&str],
+) -> Option<usize> {
     use crate::wire::{ability_access, plugin_access};
     let plugins = plugins?
         .iter()
-        .filter(|plugin| plugin.state == plugin_access::State::Granted)
+        .filter(|plugin| {
+            plugin.state == plugin_access::State::Granted && !off.contains(&plugin.package.as_str())
+        })
         .count();
     let abilities = abilities?
         .iter()
-        .filter(|ability| ability.state == ability_access::State::Granted)
+        .filter(|ability| {
+            ability.state == ability_access::State::Granted
+                && !off.contains(&ability.ability.as_str())
+        })
         .count();
     Some(plugins + abilities)
 }
@@ -402,9 +426,9 @@ mod tests {
 
     #[test]
     fn the_list_leaves_github_out_where_a_fonso_has_none() {
-        let with: Vec<Part> = parts(true).collect();
+        let with: Vec<Part> = parts(true, true).collect();
         assert_eq!(with, Part::ALL);
-        let without: Vec<&str> = parts(false).map(Part::words).collect();
+        let without: Vec<&str> = parts(false, false).map(Part::words).collect();
         assert_eq!(
             without,
             [
@@ -423,23 +447,25 @@ mod tests {
 
     #[test]
     fn the_arrows_stop_at_the_lists_ends_and_step_over_a_missing_page() {
-        assert_eq!(beside(Part::About, false, true), Part::About);
-        assert_eq!(beside(Part::Workers, true, true), Part::Workers);
-        assert_eq!(beside(Part::Folders, true, true), Part::GitHub);
-        assert_eq!(beside(Part::Folders, true, false), Part::Memory);
-        assert_eq!(beside(Part::Memory, false, false), Part::Folders);
+        assert_eq!(beside(Part::About, false, true, false), Part::About);
+        assert_eq!(beside(Part::Workers, true, true, false), Part::Workers);
+        assert_eq!(beside(Part::Folders, true, true, false), Part::GitHub);
+        assert_eq!(beside(Part::Folders, true, false, false), Part::Memory);
+        assert_eq!(beside(Part::Memory, false, false, false), Part::Folders);
+        assert_eq!(beside(Part::Abilities, true, false, true), Part::Mail);
     }
 
     #[test]
     fn a_digit_opens_the_page_at_its_place_and_no_other() {
-        assert_eq!(by_digit("1", true), Some(Part::About));
-        assert_eq!(by_digit("5", true), Some(Part::Permissions));
-        assert_eq!(by_digit("5", false), Some(Part::Permissions));
-        assert_eq!(by_digit("9", true), Some(Part::Tools));
-        assert_eq!(by_digit("9", false), Some(Part::Workers));
-        assert_eq!(by_digit("7", false), Some(Part::Memory));
+        assert_eq!(by_digit("1", true, false), Some(Part::About));
+        assert_eq!(by_digit("5", true, false), Some(Part::Permissions));
+        assert_eq!(by_digit("5", false, false), Some(Part::Permissions));
+        assert_eq!(by_digit("9", true, false), Some(Part::Tools));
+        assert_eq!(by_digit("9", false, false), Some(Part::Workers));
+        assert_eq!(by_digit("7", false, false), Some(Part::Memory));
+        assert_eq!(by_digit("3", false, true), Some(Part::Mail));
         for key in ["0", "10", "a", ""] {
-            assert_eq!(by_digit(key, true), None, "{key}");
+            assert_eq!(by_digit(key, true, false), None, "{key}");
         }
     }
 

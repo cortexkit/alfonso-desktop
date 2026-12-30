@@ -1,1 +1,0 @@
-Context and Memory Manager supplied this preview of its chat summary replies (`mc-app-read-summarizer-cause-v2`). The four earlier replies are unchanged. The new one describes a pause when the spending approval no longer covers the summary.

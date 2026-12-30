@@ -31,11 +31,12 @@ use rune::{Cursor, El, GrowthSpec, Tx, col};
 
 use super::{
     CODE_LINE, Controls, CopyLines, NumberedSyntax, PartSyntax, RUNNING_CODE_LINE, VIRTUAL_AT,
-    WIDE_DIFF_BODY, card, draw_part, expand_bar, expanded_output, file_bar, list_row, literal_code,
-    live_tail, match_marks, numbered, reading, source_line, with_copy_breaks,
+    WIDE_DIFF_BODY, card, draw_part, expand_bar, expanded_output, file_bar, file_line, list_row,
+    literal_code, live_tail, match_marks, numbered, reading, source_line, with_copy_breaks,
 };
 use crate::dialog::call::{
     Opened, active_mut,
+    file_open::{Group as FileGroup, Scope as FileScope},
     parts::diff::{self, FileDraw, PageFile},
 };
 use crate::state::{InWindow, WindowId};
@@ -291,7 +292,7 @@ fn opens(s: &App, to: &Destination) -> Option<Opens> {
         Destination::Ask(id) => Opens::Ask(id.clone()),
         Destination::Work(id) => Opens::Work(id.clone()),
         Destination::Artifact(id) => Opens::Link(id.clone()),
-        Destination::Peer(_) | Destination::Shell(_) => return None,
+        Destination::Peer(_) | Destination::Shell(_) | Destination::File(_) => return None,
     };
     super::available(s, &opens).then_some(opens)
 }
@@ -371,6 +372,7 @@ pub(in crate::dialog::call) fn block(
         .filter(|at| matches!(parts[*at], PagePart::Native(Part::Caption { .. })));
     let controls = Controls {
         key: &key,
+        files: FileScope::new(s, opened),
         chat: opened.chat.as_ref(),
         expanded: &expanded,
         words_heights: &heights,
@@ -445,7 +447,9 @@ pub(in crate::dialog::call) fn block(
                 groups,
                 count.as_deref(),
             ),
-            PagePart::Rows(rows) => open_rows(s, &part_key, at, rows, &target),
+            PagePart::Rows(rows) => {
+                open_rows(s, &part_key, at, rows, &target, controls.files.as_ref())
+            }
             PagePart::Parties {
                 from,
                 to,
@@ -590,6 +594,7 @@ fn output(
             let caption_key = format!("{key}-error");
             let caption_controls = Controls {
                 key: &caption_key,
+                files: None,
                 chat: controls.chat,
                 expanded: controls.expanded,
                 words_heights: controls.words_heights,
@@ -737,6 +742,7 @@ fn changes(
     }
     let hidden_after: usize = available[drawn.len()..].iter().sum();
     let last = drawn.len().saturating_sub(1);
+    let scope = FileScope::new(s, opened);
     col()
         .key(place.key)
         .w_full()
@@ -762,6 +768,8 @@ fn changes(
                     expanded: place.open(index),
                     expand_key: format!("{}-{index}-show", place.key),
                     expand: place.show_all(index),
+                    open: scope.as_ref().map(|scope| (scope, file.path.as_str())),
+                    row_head: None,
                     page: Some(PageFile {
                         bind: Rc::new(place.bind(index)),
                         head: file.head(),
@@ -797,12 +805,29 @@ fn numbered_lines(
             |(n, text)| (*n, text.as_str()),
         )]
     });
+    let open = FileScope::new(s, opened).and_then(|scope| {
+        scope.group(
+            s,
+            key,
+            &lines.path,
+            lines
+                .rows
+                .iter()
+                .map(|(n, text)| (Some(*n), Some(text.as_str()))),
+        )
+    });
     let bar = if lines.path.is_empty() {
-        file_bar(p, lines.label.as_deref().unwrap_or_default(), None, None)
+        file_bar(
+            p,
+            lines.label.as_deref().unwrap_or_default(),
+            None,
+            None,
+            None,
+        )
     } else {
         let (folder, name) = alfonso_core::paths::split(&lines.path);
         let folder = folder.unwrap_or_default();
-        file_bar(p, name, Some(folder), lines.label.as_deref()).label(&lines.path)
+        file_bar(p, name, Some(folder), lines.label.as_deref(), open.as_ref())
     };
     numbered(
         s,
@@ -820,6 +845,7 @@ fn numbered_lines(
             .unwrap_or(0),
         None,
         syntax[0].clone(),
+        open,
     )
 }
 
@@ -835,6 +861,7 @@ fn matches(
     count: Option<&str>,
 ) -> El {
     let p = &s.palette;
+    let scope = FileScope::new(s, opened);
     let syntax = opened
         .page_syntax
         .numbered(&place.target.path, place.at, part, || {
@@ -849,29 +876,86 @@ fn matches(
                 })
                 .collect()
         });
-    col()
-        .key(place.key)
-        .w_full()
-        .min_w(0.)
-        .gap(S10)
-        .children(groups.iter().enumerate().map(|(index, group)| {
-            match_group(
+    let cards = col().key(place.key).w_full().min_w(0.).gap(S10);
+    let at = place.at;
+    let group_card = move |s: &InWindow,
+                           key: &str,
+                           index,
+                           group: &MatchGroup,
+                           syntax: Rc<NumberedSyntax>,
+                           target: &Target,
+                           scope: Option<&FileScope<'_>>| {
+        match_group(
+            s,
+            &format!("{key}-group-{index}"),
+            (
+                group,
+                ControlAt::Group {
+                    part: at,
+                    group: index,
+                },
+            ),
+            syntax,
+            target,
+            scope,
+        )
+    };
+    let cards = if groups.len() < VIRTUAL_AT {
+        cards.children(groups.iter().enumerate().map(|(index, group)| {
+            group_card(
                 s,
-                &format!("{}-group-{index}", place.key),
-                (
-                    group,
-                    ControlAt::Group {
-                        part: place.at,
-                        group: index,
-                    },
-                ),
+                place.key,
+                index,
+                group,
                 syntax[index].clone(),
                 place.target,
+                scope.as_ref(),
             )
         }))
-        .children(count.map(|count| {
+    } else {
+        let mut hash = DefaultHasher::new();
+        place.key.hash(&mut hash);
+        for group in groups {
+            group.hash(&mut hash);
+            if let Some(Destination::File(path)) = &group.open {
+                scope
+                    .as_ref()
+                    .and_then(|scope| scope.path(path))
+                    .hash(&mut hash);
+            }
+        }
+        let groups: Arc<[MatchGroup]> = Arc::from(groups);
+        let window = s.id();
+        let key = place.key.to_owned();
+        let row_key = key.clone();
+        let target = place.target.clone();
+        cards
+            .growth(GrowthSpec::default())
+            .virtual_rows(
+                groups.len(),
+                72.,
+                move |_: &App, index| Cow::Owned(format!("{row_key}-group-{index}")),
+                move |s: &App, index| {
+                    let scope = FileScope::active(s, window);
+                    group_card(
+                        &InWindow::new(s, window),
+                        &key,
+                        index,
+                        &groups[index],
+                        syntax[index].clone(),
+                        &target,
+                        scope.as_ref(),
+                    )
+                },
+            )
+            .virtual_rows_version(hash.finish())
+            .virtual_overscan(0., 0.)
+    };
+    col().w_full().min_w(0.).gap(S10).child(cards).children(
+        count.map(|count| {
             reading::hint(p, &format!("{}-count", place.key), count, HintStyle::Quiet)
-        }))
+        }),
+    )
 }
 
 fn match_group(
@@ -880,12 +964,38 @@ fn match_group(
     (group, at): (&MatchGroup, ControlAt),
     syntax: Rc<NumberedSyntax>,
     target: &Target,
+    scope: Option<&FileScope<'_>>,
 ) -> El {
     let window = s.id();
     let p = &s.palette;
     let count = group.lines.len();
     let total = format!("{count} {}", if count == 1 { "line" } else { "lines" });
-    let mut bar = file_bar(p, &group.title, group.subtitle.as_deref(), Some(&total));
+    let open = scope.and_then(|scope| {
+        let Some(Destination::File(path)) = &group.open else {
+            return None;
+        };
+        let grep = scope.whole_matches(path);
+        scope.group(
+            s,
+            key,
+            path,
+            group.lines.iter().map(|line| {
+                (
+                    line.number,
+                    grep.as_ref()
+                        .and_then(|grep| grep.complete(line.number, &line.text, line.cut)),
+                )
+            }),
+        )
+    });
+    let open = open.map(|open| open.virtual_lines(count >= VIRTUAL_AT));
+    let (name, folder) = if open.is_some() && group.subtitle.is_none() {
+        let (folder, name) = alfonso_core::paths::split(&group.title);
+        (name, folder.or(Some("")))
+    } else {
+        (group.title.as_str(), group.subtitle.as_deref())
+    };
+    let mut bar = file_bar(p, name, folder, Some(&total), open.as_ref());
     if let Some(to) = group.open.as_ref().filter(|to| opens(s, to).is_some()) {
         let open = (target.clone(), to.clone());
         bar = target.bind(
@@ -907,7 +1017,8 @@ fn match_group(
     let list = if count < VIRTUAL_AT {
         list.children(with_copy_breaks(group.lines.iter(), blank).enumerate().map(
             |(index, (line, before))| {
-                found_line(s, line, syntax.spans(s, index, line.text.len()), before)
+                let line = found_line(s, line, syntax.spans(s, index, line.text.len()), before);
+                file_line(line, open.as_ref(), index, p)
             },
         ))
     } else {
@@ -916,6 +1027,7 @@ fn match_group(
             (&line.text, line.number, &line.spans).hash(&mut hash);
         }
         let version = hash.finish();
+        let open_version = open.as_ref().map(FileGroup::version);
         let lines: Arc<[_]> = Arc::from(group.lines.as_slice());
         let name = key.to_owned();
         let copied = lines
@@ -937,15 +1049,16 @@ fn match_group(
                     // window's own state.
                     let s = &InWindow::new(s, window);
                     let line = &lines[index];
-                    found_line(
+                    let line = found_line(
                         s,
                         line,
                         syntax.spans(s, index, line.text.len()),
                         breaks[index],
-                    )
+                    );
+                    file_line(line, open.as_ref(), index, &s.palette)
                 },
             )
-            .virtual_rows_version(version)
+            .virtual_rows_version((version, open_version))
             .virtual_overscan(0., 0.);
         if let Some(copied) = copied {
             copied.on_virtual(list, version)
@@ -967,17 +1080,137 @@ fn found_line(s: &InWindow, line: &lowered::FoundLine, spans: Vec<rune::Span>, b
 
 /// A built view's list, in which a row naming something the app can open
 /// opens it when pressed.
-fn open_rows(s: &InWindow, key: &str, part: usize, rows: &[PageRow], target: &Target) -> El {
+fn open_rows(
+    s: &InWindow,
+    key: &str,
+    part: usize,
+    rows: &[PageRow],
+    target: &Target,
+    scope: Option<&FileScope<'_>>,
+) -> El {
+    if rows.iter().all(|row| row.line.is_none()) {
+        return row_controls(s, key, part, 0, rows, target);
+    }
+    if let Some(scope) = scope {
+        let paths: Vec<_> = rows
+            .iter()
+            .map(|row| match &row.open {
+                Some(Destination::File(path)) => Some(path.as_str()),
+                _ => None,
+            })
+            .collect();
+        if paths.iter().any(Option::is_some) {
+            let mut list = col().w_full().min_w(0.).gap(S10).key(key);
+            let mut at = 0;
+            while at < rows.len() {
+                let path = paths[at];
+                let through = if scope.zoom_symbols() && rows[at].line.is_some() {
+                    at + 1
+                } else {
+                    at + paths[at..]
+                        .iter()
+                        .take_while(|candidate| **candidate == path)
+                        .count()
+                };
+                if let Some(path) = path {
+                    let group = format!("{key}-file-{at}");
+                    let slice = &rows[at..through];
+                    let open =
+                        scope.group(s, &group, path, slice.iter().map(|row| (row.line, None)));
+                    if let Some(open) = open {
+                        let header_only =
+                            slice.len() == 1 && (slice[0].line.is_none() || scope.zoom_symbols());
+                        if header_only {
+                            let (folder, name) = alfonso_core::paths::split(path);
+                            let (name, folder) = if scope.zoom_symbols() && slice[0].line.is_some()
+                            {
+                                (slice[0].row.label.as_str(), None)
+                            } else {
+                                (name, Some(folder.unwrap_or_default()))
+                            };
+                            let count = slice[0].row.detail.as_deref().or_else(|| {
+                                slice[0].row.state.as_ref().map(|(_, words)| words.as_str())
+                            });
+                            list = list.child(card(&s.palette, 8.).child(file_bar(
+                                &s.palette,
+                                name,
+                                folder,
+                                count,
+                                Some(&open),
+                            )));
+                        } else {
+                            list = list.child(file_rows(s, &group, path, slice, open));
+                        }
+                        at = through;
+                        continue;
+                    }
+                }
+                list = list.child(row_controls(s, key, part, at, &rows[at..through], target));
+                at = through;
+            }
+            return list;
+        }
+    }
+    row_controls(s, key, part, 0, rows, target)
+}
+
+fn file_rows(s: &InWindow, key: &str, path: &str, rows: &[PageRow], open: FileGroup) -> El {
     let p = &s.palette;
-    let list = card(p, 8.).key(key);
+    let open = open.virtual_lines(rows.len() >= VIRTUAL_AT);
+    let (folder, name) = alfonso_core::paths::split(path);
+    let bar = file_bar(p, name, Some(folder.unwrap_or_default()), None, Some(&open));
+    let draw_row = |s: &InWindow, open: &FileGroup, index: usize, row: &PageRow| {
+        let drawn = list_row(&s.palette, index, &row.row);
+        open.line(drawn, index, &s.palette)
+    };
+    let list = col().w_full().min_w(0.).key(format!("{key}-lines"));
+    let list = if rows.len() < VIRTUAL_AT {
+        list.children(
+            rows.iter()
+                .enumerate()
+                .map(|(index, row)| draw_row(s, &open, index, row)),
+        )
+    } else {
+        let rows: Arc<[PageRow]> = Arc::from(rows);
+        let (key, window, version) = (key.to_owned(), s.id(), open.version());
+        list.growth(GrowthSpec::default())
+            .virtual_rows(
+                rows.len(),
+                44.,
+                move |_: &App, index| Cow::Owned(format!("{key}-line-{index}")),
+                move |s: &App, index| {
+                    draw_row(&InWindow::new(s, window), &open, index, &rows[index])
+                },
+            )
+            .virtual_rows_version(version)
+            .virtual_overscan(0., 0.)
+    };
+    card(p, 8.).w_full().min_w(0.).child(bar).child(list)
+}
+
+fn row_controls(
+    s: &InWindow,
+    key: &str,
+    part: usize,
+    first: usize,
+    rows: &[PageRow],
+    target: &Target,
+) -> El {
+    let p = &s.palette;
+    let list = card(p, 8.).key(if first == 0 {
+        key.to_owned()
+    } else {
+        format!("{key}-rows-{first}")
+    });
     if rows.len() < VIRTUAL_AT {
         return list.children(
             rows.iter()
                 .enumerate()
-                .map(|(index, entry)| open_row(s, (key, part), index, entry, target)),
+                .map(|(index, entry)| open_row(s, (key, part), first + index, entry, target)),
         );
     }
     let mut hash = DefaultHasher::new();
+    let scope = FileScope::active(s, s.id());
     // Rows kept from before the block's content changed would hold presses
     // for the old content, so new content builds them again.
     target.content.hash(&mut hash);
@@ -991,6 +1224,10 @@ fn open_rows(s: &InWindow, key: &str, part: usize, rows: &[PageRow], target: &Ta
                 .as_ref()
                 .map(|(tone, text)| (*tone as u8, text)),
             entry.open.as_ref().map(Destination::id),
+            match &entry.open {
+                Some(Destination::File(path)) => scope.as_ref().and_then(|scope| scope.path(path)),
+                _ => None,
+            },
         )
             .hash(&mut hash);
     }
@@ -1001,13 +1238,13 @@ fn open_rows(s: &InWindow, key: &str, part: usize, rows: &[PageRow], target: &Ta
         .virtual_rows(
             rows.len(),
             44.,
-            move |_: &App, index| Cow::Owned(format!("{row_key}-row-{index}")),
+            move |_: &App, index| Cow::Owned(format!("{row_key}-row-{}", first + index)),
             move |s: &App, index| {
                 // The list builds these rows later, as they come into sight;
                 // the window is captured so each reads this window's own
                 // state and binds a press to this window's call.
                 let s = &InWindow::new(s, window);
-                open_row(s, (&key, part), index, &rows[index], &target)
+                open_row(s, (&key, part), first + index, &rows[index], &target)
             },
         )
         .virtual_rows_version(hash.finish())
@@ -1022,6 +1259,28 @@ fn open_row(
     target: &Target,
 ) -> El {
     let p = &s.palette;
+    if let Some(Destination::File(path)) = &entry.open
+        && entry.line.is_none()
+        && let Some(scope) = FileScope::active(s, target.window)
+    {
+        let window = InWindow::new(s, target.window);
+        let key = format!("{key}-row-{index}");
+        if let Some(open) = scope.group(&window, &key, path, std::iter::empty()) {
+            let (folder, name) = alfonso_core::paths::split(path);
+            let count = entry
+                .row
+                .detail
+                .as_deref()
+                .or_else(|| entry.row.state.as_ref().map(|(_, words)| words.as_str()));
+            return col().key(key).w_full().min_w(0.).child(file_bar(
+                p,
+                name,
+                Some(folder.unwrap_or_default()),
+                count,
+                Some(&open),
+            ));
+        }
+    }
     let drawn = list_row(p, index, &entry.row);
     let Some(to) = entry.open.as_ref().filter(|to| opens(s, to).is_some()) else {
         return drawn;

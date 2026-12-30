@@ -7,7 +7,7 @@ use alfonso_core::panes::rail::{Choice, order};
 use rune::Runtime;
 
 use super::{element, focused};
-use crate::rail::head::TAG;
+use crate::rail::panel::FILTER_BUTTON;
 use crate::rail::panel::filter::{SEARCH, TREE, draft_of};
 use crate::rail_scenes::LIST_ROWS;
 use crate::screen_tests::nothing_touches::scene;
@@ -65,9 +65,12 @@ fn the_list_pictures_show_the_reference_rows_in_the_rails_own_order() {
         assert_eq!(rt.state.model.agents.len(), LIST_ROWS.len(), "{name}");
     }
     let rt = scene("rail-lists-chosen", (1280., 800.), None);
-    assert_eq!(
-        element(&rt, TAG).and_then(|e| e.label).as_deref(),
-        Some("2 projects")
+    assert!(
+        element(&rt, FILTER_BUTTON)
+            .and_then(|e| e.label)
+            .is_some_and(
+                |label| label.starts_with("Filter and sort. Showing bakery-orders and trail-app.")
+            )
     );
 }
 

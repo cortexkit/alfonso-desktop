@@ -332,12 +332,16 @@ fn card(s: &App, pane: u64, card: &Card, groups: bool) -> El {
                                 ),
                         )
                         .children(
-                            [card.hold.as_deref(), card.update.as_deref()]
-                                .into_iter()
-                                .flatten()
-                                .map(|words| {
-                                    line(words, 11., REGULAR, p.ink_3).min_w(0.).wrap_anywhere()
-                                }),
+                            [
+                                card.hold.as_deref(),
+                                card.update.as_deref(),
+                                card.over_reason.as_deref(),
+                            ]
+                            .into_iter()
+                            .flatten()
+                            .map(|words| {
+                                line(words, 11., REGULAR, p.ink_3).min_w(0.).wrap_anywhere()
+                            }),
                         ),
                 )
                 .on_press(move |s: &mut App, tx: &mut rune::Tx| {

@@ -438,7 +438,7 @@ fn approval(
         {
             return if plan.answer_note.is_some() {
                 "Keep the approved ones"
-            } else if plan.restores_file {
+            } else if plan.decline_does == crate::settings_card_approval::NoDoes::PutsBack {
                 "Undo the change"
             } else {
                 "Don’t use the new settings"
@@ -583,14 +583,17 @@ pub fn tests_approval(card: &Card) -> Ask {
     )
 }
 
-/// What an Alfonso is doing, and since when. Busy means its session is in a
-/// turn now. Otherwise its own status word decides between waiting on others
-/// and idle, timed from its session's last change. With nothing known about
-/// its session, the state is unknown, timed from its last model step.
+/// What an Alfonso is doing, and since when. A turn on hold is not working,
+/// even if its session is still busy. Otherwise its own status word decides
+/// between waiting on others and idle, timed from its session's last change.
+/// With nothing known about its session, use the time of its last model step.
 fn state(residence: Option<&Residence>, last_step: Option<i64>) -> (AgentState, i64) {
     let Some(residence) = residence else {
         return (AgentState::Unknown, last_step.unwrap_or(0));
     };
+    if let Some(pause) = &residence.paused {
+        return (AgentState::Paused, pause.since_ms);
+    }
     let word = residence
         .board
         .as_ref()
@@ -640,6 +643,7 @@ fn agents(
                 },
                 state,
                 since,
+                paused: residence.and_then(|r| r.paused.clone()),
                 pending: residence.and_then(|r| r.pending_ask_count),
                 creature: match &a.avatar {
                     Presence::Present(avatar) => Some(avatar.fingerprint.clone()),
@@ -1339,6 +1343,71 @@ mod tests {
 
     fn residence(json: serde_json::Value) -> Residence {
         serde_json::from_value(json).unwrap()
+    }
+
+    #[test]
+    fn paused_fleet_turn_rests_and_still_counts_what_needs_you() {
+        use crate::model::Mood;
+        use serde_json::{Value, json};
+
+        let sample: Value =
+            serde_json::from_str(fixture!("fleet-paused-0115-pretag/response.paused.json"))
+                .unwrap();
+        let mut paused = sample["agents"][0].clone();
+        // A session can still be in a turn even though it has stopped working.
+        paused["activity"] = json!("busy");
+        let mut busy = paused.clone();
+        busy["agentId"] = json!("agent-b");
+        busy.as_object_mut().unwrap().remove("paused");
+        let fleet = Fleet {
+            agents: ["agent-a", "agent-b"]
+                .into_iter()
+                .map(|id| {
+                    (
+                        id.into(),
+                        serde_json::from_value(json!({
+                            "agentId": id, "displayName": id, "tag": "", "labels": [],
+                            "role": "workspace_head",
+                        }))
+                        .unwrap(),
+                    )
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let make_model = |paused| {
+            Model::live(
+                1_700_000_030_000,
+                agents(
+                    &fleet,
+                    &HashMap::from([
+                        ("agent-a".into(), residence(paused)),
+                        ("agent-b".into(), residence(busy.clone())),
+                    ]),
+                    &HashMap::new(),
+                    &Default::default(),
+                    &HashMap::new(),
+                ),
+                Default::default(),
+            )
+        };
+        let model = make_model(paused.clone());
+        let rests = model.agent("agent-a").unwrap();
+        assert_eq!(rests.state, AgentState::Paused);
+        assert_eq!(rests.since, 1_700_000_000_000);
+        assert_eq!(
+            rests.paused.as_ref().and_then(|pause| pause.next_ms),
+            Some(1_700_000_060_000)
+        );
+        assert_eq!(model.mood(rests), Mood::Sleepy);
+        assert_eq!(model.by_need()[0].id, "agent-b");
+
+        paused["pendingAskCount"] = json!(1);
+        let model = make_model(paused);
+        let needs = model.agent("agent-a").unwrap();
+        assert_eq!(model.needs(&needs.id), 1);
+        assert_eq!(model.mood(needs), Mood::Waiting);
+        assert_eq!(model.by_need()[0].id, "agent-a");
     }
 
     #[test]

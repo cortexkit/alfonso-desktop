@@ -22,6 +22,7 @@ pub(in crate::dialog::details) const SCENES: &[Scene] = &[
     ("details-window-abilities", |s| page(s, Part::Abilities)),
     ("details-window-skills", |s| page(s, Part::Skills)),
     ("details-window-automations", |s| page(s, Part::Automations)),
+    ("details-window-automations-late-reminder", late_reminder),
     ("details-window-automations-on-demand", |s| {
         on_demand(s, false)
     }),
@@ -134,6 +135,21 @@ pub(in crate::dialog::details) const SCENES: &[Scene] = &[
     ("details-window-abilities-none", |s| {
         abilities(s, list::none)
     }),
+    ("mail-limit-row", |s| {
+        mail_limit(s, list::mail_limit::Show::Limited)
+    }),
+    ("mail-limit-allow", |s| {
+        mail_limit(s, list::mail_limit::Show::Allow)
+    }),
+    ("mail-limit-assigned", |s| {
+        mail_limit(s, list::mail_limit::Show::Assigned)
+    }),
+    ("mail-limit-waiting", |s| {
+        mail_limit(s, list::mail_limit::Show::Waiting)
+    }),
+    ("mail-limit-unknown-apple", |s| {
+        mail_limit(s, list::mail_limit::Show::UnknownApple)
+    }),
     ("details-window-about-warm", |s| {
         warm(s, |s| page(s, Part::About));
     }),
@@ -150,11 +166,11 @@ const LEVEL: f64 = 0.4;
 const PURPOSE: &str =
     "Plans the orders and the pickup times, and keeps the shop\u{2019}s pages up to date.";
 
-fn held(s: &mut App) -> &mut Opened {
+pub(super) fn held(s: &mut App) -> &mut Opened {
     opened_mut(s, SCENE).expect("the scene opened the details")
 }
 
-fn agent(s: &App) -> String {
+pub(super) fn agent(s: &App) -> String {
     opened(s, SCENE)
         .expect("the scene opened the details")
         .agent()
@@ -182,11 +198,29 @@ fn fill(s: &mut App) {
     s.data.own_bots.bots.entry(id).or_default().standing = Some(Standing::NoBot { key: true });
 }
 
-fn page(s: &mut App, part: Part) {
+pub(super) fn page(s: &mut App, part: Part) {
     with(s, |s| {
         harness::begin(s, false);
     });
     show(s, part, &mut Tx::default());
+}
+
+/// A reminder after its catch-up window but before it expires.
+fn late_reminder(s: &mut App) {
+    use crate::dialog::persona_config::flow_scenes::{copies_flows, overview_reply};
+
+    // The recorded copy is due at 00:30 UTC and expires at 01:00 UTC.
+    s.pin_sample_time(1_777_595_640_000);
+    page(s, Part::Automations);
+    let id = agent(s);
+    let reminder = copies_flows(&id, 0)
+        .into_iter()
+        .find(|row| row["template"] == "remind-at")
+        .expect("the sample reminder");
+    let reply = overview_reply(vec![reminder]);
+    let overview =
+        alfonso_core::wire::flows::overview(&reply["result"]).expect("the reminder overview");
+    s.data.flows.apply_list(Some(id), Ok(overview));
 }
 
 pub(super) fn permission_inventory(s: &mut App, list: &serde_json::Value) {
@@ -271,6 +305,14 @@ fn permission_page(s: &mut App, revoke: bool, narrow: bool) {
 fn abilities(s: &mut App, then: impl FnOnce(&mut App)) {
     page(s, Part::Abilities);
     then(s);
+}
+
+fn mail_limit(s: &mut App, show: list::mail_limit::Show) {
+    s.pick_theme(alfonso_core::appearance::Theme::Light);
+    page(s, Part::Abilities);
+    let id = agent(s);
+    elsewhere::rename(s, &id, "Mira");
+    list::mail_limit::draw(s, &id, show);
 }
 
 fn warm(s: &mut App, scene: impl FnOnce(&mut App)) {

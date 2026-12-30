@@ -1462,10 +1462,8 @@ fn the_log_never_holds_the_words_of_a_search() {
 /// connection it comes wrapped in `result`, like that of every other read.
 #[test]
 fn the_list_of_projects_keeps_its_order_and_counts_by_status() {
-    let recording: Value = serde_json::from_str(fixture!(
-        "mc-app-read-projects-v1-pretag/projects-list.json"
-    ))
-    .unwrap();
+    let recording: Value =
+        serde_json::from_str(fixture!("mc-app-read-projects-v1/projects-list.json")).unwrap();
     let read = projects();
     let (target, _, body) = request(read.op(), read.params());
     assert!(

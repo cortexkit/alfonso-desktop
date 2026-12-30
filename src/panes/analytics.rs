@@ -234,7 +234,14 @@ pub fn pane(s: &InWindow, pane: u64) -> Option<Drawn> {
     let frame = rules::frame(held, now.offset().fix().local_minus_utc());
     let names = spend::Names::of(&s.data.fleet).with_listed(s.data.projects.registry.as_ref());
     let trail = frame.show_trail.then(|| trail(pane, held, &names, p));
-    let body = match held.tab {
+    if held.tab == Tab::Runs {
+        return Some(runs::pane(s, pane, frame));
+    }
+    if held.tab == Tab::Budgets {
+        return Some(budgets::pane(s, pane, frame));
+    }
+    let waiting = super::first_picture::analytics_body(s, pane);
+    let body = waiting.unwrap_or_else(|| match held.tab {
         Tab::Overview => {
             let hovered = s
                 .panes
@@ -263,17 +270,21 @@ pub fn pane(s: &InWindow, pane: u64) -> Option<Drawn> {
         ),
         Tab::Plans => plans::body(s, pane),
         Tab::Scores => scores::body(s, pane, now),
-        Tab::Runs => return Some(runs::pane(s, pane, frame)),
-        Tab::Budgets => return Some(budgets::pane(s, pane, frame)),
-    };
+        Tab::Runs | Tab::Budgets => unreachable!("drawn above"),
+    });
     let content = col()
         .w_full()
         .min_w(0.)
         .px(GUTTER)
         .pb(GUTTER)
-        .child(header(s, pane, &frame))
-        .child(tabs(s, pane, frame, None))
-        .children(trail)
+        .child(
+            col()
+                .key("analytics-heading")
+                .w_full()
+                .child(header(s, pane, &frame))
+                .child(tabs(s, pane, frame, None))
+                .children(trail),
+        )
         .child(body);
     let at = s
         .panes
@@ -296,6 +307,20 @@ pub fn pane(s: &InWindow, pane: u64) -> Option<Drawn> {
         recessed: true,
         column: None,
     })
+}
+
+pub(super) fn opening_ready(s: &App, window: WindowId, tab: Tab) -> bool {
+    let held = &s.data.analytics;
+    match tab {
+        Tab::Overview | Tab::Explore => held.opening_reports_answered(),
+        Tab::Plans => {
+            (held.plans.result.is_some() || held.plans.failed.is_some())
+                && (held.quota.result.is_some() || held.quota_latest_error().is_some())
+        }
+        Tab::Scores => !matches!(held.score_view(at(s)).table, Err(rules::Notice::Unread(_))),
+        Tab::Runs => runs::opening_ready(s, window),
+        Tab::Budgets => budgets::opening_ready(s),
+    }
 }
 
 /// Keeps the shared notice layout without losing the Analytics header and controls.

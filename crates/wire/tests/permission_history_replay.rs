@@ -1,5 +1,5 @@
 use alfonso_wire::wire::answer_history;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 fn history(reply: &Value, effects: &[&str]) {
     let records = reply["result"]["entries"].as_array().unwrap();
@@ -155,6 +155,71 @@ fn tagged_permission_histories_keep_every_entry() {
         let (page, omitted) =
             answer_history::page(&serde_json::to_vec(&file["history"]["reply"]).unwrap()).unwrap();
         assert!(omitted.is_empty() && page.entries.is_empty());
+    }
+}
+
+#[test]
+fn a_checked_plexus_command_can_be_attributed_in_approvals_history() {
+    for (reports, method, kind, before) in [
+        (
+            include_str!("../../../fixtures/plexus-0.1.23-pretag/history-given-v1/reports.jsonl"),
+            "permissions.report_given",
+            "permission_given",
+            include_str!("../../../fixtures/approvals-history-given-v1.2/commands.json"),
+        ),
+        (
+            include_str!(
+                "../../../fixtures/plexus-0.1.23-pretag/history-removals-v1/reports.jsonl"
+            ),
+            "permissions.report_removed",
+            "permission_removed",
+            include_str!("../../../fixtures/approvals-history-removals-v1.1/denial-removed.json"),
+        ),
+    ] {
+        let reports: Vec<Value> = reports
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        let (checked, earlier) = reports.split_last().unwrap();
+        assert!(
+            earlier
+                .iter()
+                .all(|report| report["params"]["by"].get("verified").is_none())
+        );
+        assert_eq!(checked["method"], method);
+        assert_eq!(checked["params"]["pressed"], "command_line");
+        assert_eq!(checked["params"]["by"]["verified"], true);
+
+        let before: Value = serde_json::from_str(before).unwrap();
+        let mut row = before["history"]["reply"]["result"]["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["kind"] == kind && row["answeredBy"]["kind"] == "command")
+            .unwrap()
+            .clone();
+        let read = |row: &Value| {
+            let reply = serde_json::to_vec(&json!({"result": {"entries": [row]}})).unwrap();
+            let (page, omitted) = answer_history::page(&reply).unwrap();
+            assert!(omitted.is_empty());
+            page.entries.into_iter().next().unwrap()
+        };
+        let old = read(&row);
+        assert!(old.answered_by.command && !old.answered_by.verified);
+
+        // Plexus sends a report, not a history reply. Replay its attribution
+        // in the format Approvals uses to list a checked command.
+        row["answeredBy"] = checked["params"]["by"].clone();
+        row["answeredBy"]["kind"] = json!("person");
+        let current = read(&row);
+        assert_eq!(current.kind, old.kind);
+        assert_eq!(current.answer, old.answer);
+        assert_eq!(current.answered_by.by, Some(answer_history::By::Person));
+        assert_eq!(
+            current.answered_by.place,
+            Some(answer_history::Place::ThisComputer)
+        );
+        assert!(current.answered_by.verified);
     }
 }
 

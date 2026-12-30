@@ -394,7 +394,7 @@ fn details_prompt_refusal_changes_no_name_or_field() {
         );
         assert!(matches!(
             opened(&rt.state, crate::state::FIRST).unwrap().page,
-            Page::Rename(_)
+            Page::Identity(_)
         ));
     }
 }

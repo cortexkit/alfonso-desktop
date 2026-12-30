@@ -29,6 +29,7 @@ impl Words for Names<'_> {
         let data = &s.data;
         match thing {
             Thing::Computer => computer(s, target),
+            Thing::Approver => data.approvers.name(target).map(str::to_owned),
             Thing::Fonso => s
                 .model
                 .agents

@@ -22,7 +22,9 @@ fn sample(bytes: &[u8]) -> Value {
 }
 
 fn adopts() -> Value {
-    sample(fixture_bytes!("connections-local-mcp-v1.6/adopt.json"))
+    sample(fixture_bytes!(
+        "plexus-0.1.23-pretag/connections-local-mcp-v1/adopt.json"
+    ))
 }
 
 fn refusals() -> Value {

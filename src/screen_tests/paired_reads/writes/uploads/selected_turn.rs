@@ -4,8 +4,8 @@ use alfonso_core::wire::head_model::Selection;
 
 const RETRY: &str = "session.retry_unsent";
 
-/// A picture queued as a steer on the old model. Its first upload was
-/// consumed before the quota refusal. Reusing the attachment id cannot work.
+/// A picture queued to guide the old model's reply. Chat Views must recover the
+/// original file; the desktop cannot recreate it from its old upload id.
 fn replacing() -> (outbox::Outbox, String) {
     let file = Staged {
         name: "diagram.png".into(),
@@ -58,13 +58,10 @@ fn replacing() -> (outbox::Outbox, String) {
 #[tokio::test]
 async fn a_lost_retry_receipt_reuses_both_ids_and_never_uses_an_ordinary_send() {
     let (mut pending, id) = replacing();
-    for (round, upload) in ["fresh", "another"].iter().enumerate() {
+    for round in 0..2 {
         let target = Recorder::new();
-        target.reply("upload.begin",bytes(&json!({"result":{"chunk_bytes":100,"destination":"prompt","upload_id":upload}})))
-            .reply("upload.chunk",bytes(&json!({"result":{"committed":23}})))
-            .reply("upload.finish",bytes(&json!({"result":{"attachment_id":upload}})));
-        // A truncated answer gives the client no receipt. The replay has
-        // a fresh file reference for the same bytes and the same intent.
+        // A truncated answer gives the client no receipt. The replay asks
+        // for the original under the same pair of ids.
         let receipt = if round == 0 {
             json!({})
         } else {
@@ -73,17 +70,13 @@ async fn a_lost_retry_receipt_reuses_both_ids_and_never_uses_an_ordinary_send() 
         target.reply(RETRY, bytes(&receipt));
         let link = Write::new(target.conn(WORKSHOP), Default::default());
         let delivered = deliver_at_once(link, pending.get(&id).unwrap()).await;
+        assert_eq!(target.asked().len(), 1, "no upload or ordinary send");
         assert_eq!(
             writes(&target, RETRY),
             [json!({
-                "clientMessageId":id,"previousClientMessageId":"first","harness":"broca","session":"s","text":WORDS,
-                "parts":[{"type":"file","filename":"diagram.png","mime":"image/png","attachment_id":upload}],
-                "model":{"provider":"sample","model":"green","serviceTier":"fast","variant":"high"}
+                "clientMessageId":id,"previousClientMessageId":"first","harness":"broca","session":"s"
             })]
         );
-        for forbidden in [SEND, PROMOTE, "session.chat_take_back", "upload.place"] {
-            assert!(writes(&target, forbidden).is_empty());
-        }
         pending.apply_delivery(&id, delivered);
         if round == 0 {
             assert!(matches!(
@@ -99,16 +92,91 @@ async fn a_lost_retry_receipt_reuses_both_ids_and_never_uses_an_ordinary_send() 
 }
 
 #[tokio::test]
-async fn a_retry_that_cannot_attach_the_picture_does_not_place_it_in_the_project() {
+async fn a_caption_never_leaves_when_the_service_cannot_recover_the_picture() {
     let (pending, id) = replacing();
     let target = Recorder::new();
-    target.reply(
-        "upload.begin",
-        bytes(&json!({"result":{"chunk_bytes":100,"destination":"folder","upload_id":"folder"}})),
+    target.refuse_when(
+        RETRY,
+        json!({"previousClientMessageId":"first","clientMessageId":id}),
+        include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/fixtures/chat-retry-unsent-v2/02-missing.json"
+        )),
     );
     let link = Write::new(target.conn(WORKSHOP), Default::default());
     let delivered = deliver_at_once(link, pending.get(&id).unwrap()).await;
     assert!(matches!(delivered.state, SendState::NotSent(_)));
     assert_eq!(target.asked().len(), 1);
-    assert_eq!(target.asked()[0].method, "upload.begin");
+    assert_eq!(target.asked()[0].method, RETRY);
+    assert_eq!(pending.get(&id).unwrap().files.len(), 1);
+}
+
+#[test]
+fn a_listed_photo_retry_only_goes_to_its_paired_chat_with_the_offer() {
+    let workshop = computer(&[&focus_agent()]);
+    workshop.refuse_when(
+        RETRY,
+        json!({"previousClientMessageId":"phone-photo"}),
+        include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/fixtures/chat-retry-unsent-v2/02-missing.json"
+        )),
+    );
+    let mut w = linked(&workshop);
+    let agent = w.agent.clone();
+    let folder = std::env::temp_dir().join(format!("listed-photo-{}", outbox::new_id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    const BUTTON: &str = "sent-retry-phone-photo";
+    let chat = remote_home(&agent);
+    w.rt.update(|s, _| {
+        *s.drafts = crate::drafts::DraftsFile::open(Some(&folder));
+        s.data.scene_head(&agent, &chat);
+        let mut details = s.data.details_of(&agent).cloned().unwrap_or_default();
+        details.head = Some((chat.0.clone(), serde_json::from_value(json!({"provider":"sample", "model":"green"})).unwrap()));
+        s.data.details.apply(agent.clone(), Ok((details, vec![])));
+        let page = json!({"log":"remote-photo", "asOf":2, "stretches":[{}], "entries":[{
+            "id":"chat", "kind":"chat", "simple":true, "rev":1, "place":"~",
+            "content":{"sender":{"retryUnsent":false}, "activity":{"state":"idle"}}
+        }, {
+            "id":"phone-photo", "kind":"person", "state":"refused", "simple":true,
+            "rev":2, "place":"~001797940800000", "content":{"state":"unsent", "reason":"error",
+                "text":"Photo from the phone", "parts":[{"type":"file", "filename":"phone.png", "mime":"image/png",
+                    "sha256":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}]}
+        }]});
+        s.data.hold_chat_as(&chat, &serde_json::from_value(page).unwrap(), s.app_clock_ms());
+    });
+    w.until("the paired phone photo", |rt| {
+        drawn(rt, "Photo from the phone")
+    });
+    assert!(rect_of(&w.rt, BUTTON).is_none());
+    w.rt.update(|s, _| {
+        s.data
+            .chat_stands_now(&chat, json!({"sender":{"retryUnsent":true}}));
+    });
+    w.until("the paired computer's Send again", |rt| {
+        rect_of(rt, BUTTON).is_some()
+    });
+    press(&mut w, BUTTON);
+    w.until("the guarded retry on Workshop", |_| {
+        !writes(&workshop, RETRY).is_empty()
+    });
+    let request = assert_only_paired(&w, &workshop, RETRY);
+    assert_eq!(
+        request,
+        json!({
+            "harness": chat.0, "session": chat.1, "previousClientMessageId": "phone-photo",
+            "clientMessageId": request["clientMessageId"],
+        })
+    );
+    assert!(
+        request["clientMessageId"]
+            .as_str()
+            .is_some_and(|id| id != "phone-photo" && !id.is_empty())
+    );
+    for method in [SEND, "upload.begin", "session.chat_take_back"] {
+        assert!(writes(&workshop, method).is_empty());
+        assert!(writes(&w.here, method).is_empty());
+    }
+    drop(w);
+    std::fs::remove_dir_all(folder).unwrap();
 }

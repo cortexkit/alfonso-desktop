@@ -88,16 +88,25 @@ impl RailList {
         counted
     }
 
-    /// The words of the removable tag under the rail's header, or none with
-    /// every workspace shown: one choice by name, several by how many
-    /// workspaces, projects or, when mixed, choices. The No workspace bucket
-    /// counts as a workspace and a No project bucket as a project. One choice
-    /// with no name known is "1 selected": a name is never made up.
-    pub fn tag(&self, tree: &Tree) -> Option<String> {
+    /// What an applied filter shows. Name up to three choices when all their
+    /// names are known; otherwise count workspaces, projects or mixed choices.
+    /// An unnamed single choice is "1 selected" rather than a made-up name.
+    pub fn showing(&self, tree: &Tree) -> Option<String> {
         let counted = self.counted(tree);
+        if counted.len() <= 3 {
+            let names: Option<Vec<_>> = counted.iter().map(|choice| named(choice, tree)).collect();
+            if let Some(names) = names {
+                return match names.as_slice() {
+                    [] => None,
+                    [one] => Some(one.clone()),
+                    [one, two] => Some(format!("{one} and {two}")),
+                    [one, two, three] => Some(format!("{one}, {two} and {three}")),
+                    _ => unreachable!(),
+                };
+            }
+        }
         let words = match counted.as_slice() {
-            [] => return None,
-            [one] => named(one, tree).unwrap_or_else(|| "1 selected".to_owned()),
+            [_] => "1 selected".to_owned(),
             many if many.iter().all(|choice| choice.is_whole()) => {
                 format!("{} workspaces", many.len())
             }

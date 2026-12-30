@@ -2,6 +2,7 @@
 //! dropping the receiver also discards a late answer to the same press.
 
 use super::*;
+use alfonso_core::wire::outbox::withdrawal::NotRun;
 
 impl App {
     pub(crate) fn poll_withdrawals(&mut self, tx: &mut Tx) -> bool {
@@ -168,7 +169,7 @@ impl Pending {
         }
         for step in steps {
             match step {
-                Step::Ask(number) => self.phase = Phase::Ask(number),
+                Step::Ask(request) => self.phase = Phase::Ask(request),
                 Step::ReturnToDraft => self.phase = Phase::Return,
                 Step::Removed => {
                     self.remove(s);
@@ -185,14 +186,17 @@ impl Pending {
                 }
             }
         }
-        match self.phase {
-            Phase::Ask(number) => {
+        match &self.phase {
+            Phase::Ask(request) => {
                 if !self.same_chat(&s.data) || !waiting(&s.data, &self.chat, &self.sent.id) {
                     return None;
                 }
                 let live = Shown::peek(&s.live).as_ref()?;
                 let (send, receive) = mpsc::channel();
-                if !live.withdraw_waiting(
+                if !self.task.as_ref()?.may_dispatch(request, time(s, tx)) {
+                    let _ = send.send(Outcome::DidNotRun(NotRun::NoConnection));
+                    tx.wake_at(tx.clock() + 0.05);
+                } else if !live.withdraw_waiting(
                     &mut s.data,
                     &self.sent.agent,
                     &self.chat,
@@ -203,7 +207,7 @@ impl Pending {
                 ) {
                     return Some(Line::Unavailable);
                 }
-                self.phase = Phase::Await(number, receive);
+                self.phase = Phase::Await(request.number, receive);
             }
             Phase::Return if self.hand_back(s) => {
                 self.remove(s);

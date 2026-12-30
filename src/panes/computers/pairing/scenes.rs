@@ -20,6 +20,7 @@ enum Scene {
     NothingAutomatic,
     Waiting,
     Connecting,
+    PeerStillPaired,
     Code,
     /// This app goes along with "They match".
     CodeWithApp,
@@ -93,6 +94,9 @@ pub(crate) const SCENES: &[crate::Scene] = &[
     }),
     ("computers-pair-waiting", |s| show(s, Scene::Waiting)),
     ("computers-pair-connecting", |s| show(s, Scene::Connecting)),
+    ("computers-pair-peer-still-paired", |s| {
+        show(s, Scene::PeerStillPaired)
+    }),
     ("computers-pair-code", |s| show(s, Scene::Code)),
     ("computers-pair-code-with-app", |s| {
         show(s, Scene::CodeWithApp)
@@ -166,7 +170,9 @@ fn show(s: &mut App, scene: Scene) {
         scene,
         Scene::Long | Scene::LongEnded | Scene::PairedLong | Scene::CodeWithBothLong
     );
-    let name = if long {
+    let name = if scene == Scene::PeerStillPaired {
+        "Studio"
+    } else if long {
         "Build box in the northern communications headquarters interoperability laboratory"
     } else {
         "Build box"
@@ -284,8 +290,12 @@ fn show(s: &mut App, scene: Scene) {
         session.window = Some(4294967297);
         session.expires_at = Some(now + 292_000);
         session.step = match scene {
-            Scene::Waiting | Scene::Long => Step::Waiting,
-            Scene::Connecting => Step::Connecting,
+            Scene::Waiting | Scene::Long | Scene::PeerStillPaired => Step::Waiting {
+                peer_still_paired: scene == Scene::PeerStillPaired,
+            },
+            Scene::Connecting => Step::Connecting {
+                peer_still_paired: false,
+            },
             Scene::Code
             | Scene::CodeWithApp
             | Scene::CodeWithBoth
@@ -535,6 +545,8 @@ fn waiting_online(s: &mut App, online: bool, long: bool) {
     pairing.change(generation, |session| {
         session.window = Some(4294967297);
         session.expires_at = Some(now + 292_000);
-        session.step = Step::Waiting;
+        session.step = Step::Waiting {
+            peer_still_paired: false,
+        };
     });
 }

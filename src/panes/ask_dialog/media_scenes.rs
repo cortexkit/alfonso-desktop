@@ -1,12 +1,6 @@
-//! Pictures of the generated media approval card over Budgets, one for each
-//! of the four media cards Spending Tracker serves in
-//! `fixtures/consent-requester-astrocyte-media-v1.2`: the default ask, a rule
-//! that asks, two allowances and a spending limit crossed at once, and a
-//! spending limit alone. A last picture puts a long name in every place a
-//! name goes. The recorded cards name their Alfonso, project and workspace
-//! by made-up ids, so each picture puts in their place the ids of an
-//! Alfonso, project and workspace the app's own design sample holds before
-//! the card is read.
+//! The media approval sheet with a fixed price, a reserve, a spending limit
+//! and long names. The pictures replace the recorded ids with the ids of
+//! the Fonso, project and workspace in the design sample.
 
 use alfonso_core::wire::consent::{self, Card};
 use serde_json::Value;
@@ -16,13 +10,12 @@ use crate::panes::analytics::budgets_scenes::{State, approved};
 use crate::state::App;
 
 pub(crate) const SCENES: &[crate::Scene] = &[
-    ("approval-media-default-ask", |s| show(s, Case::DefaultAsk)),
-    ("approval-media-rule-ask", |s| show(s, Case::RuleAsk)),
-    ("approval-media-allowance-exhausted", |s| {
-        show(s, Case::AllowanceExhausted)
+    ("approval-media-plain", |s| show(s, Case::DefaultAsk, false)),
+    ("approval-media-reserve", |s| {
+        show(s, Case::DefaultAsk, true)
     }),
-    ("approval-media-ordinary-limit-only", |s| {
-        show(s, Case::OrdinaryLimitOnly)
+    ("approval-media-limit", |s| {
+        show(s, Case::OrdinaryLimitOnly, false)
     }),
     ("approval-media-long-names", long_names),
 ];
@@ -31,6 +24,7 @@ pub(crate) const SCENES: &[crate::Scene] = &[
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Case {
     DefaultAsk,
+    #[cfg(test)]
     RuleAsk,
     AllowanceExhausted,
     OrdinaryLimitOnly,
@@ -51,6 +45,7 @@ impl Case {
             Self::DefaultAsk => include_bytes!(
                 "../../../fixtures/consent-requester-astrocyte-media-v1.2/default-ask-desktop-get-reply.json"
             ),
+            #[cfg(test)]
             Self::RuleAsk => include_bytes!(
                 "../../../fixtures/consent-requester-astrocyte-media-v1.2/rule-ask-desktop-get-reply.json"
             ),
@@ -133,13 +128,19 @@ pub(crate) fn install(s: &mut App, card: Card) {
     ));
 }
 
-fn show(s: &mut App, case: Case) {
+fn show(s: &mut App, case: Case, reserve: bool) {
     if !s.sample() {
         return;
     }
     approved(s, State::Home);
     s.windows.scene_mut().gate.look_only();
     let mut reply = case.reply();
+    if !reserve {
+        reply["result"]["scope"]["media"]
+            .as_object_mut()
+            .expect("a recorded media quote")
+            .remove("max_cost_nanos");
+    }
     bind(s, &mut reply);
     let card = card(s, reply);
     install(s, card);

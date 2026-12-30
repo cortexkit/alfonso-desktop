@@ -10,7 +10,9 @@
 
 use alfonso_core::panes::settings::Page;
 use alfonso_core::panes::settings::approval::{Answer, Approval, Planned, Read, Request, Served};
+use alfonso_core::panes::settings::file_change::Read as WaitingRead;
 use alfonso_core::wire::settings::approval::{ApprovalStatus, Turn, decode_approval};
+use alfonso_core::wire::settings::file_change::decode_status;
 use alfonso_core::wire::settings::{DraftKey, Level, PlanView, decode_plan};
 use serde_json::{Value, json};
 
@@ -40,6 +42,10 @@ macro_rules! sample_025_40 {
 const CANT_ASK: &str = "CortexKit can't ask whether it's you yet. Set it up with `ck setup \
      operator-prompt`. It needs your administrator password once.";
 
+pub(in crate::panes::settings) const CARD_NOT_SENT_SAMPLE: &[u8] = include_bytes!(
+    "../../../../fixtures/config-plan-programs-v1-pretag/settings-card-not-sent.json"
+);
+
 pub(crate) const APPROVAL_SCENES: &[crate::Scene] = &[
     ("settings-approval-off", |s| {
         page(s, status(sample!("status-unstamped.json")))
@@ -52,6 +58,14 @@ pub(crate) const APPROVAL_SCENES: &[crate::Scene] = &[
         reply["status"]["pending_settings_card_reason"] =
             json!("no approving device to send the card to");
         page(s, decode_approval(reply.to_string().as_bytes()).unwrap());
+    }),
+    ("settings-approval-only-this-computer", |s| {
+        let rows: Vec<Value> = serde_json::from_slice(CARD_NOT_SENT_SAMPLE).unwrap();
+        let details = rows
+            .iter()
+            .find(|row| row["pending_settings_card_code"] == "only_this_computer")
+            .unwrap();
+        card_not_sent(s, details);
     }),
     ("settings-approval-offer", |s| {
         page(s, status(sample!("status-unstamped.json")));
@@ -281,6 +295,29 @@ fn page(s: &mut App, status: ApprovalStatus) {
         modules.stamped = status.on == Some(true);
     }
     read(s, Ok(status), None);
+}
+
+/// A change with a plan to review, though the service sent no card and does
+/// not count the plan among the proposals.
+pub(in crate::panes::settings) fn card_not_sent(s: &mut App, details: &Value) {
+    let mut reply = body(sample!("status-stamped.json"));
+    reply["status"]["pending_proposals"] = json!(0);
+    reply["status"]
+        .as_object_mut()
+        .unwrap()
+        .extend(details.as_object().unwrap().clone());
+    let body = serde_json::to_vec(&reply).unwrap();
+    page(s, decode_approval(&body).unwrap());
+    let card = decode_status(&body).unwrap();
+    let waiting = &mut s.data.settings_waiting.waiting;
+    waiting.recheck();
+    let serial = waiting.begin_read().unwrap();
+    crate::source::settings_waiting::take_status_read(
+        &mut s.data,
+        serial,
+        WaitingRead::Plan(Box::new(file_change::fonsos_plan(false))),
+        card.no_card_code,
+    );
 }
 
 /// Opens the review as the page's button does, answered with `planned`.

@@ -122,10 +122,10 @@ fn the_reads_that_carry_cards_ask_for_the_time_and_the_answers_do_not() {
                 .unwrap(),
             ),
             NOW,
-            false,
+            crate::wire::consent::Features::default(),
         )
         .first()["clientFeatures"],
-        json!(crate::wire::consent::asked_features_for_tests())
+        json!(crate::wire::consent::asked_features_for_tests(false))
     );
     let (cards, ..) = page(&bytes(&book(CONSENT)["list"]["reply"])).unwrap();
     let answer = AnswerRequest::new(&cards[0], "allow_once", Vec::new()).unwrap();

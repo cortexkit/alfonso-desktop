@@ -4,6 +4,7 @@ use alfonso_core::panes::approval_key::first_allow::TWICE;
 use alfonso_core::panes::ask_dialog::approval::{
     ComparisonTone,
     grants::ALSO_WORKERS,
+    media,
     sheet::{self, ChoiceState, Effect, Section},
 };
 use alfonso_core::panes::computer_check;
@@ -49,9 +50,7 @@ pub(super) fn draw(s: &InWindow, opened: &Opened, index: usize, section: Section
             rows,
             note,
             otherwise,
-        } => block(
-            s,
-            title,
+        } => block(s, title, || {
             card(
                 col()
                     .gap(S8)
@@ -84,20 +83,20 @@ pub(super) fn draw(s: &InWindow, opened: &Opened, index: usize, section: Section
                     .children(note.map(|note| words(s, note, BODY, p.ink)))
                     .child(words(s, &otherwise, SMALL, p.ink_3)),
                 p,
-            ),
-        ),
-        Section::Capabilities(title, rows) => block(
-            s,
-            title,
-            card(facts(s, "approval-capability", rows.iter()), p),
-        ),
+            )
+        }),
+        Section::Capabilities(title, rows) => block(s, title, || {
+            card(facts(s, "approval-capability", rows.iter()), p)
+        }),
         Section::Text {
             caption: title,
             text,
             fold,
         } => {
+            super::spoken::line(title);
+            super::spoken::line(text);
             let key = format!("ask-author-{index}");
-            let prose = || words(s, text, BODY, p.ink);
+            let prose = || super::spoken::without(|| words(s, text, BODY, p.ink));
             let foldable = fold.is_some();
             let fold = fold.filter(|_| {
                 opened.explanation_height.is_none_or(|height| {
@@ -115,7 +114,7 @@ pub(super) fn draw(s: &InWindow, opened: &Opened, index: usize, section: Section
             } else {
                 prose().key(key)
             };
-            block(
+            block_after_caption(
                 s,
                 title,
                 card(
@@ -146,11 +145,9 @@ pub(super) fn draw(s: &InWindow, opened: &Opened, index: usize, section: Section
         Section::Preview {
             caption: title,
             text,
-        } => block(
-            s,
-            title,
-            card(words(s, text, BODY, p.ink).key(PREVIEW_TEXT), p),
-        ),
+        } => block(s, title, || {
+            card(words(s, text, BODY, p.ink).key(PREVIEW_TEXT), p)
+        }),
         Section::Request {
             caption: title,
             index,
@@ -158,6 +155,9 @@ pub(super) fn draw(s: &InWindow, opened: &Opened, index: usize, section: Section
             expired,
             switch,
         } => {
+            if let Some(title) = &title {
+                super::spoken::line(title);
+            }
             let request = card(
                 row()
                     .items_start()
@@ -180,14 +180,12 @@ pub(super) fn draw(s: &InWindow, opened: &Opened, index: usize, section: Section
                 request
             };
             if let Some(title) = title {
-                block(s, &title, request)
+                block_after_caption(s, &title, request)
             } else {
                 request
             }
         }
-        Section::KeyAccess { caption, uses } => block(
-            s,
-            caption,
+        Section::KeyAccess { caption, uses } => block(s, caption, || {
             col()
                 .w_full()
                 .min_w(0.)
@@ -205,8 +203,8 @@ pub(super) fn draw(s: &InWindow, opened: &Opened, index: usize, section: Section
                             switch: None,
                         },
                     )
-                })),
-        )
+                }))
+        })
         .key(KEY_ACCESS),
         // Keyed by this opening and the card's revision, so a press held
         // on a row's control ends when either changes, even if the same
@@ -235,6 +233,7 @@ pub(super) fn draw(s: &InWindow, opened: &Opened, index: usize, section: Section
             content,
             fold,
         } => {
+            super::spoken::line(caption);
             let id = opened.id.clone();
             // Offer Show all until the first measurement says the dry
             // run fits, as the explanation does.
@@ -242,13 +241,22 @@ pub(super) fn draw(s: &InWindow, opened: &Opened, index: usize, section: Section
                 .dry_run_height
                 .is_none_or(|height| height > sheet::EXPLANATION_PREVIEW_LINES as f32 * BODY_LINE)
                 .then_some(fold);
+            let visible = std::cell::Cell::new(true);
             let paragraph = crate::ui::measured_paragraph(
                 DRY_RUN_TEXT.into(),
-                || dry_run_text(s, content),
+                || {
+                    // The natural-height copy is hidden; read only the
+                    // paragraph this card shows to the person.
+                    if visible.replace(false) {
+                        dry_run_text(s, content)
+                    } else {
+                        super::spoken::without(|| dry_run_text(s, content))
+                    }
+                },
                 fold.as_ref().and_then(|fold| fold.limit),
                 move |s, [_, _, _, height], tx| report_dry_run_height(s, &id, height, tx),
             );
-            block(
+            block_after_caption(
                 s,
                 caption,
                 card(
@@ -369,13 +377,18 @@ fn on_press(s: &mut App, which: impl Which, f: impl FnOnce(&mut Opened)) {
     with_opened(s, which, f);
 }
 
-pub(super) fn block(s: &App, title: &str, body: El) -> El {
+pub(super) fn block(s: &App, title: &str, draw: impl FnOnce() -> El) -> El {
+    super::spoken::line(title);
+    block_after_caption(s, title, draw())
+}
+
+fn block_after_caption(s: &App, title: &str, body: El) -> El {
     // The caption keeps clear of the card's edge under it.
     col()
         .w_full()
         .min_w(0.)
         .gap(CLEAR)
-        .child(caption(s, title))
+        .child(super::spoken::without(|| caption(s, title)))
         .child(body)
 }
 
@@ -399,21 +412,89 @@ fn facts<'a>(s: &App, key: &str, rows: impl IntoIterator<Item = &'a (String, Str
             } else {
                 value.into()
             };
-            row()
-                .key(format!("{key}-{i}"))
-                .w_full()
-                .min_w(0.)
-                .items_start()
-                .gap(S12)
-                .child(words(s, name, SMALL, p.ink_3).w(92.))
-                .child(
-                    col()
-                        .min_w(0.)
-                        .grow(1.)
-                        .shrink()
-                        .child(words(s, &value, style, p.ink)),
-                )
+            super::spoken::fact(name, &value);
+            fact_row(s, name, || words(s, &value, style, p.ink)).key(format!("{key}-{i}"))
         }))
+}
+
+/// One fact: its name in a column of its own, then its value, which wraps.
+pub(super) fn fact_row(s: &App, name: &str, value: impl FnOnce() -> El) -> El {
+    super::spoken::without(|| {
+        row()
+            .w_full()
+            .min_w(0.)
+            .items_start()
+            .gap(S12)
+            .child(words(s, name, SMALL, s.palette.ink_3).w(92.))
+            .child(col().min_w(0.).grow(1.).shrink().child(value()))
+    })
+}
+
+pub(super) fn media_facts(s: &App, quote: &media::Quote) -> El {
+    let p = &s.palette;
+    let price = TextStyle {
+        weight: SEMIBOLD,
+        ..BODY
+    };
+    panel(p)
+        .key(FACTS)
+        .px(INSET)
+        .py(S12)
+        .gap(S8)
+        .children(quote.project.as_deref().map(|project| {
+            super::spoken::fact("Project", project);
+            fact_row(s, "Project", || words(s, project, BODY, p.ink))
+        }))
+        .child({
+            super::spoken::fact("Model", &quote.model);
+            fact_row(s, "Model", || words(s, &quote.model, BODY, p.ink))
+        })
+        .child({
+            super::spoken::fact("Cost", &quote.cost);
+            if let Some(reserve) = &quote.reserve {
+                super::spoken::line(reserve);
+            }
+            fact_row(s, "Cost", || {
+                col()
+                    .min_w(0.)
+                    .child(words(s, &quote.cost, price, p.ink))
+                    .children(
+                        quote
+                            .reserve
+                            .as_deref()
+                            .map(|line| words(s, line, SMALL, p.ink_3)),
+                    )
+            })
+        })
+}
+
+pub(super) fn media_crossings(s: &App, crossings: &media::Crossings) -> El {
+    let p = &s.palette;
+    let strong = TextStyle {
+        weight: SEMIBOLD,
+        ..SMALL
+    };
+    super::spoken::warning(crossings.heading);
+    for line in &crossings.lines {
+        super::spoken::warning(line);
+    }
+    super::spoken::without(|| {
+        col()
+            .key("approval-media-crossings")
+            .w_full()
+            .min_w(0.)
+            .px(INSET)
+            .py(S10)
+            .radius(RADIUS)
+            .fill(p.ask_wash)
+            .child(words(s, crossings.heading, strong, p.ask_ink))
+            .children(
+                crossings
+                    .lines
+                    .iter()
+                    .map(|line| words(s, line, SMALL, p.ask_ink)),
+            )
+    })
 }
 
 /// What the answer turns on, in sight, and under it, folded, what only names
@@ -699,6 +780,7 @@ fn disclosure_control(
 }
 
 pub(in crate::panes) fn code(s: &App, source: &Source) -> El {
+    super::spoken::line(&source.text);
     let p = &s.palette;
     let spans = source
         .language
@@ -780,6 +862,9 @@ fn vault_agent(s: &App, agent: &AgentLine) -> El {
 /// question (`alone`), so its block holds just the facts.
 fn vault_item(s: &App, opened: &Opened, index: usize, item: &ItemView, alone: bool) -> El {
     let p = &s.palette;
+    if let Some(program) = &item.program_input {
+        return super::secret::program_facts(s, index, item, program);
+    }
     if let Some(path) = super::secret::path(s, index, item) {
         return col()
             .w_full()
@@ -879,9 +964,7 @@ pub(super) fn durations(
     let window = s.id();
     let p = &s.palette;
     (!chips.is_empty()).then(|| {
-        block(
-            s,
-            sheet::HOW_LONG,
+        block(s, sheet::HOW_LONG, || {
             col()
                 .w_full()
                 .min_w(0.)
@@ -920,8 +1003,8 @@ pub(super) fn durations(
                             })
                     }),
                 ))
-                .children(workers.map(|ticked| workers_box(s, ticked))),
-        )
+                .children(workers.map(|ticked| workers_box(s, ticked)))
+        })
         // Two labels follow each other here; the answers are a part of
         // their own.
         .mb(S8)
@@ -1018,7 +1101,10 @@ pub(super) fn foot(
                     .autofocus()
                     .on_edit(move |s: &mut App| {
                         s.editor_or_spare(|s| match &mut *s.windows.get_mut(window).dialog {
-                            Some(Dialog::Ask(opened)) => opened.secret.as_mut(),
+                            Some(Dialog::Ask(opened)) => {
+                                opened.secret_revision = opened.secret_revision.wrapping_add(1);
+                                opened.secret.as_mut()
+                            }
                             _ => None,
                         })
                     })
@@ -1243,6 +1329,13 @@ pub(super) fn check_badge(check: &str, p: &Palette) -> El {
         ))
 }
 
+pub(super) fn readied_tag(s: &App, index: usize, tag: &str) -> El {
+    label(tag, CONTROL_LABEL_SIZE, MEDIUM, s.palette.ink).key(format!("option-{}-tag", index + 1))
+}
+
+pub(super) const ANSWER_GAP: f32 = S10;
+pub(super) const ANSWER_SIGN: f32 = 16.;
+
 /// The box every answer stands in, so that all of a card's look alike.
 pub(in crate::panes) fn answer_box(p: &Palette, rule: Color) -> El {
     row()
@@ -1250,7 +1343,7 @@ pub(in crate::panes) fn answer_box(p: &Palette, rule: Color) -> El {
         .min_w(0.)
         .min_h(40.)
         .center_y()
-        .gap(S10)
+        .gap(ANSWER_GAP)
         .px(INSET)
         .py(S8)
         .radius(RADIUS)
@@ -1261,12 +1354,15 @@ pub(in crate::panes) fn answer_box(p: &Palette, rule: Color) -> El {
 
 /// One answer as a row that is a button, whose press gives it.
 pub(super) fn answer(
-    s: &App,
+    s: &InWindow,
     opened: &Opened,
     choice: sheet::Choice<'_>,
     after: usize,
     subdued: bool,
 ) -> El {
+    if let Some(folder) = super::folder::draw(s, opened, &choice, after) {
+        return folder;
+    }
     let index = choice.index;
     let active = matches!(choice.state, ChoiceState::Ready | ChoiceState::Readied);
     let look = answer_look(s, opened, choice, after, subdued);
@@ -1389,11 +1485,11 @@ pub(super) fn answer_look(
         })
         .cursor(crate::ui::hand_if(!(quiet || sending)))
         .child(if sending {
-            icon(&SENDING_RING, 16., p.ink_2)
+            icon(&SENDING_RING, ANSWER_SIGN, p.ink_2)
         } else {
             dimmed(icon(
                 sign,
-                16.,
+                ANSWER_SIGN,
                 if readied && !danger && !declined {
                     p.picked_mark
                 } else if subdued {
@@ -1411,7 +1507,7 @@ pub(super) fn answer_look(
                 .grow(1.)
                 .shrink()
                 .child(dimmed(
-                    answer_words(s, label_text, TextStyle::new(13., SEMIBOLD).lh(18.), tone)
+                    answer_words(s, label_text, crate::ui::scale::ANSWER, tone)
                         .key(format!("ask-option-{index}-label")),
                 ))
                 .children(under.iter().enumerate().map(|(at, line)| {
@@ -1429,9 +1525,10 @@ pub(super) fn answer_look(
                 .filter(|_| !sending)
                 .map(|check| check_badge(check, p).key(format!("ask-option-{index}-check"))),
         )
-        .children(tag.filter(|_| !sending).map(|tag| {
-            label(tag, CONTROL_LABEL_SIZE, MEDIUM, p.ink).key(format!("option-{}-tag", index + 1))
-        }))
+        .children(
+            tag.filter(|_| !sending)
+                .map(|tag| readied_tag(s, index, tag)),
+        )
         .children((tag.is_none() && !sending).then(|| {
             let number = super::number(number, p);
             if quiet {

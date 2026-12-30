@@ -8,7 +8,7 @@ use p256::ecdsa::SigningKey as Secret;
 use super::answer::{Recorded, at, body, on, picked, press, read_card, selections};
 use super::*;
 use crate::permission_sign::Second as Signed;
-use crate::permission_sign::answer::{After, Answer, Attempt, Second, Started};
+use crate::permission_sign::answer::{After, Answer, Attempt, LocalCheck, Second, Started};
 use crate::permission_sign::permission::Permission;
 use crate::permission_sign::samples::cards::{
     ALWAYS, INSTALL, edit, key as recorded_key, served, tapped,
@@ -79,7 +79,6 @@ impl Signer for Vault<'_> {
 
 #[test]
 fn the_recorded_press_is_signed_without_a_question_and_sent_as_recorded() {
-    let _offered = offer_for_tests(true);
     let case = tapped("option");
     let card = read_card(&served(&case));
     let second = tap_key();
@@ -107,10 +106,43 @@ fn the_recorded_press_is_signed_without_a_question_and_sent_as_recorded() {
     assert_eq!(sent, case["answer"]["params"]);
 }
 
+#[test]
+fn the_local_check_policy_only_overrides_answers_for_this_computer() {
+    let card = read_card(&served(&tapped("option")));
+    let second = tap_key();
+    let first = first_key();
+    let mut now = at(&card, &first);
+    now.second.ready = Some(&second);
+    for (machine, permits_tap, expected) in [
+        (
+            Some("10000000000000000000000000000000"),
+            false,
+            "lasting_card.allow",
+        ),
+        (
+            Some("10000000000000000000000000000000"),
+            true,
+            "lasting_card.press",
+        ),
+        (None, false, "lasting_card.allow"),
+        (
+            Some("30000000000000000000000000000000"),
+            false,
+            "lasting_card.press",
+        ),
+    ] {
+        now.local_check = LocalCheck {
+            machine,
+            permits_tap,
+        };
+        let answer = Answer::of(&now, ALWAYS, &Selections::new(), None).unwrap();
+        assert_eq!(answer.operation().kind, expected);
+    }
+}
+
 /// Every case but the one above takes the first key, whatever else holds.
 #[test]
 fn a_press_is_enough_only_when_everything_says_so() {
-    let _offered = offer_for_tests(true);
     let second = tap_key();
     let first = offer(key());
     let both = Second {
@@ -188,7 +220,6 @@ fn a_press_is_enough_only_when_everything_says_so() {
 /// as well, a press isn't enough any more.
 #[test]
 fn a_press_never_signs_two() {
-    let _offered = offer_for_tests(true);
     let second = tap_key();
     let first = offer(key());
     for (name, alone) in [
@@ -337,7 +368,6 @@ fn signer(request: &AnswerRequest) -> Value {
 
 #[test]
 fn the_first_everyday_permission_asks_once_for_both() {
-    let _offered = offer_for_tests(true);
     let person = Person {
         makes: makes(),
         ..Person::default()
@@ -373,7 +403,6 @@ fn the_first_everyday_permission_asks_once_for_both() {
 /// by the first one, as without it.
 #[test]
 fn setting_it_up_never_costs_the_permission() {
-    let _offered = offer_for_tests(true);
     let refused = br#"{"result":{"error":{"class":"permanent","code":"not_found"}}}"#;
     for makes in [
         None,
@@ -439,7 +468,6 @@ fn setting_it_up_never_costs_the_permission() {
 /// round: nothing is signed for what the person didn't read.
 #[test]
 fn a_press_counts_only_for_what_the_row_said() {
-    let _offered = offer_for_tests(true);
     let second = tap_key();
     let enough = Second {
         ready: Some(&second),
@@ -473,7 +501,6 @@ fn a_press_counts_only_for_what_the_row_said() {
 /// The recorded check of a card whose setting got stricter, by the first key.
 #[test]
 fn after_a_refused_press_the_check_is_sent_as_recorded() {
-    let _offered = offer_for_tests(true);
     let mut case = tapped("option_after_stricter_setting");
     case["signed"] = case["signed_with_check"].clone();
     let card = read_card(&case["list_again"]["reply"]["result"]["records"][0]);

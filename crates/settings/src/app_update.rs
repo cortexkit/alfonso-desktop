@@ -434,12 +434,12 @@ pub fn placed_at_quit(status: &UpdatesStatus) -> Option<Option<&str>> {
 /// about Alfonso either way.
 pub fn waiting(status: &UpdatesStatus) -> Option<Option<&str>> {
     let app = status.report.as_ref()?.app.as_ref()?;
-    Some(
-        app.staged
-            .as_ref()
-            .filter(|_| app.restart_needed)
-            .map(|staged| staged.version.as_str()),
-    )
+    match (app.restart_needed, &app.staged) {
+        (true, Some(staged)) => Some(Some(staged.version.as_str())),
+        (false, None) => Some(None),
+        // Neither member alone establishes whether a new version waits.
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -797,13 +797,15 @@ mod tests {
             verified_at_ms: 1,
             extra: Default::default(),
         });
-        assert_eq!(waiting(&status(report.clone())), Some(None));
+        assert_eq!(waiting(&status(report.clone())), None);
         report.app.as_mut().unwrap().restart_needed = true;
         assert_eq!(
             waiting(&status(report.clone())),
             Some(Some("0.1.1")),
             "also while the list of releases can't be read"
         );
+        report.app.as_mut().unwrap().staged = None;
+        assert_eq!(waiting(&status(report.clone())), None);
         report.app = None;
         assert_eq!(waiting(&status(report)), None);
         assert_eq!(waiting(&UpdatesStatus::new(None, true)), None);

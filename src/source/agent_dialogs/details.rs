@@ -16,6 +16,8 @@ use crate::shown::Shown;
 use crate::state::{App, Which};
 
 pub(crate) mod change;
+mod identity;
+pub(crate) use identity::SavedIdentity;
 pub(crate) mod offers;
 pub(crate) mod questions;
 
@@ -23,6 +25,7 @@ use alfonso_core::panes::details_dialog::remote_actions::Unsent;
 
 pub(crate) enum Call {
     Agent(wire::Request),
+    Identity(Box<alfonso_core::panes::details_dialog::IdentityWrite>),
     Refresh(wire::Request),
     CheckPersona(wire::Request),
     Check(wire::Request),
@@ -73,8 +76,7 @@ pub(crate) enum FolderAsk {
     Resolve(u64),
 }
 pub(crate) enum Answer {
-    Renamed(wire::Request, Result<wire::Renamed, wire::Failure>),
-    AvatarChanged(wire::Request, Result<wire::AvatarChanged, wire::Failure>),
+    Identity(Box<SavedIdentity>),
     Retired(wire::Request, Result<wire::Disposed, wire::Failure>),
     Applied(Result<wire::PersonaChanged, wire::PersonaFailure>),
     /// What Prefrontal stored as the Alfonso's purpose.
@@ -168,25 +170,26 @@ impl Call {
             Self::MoveRead(req, ..) | Self::ArchiveRead(req) | Self::RetireRead(req, _) => req.op(),
             Self::Browse(req, _) => req.op(),
             Self::Change(change) => change.op,
+            Self::Identity(_) => unreachable!("identity writes go to this computer's hub"),
         }
     }
 
     /// Reads may still run in a window that a script drives.
     fn writes(&self) -> bool {
-        matches!(self, Self::FolderWrite(_) | Self::Change(_))
-            || matches!(self, Self::Agent(req) if matches!(
-                req.op(),
-                Op::AgentRename
-                    | Op::AgentSetAvatar
-                    | Op::AgentDispose
-                    | Op::CoreAgentSetPersona
-                    | Op::CoreAgentSetPurpose
-                    | Op::CoreAgentSetSupervisor
-                    | Op::CoreAgentSwitchHarness
-                    | Op::CoreAgentSwitchHarnessCancel
-                    | Op::AgentMove
-                    | Op::AgentMoveAbort
-            ))
+        matches!(
+            self,
+            Self::FolderWrite(_) | Self::Change(_) | Self::Identity(_)
+        ) || matches!(self, Self::Agent(req) if matches!(
+            req.op(),
+            Op::AgentRename | Op::AgentSetAvatar | Op::AgentDispose
+                | Op::CoreAgentSetPersona
+                | Op::CoreAgentSetPurpose
+                | Op::CoreAgentSetSupervisor
+                | Op::CoreAgentSwitchHarness
+                | Op::CoreAgentSwitchHarnessCancel
+                | Op::AgentMove
+                | Op::AgentMoveAbort
+        ))
     }
 
     /// The answer to a reply's bytes.
@@ -200,6 +203,7 @@ impl Call {
             Self::Folders(_) => Answer::Folders(folder_list(reply)),
             Self::FolderWrite(_) => Answer::FolderWritten(Err(projects::Failure::Unanswered)),
             Self::Change(change) => Answer::Changed(Box::new(change.unsent(Unsent::NoLink))),
+            Self::Identity(_) => unreachable!("identity writes decode both stages at the hub"),
             Self::ArchiveRead(req) | Self::ArchiveHere(req) => match req.op() {
                 Op::AgentArchiveTargets => Answer::ArchiveTargets(agent_move::targets_reply(reply)),
                 Op::CoreAgentOpenWork => Answer::Work(wire::open_work_reply(reply)),
@@ -234,8 +238,6 @@ impl Call {
                 Answer::MoveRead(at, proof, Box::new(answer))
             }
             Self::Agent(req) => match req.op() {
-                Op::AgentRename => Answer::Renamed(req, wire::rename_reply(reply)),
-                Op::AgentSetAvatar => Answer::AvatarChanged(req, wire::set_avatar_reply(reply)),
                 Op::AgentDispose => Answer::Retired(req, wire::dispose_reply(reply)),
                 Op::CoreAgentSetPersona => Answer::Applied(wire::set_persona_reply(reply)),
                 Op::CoreAgentSetPurpose => {
@@ -294,6 +296,7 @@ impl Call {
             Self::Browse(req, _) => (req.op(), req.body()),
             Self::FolderWrite(_) => unreachable!("folder writes read again after acceptance"),
             Self::Change(_) => unreachable!("a paired change never goes to the recorded calls"),
+            Self::Identity(_) => unreachable!("the recorded hub answers identity writes in order"),
         };
         let body: serde_json::Value = serde_json::from_slice(&body).expect("request JSON");
         calls(op, body["params"].clone())
@@ -340,6 +343,10 @@ pub(crate) fn send(
     // from the operation alone, and no recorded stand-in answers it.
     if let Call::Change(change) = call {
         change::send(s, *change, reply);
+        return;
+    }
+    if let Call::Identity(write) = call {
+        identity::send(s, *write, reply);
         return;
     }
     // So does a read about a move: one for the holder or for the computer a
@@ -463,6 +470,7 @@ pub(crate) fn send(
                     call_routing(&consumer, Op::RoutingHeadChoices, &params, call_options()).await
                 }
                 Call::Change(_) => unreachable!("a paired change is sent above"),
+                Call::Identity(_) => unreachable!("an identity change is sent above"),
                 Call::FolderRead(..) => unreachable!("a paired folder read is sent above"),
                 Call::Browse(..) => unreachable!("the folder picker's read is sent above"),
                 Call::FolderWrite(_) => {
@@ -780,7 +788,7 @@ fn folder_options(req: &projects::Request) -> CallOptions {
     if req.op() == Op::ProjectsEnumerate {
         alfonso_core::wire::full_read_options()
     } else {
-        call_options()
+        alfonso_core::wire::operation_options(req.op(), call_options(), None)
     }
 }
 

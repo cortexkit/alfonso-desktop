@@ -36,6 +36,7 @@ pub(crate) mod device_approvals;
 pub(crate) mod empty_scenes;
 #[cfg(test)]
 mod empty_tests;
+pub(crate) mod first_picture;
 pub(crate) mod fleet;
 pub(crate) mod flow_details;
 pub(crate) mod flows;

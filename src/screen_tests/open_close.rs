@@ -369,6 +369,32 @@ fn the_rail_menu_offers_open_in_a_new_window_after_show() {
 }
 
 #[test]
+#[cfg(target_os = "linux")]
+fn ctrl_q_quits_the_app_from_a_chat_pane_with_one_or_two_windows() {
+    for shared in [false, true] {
+        let mut rt = started();
+        let quit = |window: &mut Runtime<App>| {
+            // The chat pane has its own q key for quoting a reply.
+            let key = crate::holder::pane_key(2);
+            window.frame(0.);
+            window.update(|_, tx| tx.focus(key.clone(), true));
+            window.frame(0.);
+            assert_eq!(crate::screen_tests::keyboard_at(window), Some(key));
+            window.key(shortcut('q'));
+            window.frame(0.);
+        };
+        if shared {
+            rt.update(crate::windows::new_window);
+            let other = only_shared(&rt);
+            rt.with_window(&other, quit).expect("the second window");
+        } else {
+            quit(&mut rt);
+        }
+        assert_eq!(rt.shell_request, Some(Shell::Quit), "shared: {shared}");
+    }
+}
+
+#[test]
 fn cmd_w_closes_a_window_only_on_a_fresh_press_while_another_stays_open() {
     let mut rt = started();
     // One window: nothing happens, and the app does not quit.

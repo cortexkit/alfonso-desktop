@@ -568,6 +568,9 @@ pub(super) fn changed(data: &mut Data, state: ConnectionState, asks: bool) {
     super::approval_key::operator_local::clear(data);
     super::settings_reads::eligibility::catalog_suspended(data);
     Shown::apply(&mut data.module_names, ModuleNames::forget_providers);
+    super::computer_removal::offer(data, None);
+    super::approvers::offer(data, None);
+    super::computer_removal::vault_offer(data, None);
     super::module_catalog::approval_connection_changed(
         data,
         match state {
@@ -599,6 +602,7 @@ pub(super) fn changed(data: &mut Data, state: ConnectionState, asks: bool) {
         matches!(state, ConnectionState::Restored { .. }),
     );
     data.sign_ins_transport_epoch = Some(epoch);
+    data.settings_cards_declared();
     super::settings_reads::connection_changed(data, &state);
     super::permission_reads::connection_changed(data, &state);
     // The GitHub choice reads this computer's vault over this connection.

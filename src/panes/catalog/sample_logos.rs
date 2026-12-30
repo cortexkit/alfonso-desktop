@@ -26,7 +26,18 @@ const LOGOS: [(&str, &str, &str); 4] = [
 /// A picture of the app is set up before its window has started, when no
 /// logo can be decoded yet; [`make`] then does it.
 pub(crate) fn hold(s: &mut App) {
-    for (name, digit, svg) in LOGOS {
+    hold_set(s, LOGOS);
+}
+
+pub(super) fn hold_linear(s: &mut App) {
+    hold_set(s, LOGOS.into_iter().filter(|(name, _, _)| *name == LINEAR));
+}
+
+fn hold_set(
+    s: &mut App,
+    logos: impl IntoIterator<Item = (&'static str, &'static str, &'static str)>,
+) {
+    for (name, digit, svg) in logos {
         let png = crate::source::site_icons::icon_png(Format::Svg, svg.as_bytes())
             .expect("the sample logo draws");
         // Nothing compares a held logo with its digest, so this one is made up.

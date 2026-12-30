@@ -1,0 +1,139 @@
+{
+  "reply": {
+    "result": {
+      "grants": [
+        {
+          "agent_id": "agent_cedar",
+          "granted_at_ms": 1799999991000,
+          "holder": {
+            "agent_id": "agent_cedar",
+            "kind": "agent"
+          },
+          "id": "plx_a7a2b16c783955ddfeadcd42",
+          "module": "plexus",
+          "plugin": {
+            "id": "@example/plugin-mail",
+            "name": "Mail"
+          },
+          "scope": "plugin_access",
+          "scope_label": "Can use Mail.",
+          "subject_label": "Mail",
+          "words": {
+            "scope_label": {
+              "code": "row_can_use_plugin",
+              "module": "plexus",
+              "values": {
+                "plugin": {
+                  "id": "@example/plugin-mail",
+                  "name": "Mail"
+                }
+              }
+            },
+            "subject_label": "as_written"
+          }
+        },
+        {
+          "agent_id": "agent_cedar",
+          "granted_at_ms": 1799999992000,
+          "holder": {
+            "agent_id": "agent_cedar",
+            "kind": "agent",
+            "label": "Cedar"
+          },
+          "id": "plxr_example",
+          "module": "plexus",
+          "plugin": {
+            "id": "@example/plugin-mail",
+            "name": "Mail"
+          },
+          "scope": "action_rule",
+          "scope_label": "Cedar may use “Save note” in Mail without asking",
+          "subject_label": "Mail: Save note",
+          "words": {
+            "scope_label": {
+              "code": "row_may_use_tool",
+              "module": "plexus",
+              "values": {
+                "plugin": {
+                  "id": "plugin-example__mail",
+                  "name": "Mail"
+                },
+                "tool": "Save note",
+                "who": {
+                  "id": "agent_cedar",
+                  "name": "Cedar"
+                }
+              }
+            },
+            "subject_label": {
+              "code": "row_tool",
+              "module": "plexus",
+              "values": {
+                "plugin": {
+                  "id": "plugin-example__mail",
+                  "name": "Mail"
+                },
+                "tool": "Save note"
+              }
+            }
+          }
+        },
+        {
+          "agent_id": "agent_cedar",
+          "email_scope": {
+            "account": {
+              "account_id": "account-mail",
+              "address": "Me@example.com",
+              "credential_id": "oauth:mail"
+            },
+            "computer": "0000000000000000000000000000000a",
+            "connection_id": "plugin-example__mail",
+            "from": [
+              "Me@example.com"
+            ],
+            "method": "gmail",
+            "recipients": {
+              "kind": "exact",
+              "value": "anna@example.com"
+            }
+          },
+          "granted_at_ms": 1799999992000,
+          "holder": {
+            "agent_id": "agent_cedar",
+            "kind": "agent",
+            "label": "Cedar"
+          },
+          "id": "plxe_example",
+          "module": "plexus",
+          "plugin": {
+            "id": "@example/plugin-mail",
+            "name": "Mail"
+          },
+          "scope": "email_send",
+          "scope_label": "Cedar may send email from Me@example.com to anna@example.com without asking",
+          "subject_label": "Gmail",
+          "words": {
+            "scope_label": {
+              "code": "row_may_email",
+              "module": "plexus",
+              "values": {
+                "address": "anna@example.com",
+                "from": "Me@example.com",
+                "place": "exact",
+                "who": {
+                  "id": "agent_cedar",
+                  "name": "Cedar"
+                }
+              }
+            },
+            "subject_label": "as_written"
+          }
+        }
+      ]
+    }
+  },
+  "request": {
+    "method": "permissions.list",
+    "params": {}
+  }
+}

@@ -5,7 +5,10 @@
 //! the tray; the pane that owns the message box, a chat or a room, is its
 //! host. The box's own field is always the last one, under the tray.
 
+use std::collections::VecDeque;
+
 use alfonso_core::drafts as saved;
+use alfonso_core::panes::chat_files::removals::{Item, Quote, Step};
 use alfonso_core::panes::room::quote_box::{self as rules, Quoted, Remove};
 use alfonso_core::spoken;
 use rune::{Color, Cursor, El, Key, KeyEvent, Mods, TextEdit, TextStyle, Tx, col, el, row, text};
@@ -23,11 +26,19 @@ pub(crate) struct Draft {
     pub(crate) after: TextEdit,
     deleting_text: bool,
     first_focused_in: Option<u64>,
+    quote_edits: VecDeque<(u64, QuoteEdit)>,
 }
 
 pub(crate) struct Part {
     pub(crate) before: TextEdit,
     pub(crate) quote: String,
+}
+
+/// A quote changes the shape of the box. This window can keep the editors
+/// that were on the other side of that change, with their own typing history.
+enum QuoteEdit {
+    Split(Box<(TextEdit, TextEdit)>),
+    Joined(Box<TextEdit>),
 }
 
 /// The element keys of one message box's fields. The last field is the
@@ -94,6 +105,7 @@ impl Draft {
     /// index. The last field, the one that offers names, shows the names
     /// `model` knows as chips, as an editor made from kept words does.
     pub(crate) fn follow(&mut self, written: &saved::Draft, model: &alfonso_core::model::Model) {
+        self.quote_edits.clear();
         let mut fields = std::mem::take(&mut self.quotes).into_iter();
         self.quotes = written
             .quotes
@@ -152,17 +164,146 @@ impl Draft {
     }
 
     /// Removing a quote returns the caret to the seam between its fields.
-    pub(crate) fn remove(&mut self, index: usize, keys: &Keys, tx: &mut Tx) -> bool {
+    pub(crate) fn remove(&mut self, index: usize, keys: &Keys, tx: &mut Tx) -> Option<Quote> {
+        self.remove_quote(index, None, keys, tx)
+    }
+
+    fn remove_quote(
+        &mut self,
+        index: usize,
+        redo: Option<u64>,
+        keys: &Keys,
+        tx: &mut Tx,
+    ) -> Option<Quote> {
         if index >= self.quotes.len() {
-            return false;
+            return None;
         }
+        let kept = redo.and_then(|id| self.take_quote_edit(id));
         let part = self.quotes.remove(index);
         let next = self.field(index);
+        let right = next.clone();
         let (words, caret) = rules::join_words(&part.before.text, &next.text);
-        next.replace_text(words);
+        if let Some(QuoteEdit::Joined(mut joined)) =
+            kept.filter(|edit| matches!(edit, QuoteEdit::Joined(joined) if joined.text == words))
+        {
+            joined.focused = next.focused;
+            *next = *joined;
+        } else if next.text != words {
+            next.replace_text(words);
+        }
         next.set_selection(caret, caret);
         self.focus(keys, index, tx);
-        true
+        let mut quote = Quote::new(
+            index,
+            Quoted {
+                before: part.before.text.clone(),
+                quote: part.quote,
+            },
+            right.text.clone(),
+        );
+        if let Some(id) = redo {
+            quote.id = id;
+        }
+        self.keep_quote_edit(quote.id, QuoteEdit::Split(Box::new((part.before, right))));
+        Some(quote)
+    }
+
+    fn keep_quote_edit(&mut self, id: u64, edit: QuoteEdit) {
+        self.quote_edits.push_back((id, edit));
+        if self.quote_edits.len() > alfonso_core::panes::chat_files::removals::COUNT {
+            self.quote_edits.pop_front();
+        }
+    }
+
+    fn take_quote_edit(&mut self, id: u64) -> Option<QuoteEdit> {
+        let at = self.quote_edits.iter().position(|(key, _)| *key == id)?;
+        self.quote_edits.remove(at).map(|(_, edit)| edit)
+    }
+
+    pub(crate) fn quote_history(
+        &mut self,
+        step: Step,
+        quote: Quote,
+        keys: &Keys,
+        tx: &mut Tx,
+    ) -> Option<Item> {
+        let at = quote.index;
+        if step == Step::Redo {
+            if self.quotes.get(at)?.quote != quote.quoted.quote {
+                return None;
+            }
+            return self
+                .remove_quote(at, Some(quote.id), keys, tx)
+                .map(Item::Quote);
+        }
+        let at = at.min(self.quotes.len());
+        let kept = self.take_quote_edit(quote.id);
+        let next = self.field(at);
+        let (before, right) = quote.split(&next.text);
+        let joined = next.clone();
+        let before = match kept {
+            Some(QuoteEdit::Split(old)) if old.0.text == before && old.1.text == right => {
+                let (mut old_before, mut old_right) = *old;
+                old_before.focused = false;
+                old_right.focused = next.focused;
+                *next = old_right;
+                old_before
+            }
+            _ => {
+                if next.text != right {
+                    next.replace_text(&right);
+                }
+                crate::drafts::words(&before)
+            }
+        };
+        self.quotes.insert(
+            at,
+            Part {
+                before,
+                quote: quote.quoted.quote.clone(),
+            },
+        );
+        self.keep_quote_edit(quote.id, QuoteEdit::Joined(Box::new(joined)));
+        self.focus(keys, at + 1, tx);
+        tx.announce(
+            "The quote is back in your message",
+            rune::LiveRegion::Polite,
+        );
+        Some(Item::Quote(Quote { index: at, ..quote }))
+    }
+
+    pub(crate) fn history_key(&self, keys: &Keys, ev: &KeyEvent, tx: &Tx) -> Option<(Step, bool)> {
+        let step = match ev.edit_command()? {
+            'z' if ev.mods.shift => Step::Redo,
+            'z' => Step::Undo,
+            'y' if !cfg!(target_os = "macos") => Step::Redo,
+            _ => return None,
+        };
+        let at = self.key_field(keys, tx)?;
+        let field = self.quotes.get(at).map_or(&self.after, |part| &part.before);
+        if field.preedit().is_some() {
+            return None;
+        }
+        let (undo, redo) = field.history_len();
+        Some((
+            step,
+            match step {
+                Step::Undo => undo,
+                Step::Redo => redo,
+            } != 0,
+        ))
+    }
+
+    pub(crate) fn break_typing(&mut self) {
+        for field in self
+            .quotes
+            .iter_mut()
+            .map(|part| &mut part.before)
+            .chain([&mut self.after])
+        {
+            field.break_history_group();
+        }
+        self.deleting_text = false;
     }
 
     /// The field that has the keyboard: that of a quote by its place, and the
@@ -191,7 +332,7 @@ impl Draft {
         }
     }
 
-    fn focus(&mut self, keys: &Keys, index: usize, tx: &mut Tx) {
+    pub(crate) fn focus(&mut self, keys: &Keys, index: usize, tx: &mut Tx) {
         if index == self.quotes.len() {
             crate::ui::focus(tx, &keys.after);
         } else {
@@ -203,19 +344,28 @@ impl Draft {
         }
     }
 
+    fn key_field(&self, keys: &Keys, tx: &Tx) -> Option<usize> {
+        if tx.focus_within(&keys.after) {
+            Some(self.quotes.len())
+        } else {
+            (0..self.quotes.len()).find(|&at| tx.focus_within(&keys.before(at)))
+        }
+    }
+
+    pub(crate) fn has_keyboard(&self, keys: &Keys, tx: &Tx) -> bool {
+        self.key_field(keys, tx).is_some()
+    }
+
     /// An editor takes its own keys except at a boundary between fields.
     pub(crate) fn key(&mut self, keys: &Keys, ev: &KeyEvent, tx: &mut Tx, files: usize) -> KeyUse {
         if ev.mods != Mods::default() {
             return KeyUse::Pass;
         }
         let last = self.quotes.len();
-        let (at, field) = if tx.focus_within(&keys.after) {
-            (last, &self.after)
-        } else if let Some(at) = (0..last).find(|&at| tx.focus_within(&keys.before(at))) {
-            (at, &self.quotes[at].before)
-        } else {
+        let Some(at) = self.key_field(keys, tx) else {
             return KeyUse::Pass;
         };
+        let field = self.quotes.get(at).map_or(&self.after, |part| &part.before);
         if ev.key == Key::Backspace {
             if let Some(remove) = rules::backspace_removes(
                 &field.text,
@@ -326,7 +476,7 @@ impl Keys {
                                     .max_lines(2),
                             ),
                     )
-                    .child(
+                    .child(crate::ui::pressable(
                         row()
                             .key(format!("{}-unquote-{index}", self.kind))
                             .role("button")
@@ -335,15 +485,16 @@ impl Keys {
                                 &part.quote,
                                 sentences::Language::English,
                             ))
-                            .focusable(false)
+                            .focusable(true)
+                            .preserve_focus_on_press(true)
                             .cursor(Cursor::Pointer)
                             .size(22., 22.)
                             .center()
                             .radius(11.)
                             .hover(p.sheet_2)
-                            .child(icon(&icons::X, 12., p.ink_3))
-                            .on_press(move |s: &mut App, tx: &mut Tx| remove(s, index, tx)),
-                    ),
+                            .child(icon(&icons::X, 12., p.ink_3)),
+                        move |s: &mut App, tx: &mut Tx| remove(s, index, tx),
+                    )),
             );
         }
         tray

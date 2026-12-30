@@ -15,7 +15,7 @@
 //! link. The contract is Connected Devices'
 //! [push-wire.md](https://github.com/cortexkit/callosum), "Local QR pairing";
 //! its samples are `fixtures/pairing-qr-ops-v2` and
-//! `fixtures/pairing-qr-watch-v3-pretag`.
+//! `fixtures/pairing-qr-watch-v3`.
 //!
 //! The code's text holds a secret that lets a phone in, and the four words
 //! prove which phone it is. Both travel as [`Secret`]s here, and nothing in
@@ -30,7 +30,7 @@ use tokio::sync::mpsc;
 
 use super::computers::{self, Inventory, Proof};
 use super::operator_confirmation as confirmation;
-use super::{Op, call_options, confirmation_options, request};
+use super::{Op, call_options, operation_options, request};
 pub use crate::account_login::Secret;
 
 /// What a window is opened for.
@@ -81,10 +81,7 @@ impl Write {
     /// How long it waits for its answer: the words wait while the system
     /// asks the person.
     fn options(&self) -> CallOptions {
-        match self {
-            Self::Confirm { .. } => confirmation_options(),
-            Self::Open(_) | Self::Cancel { .. } => call_options(),
-        }
+        operation_options(self.op(), call_options(), None)
     }
 }
 

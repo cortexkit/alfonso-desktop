@@ -22,6 +22,19 @@ use tokio::{
 use super::paired_approval::presence::PresenceWatchMode;
 use super::{ChangeOrder, Op, busy_wait, request};
 
+/// Ends the time a restarting part has to finish its work, at most once.
+/// Returns whether there was such a time left to end.
+pub async fn drain_now(consumer: &SubcConsumer, module_id: &str) -> Result<bool, String> {
+    let reply = consumer
+        .supervisor_drain_now(module_id)
+        .await
+        .map_err(|error| error.to_string())?;
+    if reply.module_id != module_id {
+        return Err("supervisor.drain_now answered for a different part".into());
+    }
+    Ok(reply.ended)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reach {
     /// The transport can reach a paired computer. The caller chooses the
@@ -429,6 +442,11 @@ pub trait PairedLink: Send + Sync {
     /// ([`CatalogOp::answer_history`]), observed in the same way. None for a
     /// link with no catalog evidence: that computer is never asked for it.
     fn history_catalog(&self) -> Option<Box<dyn PairedCatalogWatch>> {
+        None
+    }
+
+    /// The chart operation as the computer itself advertises it.
+    fn steps_catalog(&self) -> Option<Box<dyn PairedCatalogWatch>> {
         None
     }
 

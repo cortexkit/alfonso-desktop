@@ -338,7 +338,7 @@ pub async fn send(consumer: &SubcConsumer, write: &Write) -> Result<Saved, Failu
             target,
             identity,
             body,
-            super::confirmation_options(),
+            super::operation_options(op, super::call_options(), None),
         )
         .await,
     )

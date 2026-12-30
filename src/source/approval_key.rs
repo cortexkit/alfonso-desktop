@@ -27,12 +27,15 @@ pub(crate) mod grant;
 mod here;
 mod here_vault;
 pub(crate) mod lasting;
+mod lasting_ready;
 mod live_routes;
+pub(crate) mod local_setup;
 pub(crate) mod operator_local;
 pub(crate) mod owner;
 pub(crate) mod permission_page;
 pub(crate) mod presence_ui;
 pub(crate) mod presses;
+pub(crate) mod recovery_transfer;
 pub(crate) mod renewal;
 pub(crate) mod second_key;
 pub(crate) mod settings;
@@ -106,6 +109,7 @@ impl ApprovalCells {
 /// approvals. Screens read it through [`ApprovalKeys::view`] and
 /// [`ApprovalKeys::seen`], which a change writes.
 pub(crate) struct ApprovalKeys {
+    pub(crate) recovery_transfers: recovery_transfer::Transfers,
     pub(crate) cells: ApprovalCells,
     pub(crate) registration: Registration,
     pub(crate) shared_reviews: crate::source::settings_reads::shared::Registrations,
@@ -271,6 +275,7 @@ struct Computer {
     rules_read: Option<Ticket>,
     /// The status-only rules read shared by permission reviews, if any.
     card_read: Option<Ticket>,
+    lasting_retry: Option<lasting_ready::Retry>,
     /// The link binding `last_status` was read over, while it may be applied
     /// to the rules again when the key store is looked at or the account key
     /// changes. A write planned since, a failed read since or another link
@@ -506,6 +511,7 @@ impl Default for ApprovalKeys {
     fn default() -> Self {
         Self {
             cells: ApprovalCells::default(),
+            recovery_transfers: Default::default(),
             shared_reviews: Default::default(),
             described_epoch: None,
             registration: Registration::new(alfonso_core::approval_registration::Keys {
@@ -942,6 +948,9 @@ impl ApprovalKeys {
             held.read_for = None;
             self.fleet_read_set_aside(computer, read);
             return;
+        }
+        if let Some(retry) = &mut held.lasting_retry {
+            retry.supersede_failure();
         }
         // A paired fleet card shown since the read was sent takes what it
         // says of this desktop's readiness there.
@@ -1877,7 +1886,7 @@ impl Live {
         {
             keys.paired_answers_taken += keys.paired_answers.len();
         }
-        keys.settle_paired(&routes);
+        keys.settle_paired(&routes, now);
         if opened
             .iter()
             .any(|row| row == alfonso_core::panes::computers::LOCAL_ROW)
@@ -2985,6 +2994,57 @@ impl ApprovalKeys {
         match self.planned.remove(at) {
             Planned::Run(action) => Some(action),
             _ => None,
+        }
+    }
+
+    /// Takes the local registration request leaving for Connected Devices.
+    pub(crate) fn test_take_local_register(
+        &mut self,
+    ) -> Option<(alfonso_core::approval_registration::Ticket, String)> {
+        let at = self
+            .planned
+            .iter()
+            .position(|work| matches!(work, Planned::Local(LocalAction::Register(..))))?;
+        match self.planned.remove(at) {
+            Planned::Local(LocalAction::Register(ticket, _)) => {
+                let (found, _) = store::look(&self.store, &self.opener);
+                let Slot::Found(key) = found.approval else {
+                    panic!("the registration needs a key")
+                };
+                Some((ticket, hex::encode(key.fingerprint())))
+            }
+            _ => unreachable!(),
+        }
+    }
+
+    pub(crate) fn test_local_orphaned(
+        &self,
+        ticket: &alfonso_core::approval_registration::Ticket,
+    ) -> bool {
+        self.orphaned(ticket)
+    }
+
+    /// Plays the registration reply and, if requested, its confirming read.
+    pub(crate) fn test_local_registered(
+        &mut self,
+        ticket: &alfonso_core::approval_registration::Ticket,
+        reply: Result<
+            alfonso_core::wire::paired_approval::local::LocalRegistration,
+            Failure<ConfirmRefusal>,
+        >,
+    ) {
+        use alfonso_core::wire::paired_approval::local::LocalStatus;
+        let registered = reply.as_ref().ok().cloned();
+        let next = self.registration_changed(|rules| {
+            rules.local_register_finished(ticket, reply, Instant::now())
+        });
+        match (next, registered) {
+            (Some(LocalAction::Status(read, _)), Some(registered)) => {
+                self.registration_changed(|rules| {
+                    rules.local_status_finished(&read, Ok(LocalStatus::Registered(registered)))
+                });
+            }
+            (next, _) => self.plan_local(next),
         }
     }
 

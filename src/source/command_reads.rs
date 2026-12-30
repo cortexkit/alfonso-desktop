@@ -244,6 +244,7 @@ impl Driver<'_> {
             let mut options = alfonso_core::wire::call_options();
             let result = if let Some(write) = write {
                 options.timeout = commands::RUN_TIMEOUT;
+                let options = alfonso_core::wire::operation_options(op, options, None);
                 write.call(op, &params, options).await
             } else if let Some(reached) = &reached {
                 reached.conn.call(op, &params, options).await

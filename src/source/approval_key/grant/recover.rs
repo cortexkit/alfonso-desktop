@@ -139,6 +139,7 @@ pub(super) fn reads(
     live: &Live,
     owners: &mut StatusContext<'_, Zone>,
     now: i64,
+    declarations: alfonso_core::wire::consent::Features,
 ) -> bool {
     let mut changed = false;
     for staged in std::mem::take(&mut driver.reads) {
@@ -173,6 +174,7 @@ pub(super) fn reads(
                     slot: slot.clone(),
                     attempt: recovery.attempt,
                 },
+                declarations,
             ));
         }
     }
@@ -343,6 +345,7 @@ pub(crate) fn check_again(s: &mut App, which: WindowId, press: Press, control: C
         return;
     };
     let data = &mut s.data;
+    let declarations = data.approval_declarations();
     let device = data.approval_keys.current_device();
     let routes = live.routes(
         &data.sign_ins_transport_epoch,
@@ -394,6 +397,7 @@ pub(crate) fn check_again(s: &mut App, which: WindowId, press: Press, control: C
                     slot: slot.clone(),
                     attempt: recovery.attempt,
                 },
+                declarations,
             ));
             recovery.round = None;
             driver.offers.retain(|_, offer| offer.slot != slot);
@@ -459,13 +463,18 @@ impl Live {
     /// Runs `read` once on this connection's runtime. Its reply, or word
     /// that its task ended without one, is kept for the next poll with what
     /// it is `of`. Returns the number the read goes by.
-    pub(super) fn read_grant_card(&self, read: StatusRead, of: Of) -> u64 {
+    pub(super) fn read_grant_card(
+        &self,
+        read: StatusRead,
+        of: Of,
+        declarations: alfonso_core::wire::consent::Features,
+    ) -> u64 {
         let number = next_number();
         // The promise to report is made before the read is handed over, so
         // a read aborted before it runs, or whose task panics, is still
         // heard of.
         let reading = Reading {
-            read: Some(Box::pin(read.run())),
+            read: Some(Box::pin(read.run_with(declarations))),
             report: Some(ReadReport {
                 out: self.out.clone(),
                 of,

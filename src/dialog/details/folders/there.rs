@@ -6,7 +6,6 @@
 //! adds the folder it shows.
 
 use std::rc::Rc;
-use std::time::Duration;
 
 use alfonso_core::panes::details_dialog::computer::At;
 use alfonso_core::panes::details_dialog::elsewhere::Control;
@@ -421,10 +420,7 @@ pub(in crate::dialog::details) fn changed(s: &mut App, which: WindowId, changed:
 /// How long a removal may take: the holder may ask the person here to
 /// confirm it first, which can take up to 270 seconds.
 fn paired_options() -> CallOptions {
-    CallOptions {
-        timeout: Duration::from_secs(300),
-        ..call_options()
-    }
+    alfonso_core::wire::operation_options(Op::ProjectRemoveRoot, call_options(), None)
 }
 
 /// Whether the removal on its way from the dialog `review` was made on

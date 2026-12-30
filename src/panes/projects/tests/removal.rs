@@ -317,6 +317,40 @@ fn active_alfonso_or_stale_preview_cannot_offer_a_removal() {
 }
 
 #[test]
+fn removal_registration_only_offers_the_blocking_fonsos_details() {
+    let sample = window_of((980., 640.));
+    let id = sample.state.model.agents[0].id.clone();
+    let refusal =
+        || json!({"code":"bound_by_live_agent","message":"busy","detail":{"agent_ids":[id]}});
+    let calls = Calls::default();
+    let mut rt = opened(&calls, false, refusal());
+    let details = super::super::removal::review::DETAILS;
+    until(&mut rt, |rt| rect_of(rt, details).is_some());
+    keys::tab_to(&mut rt, details);
+    key(&mut rt, Key::Enter);
+    until(&mut rt, |rt| {
+        crate::dialog::details::shown_agent(&rt.state, rt.state.windows.first_id())
+            == Some(id.as_str())
+    });
+    assert!(calls.writes().is_empty());
+
+    let mut workspace = opened(&Calls::default(), true, refusal());
+    assert!(rect_of(&workspace, details).is_none());
+    assert!(
+        workspace
+            .elements()
+            .iter()
+            .any(|element| element
+                .text
+                .as_deref()
+                .is_some_and(|words| words.starts_with(
+                    "A Fonso still works here. Move or retire it before removing this registration."
+                )))
+    );
+    key(&mut workspace, Key::Escape);
+}
+
+#[test]
 fn a_confirmation_that_cannot_name_every_computer_stops_without_a_retry() {
     let refused = || json!({"code":"operator_summary_too_long","message":"unavailable"});
     for during_preview in [true, false] {

@@ -157,6 +157,7 @@ impl FlowKeyUse {
             // An automation's card lists its keys in words, with no picture.
             place: None,
             use_lines,
+            program_input: None,
             claims: Vec::new(),
             coverage: None,
             durations: Vec::new(),

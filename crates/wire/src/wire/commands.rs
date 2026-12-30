@@ -1005,6 +1005,7 @@ async fn send(
     if op == Op::OccipitalCommandsRun {
         options.timeout = RUN_TIMEOUT;
     }
+    let options = super::operation_options(op, options, None);
     super::call(consumer, target, identity, body, options)
         .await
         .map_err(Failure::from_call)

@@ -116,7 +116,7 @@ impl Machines {
             .map_or_else(|| self.unnamed(&computer.machine_id), str::to_owned)
     }
 
-    fn called(&self, computer: &Computer) -> Option<&str> {
+    pub(super) fn called(&self, computer: &Computer) -> Option<&str> {
         self.labels.get(&computer.machine_id).map(Called::label)
     }
 

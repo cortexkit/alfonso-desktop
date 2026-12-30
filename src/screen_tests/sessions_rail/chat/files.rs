@@ -106,6 +106,20 @@ fn box_files(rig: &Rig, chat: &QuickChatKey) -> Vec<alfonso_core::attachments::S
 }
 
 #[test]
+fn chat_removal_undo_restores_a_quick_sessions_picture() {
+    let Chat { mut rig, chat, .. } = opened(RUNNERS[0], Archive::ChatV2);
+    drop_on_box(&mut rig.rt, file("picture.png", &picture()));
+    let expected = box_files(&rig, &chat);
+    assert_eq!(expected.len(), 1);
+    click_key(&mut rig.rt, "unstage-0");
+    assert!(box_files(&rig, &chat).is_empty());
+    crate::screen_tests::chat_files::undo_key(&mut rig.rt, false);
+    assert_eq!(box_files(&rig, &chat), expected);
+    crate::screen_tests::chat_files::undo_key(&mut rig.rt, true);
+    assert!(box_files(&rig, &chat).is_empty());
+}
+
+#[test]
 fn a_picture_goes_up_in_its_steps_then_with_its_message_under_one_press() {
     for runner in RUNNERS {
         let Chat {

@@ -659,10 +659,11 @@ pub async fn send_answer(
 /// because that keeps a device in the account. Turning a new device away asks
 /// nothing.
 fn answer_options(kind: Kind, decision: Decision) -> CallOptions {
-    match (kind, decision) {
-        (Kind::Join, Decision::Cancel) => call_options(),
-        _ => super::confirmation_options(),
-    }
+    super::operation_options(
+        Op::CallosumDeviceApprovalAnswer,
+        call_options(),
+        Some(!matches!((kind, decision), (Kind::Join, Decision::Cancel))),
+    )
 }
 
 /// Says whether an answer was taken, refused, or may have reached the account.
@@ -1211,7 +1212,7 @@ pub mod tests {
     #[test]
     fn callosum_recordings_the_watch_and_read_share_the_unreadable_count() {
         let all: Value =
-            serde_json::from_str(fixture!("device-approval-ops-v1.8-pretag/cases.json")).unwrap();
+            serde_json::from_str(fixture!("device-approval-ops-v1.8/cases.json")).unwrap();
         let reply = &all["cases"]
             .as_array()
             .unwrap()

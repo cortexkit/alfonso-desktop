@@ -4,6 +4,7 @@
 
 use super::{Held, Home, Kind, Outbox, QueuedSend, SendState, Sent, State, View};
 use crate::wire::head_model::{Changed, Selection};
+use alfonso_chat::list::{shared::Entry, thing::can_retry_refusal};
 
 /// A selection and the exact local messages it can replace, in send order.
 /// Kept only for the lifetime of the model change, not across app restarts.
@@ -17,6 +18,17 @@ pub struct QuotaRetry {
 }
 
 impl QuotaRetry {
+    /// The caller checks the live sender separately. The shared row also
+    /// withholds the action while it shows only the beginning of the text.
+    pub fn can_retry_listed(entry: &Entry) -> bool {
+        can_retry_refusal(entry, true)
+            && entry
+                .content
+                .get("length")
+                .and_then(serde_json::Value::as_u64)
+                .is_none_or(|length| length <= entry.text().map_or(0, str::len) as u64)
+    }
+
     pub fn refused(list: &Held, id: &str) -> bool {
         list.entry(id)
             .filter(|e| e.kind == Kind::Person && e.state == State::Refused)

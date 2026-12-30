@@ -118,8 +118,7 @@ mod tests {
     #[test]
     fn paid_credit_keeps_the_original_currencies_and_net_cost() {
         let sample: serde_json::Value =
-            serde_json::from_slice(fixture_bytes!("paid-extras-v1-pretag/spend-report.json"))
-                .unwrap();
+            serde_json::from_slice(fixture_bytes!("paid-extras-v1/spend-report.json")).unwrap();
         let report =
             crate::wire::analytics::report::report(&serde_json::to_vec(&sample["reply"]).unwrap())
                 .unwrap();

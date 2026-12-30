@@ -47,6 +47,7 @@ pub enum StatementVersion {
 /// The two fleet statement versions, as their `v` member names them.
 const FLEET_USE: &str = "ck-secret-use-statement/v4";
 const FLEET_LOCAL_USE: &str = "ck-secret-local-use-statement/v2";
+const LOCAL_USE: &str = "ck-secret-local-use-statement/v1";
 /// The member of a version 4 statement that says that the yes also covers
 /// pressing the website's sign-in button.
 const SIGN_IN: &str = "sign_in";
@@ -125,6 +126,15 @@ pub enum LocalTarget {
         host: String,
         port: u64,
     },
+    /// One run of a listed program receives the saved password itself.
+    ProgramInput(Box<ProgramInput>),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProgramInput {
+    pub path: String,
+    pub file: Option<String>,
+    pub argument_lines: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -534,7 +544,7 @@ impl ApprovalRequest {
     /// The vault answers an approval or a delete only once the person has
     /// confirmed it on this computer.
     pub fn options(&self) -> subc_client_rs::CallOptions {
-        super::confirmation_options()
+        super::operation_options(self.op, super::call_options(), None)
     }
 
     pub fn reply(&self, body: &[u8]) -> Result<ApprovalReply, ApprovalError> {
@@ -1003,6 +1013,27 @@ pub(crate) fn names_sign_in(card: &Value) -> bool {
     statements.any(|statement| statement.get(SIGN_IN) == Some(&Value::Bool(true)))
 }
 
+/// An answer to a card about a program may need its own feature even when
+/// another part of the filing makes the card unreadable.
+pub(crate) fn names_program_input(card: &Value) -> bool {
+    card["secretUse"]["items"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|item| lenient(item["statement_b64url"].as_str()?))
+        .any(|statement| {
+            [LOCAL_USE, FLEET_LOCAL_USE]
+                .into_iter()
+                .any(|v| program_input_version(&statement, v))
+        })
+}
+
+fn program_input_version(statement: &Map<String, Value>, version: &str) -> bool {
+    statement.get("v").and_then(Value::as_str) == Some(version)
+        && (statement.get("program").and_then(Value::as_str) == Some("file")
+            || statement.get("use").and_then(Value::as_str) == Some("program_input"))
+}
+
 /// Whether the saved-secret statement offers an hour from the yes. Decline
 /// still declares the feature when another part of the filing can't be read.
 pub(crate) fn names_hour(card: &Value) -> bool {
@@ -1107,6 +1138,10 @@ fn served_computer(value: &Value, issuer: &str) -> Read<ServedComputer> {
 /// asking computer, and the issuing vault as `fed-computer:` and 32
 /// lower-case hex.
 pub(crate) fn fleet_statement(encoded: &str) -> Read<SecretStatement> {
+    if lenient(encoded).is_some_and(|statement| program_input_version(&statement, FLEET_LOCAL_USE))
+    {
+        return program_input_statement(encoded);
+    }
     let value = statement_json(encoded)?;
     require(value["mode"] == "fleet")?;
     match value["v"].as_str() {
@@ -1226,8 +1261,13 @@ fn scope(value: &Value) -> Read<Scope> {
 }
 
 fn secret_statement(encoded: &str, is_flow: bool) -> Read<SecretStatement> {
+    if !is_flow
+        && lenient(encoded).is_some_and(|statement| program_input_version(&statement, LOCAL_USE))
+    {
+        return program_input_statement(encoded);
+    }
     let value = statement_json(encoded)?;
-    if !is_flow && value["v"] == "ck-secret-local-use-statement/v1" {
+    if !is_flow && value["v"] == LOCAL_USE {
         return local_statement(&value, false);
     }
     if is_flow && let Some(statement) = flow_entry::statement(&value) {
@@ -1346,10 +1386,8 @@ fn secret_statement(encoded: &str, is_flow: bool) -> Read<SecretStatement> {
     })
 }
 
-/// A local-use statement: sudo's password or an ssh key, used by a program
-/// on a computer. Decoded as strictly as any statement, its exact key set
-/// depending on which of the two it is. A fleet one (local version 2) also
-/// carries `mode`, never an asking computer, and offers only `once`.
+/// A fleet local-use statement carries `mode`, never an asking computer,
+/// and offers only `once`.
 fn local_statement(value: &Value, fleet: bool) -> Read<SecretStatement> {
     let use_ = text(&value["use"])?;
     let mut common = vec![
@@ -1483,6 +1521,87 @@ fn local_statement(value: &Value, fleet: bool) -> Read<SecretStatement> {
             expects,
             undoable,
             key,
+        }),
+        connect: None,
+        credential_id: None,
+        sign_in: false,
+    })
+}
+
+/// The shared reader validates the original bytes and supplies the display
+/// lines, so desktop shows the same argument boundaries as other devices.
+fn program_input_statement(encoded: &str) -> Read<SecretStatement> {
+    use cingulate_statements::{Body, LocalProgram, Undoable};
+
+    let statement = cingulate_statements::Statement::decode_b64url(encoded)
+        .map_err(|_| UNREADABLE.to_string())?;
+    let Body::LocalProgram(local) = statement.body() else {
+        return Err(UNREADABLE.into());
+    };
+    let LocalProgram::File {
+        secret,
+        run,
+        purpose,
+        expects,
+        undoable,
+    } = &local.program
+    else {
+        return Err(UNREADABLE.into());
+    };
+    Ok(SecretStatement {
+        version: if local.version == 2 {
+            StatementVersion::LocalV2
+        } else {
+            StatementVersion::Local
+        },
+        request_id: local.request_id.clone(),
+        agent_id: local.agent_id.clone(),
+        flow: None,
+        member_id: local.member_id.clone(),
+        asking_member_id: local.asking_member_id.clone(),
+        request_expires_at_ms: i64::try_from(local.request_expires_at_ms)
+            .map_err(|_| UNREADABLE)?,
+        secret: Some(SecretRef {
+            kind: secret.kind.clone(),
+            name: secret.name.clone(),
+            incarnation: secret.incarnation.clone(),
+        }),
+        scope: Some(Scope {
+            owner: local.scope.owner.clone(),
+            kind: local.scope.kind.clone(),
+            r#ref: local.scope.reference.clone(),
+            epoch: local.scope.epoch,
+        }),
+        coverage: Some(match local.coverage {
+            cingulate_statements::Coverage::Scope => Coverage::Scope,
+            cingulate_statements::Coverage::AgentAndWorkers => Coverage::AgentAndWorkers,
+            _ => return Err(UNREADABLE.into()),
+        }),
+        durations: local
+            .durations
+            .iter()
+            .map(|one| Duration::parse(one.as_str()).ok_or_else(|| UNREADABLE.to_owned()))
+            .collect::<Read<_>>()?,
+        use_: SecretUse::Local(LocalUse {
+            program: run.name().into(),
+            command: String::new(),
+            workdir: local.workdir.clone(),
+            target: LocalTarget::ProgramInput(Box::new(ProgramInput {
+                path: run.path.clone(),
+                file: run.file.clone(),
+                argument_lines: run.argument_lines(),
+            })),
+            purpose: Some(purpose.clone()),
+            expects: Some(expects.clone()),
+            undoable: Some(
+                match undoable {
+                    Undoable::Yes => "yes",
+                    Undoable::No => "no",
+                    Undoable::Unknown => "unknown",
+                }
+                .into(),
+            ),
+            key: None,
         }),
         connect: None,
         credential_id: None,

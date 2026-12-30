@@ -1,0 +1,8 @@
+[
+  {
+    "path": "fixtures/engram-account-limit-1230-pretag/samples.json",
+    "category": "email",
+    "sha256": "36f849c6fba9b8507613a9ecbd3787bdf87c9ecf89bcc8c910a34b2f0c0a89dd",
+    "reason": "Engram’s storage-limit refusal directs customers to CortexKit’s own help mailbox, not to an individual account."
+  }
+]

@@ -18,21 +18,20 @@
 # and the crates above the library with them.
 #
 # The large areas that are crates of their own (crates/ui-*) and the program,
-# whose tests have the page of every area, stand above the library. One part
-# runs the tests of all of them.
+# whose tests have the page of every area, stand above the library. Part 3
+# runs the area crates; part 6 runs the program without building window tests.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 # Each part: the areas it is built with, then the words that choose its tests.
 # A part runs the tests with one of its words in their names and none of an
-# earlier part's; the last part runs all that are left, so a new module needs
+# earlier part's; the last window part runs all that are left, so a new module needs
 # no line here. A test takes the same part on every system. The words were
 # picked so that the parts take about the same time on GitHub's computers.
 # An area's tests exist only in the parts built with it: a word that takes
 # them elsewhere would lose them, which --check finds.
 #
-# The part whose line ends in `above` also runs the tests of the crates above
-# the library, after its own.
+# The part whose line ends in `above` also runs the area crates' tests.
 screens='paired_reads screens screens_chat screens_windows settings_reads source'
 others='add_server analytics ask_dialog call catalog computers details dialogs document panes persona projects room_posts settings sign_ins'
 parts=(
@@ -41,7 +40,9 @@ parts=(
     "$screens|screen_tests::|above"
     "$others|panes::a panes::d panes::p panes::s"
     "$others|"
+    '||program'
 )
+window_parts=$((${#parts[@]} - 1))
 
 # Those crates, by a rule that finds the next one, too.
 above=()
@@ -49,7 +50,7 @@ for folder in crates/ui-*/; do
     folder=${folder%/}
     above+=("alfonso-${folder##*/}")
 done
-above+=(alfonso-program)
+program=alfonso-program
 
 words_of() {
     local rest=${parts[$1]#*|}
@@ -70,7 +71,7 @@ range() {
 
 areas_of() {
     local i
-    for ((i = first - 1; i < last; i++)); do echo "${parts[i]%%|*}"; done | tr ' ' '\n' | sort -u | paste -sd ' ' -
+    for ((i = first - 1; i < last; i++)); do echo "${parts[i]%%|*}"; done | tr ' ' '\n' | sed '/^$/d' | sort -u | paste -sd ' ' -
 }
 
 # Sets `chosen` to the test program's arguments for the parts from `first` to
@@ -78,7 +79,7 @@ areas_of() {
 choose() {
     local i word
     chosen=()
-    if ((last < ${#parts[@]})); then
+    if ((last < window_parts)); then
         for ((i = first - 1; i < last; i++)); do
             for word in $(words_of "$i"); do chosen+=("$word"); done
         done
@@ -109,6 +110,7 @@ every_area_has_a_part() {
 
 tests() { cargo test --locked --no-fail-fast -p alfonso-desktop --lib -- "$@"; }
 tests_above() { cargo test --locked --no-fail-fast ${above[@]/#/-p }; }
+tests_program() { cargo test --locked --no-fail-fast -p "$program"; }
 
 case ${1:-} in
 --areas)
@@ -122,8 +124,9 @@ case ${1:-} in
     choose
     export ALFONSO_TESTS=${ALFONSO_TESTS:-$(areas_of)}
     failed=0
-    tests ${chosen[@]+"${chosen[@]}"} || failed=1
+    if ((first <= window_parts)); then tests ${chosen[@]+"${chosen[@]}"} || failed=1; fi
     if with_above && [ "$ALFONSO_TESTS" != none ]; then tests_above || failed=1; fi
+    if ((last > window_parts)) && [ "$ALFONSO_TESTS" != none ]; then tests_program || failed=1; fi
     exit "$failed"
     ;;
 --list)
@@ -132,8 +135,12 @@ case ${1:-} in
     choose
     export ALFONSO_TESTS=${ALFONSO_TESTS:-$(areas_of)}
     mkdir -p "$3"
-    tests --list --format terse | tr -d '\r' >"$3/$2.built"
-    tests --list --format terse ${chosen[@]+"${chosen[@]}"} | tr -d '\r' >"$3/$2.chosen"
+    : >"$3/$2.built"
+    : >"$3/$2.chosen"
+    if ((first <= window_parts)); then
+        tests --list --format terse | tr -d '\r' >"$3/$2.built"
+        tests --list --format terse ${chosen[@]+"${chosen[@]}"} | tr -d '\r' >"$3/$2.chosen"
+    fi
     if with_above; then
         # Each name begins with its crate's, as two may name a test alike.
         for crate in "${above[@]}"; do
@@ -143,6 +150,12 @@ case ${1:-} in
             fi
             cargo test --locked -p "$crate" -- --list --format terse | tr -d '\r' | sed "s/^/$crate /"
         done | tee -a "$3/$2.built" >>"$3/$2.chosen"
+    fi
+    if ((last > window_parts)); then
+        cargo test --locked -p "$program" -- --list --format terse | tr -d '\r' | sed "s/^/$program /" | tee -a "$3/$2.built" >>"$3/$2.chosen"
+    elif with_above && [ "$ALFONSO_TESTS" = none ]; then
+        # Mac jobs omit the area crates and the program to stay within their memory limit.
+        echo "$program: left out" | tee -a "$3/$2.built" >>"$3/$2.chosen"
     fi
     echo "part $2 runs $(grep -c ': test$' "$3/$2.chosen") of the $(grep -c ': test$' "$3/$2.built") tests it is built with"
     exit
@@ -156,7 +169,7 @@ case ${1:-} in
     cat "$2"/*.built | sort -u >"$work/built"
     cat "$2"/*.chosen | sort >"$work/chosen"
     [ -s "$work/built" ] || { echo "$2 lists no tests" >&2; exit 1; }
-    for crate in "${above[@]}"; do
+    for crate in "${above[@]}" "$program"; do
         if grep -qx "$crate: left out" "$work/built"; then
             echo "$crate: its tests are left out on this system"
         elif ! grep -q "^$crate .*: test$" "$work/built"; then
@@ -195,5 +208,6 @@ for ((i = 0; i < ${#areas[@]}; i += at_once)); do
 done
 echo "== ${above[*]}"
 tests_above || failed+=("${above[*]}")
+tests_program || failed+=("$program")
 [ "${#failed[@]}" -eq 0 ] || { printf 'failed: %s\n' "${failed[@]}"; exit 1; }
 echo "every area passed"

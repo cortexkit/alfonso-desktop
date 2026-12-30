@@ -202,6 +202,11 @@ fn what_macos_allows_shows_for_a_program_that_is_not_verified_too() {
     let row = |answer| only(&[("computer-use", "accessibility", false, answer)]);
     let allowed = row(state("granted"));
     assert_eq!((allowed.words.as_str(), allowed.needs), ("Allowed", false));
+    assert_eq!(unverified(std::slice::from_ref(&allowed)), None);
+    assert_eq!(
+        allowed.lines[0].sentence, None,
+        "nothing to decide any more"
+    );
     assert_eq!(allowed.lines[0].state, State::Allowed);
     assert_eq!(
         (&allowed.lines[0].press, &allowed.lines[0].note),
@@ -218,7 +223,11 @@ fn what_macos_allows_shows_for_a_program_that_is_not_verified_too() {
         assert_eq!(unknown.lines[0].state, State::CantBeChecked);
         assert_eq!((unknown.needs, unknown.tone), (false, Tone::Neutral));
         assert_eq!(
-            unknown.lines[0].note.as_deref(),
+            (&unknown.lines[0].note, unknown.lines[0].sentence),
+            (&None, None)
+        );
+        assert_eq!(
+            unverified(&[unknown]),
             Some(
                 "CortexKit couldn\u{2019}t verify Browser and Computer Use on this Mac. That\u{2019}s normal for a development build."
             )
@@ -232,8 +241,9 @@ fn a_program_that_is_not_verified_offers_nothing_to_press() {
     let line = &row.lines[0];
     assert_eq!(line.state, State::CantBeSetUp);
     assert_eq!((&line.press, &row.finder), (&None, &None));
+    assert_eq!((&line.note, line.sentence), (&None, None));
     assert_eq!(
-        line.note.as_deref(),
+        unverified(std::slice::from_ref(&row)),
         Some(
             "CortexKit couldn\u{2019}t verify Browser and Computer Use on this Mac. Run the check on the CortexKit page."
         )

@@ -16,7 +16,7 @@ use rune::Tx;
 use subc_client_rs::{CallError, CallOptions};
 use tokio::sync::mpsc;
 
-use super::{Question, fleet, form};
+use super::{Question, edit, fleet, form};
 use crate::state::WindowId;
 use crate::{shown::Shown, state::App};
 
@@ -29,7 +29,12 @@ pub(super) enum Purpose {
     Home,
     List,
     Store,
+    Edit {
+        opening: u64,
+        window: WindowId,
+    },
     Revoke(Option<Revoke>),
+    RevokeReport(Box<words::ReportRow>),
     PreviewThere(Box<rules::there::Removal>, WindowId),
     CommitThere {
         subject: String,
@@ -63,7 +68,7 @@ impl Purpose {
     fn asks_person(&self) -> bool {
         matches!(
             self,
-            Self::Commit { .. } | Self::CommitThere { .. } | Self::Mark { .. }
+            Self::Commit { .. } | Self::CommitThere { .. } | Self::Edit { .. } | Self::Mark { .. }
         )
     }
 
@@ -73,6 +78,7 @@ impl Purpose {
         let unanswered = || rules::refusal(&Failure::Unanswered);
         Some(match self {
             Self::Store => Doubt::Page(rules::STORE_UNANSWERED.into()),
+            Self::RevokeReport(_) => Doubt::Page(super::reported::UNCONFIRMED.into()),
             Self::Commit { entry, .. } => Doubt::Page(rules::delete_unanswered(&entry.name)),
             Self::CommitThere { subject, .. } => Doubt::Page(rules::delete_unanswered(subject)),
             Self::PreviewThere(..) => {
@@ -82,13 +88,22 @@ impl Purpose {
             Self::Revoke(_) | Self::Preview { .. } | Self::Resolve => {
                 Doubt::Page(unanswered().into())
             }
-            Self::Home | Self::List | Self::Flow(_) => return None,
+            Self::Home | Self::List | Self::Edit { .. } | Self::Flow(_) => return None,
         })
     }
 
     pub(super) fn options(&self) -> CallOptions {
         if self.asks_person() {
-            wire::confirmation_options()
+            wire::operation_options(
+                match self {
+                    Self::Commit { approval, .. } | Self::CommitThere { approval, .. } => {
+                        approval.op
+                    }
+                    _ => wire::Op::VaultOperator,
+                },
+                wire::call_options(),
+                Some(true),
+            )
         } else {
             wire::call_options()
         }
@@ -103,9 +118,13 @@ enum Doubt {
 }
 
 type Reply = Result<Vec<u8>, Failure>;
+enum Answer {
+    Ordinary(Reply),
+    Edited(secrets::edit::Reply),
+}
 type Inbox = (
-    mpsc::UnboundedSender<(Purpose, Reply)>,
-    mpsc::UnboundedReceiver<(Purpose, Reply)>,
+    mpsc::UnboundedSender<(Purpose, Answer)>,
+    mpsc::UnboundedReceiver<(Purpose, Answer)>,
 );
 
 #[derive(Default)]
@@ -127,7 +146,7 @@ pub(super) struct Driver {
     /// values of the secret: its name, and the window the press was made
     /// in. The chooser of its values opens there once the list read after
     /// the refusal shows them.
-    choose: Option<(String, WindowId)>,
+    choose: Option<(String, WindowId, bool)>,
     /// What to say of the newest write if its connection goes: from its press
     /// until its end is known.
     doubt: Option<Doubt>,
@@ -195,6 +214,7 @@ impl super::Page {
     /// of the line that stood here, which spoke of something earlier.
     fn connection_lost(&mut self) {
         self.notice = None;
+        edit::disconnected(self);
         match self.driver.doubt.take() {
             Some(Doubt::Page(words)) => self.notice = Some(words),
             Some(Doubt::Row(name, words)) => self.mark_refused = Some((name, words.into())),
@@ -281,7 +301,13 @@ pub(in super::super) fn poll(s: &mut App, showing: bool, tx: &mut Tx) -> bool {
         .as_mut()
         .and_then(|(_, inbox)| inbox.try_recv().ok())
     {
-        receive(s, purpose, reply, tx);
+        match (purpose, reply) {
+            (Purpose::Edit { opening, window }, Answer::Edited(reply)) => {
+                edit::answered(s, opening, window, reply, tx);
+            }
+            (purpose, Answer::Ordinary(reply)) => receive(s, purpose, reply, tx),
+            _ => unreachable!("an edit answer only belongs to an edit"),
+        }
         changed = true;
     }
     // A new list can supersede an open statement. A press also rechecks
@@ -289,7 +315,7 @@ pub(in super::super) fn poll(s: &mut App, showing: bool, tx: &mut Tx) -> bool {
     if changed {
         super::there_delete::close_stale(s);
     }
-    changed | look_again(s, shown, came_forward && !opened, tx)
+    changed | super::reported::close_stale(s) | look_again(s, shown, came_forward && !opened, tx)
 }
 
 /// Looks again at what the page shows, while the page goes on.
@@ -408,14 +434,22 @@ pub(super) fn receive(s: &mut App, purpose: Purpose, reply: Reply, tx: &mut Tx) 
         Purpose::List => {
             page.driver.reading = false;
             page.driver.quiet = false;
-            page.book
-                .set_list(reply.and_then(|body| secrets::decode_list(&body)));
+            let list = reply.and_then(|body| secrets::decode_list(&body));
+            let read = list.is_ok();
+            page.book.set_list(list);
             page.driver.listed = page.book.writable();
             let choose = page.driver.choose.take();
+            edit::listed(s, read, tx);
             plan_look(s);
-            if let Some((name, window)) = choose {
-                choose_version(s, &name, window);
+            if let Some((name, window, deleted)) = choose {
+                choose_version(s, &name, window, deleted);
             }
+        }
+        Purpose::Edit { opening, window } => {
+            let reply = reply.map_or(secrets::edit::Reply::Unanswered, |body| {
+                secrets::edit::Reply::decode(&body)
+            });
+            edit::answered(s, opening, window, reply, tx);
         }
         Purpose::Mark { name } => {
             page.busy = false;
@@ -487,6 +521,27 @@ pub(super) fn receive(s: &mut App, purpose: Purpose, reply: Reply, tx: &mut Tx) 
                 }
             }
         }
+        Purpose::RevokeReport(row) => {
+            page.busy = false;
+            let reply = reply.and_then(|body| secrets::decode_report_revoke(&body));
+            page.notice = match &reply {
+                Ok(secrets::ReportRemoval::Started) => {
+                    page.book.took_report_revoke(&row.report);
+                    None
+                }
+                // An absent report doesn't establish what the other computer permits.
+                Ok(secrets::ReportRemoval::NotFound) => {
+                    Some("The vault couldn’t find that permission. Review the latest list.".into())
+                }
+                Ok(secrets::ReportRemoval::Unavailable) => {
+                    Some("Connected Devices is unavailable. Revocation didn’t start.".into())
+                }
+                Err(_) => Some(super::reported::UNCONFIRMED.into()),
+            };
+            if !reply.is_err_and(|error| page.book.change_home(&error)) {
+                read_list(s, tx);
+            }
+        }
         Purpose::Revoke(revoke) => {
             let elsewhere = revoke
                 .as_ref()
@@ -543,7 +598,7 @@ pub(super) fn receive(s: &mut App, purpose: Purpose, reply: Reply, tx: &mut Tx) 
                             Some((words, next)) => {
                                 page.notice = Some(words);
                                 if next == rules::DeleteRefused::ChooseVersion {
-                                    page.driver.choose = Some((entry.name, window));
+                                    page.driver.choose = Some((entry.name, window, true));
                                 }
                                 // Read once, so a fresh Delete reviews
                                 // what is there now, or the chooser shows
@@ -579,7 +634,7 @@ pub(super) fn receive(s: &mut App, purpose: Purpose, reply: Reply, tx: &mut Tx) 
                 (Ok(()), _) => format!("Deleted {}.", entry.name),
                 (_, Some((words, next))) => {
                     if next == rules::DeleteRefused::ChooseVersion {
-                        page.driver.choose = Some((entry.name.clone(), window));
+                        page.driver.choose = Some((entry.name.clone(), window, true));
                     }
                     words
                 }
@@ -638,17 +693,30 @@ use alfonso_core::wire::secrets::DeleteStatement;
 /// delete was refused because the person's computers hold different
 /// values. Only while that window still shows the Secrets tab, and only
 /// when the list now shows the values; opening sends nothing.
-fn choose_version(s: &mut App, name: &str, window: WindowId) {
+fn choose_version(s: &mut App, name: &str, window: WindowId, deleted: bool) {
     if !s.panes.sign_ins.secrets.selected || !super::super::windows_showing(s).contains(&window) {
         return;
     }
-    super::super::versions::open_over(
-        s,
-        window,
-        super::super::versions::Book::Secrets,
-        super::detail::DELETE.into(),
-        |s| s.panes.sign_ins.secrets.book.open_versions(name),
-    );
+    let key = if deleted {
+        super::detail::DELETE.into()
+    } else {
+        let Some((pane, _)) = s
+            .shown_panes(window)
+            .into_iter()
+            .find(|(_, component)| *component == alfonso_core::views::Component::SignIns)
+        else {
+            return;
+        };
+        super::draw::versions_key(pane, name)
+    };
+    super::super::versions::open_over(s, window, super::super::versions::Book::Secrets, key, |s| {
+        s.panes.sign_ins.secrets.book.open_versions(name)
+    });
+}
+
+pub(super) fn choose_after_read(s: &mut App, name: String, window: WindowId, tx: &mut Tx) {
+    s.panes.sign_ins.secrets.driver.choose = Some((name, window, false));
+    read_list(s, tx);
 }
 
 pub(super) fn read_list(s: &mut App, tx: &mut Tx) {
@@ -773,9 +841,19 @@ pub(super) fn send(s: &mut App, request: Call, purpose: Purpose, tx: &mut Tx) {
                 )
                 .await
             }
-            Call::Put(put) => put_once(&consumer, epoch, put).await,
-        }
-        .map_err(|error| Failure::from_call(&error));
+            Call::Put(put) => put_once(&consumer, epoch, put, options).await,
+        };
+        let reply = if matches!(purpose, Purpose::Edit { .. }) {
+            // The edit only needs typed fields from either reply shape.
+            // Don't retain a raw error from an operation carrying material.
+            let decoded = match reply {
+                Ok(body) => secrets::edit::Reply::decode(&body),
+                Err(error) => secrets::edit::Reply::from_call(&error),
+            };
+            Answer::Edited(decoded)
+        } else {
+            Answer::Ordinary(reply.map_err(|error| Failure::from_call(&error)))
+        };
         if send.send((purpose, reply)).is_ok() {
             wake();
         }
@@ -786,10 +864,10 @@ async fn put_once(
     consumer: &subc_client_rs::SubcConsumer,
     epoch: u64,
     (target, identity, body): PutRequest,
+    options: CallOptions,
 ) -> Result<Vec<u8>, CallError> {
     use super::super::route::same_epoch;
     same_epoch(consumer, epoch)?;
-    let options = wire::call_options();
     let route = consumer
         .open_route(target, identity, options.clone())
         .await?;

@@ -11,8 +11,10 @@
 use std::path::{Path, PathBuf};
 
 mod check;
+mod request;
 mod watch;
 pub use check::{Calls, Gone, Names, NoFile, Reading, VerifiedRow, check, list, resolve};
+pub use request::{Pair, RequestAnswer, ask_permission};
 pub use watch::Feed;
 
 use subc_client_rs::{

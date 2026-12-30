@@ -27,7 +27,7 @@ use crate::source::screen_reader::Target;
 use crate::state::{App, InWindow, Which, WindowId};
 use crate::ui::action::Painted;
 use crate::ui::scale::{
-    CONTROL_REGULAR, FLOW_THERE, GROUP_BELOW, RADIUS_CONTROL, S2, S4, S6, S10, S12,
+    CONTROL_REGULAR, FLOW_THERE, GROUP_BELOW, META, RADIUS_CONTROL, S2, S4, S6, S10, S12,
 };
 use crate::ui::{REGULAR, SEMIBOLD, kit};
 use crate::views::Component;
@@ -228,6 +228,12 @@ pub fn pane(s: &InWindow, pane: u64) -> Option<Drawn> {
                         .children(rows);
                     facts.children(sign_ins::flow_key_left_open(s, pane, &keys))
                 }
+                Section::OverReason(words) => text(words.to_owned())
+                    .font(META)
+                    .color(p.ink_3)
+                    .wrap()
+                    .min_w(0.)
+                    .wrap_anywhere(),
                 Section::Notice(reason) => note(reason.words(), p),
                 Section::Text { id, title, text } => col()
                     .key(format!("{id}-{pane}"))

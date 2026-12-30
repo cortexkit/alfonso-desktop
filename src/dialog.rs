@@ -312,6 +312,7 @@ pub enum Dialog {
     /// Updating this computer: the plan, how far the update is, and how it
     /// ended.
     Update(Box<update::Opened>),
+    RestartPart(Box<update::drain::Opened>),
     /// The editor's Add tools, over the editor.
     PersonaLists(Box<persona_lists::Opened>),
     /// The editor's Add option, over the editor.
@@ -354,6 +355,8 @@ pub enum Dialog {
     /// Computers: the question, how the removal stands, and the keys to
     /// change afterwards.
     AccountRemoval(Box<crate::panes::computers::removal::Opened>),
+    /// How to connect a computer that is signed in to the account already.
+    ConnectComputer(Box<crate::panes::computers::account_only::Opened>),
     /// Whether Fonsos may use a key with a price per use by themselves,
     /// right after it was saved or from a place that keeps the question.
     PaidChoice(Box<paid_choice::Opened>),
@@ -428,6 +431,7 @@ impl Dialog {
             | Self::QuickFolder(_)
             | Self::Setup(_)
             | Self::Update(_)
+            | Self::RestartPart(_)
             | Self::Doctor(_)
             | Self::DeviceApproval(_)
             | Self::Model(_)
@@ -481,6 +485,7 @@ impl Dialog {
             | Self::SpeechModel(_)
             | Self::AddPhone(_)
             | Self::AccountRemoval(_)
+            | Self::ConnectComputer(_)
             | Self::PaidChoice(_)
             | Self::RenamePage(_) => None,
         }
@@ -567,13 +572,19 @@ pub struct Frame {
 }
 
 pub enum Drawing {
-    Unframed(Box<Surface>),
+    Unframed(Box<Surface>, Option<String>),
     Framed(Box<Frame>),
+}
+
+impl Drawing {
+    pub(crate) fn described(surface: Surface, description: String) -> Self {
+        Self::Unframed(Box::new(surface), Some(description))
+    }
 }
 
 impl From<Surface> for Drawing {
     fn from(surface: Surface) -> Self {
-        Self::Unframed(Box::new(surface))
+        Self::Unframed(Box::new(surface), None)
     }
 }
 
@@ -1787,6 +1798,7 @@ fn draw_one(
         Dialog::Doctor(opened) => doctor::draw(s, opened, window).into(),
         Dialog::Setup(opened) => setup::draw(s, opened, window).into(),
         Dialog::Update(opened) => update::draw(s, opened, window).into(),
+        Dialog::RestartPart(opened) => update::drain::draw(s, opened).into(),
         Dialog::DeviceApproval(opened) => device::draw(s, opened).into(),
         Dialog::Presence(opened) => presence::draw(s, opened).into(),
         Dialog::AddSignIn(opened) => crate::panes::sign_ins::add_draw(s, opened, window).into(),
@@ -1797,7 +1809,12 @@ fn draw_one(
         Dialog::ModelMoment => model_moment::pending_frame(s).into(),
         Dialog::PlanChange(opened) => plan_change::draw(s, opened, window).into(),
         Dialog::PersonaConfig(opened) => persona_config::draw(s, opened, window).into(),
-        Dialog::Details(opened) => details::draw(s, opened, window),
+        Dialog::Details(opened) => {
+            if !covered {
+                details::mail_help(s, opened, &mut inner_layers);
+            }
+            details::draw(s, opened, window)
+        }
         Dialog::Hire(opened) => hire::draw(s, opened).into(),
         Dialog::Import049(opened) => import049::draw(s, opened).into(),
         Dialog::Restore(opened) => restore::draw(s, opened).into(),
@@ -1862,6 +1879,9 @@ fn draw_one(
         Dialog::SpeechModel(opened) => speech_model::draw(s, opened, window[0]).into(),
         Dialog::AddPhone(opened) => add_phone::draw(s, opened).into(),
         Dialog::AccountRemoval(opened) => crate::panes::computers::removal::draw(s, opened).into(),
+        Dialog::ConnectComputer(opened) => {
+            crate::panes::computers::account_only::draw(s, opened).into()
+        }
         Dialog::PaidChoice(opened) => paid_choice::draw(s, opened).into(),
         Dialog::Of(dialog) => dialog.draw(s, window),
     };
@@ -1890,12 +1910,13 @@ fn draw_one(
     let narrow = |width: f32| (fit(width) - 2. * inset).max(0.);
     // The most height the window leaves the surface.
     let tallest = (high - 2. * (MARGIN + inset)).max(0.);
-    let (surface, head, foot, last_close) = match drawing {
-        Drawing::Unframed(surface) => (
+    let (surface, description, head, foot, last_close) = match drawing {
+        Drawing::Unframed(surface, description) => (
             Surface {
                 width: narrow(surface.width),
                 ..*surface
             },
+            description,
             None,
             None,
             None,
@@ -1922,6 +1943,7 @@ fn draw_one(
                     },
                     body: frame.body,
                 },
+                None,
                 Some(selection(if steps {
                     // The crumbs and the search land at once; only the
                     // step under them comes in.
@@ -1957,6 +1979,9 @@ fn draw_one(
     // A full review reads where each frame drew its list's viewport.
     let content = match presence_review::viewport(dialog) {
         Some(rect) => content.drawn_rect_into(rect),
+        None if matches!(dialog, Dialog::SettingsChange) => {
+            content.drawn_rect_into(crate::panes::settings::file_change::viewport(s))
+        }
         None => content,
     };
     let content = if surface.chrome.scroll {
@@ -1998,6 +2023,10 @@ fn draw_one(
             .into_iter()
             .flatten(),
         );
+    let panel = match description {
+        Some(words) => panel.description(words),
+        None => panel,
+    };
     let panel = if !covered && !approval && matches!(dialog, Dialog::Ask(_) | Dialog::Room(_)) {
         let mut names = Vec::new();
         crate::composer_mentions::draw_dialog(s, s.id(), cx, &mut names);
@@ -2223,7 +2252,7 @@ pub fn close(s: &mut App, tx: &mut Tx) {
         close_now(s, tx);
         return;
     }
-    if work::back_from_cancel(s, tx) {
+    if work::back_from_cancel(s, tx) || crate::panes::computers::removal::back_from_unpair(s, tx) {
         return;
     }
     if discard::keep(s, tx) || details::window::holds(s, tx) || discard::ask(s, tx) {
@@ -2260,6 +2289,10 @@ pub fn close_now(s: &mut App, tx: &mut Tx) {
     // A Catalog review opened from a computer's row gives the keyboard back
     // to that row's Review…, or to the row once it needs no approval.
     let window = s.windows.id_of(tx.window_key());
+    let previous = match Tracked::peek(&s.windows.get(window).dialog) {
+        Some(Dialog::RestartPart(opened)) => Some(Some(update::drain::focus_after(s, opened))),
+        _ => previous,
+    };
     let previous = crate::panes::catalog::review::focus_over_result(s, window)
         .map(Some)
         .or(previous);
@@ -2280,7 +2313,9 @@ pub fn close_now(s: &mut App, tx: &mut Tx) {
         Some(Dialog::Words(opened)) => opened.card.clone(),
         Some(Dialog::CallWords(opened)) => opened.return_to(),
         Some(Dialog::Room(opened)) => opened.return_focus.clone(),
+        Some(Dialog::AccountRemoval(opened)) => opened.return_focus(s, window),
         Some(Dialog::SettingsProtection(button)) => Some(button.clone()),
+        Some(Dialog::ConnectComputer(opened)) => Some(opened.return_focus(s)),
         Some(Dialog::SettingsApproval(button)) => Some(
             crate::panes::settings::approval_review::return_focus(s, tx.window_key(), button),
         ),
@@ -2681,9 +2716,11 @@ fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
             | Dialog::PersonaPublish(_)
             | Dialog::QuickDelete(_)
             | Dialog::RestartAlfonso(_)
+            | Dialog::RestartPart(_)
             | Dialog::CloseAlfonso(_)
             | Dialog::AddPhone(_)
             | Dialog::AccountRemoval(_)
+            | Dialog::ConnectComputer(_)
             // Return updates only from the button itself.
             | Dialog::UpdateAll(_),
         ) => false,
@@ -2854,6 +2891,7 @@ pub(crate) fn poll_agent_dialogs(s: &mut App, tx: &mut Tx) -> bool {
     changed |= crate::panes::sign_ins::versions::poll(s);
     // The waiting settings change's watch and reads, and its review, which
     // closes in every window once the change is approved or undone.
+    changed |= crate::panes::settings::file_change::review_read(s, here);
     changed |= crate::source::settings_waiting::poll(s);
     // Whether settings approval is on, read while Settings is in sight, and
     // the review that turns it on or off, which closes once it is over.

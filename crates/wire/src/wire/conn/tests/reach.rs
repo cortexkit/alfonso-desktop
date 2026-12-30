@@ -23,6 +23,7 @@ use crate::wire::conn::{
 use crate::wire::project_files::Refused;
 
 mod abilities;
+mod harness;
 mod plugins;
 
 #[test]

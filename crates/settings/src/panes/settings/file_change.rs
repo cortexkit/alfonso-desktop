@@ -25,9 +25,10 @@ use crate::settings_card_approval::{Hidden, Plan, Said, hidden_sides};
 use crate::wire::health::ModuleNames;
 use crate::wire::maybe_sent;
 use crate::wire::settings::authors::Attribution;
+use crate::wire::settings::file_change::programs;
 use crate::wire::settings::file_change::{
-    ChangedFile, Loosened, RefusedFile, WaitingProjectFile, capture_files, changed_files, loosened,
-    refused_files, skipped_files,
+    ChangedFile, Loosened, NoCardCode, RefusedFile, WaitingProjectFile, capture_files,
+    changed_files, loosened, refused_files, skipped_files,
 };
 use crate::wire::settings::safety::Direction;
 use crate::wire::settings::{
@@ -37,7 +38,17 @@ use crate::wire::settings::{
 use super::review::{UNTOLD, change_label};
 use super::{apply_label, module_own_name, module_title, text_of, words};
 
+pub mod program_review;
 pub mod writers;
+
+/// Why the change can be reviewed here but did not reach another device.
+pub(super) fn no_card_sentence(code: NoCardCode) -> &'static str {
+    match code {
+        NoCardCode::NoApprovingDevice => "No other device may approve this yet.",
+        NoCardCode::OnlyThisComputer => "This can only be approved on this computer.",
+        NoCardCode::TooManyChanges => "Too many changes for a phone. Review them here.",
+    }
+}
 
 /// The button that approves the change. It opens the computer's own check.
 pub const APPROVE: &str = "Approve";
@@ -281,6 +292,7 @@ pub struct Request {
 }
 
 /// What a read of `config.status` and then `config.plan_get` found.
+#[derive(Clone)]
 pub enum Read {
     /// No change waits in the settings files.
     Nothing,
@@ -323,6 +335,39 @@ pub fn apply_answer(result: Result<(), &CallError>) -> Answer {
     }
 }
 
+pub fn program_apply_answer(result: Result<(), &CallError>) -> Answer {
+    match result {
+        Err(CallError::Module(body)) if body.code == "plan_stale" => Answer::Changed,
+        // The service's free-form text is not part of the program review:
+        // it can contain a value the person hasn't chosen to show.
+        Err(CallError::Module(body))
+            if !matches!(
+                body.code.as_str(),
+                "config_changed_since_review" | "unknown_plan" | "plan_unknown"
+            ) =>
+        {
+            Answer::Refused(
+                refusal_sentence(&body.code)
+                    .unwrap_or("CortexKit couldn’t approve this change.")
+                    .into(),
+            )
+        }
+        Err(error) if !maybe_sent(error) && !matches!(error, CallError::Module(_)) => {
+            Answer::Refused("CortexKit couldn’t approve this change.".into())
+        }
+        _ => apply_answer(result),
+    }
+}
+
+impl Waiting {
+    pub fn applies_programs(&self) -> bool {
+        self.review
+            .as_ref()
+            .and_then(|review| review.change.as_ref())
+            .is_some_and(Change::reviews_programs)
+    }
+}
+
 /// How `config.revert` answered Undo the changes, with a lost answer told as
 /// [`apply_answer`] tells it. A refused file carries its
 /// own reason, which is said as Subconscious gave it: a file left as it
@@ -358,9 +403,10 @@ fn gone(code: &str) -> bool {
 
 /// The change that waits: its plan, and the files the plan's view groups it
 /// by.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct Change {
     pub plan: PlanView,
+    no_card_code: Option<NoCardCode>,
     attribution: Option<Attribution>,
     pub files: Vec<ChangedFile>,
     pub origin: Origin,
@@ -368,26 +414,71 @@ pub struct Change {
     loosened: Vec<Loosened>,
     /// The Approvals list's row for it.
     row: ApprovalRow,
+    programs: Option<Box<Result<programs::Capture, programs::Incomplete>>>,
+}
+
+impl std::fmt::Debug for Change {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.debug_struct("Change")
+            .field("digest", &self.plan.digest)
+            .field("base_revision", &self.plan.base_revision)
+            .field("reviews_programs", &self.reviews_programs())
+            .finish_non_exhaustive()
+    }
 }
 
 impl Change {
     fn new(plan: PlanView, files: Vec<ChangedFile>, origin: Origin) -> Self {
+        let programs = programs::applies(&plan).then(|| Box::new(programs::read(&plan)));
+        let files = match programs.as_deref() {
+            Some(Ok(capture)) => capture.settings_files.clone(),
+            Some(Err(_)) => programs::ordinary_files(&plan).unwrap_or_default(),
+            None => files,
+        };
         let mut change = Self {
             loosened: loosened(&plan),
             attribution: Attribution::from_plan(&plan),
             plan,
+            no_card_code: None,
             files,
             origin,
             row: ApprovalRow::default(),
+            programs,
         };
         let settings = change.settings().len();
         change.row = ApprovalRow {
             digest: change.plan.digest.clone(),
-            question: title(&change.origin.authors, settings),
+            question: change.programs().map_or_else(
+                || title(&change.origin.authors, settings),
+                program_review::title,
+            ),
             about: until_approved(settings),
             agent: change.agent(),
         };
         change
+    }
+
+    fn programs(&self) -> Option<&programs::Capture> {
+        self.programs.as_deref()?.as_ref().ok()
+    }
+
+    pub fn reviews_programs(&self) -> bool {
+        self.programs.is_some()
+    }
+
+    pub fn program_title(&self) -> Option<&str> {
+        self.reviews_programs().then_some(&self.row.question)
+    }
+
+    pub fn covers_program(&self, name: &str) -> bool {
+        self.programs()
+            .is_some_and(|capture| capture.programs.iter().any(|program| program.name == name))
+    }
+
+    fn same_review(&self, other: &Self) -> bool {
+        self.plan.digest == other.plan.digest
+            && self.plan.base_revision == other.plan.base_revision
+            && self.programs == other.programs
     }
 
     /// The Fonso whose creature stands beside the title: the only one that
@@ -470,6 +561,12 @@ impl Change {
 
     fn touches(&self, module: &str) -> bool {
         self.modules().contains(&module)
+            || self.programs().is_some_and(|capture| {
+                capture
+                    .programs
+                    .iter()
+                    .any(|program| program.name == module)
+            })
     }
 
     /// Whether the app has words for when each change takes effect. A
@@ -521,6 +618,7 @@ struct Review {
     /// Waiting for a read before the change shows.
     awaiting: bool,
     outcome: Option<Outcome>,
+    end_seen: bool,
 }
 
 struct Sent {
@@ -631,12 +729,35 @@ impl Waiting {
 
     /// [`Self::read_answered`], with who made the change and why.
     pub fn read_told(&mut self, serial: u64, read: Read, origin: Origin) -> bool {
+        self.finish_read(serial, read, origin, None)
+    }
+
+    /// Takes the plan and the delivery status from the same read.
+    pub fn read_with_card_code(
+        &mut self,
+        serial: u64,
+        read: Read,
+        code: Option<NoCardCode>,
+    ) -> bool {
+        self.finish_read(serial, read, Origin::default(), code)
+    }
+
+    fn finish_read(
+        &mut self,
+        serial: u64,
+        read: Read,
+        origin: Origin,
+        no_card_code: Option<NoCardCode>,
+    ) -> bool {
         if self.reading != Some(serial) {
             return false;
         }
         self.reading = None;
         let found = match read {
             Read::Nothing => Ok(Found::Nothing),
+            Read::Plan(plan) if programs::is_waiting_change(&plan) => Ok(Found::Change(Box::new(
+                Change::new(*plan, Vec::new(), origin),
+            ))),
             Read::Plan(plan) => match changed_files(&plan) {
                 Ok(Some(files)) => Ok(Found::Change(Box::new(Change::new(*plan, files, origin)))),
                 // A plan whose only changes sit in parts that don't run has
@@ -657,7 +778,10 @@ impl Waiting {
             Read::Failed(why) => Err(why),
         };
         match found {
-            Ok(found) => {
+            Ok(mut found) => {
+                if let Found::Change(change) = &mut found {
+                    change.no_card_code = no_card_code;
+                }
                 self.failed = None;
                 self.checking_delivery = false;
                 self.found = Some(found);
@@ -687,6 +811,7 @@ impl Waiting {
             };
             self.lists += 1;
             review.list = self.lists;
+            review.end_seen = false;
             review.came_in = 0;
         } else {
             self.check_review();
@@ -714,6 +839,8 @@ impl Waiting {
         }
         if let Some(Found::Change(current)) = &self.found
             && current.plan.digest != shown.plan.digest
+            && !current.reviews_programs()
+            && !shown.reviews_programs()
             && let Some(more) = current.origin.came_in
         {
             self.lists += 1;
@@ -732,19 +859,24 @@ impl Waiting {
                 review.came_in = 0;
                 review.outcome = Some(Outcome::Gone);
             }
-            Some(Found::Change(current))
-                if current.plan.digest != shown.plan.digest
-                    || current.plan.base_revision != shown.plan.base_revision =>
-            {
+            Some(Found::Change(current)) if !current.same_review(shown) => {
                 review.came_in = 0;
-                review.outcome = Some(Outcome::Gone);
+                review.outcome = Some(if current.reviews_programs() || shown.reviews_programs() {
+                    Outcome::Changed
+                } else {
+                    Outcome::Gone
+                });
             }
-            Some(Found::Change(current)) if current.attribution != shown.attribution => {
-                // A command can finish after the file was read. The plan stays
-                // the same, but a press begun before the new lines appeared
-                // must not land on a button in the rearranged review.
+            Some(Found::Change(current))
+                if current.attribution != shown.attribution
+                    || current.no_card_code != shown.no_card_code =>
+            {
+                // New information can rearrange the review without changing
+                // the plan. A press begun on the old layout must not land on
+                // a button in the new one.
                 self.lists += 1;
                 review.list = self.lists;
+                review.end_seen = false;
                 review.change = Some((**current).clone());
             }
             _ => {}
@@ -777,6 +909,7 @@ impl Waiting {
             came_in: 0,
             awaiting,
             outcome: None,
+            end_seen: false,
         });
     }
 
@@ -793,6 +926,7 @@ impl Waiting {
             came_in: 0,
             awaiting: true,
             outcome: None,
+            end_seen: false,
         });
         true
     }
@@ -820,6 +954,9 @@ impl Waiting {
         match read {
             Read::Nothing => review.outcome = Some(Outcome::Gone),
             Read::Failed(why) => review.outcome = Some(Outcome::Said(why)),
+            Read::Plan(plan) if programs::applies(&plan) => {
+                review.change = Some(Change::new(*plan, Vec::new(), Origin::default()));
+            }
             Read::Plan(plan) => match capture_files(&plan) {
                 Ok(files) => review.change = Some(Change::new(*plan, files, Origin::default())),
                 Err(error) => {
@@ -851,10 +988,7 @@ impl Waiting {
                     .change
                     .as_ref()
                     .zip(self.change())
-                    .is_some_and(|(shown, current)| {
-                        shown.plan.digest == current.plan.digest
-                            && shown.plan.base_revision == current.plan.base_revision
-                    })
+                    .is_some_and(|(shown, current)| shown.same_review(current))
         })
     }
 
@@ -896,6 +1030,7 @@ impl Waiting {
             if !retry_read && !review.awaiting {
                 self.lists += 1;
                 review.list = self.lists;
+                review.end_seen = false;
                 review.change = None;
                 review.outcome = None;
                 review.awaiting = true;
@@ -910,9 +1045,34 @@ impl Waiting {
             review.change = change;
             self.lists += 1;
             review.list = self.lists;
+            review.end_seen = false;
             review.came_in = 0;
         }
         true
+    }
+
+    /// Marks just the list whose last line a drawn frame put in sight.
+    pub fn saw_end(&mut self, list: u64) -> bool {
+        let Some(review) = self.review.as_mut() else {
+            return false;
+        };
+        if review.list != list || review.end_seen {
+            return false;
+        }
+        review.end_seen = true;
+        true
+    }
+
+    pub fn reading_programs(&self) -> Option<u64> {
+        let review = self.review.as_ref()?;
+        (!review.awaiting
+            && !review.end_seen
+            && review.outcome.is_none()
+            && review
+                .change
+                .as_ref()
+                .is_some_and(|change| change.programs().is_some()))
+        .then_some(review.list)
     }
 
     /// The write a press of `act` authorizes at the input gate, while the
@@ -922,14 +1082,20 @@ impl Waiting {
         let change = review.change.as_ref()?;
         if review.awaiting
             || (self.checking_delivery && matches!(review.source, ReviewSource::Card))
+            || (change.reviews_programs()
+                && matches!(review.source, ReviewSource::Card)
+                && (self.reading() || self.failed.is_some()))
             || self.sent.is_some()
             || matches!(&review.outcome, Some(outcome) if !matches!(outcome, Outcome::Said(_)))
             || match act {
-                Act::Approve => !can_approve(
-                    change,
-                    matches!(review.source, ReviewSource::Capture { .. }),
-                ),
-                Act::Undo => !has_review_changes(
+                Act::Approve => {
+                    (change.reviews_programs() && !review.end_seen)
+                        || !can_approve(
+                            change,
+                            matches!(review.source, ReviewSource::Capture { .. }),
+                        )
+                }
+                Act::Undo => !can_undo(
                     change,
                     matches!(review.source, ReviewSource::Capture { .. }),
                 ),
@@ -1085,14 +1251,34 @@ fn has_changes(plan: &PlanView) -> bool {
 }
 
 fn has_review_changes(change: &Change, capture: bool) -> bool {
-    has_changes(&change.plan)
+    change.reviews_programs()
+        || has_changes(&change.plan)
         || (capture && !change.plan.nothing_to_approve && !change.files.is_empty())
 }
 
 /// Whether Approve may be offered for `change`: no refusal, something to
 /// approve ([`has_changes`]), and words for when each change takes effect.
 fn can_approve(change: &Change, capture: bool) -> bool {
-    change.plan.can_apply() && has_review_changes(change, capture) && change.told()
+    let programs_shown = !change.reviews_programs()
+        || change.programs().is_some_and(|capture| {
+            capture
+                .programs
+                .iter()
+                .all(|program| !program.unchecked_file)
+        });
+    change.plan.can_apply()
+        && !change.plan.nothing_to_approve
+        && has_review_changes(change, capture)
+        && change.told()
+        && programs_shown
+}
+
+fn can_undo(change: &Change, capture: bool) -> bool {
+    if change.reviews_programs() {
+        !change.files.is_empty() && !change.plan.nothing_to_approve
+    } else {
+        has_review_changes(change, capture)
+    }
 }
 
 fn waiting_part_lines(plan: &PlanView) -> Vec<String> {
@@ -1116,7 +1302,7 @@ fn operation(act: Act, change: &Change) -> Operation {
 }
 
 fn undo_label(change: &Change) -> &'static str {
-    if change.settings().len() == 1 {
+    if !change.reviews_programs() && change.settings().len() == 1 {
         UNDO_ONE
     } else {
         UNDO
@@ -1205,12 +1391,19 @@ pub struct ReviewView {
     pub title: String,
     /// What the change means until it is approved, once one shows.
     pub about: Option<&'static str>,
+    pub no_card: Option<&'static str>,
     /// The Fonso whose creature stands beside the title.
     pub agent: Option<String>,
     /// That the list grew while it was open.
     pub came_in: Option<String>,
     pub reasons: Vec<Reason>,
     pub groups: Vec<Group>,
+    pub program_blocks: Vec<program_review::Block>,
+    pub program_writers: Option<crate::wire::settings::authors::Writers>,
+    pub program_review: bool,
+    pub approve_name: Option<String>,
+    pub read_to_end: bool,
+    pub undo_note: Option<&'static str>,
     /// The service's sentences for parts that don't run whose changed
     /// settings this plan leaves out. Drawn quietly under `groups`, and
     /// alone (with no buttons, change cards or other lines) when nothing is
@@ -1652,11 +1845,16 @@ impl Waiting {
         let review = self.review.as_ref()?;
         let capture = matches!(review.source, ReviewSource::Capture { .. });
         let change = review.change.as_ref().filter(|_| !review.awaiting);
+        let program_review = change.is_some_and(Change::reviews_programs);
+        let programs = change.and_then(Change::programs);
         let authors = change.map_or(&[][..], |change| change.origin.authors.as_slice());
         let mut view = ReviewView {
             // Before a change shows, only what kind of approval it is.
             title: change.map_or_else(|| ROW_KIND.to_owned(), |change| change.row.question.clone()),
-            about: change.map(|change| change.row.about),
+            about: change
+                .filter(|change| !program_review || !change.files.is_empty())
+                .map(|change| change.row.about),
+            no_card: None,
             agent: change.and_then(|change| change.row.agent.clone()),
             came_in: (review.came_in > 0).then(|| came_in(review.came_in)),
             reasons: authors
@@ -1670,8 +1868,22 @@ impl Waiting {
                 })
                 .collect(),
             groups: change.map_or_else(Vec::new, |change| {
-                groups(change, state, names, project_name, capture)
+                groups(
+                    change,
+                    state,
+                    names,
+                    project_name,
+                    capture || program_review,
+                )
             }),
+            program_blocks: programs.map_or_else(Vec::new, program_review::blocks),
+            program_writers: change
+                .filter(|_| program_review)
+                .and_then(|change| change.attribution.as_ref()?.program_writers()),
+            program_review,
+            approve_name: programs.map(program_review::approve_name),
+            read_to_end: false,
+            undo_note: None,
             waiting_parts: Vec::new(),
             list: review.list,
             told: None,
@@ -1715,7 +1927,16 @@ impl Waiting {
             );
             return Some(view);
         };
-        if !capture && !has_changes(&change.plan) {
+        if program_review
+            && !capture
+            && !self.reading()
+            && let Some(why) = &self.failed
+        {
+            view.failures.push(why.clone());
+            view.review_again = true;
+            return Some(view);
+        }
+        if !capture && !program_review && !has_changes(&change.plan) {
             // The service keeps no plan here to approve or undo. Only its
             // sentences for what still waits in parts that don't run show.
             view.about = None;
@@ -1759,6 +1980,7 @@ impl Waiting {
         }
         view.failures = match &review.outcome {
             None => Vec::new(),
+            Some(Outcome::Changed) if program_review => vec![program_review::PLAN_CHANGED.into()],
             Some(Outcome::Changed) => vec![CHANGED_AGAIN.into()],
             Some(Outcome::Gone) => vec![gone_words().into()],
             Some(Outcome::Lost) => vec![NO_REPLY.into()],
@@ -1768,10 +1990,21 @@ impl Waiting {
                 .map(|file| format!("{}: {}", file_name(&file.path), file.message))
                 .collect(),
         };
+        if program_review && programs.is_none() {
+            view.untold = Some(INCOMPLETE_CAPTURE);
+        }
         view.failures
             .extend(change.plan.refusals.iter().map(|refusal| {
-                refusal_sentence(&refusal.code)
-                    .map_or_else(|| refusal.message.clone(), str::to_owned)
+                refusal_sentence(&refusal.code).map_or_else(
+                    || {
+                        if program_review {
+                            INCOMPLETE_CAPTURE.into()
+                        } else {
+                            refusal.message.clone()
+                        }
+                    },
+                    str::to_owned,
+                )
             }));
         if matches!(
             review.outcome,
@@ -1786,13 +2019,34 @@ impl Waiting {
             }
             return Some(view);
         }
+        view.no_card = change.no_card_code.map(no_card_sentence);
         view.told = told(authors);
         let sending = self.sent.as_ref().map(|sent| sent.request.act);
         view.waiting = match sending {
             Some(Act::Approve) => Some(CHECKING),
             _ => None,
         };
-        view.undo = Some(Button {
+        let undo = can_undo(change, capture);
+        if program_review {
+            view.undo_note = if undo {
+                Some(
+                    if programs.is_some_and(|review| review.programs.is_empty()) {
+                        program_review::MIXED_POLICY_UNDO
+                    } else {
+                        program_review::MIXED_UNDO
+                    },
+                )
+            } else if let Some(programs) = programs {
+                Some(if programs.policy_changed {
+                    program_review::UNDO_POLICY
+                } else {
+                    program_review::UNDO_FILE
+                })
+            } else {
+                None
+            };
+        }
+        view.undo = undo.then(|| Button {
             label: if sending == Some(Act::Undo) {
                 UNDOING
             } else {
@@ -1804,6 +2058,7 @@ impl Waiting {
             label: APPROVE,
             operation: self.operation(Act::Approve),
         });
+        view.read_to_end = view.approve.is_some() && self.reading_programs().is_some();
         Some(view)
     }
 
@@ -1821,10 +2076,13 @@ impl Waiting {
             card.state == "pending"
                 && card.expires_at.is_none_or(|end| end > now)
                 && cards.computer_of(&card.id).is_none()
-                && card
-                    .plan
-                    .as_ref()
-                    .is_some_and(|plan| plan.for_change(&row.digest, change.plan.base_revision))
+                && card.plan.as_ref().is_some_and(|plan| {
+                    if change.reviews_programs() {
+                        plan.points_to_file_change(&row.digest, change.plan.base_revision)
+                    } else {
+                        plan.for_change(&row.digest, change.plan.base_revision)
+                    }
+                })
         });
         Some(match attached {
             Some(card) => Decision::Card(&card.id),
@@ -1835,7 +2093,7 @@ impl Waiting {
     /// The local change's summary, independent of how it can be answered.
     pub fn approval(&self) -> Option<&ApprovalRow> {
         self.change()
-            .filter(|change| has_changes(&change.plan))
+            .filter(|change| has_review_changes(change, false))
             .map(|change| &change.row)
     }
 
@@ -1848,7 +2106,7 @@ impl Waiting {
     /// Whether a waiting change with settings to approve touches `module`.
     pub fn touches(&self, module: &str) -> bool {
         self.change()
-            .is_some_and(|change| has_changes(&change.plan) && change.touches(module))
+            .is_some_and(|change| has_review_changes(change, false) && change.touches(module))
     }
 
     /// The modules a waiting change touches, in the order its review lists
@@ -1863,7 +2121,7 @@ impl Waiting {
     /// approved touches it.
     pub fn banner(&self, module: &str, name: &str) -> Option<Banner> {
         self.change()
-            .filter(|change| has_changes(&change.plan) && change.touches(module))
+            .filter(|change| has_review_changes(change, false) && change.touches(module))
             .map(|_| Banner {
                 title: BANNER_TITLE,
                 body: banner_body(name),

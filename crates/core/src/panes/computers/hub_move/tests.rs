@@ -11,7 +11,7 @@ const WORKSHOP: &str = "4113d54b0b611294b7f595b691c9db54";
 /// Callosum's recorded reply for why this computer isn't paired with the hub.
 fn recorded(reason: &str) -> Inventory {
     let cases: Value =
-        serde_json::from_str(fixture!("hub-conflicts-v1.3-pretag/cases-v1.3.json")).unwrap();
+        serde_json::from_str(fixture!("hub-conflicts-v1.3/cases-v1.3.json")).unwrap();
     let bytes = serde_json::to_vec(&cases[reason]).unwrap();
     let (held, unreadable) = inventory(&bytes).unwrap();
     assert!(unreadable.is_empty(), "{unreadable:?}");

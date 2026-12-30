@@ -338,7 +338,7 @@ fn a_new_hire_uses_the_paired_computers_first_ready_program() {
     ops.push(Op::CoreChatHosts);
     remote.offer(&ops);
     let hosts: Value = serde_json::from_str(include_str!(
-        "../../../fixtures/chat-hosts-v1-pretag/runner-not-answering.json"
+        "../../../fixtures/chat-hosts-v1/runner-not-answering.json"
     ))
     .unwrap();
     remote.reply(Op::CoreChatHosts.name(), bytes(&json!({"result":hosts})));

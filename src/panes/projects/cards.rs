@@ -193,14 +193,18 @@ pub(super) fn column(s: &InWindow, pane: u64, listing: &Listing) -> El {
                     .virtual_rows_version(version),
             )
     };
+    list_column(s, pane, searching.then_some(found_count), lines_el)
+}
+
+pub(super) fn list_column(s: &InWindow, pane: u64, found: Option<usize>, body: El) -> El {
     col()
         .key("projects-list-column")
         .grow(1.)
         .min_w(0.)
         .min_h(0.)
         .gap(S16)
-        .child(search(s, pane, searching.then_some(found_count)))
-        .child(lines_el)
+        .child(search(s, pane, found))
+        .child(body)
 }
 
 // Only this computer's listing supplies folders on cards and workspace headings.
@@ -380,6 +384,7 @@ fn search(s: &InWindow, pane: u64, found: Option<usize>) -> El {
             found.map(|count| line(number(count, "project", "projects"), 12., REGULAR, p.ink_3)),
         );
     row()
+        .key("projects-toolbar")
         .w_full()
         .min_w(0.)
         .center_y()

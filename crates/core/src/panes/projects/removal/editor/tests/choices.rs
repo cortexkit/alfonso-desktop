@@ -370,6 +370,30 @@ fn shared_memories_and_answers_share_one_checkbox_that_counts_as_two() {
     );
 }
 
+/// A project whose nightly tasks never ran has only their schedules among its
+/// records, and those have no count. Without a checkbox they would stay behind.
+#[test]
+fn a_local_group_without_any_count_can_be_chosen_by_the_services_label() {
+    let mut editor = review_with(pair(), |_, module, result| {
+        if module == "magic-context" {
+            group(result, "records")["counts"]["task_runs"] = json!(0);
+            group(result, "notes")["counts"]["notes"] = json!(0);
+        }
+    });
+    for (label, id) in [
+        ("Nightly-task records and code index", GroupId::Records),
+        ("2 project notes", GroupId::Notes),
+    ] {
+        let row = group_choice(label, A, id, false);
+        assert!(
+            sections(&editor).iter().any(|s| s.rows.contains(&row)),
+            "{label}"
+        );
+        let pressed = press(&editor, A, id, true);
+        assert_eq!(editor.toggle(pressed, NOW), Pressed::Changed, "{label}");
+    }
+}
+
 #[test]
 fn a_shared_group_the_computers_report_differently_has_no_checkbox() {
     for (divergent, kind, other, label) in [
@@ -609,6 +633,21 @@ fn a_count_still_comes_in_after_a_change_on_another_computer() {
 }
 
 #[test]
+fn a_checked_chat_without_any_records_shows_no_heading_for_them() {
+    let mut editor = reviewed();
+    check(&mut editor, A, GroupId::QuickSessions, true);
+    let read = editor.reads().pop().unwrap();
+    let bytes = counted(&read, 0, 0, 0, 0);
+    assert_eq!(
+        editor.answer(read.ticket, Ok(bytes), NOW),
+        Answered::Accepted
+    );
+    let sections = sections(&editor);
+    let rows = &section(&sections, "Studio · This computer").rows;
+    assert!(!rows.iter().any(|row| matches!(row, Row::Records(_))));
+}
+
+#[test]
 fn reversing_a_chat_choice_never_restores_its_counts_or_record_choices() {
     let mut editor = reviewed();
     check(&mut editor, A, GroupId::QuickSessions, true);
@@ -797,6 +836,7 @@ fn counts_expire_seven_days_after_they_were_asked_for() {
         Shown::Stopped {
             text: EXPIRED.into(),
             offers_new_review: false,
+            blocked_id: None,
         }
     );
 }

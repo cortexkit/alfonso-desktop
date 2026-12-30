@@ -341,6 +341,21 @@ pub(crate) fn removal_stop(s: &mut App, kind: &str) {
     use alfonso_core::panes::projects::removal::editor::Stop;
 
     scene(s, "project");
+    if kind == "blocked-archived"
+        && let Some(agent) = s.model.agents.iter_mut().find(|agent| agent.name == "Clio")
+    {
+        agent.place = Some(alfonso_core::model::Place {
+            agent_id: agent.id.clone(),
+            status: "archived".into(),
+            holder_name: None,
+            holder_box: None,
+            archive_id: Some("scene-archive-clio".into()),
+            archived_on: None,
+            archived_on_name: Some("This computer".into()),
+            stale: false,
+            moving: None,
+        });
+    }
     let Some(pane) = super::visible(s, s.windows.first_id()) else {
         return;
     };
@@ -358,6 +373,15 @@ pub(crate) fn removal_stop(s: &mut App, kind: &str) {
         "one" => Stop::Unanswered(vec!["vm-scratch".into()]),
         "two" => Stop::Unanswered(vec!["vm-scratch".into(), "Studio".into()]),
         "refused" => Stop::ServiceRefused(vec!["vm-scratch".into()]),
+        "blocked" | "blocked-archived" => Stop::Blocked {
+            name: Some("Clio".into()),
+            id: s
+                .model
+                .agents
+                .iter()
+                .find(|agent| agent.name == "Clio")
+                .map(|agent| agent.id.clone()),
+        },
         _ => unreachable!("unknown removal scene"),
     };
     removal::stopped_scene(s, pane, &project, stop);

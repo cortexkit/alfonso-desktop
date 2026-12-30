@@ -23,7 +23,7 @@ fn case(name: &str) -> Value {
 fn notes_case(name: &str) -> Value {
     let sample: Value = serde_json::from_slice(include_bytes!(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../fixtures/persona-authoring-v1.6/publish.json"
+        "/../../fixtures/persona-authoring-v1.7/publish.json"
     )))
     .unwrap();
     sample["samples"][name].clone()

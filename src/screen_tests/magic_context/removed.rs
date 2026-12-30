@@ -44,7 +44,7 @@ const NEXT_DIGEST: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 macro_rules! delete_sample {
     ($name:literal) => {
         include_str!(concat!(
-            "../../../fixtures/mc-user-commands-leftovers-delete-v1-pretag/",
+            "../../../fixtures/mc-user-commands-leftovers-delete-v1/",
             $name,
             ".json"
         ))

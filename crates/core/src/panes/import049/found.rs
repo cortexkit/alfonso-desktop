@@ -22,7 +22,7 @@ pub const AFTER_MEMORIES: &str = "Subagent chats are never offered. Projects wit
 pub const STORE_PLUGIN: &str =
     "Magic Context 0.49's store, as the plugin left it. It is only read.";
 pub const STORE_NONE: &str = "There's no Magic Context 0.49 store on this computer.";
-pub const STORE_UNREADABLE: &str = "Magic Context 0.49's store is here but can't be read.";
+pub const STORE_UNREADABLE: &str = "The old Magic Context database on this computer can’t be read, so its chats and memories can’t be brought over.";
 pub const SCAN_LATER: &str = "Scan again to check.";
 pub const OPENCODE1: &str = "OpenCode 1";
 pub const COUNT_UNKNOWN: &str =

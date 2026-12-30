@@ -12,7 +12,6 @@ use subc_client_rs::{CallError, CallOptions, SubcConsumer, SubscribeOptions, Sub
 use subc_protocol::ErrorBody;
 use tokio::sync::mpsc;
 
-use super::pairing::CONFIRM_TIMEOUT;
 use super::{Op, call_options, ended, maybe_sent, operator_confirmation, request};
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
@@ -135,24 +134,20 @@ impl Write {
     }
 
     fn options(&self) -> CallOptions {
-        match self {
+        let asks = matches!(
+            self,
             // These calls can wait for an answer to the computer's own prompt.
             Self::Confirm {
                 decision: Decision::Confirm,
                 ..
-            }
-            | Self::PermissionSet { phone: true, .. }
-            | Self::PermissionSet { app: true, .. }
-            | Self::PermissionSet {
-                computer: Some(true),
-                ..
-            }
-            | Self::VaultHoldClear { .. } => CallOptions {
-                timeout: CONFIRM_TIMEOUT,
-                ..Default::default()
-            },
-            _ => call_options(),
-        }
+            } | Self::PermissionSet { phone: true, .. }
+                | Self::PermissionSet { app: true, .. }
+                | Self::PermissionSet {
+                    computer: Some(true),
+                    ..
+                }
+        );
+        super::operation_options(self.op(), call_options(), Some(asks))
     }
 }
 

@@ -12,7 +12,7 @@ use alfonso_chat::list::shared::{Kind, State};
 use alfonso_chat::list::thing::{SentHere, Withdrawal as Line};
 use alfonso_core::panes::chat_files::take_back_operation;
 use alfonso_core::wire::outbox::withdrawal::{
-    Now, Outcome, RequestId, Shows, Step, Withdrawal, WriteId,
+    Now, Outcome, Request, RequestId, Shows, Step, Withdrawal, WriteId,
 };
 use alfonso_core::wire::outbox::{self, Promote, SavedMessage, SendState, Sent};
 use alfonso_core::wire::quick_chat::{QuickChatKey, listed_computer};
@@ -44,7 +44,7 @@ enum Phase {
     Restore(Vec<u8>),
     Store(WriteId),
     Saving(WriteId, Option<crate::snapshot_writer::Queued>),
-    Ask(RequestId),
+    Ask(Request),
     Await(RequestId, mpsc::Receiver<Outcome>),
     Check,
     Return,
@@ -62,7 +62,7 @@ impl Withdrawals {
         let Some(p) = self.pending.iter_mut().find(|p| p.sent.id == id) else {
             return false;
         };
-        let Phase::Ask(number) = p.phase else {
+        let Phase::Ask(request) = &p.phase else {
             return false;
         };
         let (send, receive) = mpsc::channel();
@@ -75,7 +75,7 @@ impl Withdrawals {
             serde_json::json!({"result":body}).to_string(),
         ))
         .unwrap();
-        p.phase = Phase::Await(number, receive);
+        p.phase = Phase::Await(request.number, receive);
         true
     }
 

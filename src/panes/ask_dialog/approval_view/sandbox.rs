@@ -46,7 +46,7 @@ pub(super) fn draw(
     window: [f32; 2],
     record: &Card,
     gone: bool,
-) -> crate::dialog::Surface {
+) -> crate::dialog::Drawing {
     let details = record.sandbox_escape.as_ref().expect("command card");
     let p = &s.palette;
     let clock = opened.card_clock(s);
@@ -97,59 +97,63 @@ pub(super) fn draw(
         .expires_at
         .map(|at| (left_phrase(at, now), at.saturating_sub(now) <= 60_000));
     let head = header(s, &asker, deadline.as_ref(), agent, &icons::USER);
+    let recording = super::spoken::Scope::begin(s, opened, escape::TITLE);
     // What follows the command, whose height says how much of the command
     // itself is still below the edge.
-    let after = col()
-        .key(AFTER)
-        .w_full()
-        .min_w(0.)
-        .gap(S12)
-        // Why the Fonso wants it is what the person decides by, so it comes
-        // before the paths, which can run below the edge.
-        .children((!details.reason.0.is_empty()).then(|| {
-            col()
-                .min_w(0.)
-                .gap(CLEAR)
-                .child(caption(s, "Fonso’s words"))
-                .child(card(marked(s, &details.reason, BODY, false), p))
-        }))
-        .children(details.always.as_ref().map(|always| {
-            card(
+    let after = || {
+        col()
+            .key(AFTER)
+            .w_full()
+            .min_w(0.)
+            .gap(S12)
+            // Why the Fonso wants it is what the person decides by, so it comes
+            // before the paths, which can run below the edge.
+            .children((!details.reason.0.is_empty()).then(|| {
                 col()
-                    .key("sandbox-always-programs")
                     .min_w(0.)
-                    .gap(S6)
-                    .child(labeled(s, "Project", &always.project))
-                    .child(listed(s, "Programs", &always.programs)),
-                p,
-            )
-        }))
-        .children(
-            details
-                .background
-                .then(|| words(s, "Keeps running after you answer.", SMALL, p.ink_2).px(S4)),
-        )
-        .children(
-            record
-                .expires_at
-                .and_then(|at| s.zone().at(clock.our_time(at)))
-                .map(|at| {
-                    let line = format!("Expires at {}.", at.format("%H:%M"));
-                    row()
-                        .key("sandbox-expiry")
+                    .gap(CLEAR)
+                    .child(caption(s, "Fonso’s words"))
+                    .child(card(marked(s, &details.reason, BODY, false), p))
+            }))
+            .children(details.always.as_ref().map(|always| {
+                card(
+                    col()
+                        .key("sandbox-always-programs")
                         .min_w(0.)
-                        .shrink()
                         .gap(S6)
-                        .px(S4)
-                        .center_y()
-                        .child(icon(&icons::CLOCK, 13., p.ink_3))
-                        .child(words(s, &line, SMALL, p.ink_2))
-                }),
-        )
-        .children(
-            (decline && !details.faithful())
-                .then(|| words(s, escape::CANNOT_SHOW, SMALL, p.ink_2).px(S4)),
-        );
+                        .child(labeled(s, "Project", &always.project))
+                        .child(listed(s, "Programs", &always.programs)),
+                    p,
+                )
+            }))
+            .children(
+                details
+                    .background
+                    .then(|| words(s, "Keeps running after you answer.", SMALL, p.ink_2).px(S4)),
+            )
+            .children(
+                record
+                    .expires_at
+                    .and_then(|at| s.zone().at(clock.our_time(at)))
+                    .map(|at| {
+                        let line = format!("Expires at {}.", at.format("%H:%M"));
+                        super::spoken::expiry(&line);
+                        row()
+                            .key("sandbox-expiry")
+                            .min_w(0.)
+                            .shrink()
+                            .gap(S6)
+                            .px(S4)
+                            .center_y()
+                            .child(icon(&icons::CLOCK, 13., p.ink_3))
+                            .child(super::spoken::without(|| words(s, &line, SMALL, p.ink_2)))
+                    }),
+            )
+            .children(
+                (decline && !details.faithful())
+                    .then(|| words(s, escape::CANNOT_SHOW, SMALL, p.ink_2).px(S4)),
+            )
+    };
     let lookalikes = details.lookalikes(run);
     if let Some([_, height]) = rune::memo::layout_size(AFTER) {
         let notes: f32 = [
@@ -191,7 +195,11 @@ pub(super) fn draw(
                     .role("heading")
                     .label_static(escape::TITLE),
                 )
-                .child(words(s, details.warning, BODY, p.ink_2)),
+                .child({
+                    super::spoken::warning(details.warning);
+                    super::spoken::without(|| words(s, details.warning, BODY, p.ink_2))
+                        .key("sandbox-warning")
+                }),
         )
         .child(card(
             col()
@@ -207,19 +215,29 @@ pub(super) fn draw(
             col()
                 .min_w(0.)
                 .gap(CLEAR)
-                .child(caption(s, "Command"))
-                .child(command(s, &details.command))
-                .children(
-                    details
-                        .note
-                        .as_ref()
-                        .map(|note| words(s, note, SMALL, p.ink_2).px(S4).key(NOTE)),
+                .child(
+                    super::spoken::without(|| caption(s, "Command")).key("sandbox-command-caption"),
                 )
-                .children(
-                    lookalikes.map(|note| words(s, note, SMALL, p.ink_2).px(S4).key(LOOKALIKES)),
-                ),
+                .child(command(s, &details.command))
+                .children(details.note.as_ref().map(|note| {
+                    super::spoken::warning(note);
+                    super::spoken::without(|| words(s, note, SMALL, p.ink_2))
+                        .px(S4)
+                        .key(NOTE)
+                }))
+                .children(lookalikes.map(|note| {
+                    super::spoken::warning(note);
+                    super::spoken::without(|| words(s, note, SMALL, p.ink_2))
+                        .px(S4)
+                        .key(LOOKALIKES)
+                })),
         )
-        .child(after);
+        .child(after());
+    let silence = record
+        .no_answer
+        .as_deref()
+        .unwrap_or("If you don't answer: Don't run");
+    let description = recording.finish(s, opened, deadline.as_ref(), Some(silence));
 
     let guidance = target
         .as_ref()
@@ -295,13 +313,7 @@ pub(super) fn draw(
                 .px(S4)
                 .role("status")
         }))
-        .child(super::sections::silence_line(
-            s,
-            record
-                .no_answer
-                .as_deref()
-                .unwrap_or("If you don't answer: Don't run"),
-        ))
+        .child(super::sections::silence_line(s, silence))
         .children(
             notice
                 .filter(|text| Some(*text) != check_notice)
@@ -311,7 +323,7 @@ pub(super) fn draw(
         s,
         opened,
         window,
-        [head, body, foot],
+        ([head, body, foot], description),
         600.,
         escape::TITLE,
         p.paper,
@@ -325,33 +337,47 @@ fn labeled(s: &App, name: &str, value: &CodeLine) -> El {
 /// A name over its paths, one per line and never shortened: a path too
 /// long for the line wraps.
 fn listed(s: &App, name: &str, values: &[CodeLine]) -> El {
-    col()
-        .min_w(0.)
-        .gap(1.)
-        .child(words(s, name, SMALL, s.palette.ink_3))
-        .children(values.iter().map(|value| marked(s, value, CODE, true)))
+    let value = values.iter().map(code_words).collect::<Vec<_>>().join("; ");
+    super::spoken::fact(name, &value);
+    super::spoken::without(|| {
+        col()
+            .key(format!("sandbox-fact-{name}"))
+            .min_w(0.)
+            .gap(1.)
+            .child(words(s, name, SMALL, s.palette.ink_3))
+            .children(values.iter().map(|value| marked(s, value, CODE, true)))
+    })
+}
+
+fn code_words(line: &CodeLine) -> String {
+    line.0.iter().map(|token| token.text.as_str()).collect()
 }
 
 fn command(s: &App, lines: &[CodeLine]) -> El {
+    let command = lines.iter().map(code_words).collect::<Vec<_>>().join("\n");
+    super::spoken::fact("Command", &command);
     let gutter = (lines.len().to_string().len() as f32 * 8.).max(8.);
-    card(
-        col()
-            .key("sandbox-command")
-            .min_w(0.)
-            .children(lines.iter().enumerate().map(|(index, line)| {
-                row()
-                    .key(format!("sandbox-line-{index}"))
-                    .w_full()
-                    .min_w(0.)
-                    .gap(S10)
-                    .items_start()
-                    .child(
-                        words(s, &(index + 1).to_string(), CODE, s.palette.faint_words()).w(gutter),
-                    )
-                    .child(marked(s, line, CODE, true).grow(1.))
-            })),
-        &s.palette,
-    )
+    super::spoken::without(|| {
+        card(
+            col()
+                .key("sandbox-command")
+                .min_w(0.)
+                .children(lines.iter().enumerate().map(|(index, line)| {
+                    row()
+                        .key(format!("sandbox-line-{index}"))
+                        .w_full()
+                        .min_w(0.)
+                        .gap(S10)
+                        .items_start()
+                        .child(
+                            words(s, &(index + 1).to_string(), CODE, s.palette.faint_words())
+                                .w(gutter),
+                        )
+                        .child(marked(s, line, CODE, true).grow(1.))
+                })),
+            &s.palette,
+        )
+    })
 }
 
 fn marked(s: &App, line: &CodeLine, style: TextStyle, code: bool) -> El {

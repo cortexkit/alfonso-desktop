@@ -243,6 +243,11 @@ impl Connection {
                 self.ended_here = false;
                 Next::Connected
             }
+            // A no in the browser ends the attempt like Cancel does here.
+            Event::Refused(refusal) if refusal.declined() => {
+                self.cancel();
+                Next::Nothing
+            }
             Event::Refused(refusal) => {
                 self.fail(&refusal.code, refusal.sentence());
                 Next::Nothing

@@ -5,7 +5,6 @@ use serde_json::{Value, json};
 use subc_protocol::ErrorBody;
 
 use super::*;
-use crate::permission_sign::offer_for_tests;
 
 /// A second key as [`Rules::ready`] gives it here, whichever key it is.
 pub(crate) fn ready(key: ApprovalKey) -> TapKey {
@@ -208,7 +207,6 @@ fn none() -> Value {
 
 #[test]
 fn it_is_read_offered_and_registered_once_here_and_there() {
-    let _offered = offer_for_tests(true);
     let mut rules = rules(&first());
     let key = public(&first());
     pair(&mut rules, LINK);
@@ -245,7 +243,6 @@ fn it_is_read_offered_and_registered_once_here_and_there() {
 /// registered without a question, wherever it is missing.
 #[test]
 fn what_is_kept_is_brought_only_where_it_is_missing_and_once() {
-    let _offered = offer_for_tests(true);
     let mut earlier = rules(&first());
     read(&mut earlier, &none(), None);
     let kept = yes(
@@ -284,7 +281,6 @@ fn what_is_kept_is_brought_only_where_it_is_missing_and_once() {
 /// that lost it meanwhile is left to the approval key's own set-up.
 #[test]
 fn nothing_is_registered_where_the_approval_key_isnt() {
-    let _offered = offer_for_tests(true);
     let mut rules = rules(&first());
     read(&mut rules, &none(), None);
     let offer = rules.offer(&public(&first()), NOW).unwrap();
@@ -329,7 +325,6 @@ fn nothing_is_registered_where_the_approval_key_isnt() {
 
 #[test]
 fn it_ends_with_the_approval_key_and_is_offered_anew() {
-    let _offered = offer_for_tests(true);
     let set_up = || {
         let mut rules = rules(&first());
         read(&mut rules, &none(), None);
@@ -388,7 +383,6 @@ fn it_ends_with_the_approval_key_and_is_offered_anew() {
 /// a paired computer.
 #[test]
 fn a_refused_press_has_every_computer_read_again() {
-    let _offered = offer_for_tests(true);
     let mut rules = rules(&first());
     let key = public(&first());
     pair(&mut rules, LINK);
@@ -415,7 +409,6 @@ fn a_refused_press_has_every_computer_read_again() {
 
 #[test]
 fn it_is_offered_only_where_it_can_be_set_up_and_not_twice_an_hour() {
-    let _offered = offer_for_tests(true);
     let key = public(&first());
     let mut now = rules(&first());
     read(&mut now, &none(), None);
@@ -547,7 +540,6 @@ fn the_recorded_statement_is_taken_with_the_recorded_signature() {
 /// changed is none.
 #[test]
 fn only_the_public_registration_is_kept() {
-    let _offered = offer_for_tests(true);
     let mut rules = rules(&first());
     read(&mut rules, &none(), None);
     let kept = yes(
@@ -586,13 +578,21 @@ fn only_the_public_registration_is_kept() {
 }
 
 #[test]
-fn switched_off_nothing_is_read_or_offered() {
-    let mut rules = rules(&first());
-    assert_eq!(due(&mut rules, NOW), [""; 0]);
-    let _offered = offer_for_tests(true);
-    read(&mut rules, &none(), None);
+fn an_older_vault_is_not_asked_for_a_second_key() {
+    let mut rules = Rules::default();
     let key = public(&first());
-    assert!(rules.offer(&key, NOW).is_some());
-    drop(_offered);
+    rules.observe_here(Now {
+        epoch: Some(EPOCH),
+        first: Some(&key),
+        off: false,
+    });
+    rules.observe_served(
+        EPOCH,
+        Served {
+            vault: false,
+            devices: true,
+        },
+    );
+    assert_eq!(due(&mut rules, NOW), [""; 0]);
     assert!(rules.offer(&key, NOW).is_none());
 }

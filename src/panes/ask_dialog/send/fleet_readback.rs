@@ -12,10 +12,9 @@
 //!
 //! - The filing still waits: nothing changes on the card.
 //! - The filing is gone from a list read whole that declares
-//!   `secret-use-envelope`: the dialog showing it says it no longer waits,
-//!   as an ordinary card's read does, only while the card listed and shown
-//!   under its id is that same filing, or none. A card that replaced it is
-//!   never settled.
+//!   `secret-use-envelope`: only that filing leaves the list. An uncertain
+//!   vault commit still needs the card's status before the dialog says what
+//!   became of it. A card that replaced the filing is never settled.
 //! - Anything else: nothing.
 //!
 //! Either list is read with the features every list read declares, so a
@@ -110,18 +109,20 @@ pub(in crate::panes::ask_dialog) fn start(
         return;
     }
     let now = s.app_clock_ms();
-    let settings = alfonso_core::wire::consent::include_settings(
-        route.computer().is_some(),
-        s.data.approval_keys.settings.asked(),
-    );
+    let features = s
+        .data
+        .approval_keys
+        .settings
+        .features()
+        .for_route(route.computer().is_some());
     let readbacks = &mut s.panes.ask_dialog.fleet_readbacks;
     #[cfg(test)]
     let fold = match &readbacks.declaring {
         Some(features) => Fold::declaring_for_tests(target, now, features),
-        None => Fold::new(target, now, settings),
+        None => Fold::new(target, now, features),
     };
     #[cfg(not(test))]
-    let fold = Fold::new(target, now, settings);
+    let fold = Fold::new(target, now, features);
     readbacks.next += 1;
     let serial = readbacks.next;
     let params = fold.first();
@@ -223,13 +224,23 @@ fn told(s: &mut App, here: WindowId, read: Read, readback: Readback) {
     if read.decline {
         s.panes.ask_dialog.fleet_unresolved.told(&target);
     }
-    if readback == Readback::Absent && !read.decline {
+    let checking = !read.decline
+        && s.panes
+            .ask_dialog
+            .fleet_attempts
+            .statuses()
+            .any(|status| status.target().matches_fleet(&target));
+    if readback == Readback::Absent && !read.decline && !checking {
         s.panes
             .ask_dialog
             .fleet_attempts
             .no_longer_waits(target.card(), target.round());
     }
     if readback == Readback::Absent && still_the_filing(s, here, &read.route, &target) {
+        if checking {
+            // Absence tells us to ask for the card, not why the card went.
+            return super::settle_approval(s, target.card(), target.round());
+        }
         let which = super::holder_or(s, target.card(), here);
         // The vault granted before the choice went, so a card gone from its
         // list after this app's own Allow is that Allow's doing.

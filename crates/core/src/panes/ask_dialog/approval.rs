@@ -16,11 +16,13 @@ use crate::wire::consent::{
 use super::answer::{self, Armed};
 
 pub mod flow_keys;
+pub mod folder_choice;
 pub mod grants;
 pub mod media;
 pub mod more_access;
 pub mod picks;
 pub mod preview;
+pub mod recovery_transfer;
 pub mod replaced;
 pub mod sandbox;
 pub mod sheet;
@@ -569,6 +571,28 @@ pub fn who_asks(
 /// The most lines a prompt may take, at the headline's size and the
 /// dialog's width, and still be an approval's headline.
 pub const HEADLINE_LINES: usize = 2;
+
+/// A compact name for the command, using the same readable tokens the card
+/// draws (including named control characters rather than invisible ones).
+pub fn spoken_command(details: &crate::wire::consent::sandbox_escape::SandboxEscape) -> String {
+    let command = details
+        .command
+        .iter()
+        .map(|line| {
+            line.0
+                .iter()
+                .map(|token| token.text.as_str())
+                .collect::<String>()
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut characters = command.chars();
+    let mut excerpt: String = characters.by_ref().take(600).collect();
+    if characters.next().is_some() {
+        excerpt.push_str(" and more, read it in the card");
+    }
+    excerpt
+}
 
 /// The big line at the top of an approval, and the paragraph under it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

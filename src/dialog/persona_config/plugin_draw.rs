@@ -36,5 +36,10 @@ pub(super) fn listed(s: &App, opened: &Opened) -> Option<(rules::Section, Option
         connected: &connected,
     };
     let switches = opened.switches_over(place.as_ref().map(|place| &place.at));
-    Some((rules::section(&read, &catalog, switches), read_at.cloned()))
+    let gmail = alfonso_core::wire::mail::GMAIL;
+    let off = super::mail_limit::for_row(s, opened, gmail).map(|_| gmail);
+    Some((
+        rules::section_with_off(&read, &catalog, switches, off),
+        read_at.cloned(),
+    ))
 }

@@ -10,6 +10,7 @@ use alfonso_core::approval_registration::{
 };
 use alfonso_core::panes::approval_key::{KeyState, Remote, System};
 use alfonso_core::setting_renewal::{Note, sample};
+use alfonso_core::wire::approvers::ApproverList;
 use alfonso_core::wire::health::ModuleNames;
 use alfonso_core::wire::paired_approval::registration::VouchRefusal;
 use alfonso_core::wire::settings::{Schema, decode_schema};
@@ -320,7 +321,7 @@ fn permissions_long(s: &mut App) {
 }
 
 /// This computer's own entry with its key registered.
-fn new_key(s: &mut App) {
+pub(super) fn new_key(s: &mut App) {
     permissions_here(s);
     s.data.approval_keys.scene_here(HereView {
         key: KeyState::Found {
@@ -332,6 +333,55 @@ fn new_key(s: &mut App) {
         registered: true,
         vault: false,
     });
+}
+
+pub(super) const OWN_KEY: &str = "d4d5a15e3311097ca196aac44f08fd16fc8bb621aae34e95c45d3f81647784c6";
+
+pub(super) fn own_sample(status: &str, revision: &str, other_devices: bool) -> ApproverList {
+    let recorded: Value = serde_json::from_str(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/fixtures/approver-list-v1/two-devices.json"
+    )))
+    .expect("the recorded device list");
+    let mut list: ApproverList = serde_json::from_value(recorded["response"].clone())
+        .expect("the recorded device list reply");
+    if !other_devices {
+        list.keys.retain(|row| row.this_computer);
+    }
+    list.keys
+        .iter_mut()
+        .find(|row| row.id == OWN_KEY)
+        .unwrap()
+        .state = status.into();
+    list.revision = revision.into();
+    list
+}
+
+pub(super) fn own_example(s: &mut App, status: &str, revision: &str, other_devices: bool) {
+    if !s.sample() {
+        return;
+    }
+    new_key(s);
+    if let Some(inventory) = &mut s.data.computers.inventory {
+        inventory.name = Some("Studio".into());
+    }
+    s.data.approval_keys.scene_own_approver(OWN_KEY);
+    let list = &mut s.data.approvers;
+    list.offer(Some(1));
+    let serial = list.reading();
+    list.read(1, serial, Ok(own_sample(status, revision, other_devices)));
+}
+
+fn own_on(s: &mut App) {
+    own_example(s, "taken", "1", false);
+}
+
+fn own_waiting(s: &mut App) {
+    own_example(s, "waiting", "1", false);
+}
+
+fn own_removed(s: &mut App) {
+    own_example(s, "removed", "1", false);
 }
 
 /// The shared settings a replaced key signed, `values`, those at `unticked`
@@ -459,6 +509,9 @@ pub(crate) const SCENES: &[crate::Scene] = &[
     ("computers-permissions-long", permissions_long),
     ("computers-approvals-off", off),
     ("computers-approvals-on", on),
+    ("computers-own-approvals-on", own_on),
+    ("computers-own-approvals-waiting", own_waiting),
+    ("computers-own-approvals-removed", own_removed),
     ("computers-approvals-password", password),
     ("computers-approvals-again", again),
     ("computers-approvals-setting-up", setting_up),

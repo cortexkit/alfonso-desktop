@@ -61,9 +61,9 @@ FILES = {
     "brotli-decompressor */src/bin/*": NONE,
     # The shared action reads the Unicode notice from the crate's component list.
     "cortexkit-occipital-lang */unicode/README.md": NONE,
-    "cortexkit-occipital-lang 0.2.0/licenses/components.json": NONE,
+    "cortexkit-occipital-lang 0.2.3/licenses/components.json": NONE,
     # The shared action includes the Rust library's MIT license in the notices.
-    "cortexkit-tls 0.1.4/LICENSE": NONE,
+    "cortexkit-tls 0.1.5/LICENSE": NONE,
     "hayro-cmap 0.1.2/assets/cmaps.brotli": "Adobe CMap resources",
     "hayro-font 0.6.0/assets/*.pfb": "PDFium standard fonts (Foxit)",
     "hayro-interpret 0.10.0/assets/CGATS001Compat-v2-micro.icc": "Compact ICC Profiles",

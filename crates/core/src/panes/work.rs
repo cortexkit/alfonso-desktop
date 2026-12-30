@@ -359,11 +359,19 @@ pub fn state_of(work: &Work, now: i64, zone: Zone) -> String {
         None if at_spend_limit(work) => {
             crate::panes::spending::pause::worker_state(sentences::Language::English)
         }
-        None => work
-            .run_state
-            .as_ref()
-            .and_then(|state| state.waiting_words(now, zone))
-            .unwrap_or_else(|| state_words(work.shown_state())),
+        None => {
+            if matches!(
+                Phase::of(work.shown_state()),
+                Phase::Waiting | Phase::WorkerWaiting
+            ) && let Some(words) = &work.model_wait
+            {
+                return words.clone();
+            }
+            work.run_state
+                .as_ref()
+                .and_then(|state| state.waiting_words(now, zone))
+                .unwrap_or_else(|| state_words(work.shown_state()))
+        }
     }
 }
 
@@ -503,6 +511,7 @@ mod tests {
             parent: None,
             paused: None,
             run_state: None,
+            model_wait: None,
             spend_limit: None,
             variant: None,
             paused_total_ms: None,

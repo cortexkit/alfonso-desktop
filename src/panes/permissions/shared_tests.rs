@@ -99,6 +99,26 @@ fn says(control: &ElementInfo, words: &str, state: &str) {
 }
 
 #[test]
+fn remote_waiting_signer_names_the_remote_computer() {
+    let fixture = applied();
+    let mut reply = fixture["reply"].clone();
+    let remote = &mut reply["modules"][0]["grants"][0]["fleet"]["computers"][1];
+    remote["state"] = "waiting".into();
+    remote["reason"] = "signer_unknown".into();
+    let mut rt = shared_pane(&reply);
+    press(&mut rt, Key::Down);
+    press(&mut rt, Key::Enter);
+    let sentence = "Juniper doesn’t recognize who signed the approval.";
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    while top_of(&rt, sentence).is_none() {
+        assert!(std::time::Instant::now() < until, "waiting for {sentence}");
+        rt.frame(0.);
+    }
+    assert!(top_of(&rt, "Waiting").is_some());
+    assert!(top_of(&rt, "1 of 2 computers confirmed").is_none());
+}
+
+#[test]
 fn a_shared_row_unfolds_its_computers_by_enter_space_or_pointer_and_says_so() {
     let fixture = applied();
     let mut rt = shared_pane(&fixture["reply"]);
@@ -429,7 +449,7 @@ fn a_dropped_connection_ends_a_revoke_unknown_and_reads_on_the_next_one() {
             revoke,
             (
                 Op::PermissionsList,
-                json!({"method":"permissions.list_all", "params":{"clientFeatures":["email-scope", "email-scope-replies", "last-read-permissions", "incomplete-permissions", "permissions-went-back"]}})
+                json!({"method":"permissions.list_all", "params":{"clientFeatures":["email-scope", "email-scope-replies", "last-read-permissions", "incomplete-permissions", "permissions-went-back", "permissions-sign"]}})
             ),
         ],
         "one whole read on the new connection, and no revoke sent again"

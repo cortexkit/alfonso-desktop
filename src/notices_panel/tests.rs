@@ -560,27 +560,135 @@ fn m_offers_core_mutes_choosing_sends_and_escape_closes_mutes_before_panel() {
 }
 
 #[test]
-fn mark_all_read_takes_one_pointer_press_and_sends_for_each_unmuted_unread_notice() {
+fn mark_all_notices_stays_available_for_off_page_count_and_is_quiet_during_one_mark() {
     let mut rt = prepared();
     rt.update(|s, _| {
         let mut rows = s.data.notices.list();
-        rows.insert(1, notice(4, s.model.now, true));
-        let mut muted = notice(5, s.model.now, true);
-        muted.muted = true;
-        rows.insert(2, muted);
+        rows[0].state = State::Read;
         hold(s, rows, Vec::new(), None);
+        notice_count(s, 49);
     });
     rt.frame(0.);
     open(&mut rt);
+    let through = rt.state.model.now;
     hit(&mut rt, "notices-read-all");
-    assert_eq!(
-        sent(&rt),
-        [
-            (Op::CoreNoticeRead, json!({"noticeId": 3})),
-            (Op::CoreNoticeRead, json!({"noticeId": 4})),
-        ]
-    );
+    assert_eq!(rt.state.notice_calls.as_ref().unwrap().read_all, [through]);
+    assert!(sent(&rt).is_empty());
+    assert_eq!(rt.state.data.notices_unread(), Some(49));
+    hit(&mut rt, "notices-read-all");
+    assert_eq!(rt.state.notice_calls.as_ref().unwrap().read_all, [through]);
+    rt.update(|s, _| *s.data.notices_reading_all = false);
+    rt.frame(0.);
+    assert!(rect_of(&rt, "notices-read-all").is_some());
+    rt.update(|s, _| notice_count(s, 0));
+    rt.frame(0.);
     assert!(rect_of(&rt, "notices-read-all").is_none());
+}
+
+fn notice_count(s: &mut App, count: u64) {
+    crate::shown::ShownBy::apply(&mut s.data.residences, |fleet| {
+        fleet.unread_notices = Some(count);
+        crate::shown::Change::All
+    });
+}
+
+#[test]
+fn mark_all_notices_can_be_confirmed_by_a_screen_reader_for_its_one_cutoff() {
+    use crate::source::screen_reader::played;
+
+    let mut rt = prepared();
+    rt.update(|s, _| {
+        let mut muted_info = notice(3, s.model.now, true);
+        muted_info.muted = true;
+        muted_info.severity = alfonso_core::wire::user_notices::Severity::Info;
+        hold(s, vec![muted_info], Vec::new(), None);
+        notice_count(s, 0);
+    });
+    rt.frame(0.);
+    open(&mut rt);
+    played::begin(&mut rt);
+    assert!(rt.elements().iter().any(|e| {
+        e.key.as_deref() == Some("notices-read-all")
+            && e.label.as_deref() == Some("Mark all notices read")
+    }));
+    let through = rt.state.model.now;
+    drop(crate::gate::take_attempted());
+    played::activate(&mut rt, "notices-read-all");
+    assert!(rt.state.notice_calls.as_ref().unwrap().read_all.is_empty());
+    assert_eq!(played::questions(&rt), ["Mark all notices read"]);
+    assert_eq!(
+        crate::gate::take_attempted(),
+        [rules::read_all_operation(through)]
+    );
+    played::answer(&mut rt, true);
+    assert!(played::says_to_press_again(&rt));
+    rt.update(move |s, _| {
+        let mut rows = s.data.notices.list();
+        rows.insert(0, notice(4, through + 1, true));
+        hold(s, rows, Vec::new(), None);
+    });
+    rt.frame(0.);
+    played::activate(&mut rt, "notices-read-all");
+    assert!(rt.state.notice_calls.as_ref().unwrap().read_all.is_empty());
+    assert_eq!(played::questions(&rt), ["Mark all notices read"; 2]);
+    played::answer(&mut rt, true);
+    played::activate(&mut rt, "notices-read-all");
+    assert_eq!(
+        rt.state.notice_calls.as_ref().unwrap().read_all,
+        [through + 1]
+    );
+}
+
+#[test]
+fn unread_notices_searches_past_empty_pages_instead_of_saying_nothing_unread() {
+    let mut rt = prepared();
+    rt.update(|s, _| {
+        hold(
+            s,
+            vec![notice(3, s.model.now, false)],
+            Vec::new(),
+            Some("older"),
+        );
+        notice_count(s, 1);
+    });
+    rt.frame(0.);
+    open(&mut rt);
+    hit(&mut rt, rules::UNREAD);
+    settle(&mut rt, 3);
+    assert!(top_of(&rt, "Nothing unread.").is_none());
+    assert_eq!(rt.state.notice_calls.as_ref().unwrap().older, ["older"]);
+    rt.update(|s, _| {
+        s.data.notices.more(
+            1,
+            Ok(Page {
+                notices: vec![notice(2, s.model.now - 1, false)],
+                next_cursor: Some("last".into()),
+                ..Page::default()
+            }),
+        )
+    });
+    settle(&mut rt, 3);
+    assert!(top_of(&rt, "Nothing unread.").is_none());
+    assert_eq!(
+        rt.state.notice_calls.as_ref().unwrap().older,
+        ["older", "last"]
+    );
+    rt.update(|s, _| {
+        s.data.notices.more(
+            2,
+            Ok(Page {
+                notices: vec![notice(1, s.model.now - 2, true)],
+                ..Page::default()
+            }),
+        )
+    });
+    settle(&mut rt, 3);
+    assert!(rect_of(&rt, "notice-1").is_some());
+    assert!(top_of(&rt, "Nothing unread.").is_none());
+    assert_eq!(
+        rt.state.notice_calls.as_ref().unwrap().older,
+        ["older", "last"]
+    );
 }
 
 #[test]
@@ -666,6 +774,7 @@ fn a_script_can_open_and_read_the_text_but_no_notice_press_sends() {
         sent(&rt).is_empty(),
         "a window script must not send any notice action"
     );
+    assert!(rt.state.notice_calls.as_ref().unwrap().read_all.is_empty());
     assert!(
         rt.state
             .data

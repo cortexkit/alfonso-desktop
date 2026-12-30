@@ -27,6 +27,8 @@ use crate::panes::catalog::sample_logos;
 use crate::shown;
 use crate::state::{App, SCENE};
 
+pub(in crate::dialog) mod mail_limit;
+
 const CONTACTS: &str = "@cortexkit/ability-contacts";
 const DRIVE: &str = "@cortexkit/plugin-drive";
 

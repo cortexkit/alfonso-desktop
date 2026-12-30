@@ -25,6 +25,8 @@ struct Saved {
     steer: bool,
     at: i64,
     refused: Option<Key>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    repeat_after_lost: bool,
 }
 
 mod files {
@@ -90,6 +92,7 @@ impl MovingSends {
                         steer: sent.steer,
                         at: sent.at,
                         refused: wait.refused.clone(),
+                        repeat_after_lost: sent.uncertain || sent.repeat_after_lost,
                     })
                 })
                 .collect(),
@@ -108,6 +111,7 @@ impl MovingSends {
                 steer,
                 at,
                 refused,
+                repeat_after_lost,
             } = entry;
             if outbox.sent.iter().any(|sent| &sent.id == id) {
                 continue;
@@ -141,6 +145,7 @@ impl MovingSends {
                 readable: Default::default(),
                 into_turn: false,
                 refusal: None,
+                evidence: None,
                 not_before: None,
                 renew: false,
                 promote: Default::default(),
@@ -148,6 +153,7 @@ impl MovingSends {
                 waiting: None,
                 model_list: None,
                 uncertain: false,
+                repeat_after_lost: *repeat_after_lost,
                 resuming: None,
                 listed: Default::default(),
                 earlier_ids: Vec::new(),

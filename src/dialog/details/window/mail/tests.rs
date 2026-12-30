@@ -1,0 +1,642 @@
+use alfonso_core::gate::Gate;
+use alfonso_core::panes::details_dialog::mail::{
+    Answer, Availability, Change, Outcome, Refusal, Request, SignIn, Status,
+};
+use rune::{Key, Runtime};
+
+use super::super::super::tests::{element, key, press, show, text, turn_to, window, window_sized};
+use super::*;
+use crate::screen_tests::{keyboard_at, rect_of, settle};
+use crate::source::mail::{self as service, Call, SignInAnswer, SignInIntent};
+use crate::state::FIRST;
+
+fn wait(rt: &mut Runtime<App>, what: &str, ready: impl Fn(&Runtime<App>) -> bool) {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    while !ready(rt) {
+        assert!(std::time::Instant::now() < until, "didn't reach {what}");
+        settle(rt, 1);
+    }
+}
+
+fn appears(rt: &mut Runtime<App>, words: &str) {
+    wait(rt, words, |rt| text(rt, words));
+}
+
+fn control(rt: &mut Runtime<App>, key: &str) {
+    wait(rt, key, |rt| rect_of(rt, key).is_some());
+}
+
+fn set_up(rt: &mut Runtime<App>, id: &str, picture: u8) {
+    rt.update(|s, _| {
+        s.agent(id).expect("the window has a Fonso");
+        let agent = s
+            .model
+            .agents
+            .iter_mut()
+            .find(|agent| agent.id == id)
+            .unwrap();
+        agent.name = "Mira".into();
+        s.model.now = scenes::NOW;
+        s.data.mail.offer(true);
+        scenes::fill(s, id, "cedar", picture);
+    });
+    show(rt, id);
+    turn_to(rt, Part::Mail);
+}
+
+fn take(rt: &mut Runtime<App>) -> Vec<Call> {
+    let mut calls = Vec::new();
+    rt.update(|s, _| calls = s.data.mail.take_requests());
+    calls
+}
+
+fn reply(rt: &mut Runtime<App>, call: &Call, answer: Answer) {
+    rt.update(|s, tx| service::reply(s, call.ticket, answer, tx));
+}
+
+fn prepared_call(rt: &mut Runtime<App>, window: WindowId) -> Call {
+    wait(rt, "a prepare for the displayed rules", |rt| {
+        shown(&rt.state, window)
+            .and_then(|held| held.window.mail.editor.as_ref())
+            .is_some_and(|editor| editor.attempt.is_some())
+    });
+    take(rt)
+        .into_iter()
+        .find(|call| matches!(call.request, Request::Prepare(_)))
+        .expect("one new prepare request")
+}
+
+fn prepare_as(rt: &mut Runtime<App>, window: WindowId, picture: u8) -> Call {
+    let call = prepared_call(rt, window);
+    let Request::Prepare(request) = &call.request else {
+        unreachable!()
+    };
+    let editor = shown(&rt.state, window)
+        .unwrap()
+        .window
+        .mail
+        .editor
+        .as_ref()
+        .unwrap();
+    let prepared = scenes::prepare(request.clone(), &editor.change.target, picture);
+    reply(rt, &call, Answer::Prepared(Box::new(Ok(prepared))));
+    wait(rt, "the prepared review", |rt| {
+        shown(&rt.state, window)
+            .and_then(|held| held.window.mail.editor.as_ref())
+            .is_some_and(|editor| editor.review.is_some())
+    });
+    call
+}
+
+#[test]
+fn mail_the_seventeen_cases_show_at_both_widths() {
+    for (width, height) in [(1280., 860.), (820., 860.)] {
+        let (mut rt, id, _) = window_sized((width, height));
+        for (case, expected) in [
+            (1, "No addresses assigned"),
+            (2, "Connect a mail account…"),
+            (3, "Connect a mail account…"),
+            (
+                4,
+                "Mail on Birch has two accounts named “Office” with this address.",
+            ),
+            (
+                5,
+                "When Alfonso finds new mail to this address, Mira is told and can read it. Attachments aren’t included.",
+            ),
+            (
+                6,
+                "Alfonso looks only while Mail is open on Birch, so it can miss some.",
+            ),
+            (7, "Subject contains…"),
+            (
+                8,
+                "When Alfonso finds new mail from ada@example.org or bo@example.org with “Invoice” in the subject, Mira is told and can read it. Other mail to this address isn’t passed on. Attachments aren’t included.",
+            ),
+            (9, "This address has to be in To or Cc."),
+            (10, "Limit access and assign"),
+            (
+                11,
+                "Oak is off. Until it confirms the limit, Mira could still read whole mailboxes there.",
+            ),
+            (
+                12,
+                "From ada@example.org or bo@example.org, “Invoice” in the subject · last checked 09:41",
+            ),
+            (
+                13,
+                "Last checked today at 09:41. Alfonso looks less often when this inbox gets a lot of mail.",
+            ),
+            (
+                14,
+                "The wider rule counts for mail that arrives after you save.",
+            ),
+            (15, "Move to Mira"),
+            (16, "Unassign billing@example.com?"),
+            (17, "Google wants you to sign in again."),
+        ] {
+            rt.update(|s, tx| {
+                *s.windows.get_mut(tx.window_key()).picker = Default::default();
+                *s.windows.get_mut(tx.window_key()).menu = None;
+                s.close_dialog(tx.window_key());
+            });
+            set_up(&mut rt, &id, case);
+            if matches!(case, 2 | 3) {
+                control(&mut rt, ASSIGN);
+                press(&mut rt, ASSIGN);
+                if case == 3 {
+                    key(&mut rt, Key::Text("bil".into()));
+                }
+                assert_eq!(rect_of(&rt, "picker-row-2").is_some(), case == 2);
+            } else if matches!(case, 4..=10 | 13..=16) {
+                rt.update(|s, tx| {
+                    let editor = scenes::editor(s, &id, case);
+                    if case == 7 {
+                        *s.windows.get_mut(tx.window_key()).menu = Some(rule_box::menu(&editor));
+                    }
+                    opened_mut(s, tx.window_key()).unwrap().window.mail.editor = Some(editor);
+                });
+            }
+            appears(&mut rt, expected);
+            let copies = rt
+                .elements()
+                .into_iter()
+                .filter(|el| !el.exiting && el.text.as_deref() == Some(expected))
+                .count();
+            assert_eq!(copies, 1, "picture {case} at {width}");
+            if case == 11 {
+                assert!(text(&rt, "Pending. Turn on Oak to finish."));
+                assert!(text(&rt, "All new mail · last checked 09:38"));
+            }
+            assert!(!text(&rt, "Sending"));
+        }
+    }
+}
+
+#[test]
+fn mail_legacy_window_stays_the_same_when_the_capability_is_absent() {
+    let (mut rt, id, _) = window();
+    show(&mut rt, &id);
+    assert!(rect_of(&rt, &super::super::list_key(Part::Mail)).is_none());
+    rt.update(|s, tx| super::super::show(s, Part::Mail, tx));
+    assert_eq!(opened(&rt.state, FIRST).unwrap().window.part, Part::About);
+    assert!(take(&mut rt).is_empty());
+}
+
+#[test]
+fn mail_picker_speaks_both_names_when_the_same_address_can_be_picked_twice() {
+    let (mut rt, id, _) = window();
+    set_up(&mut rt, &id, 1);
+    rt.update(|s, _| {
+        s.data.mail.source_answer(
+            &id,
+            rules::Source::AppleMail,
+            Ok(scenes::renamed_accounts()),
+        );
+        s.data
+            .mail
+            .source_answer(&id, rules::Source::Gmail, Ok(rules::SourceRead::default()));
+    });
+    control(&mut rt, ASSIGN);
+    press(&mut rt, ASSIGN);
+    for words in ["Office · Birch", "Orders · Birch"] {
+        appears(&mut rt, words);
+        assert!(rt.elements().iter().any(|el| !el.exiting
+            && el.label.as_deref().is_some_and(|label| {
+                label.contains(words) && label.contains("orders@example.org")
+            })));
+    }
+}
+
+#[test]
+fn mail_first_read_and_source_failure_do_not_look_empty_or_move_a_row() {
+    let (mut rt, id, _) = window();
+    rt.update(|s, _| s.data.mail.offer(true));
+    show(&mut rt, &id);
+    turn_to(&mut rt, Part::Mail);
+    appears(&mut rt, "Reading mail…");
+    assert!(!text(&rt, rules::EMPTY));
+    let calls = take(&mut rt);
+    let overview = calls
+        .iter()
+        .find(|call| matches!(call.request, Request::Overview { .. }))
+        .unwrap();
+    let (assignments, gmail, apple) = scenes::replies(&id, "cedar", 12);
+    reply(&mut rt, overview, Answer::Overview(Ok(assignments.clone())));
+    occurs_at(&mut rt, "mail-assignment-billing");
+    rt.update(|s, _| {
+        s.data
+            .mail
+            .source_answer(&id, rules::Source::Gmail, Ok(gmail));
+        s.data
+            .mail
+            .source_answer(&id, rules::Source::AppleMail, Ok(apple));
+    });
+    let row = occurs_at(&mut rt, "mail-assignment-billing");
+    rt.update(|s, _| {
+        let mut reply = assignments;
+        reply.rows.reverse();
+        s.data.mail.assignment_answer(&id, Ok(reply));
+        s.data
+            .mail
+            .source_answer(&id, rules::Source::Gmail, Err(Refusal::Other));
+    });
+    appears(&mut rt, rules::UNKNOWN);
+    assert_eq!(rect_of(&rt, "mail-assignment-billing").unwrap()[1], row[1]);
+    assert!(rect_of(&rt, "mail-assignment-repairs").is_some());
+}
+
+fn occurs_at(rt: &mut Runtime<App>, key: &str) -> [f32; 4] {
+    control(rt, key);
+    rect_of(rt, key).unwrap()
+}
+
+#[test]
+fn mail_keyboard_picks_only_an_available_address_and_escapes_one_step() {
+    let (mut rt, id, _) = window_sized((820., 860.));
+    set_up(&mut rt, &id, 2);
+    key(&mut rt, Key::Right);
+    wait(&mut rt, "keyboard on Assign an address", |rt| {
+        keyboard_at(rt).as_deref() == Some(ASSIGN)
+    });
+    key(&mut rt, Key::Enter);
+    control(&mut rt, picker::FIELD);
+    key(&mut rt, Key::Text("bil".into()));
+    let dim = occurs_at(&mut rt, "picker-row-1");
+    crate::screen_tests::click(&mut rt, dim);
+    assert!(rect_of(&rt, picker::FIELD).is_some());
+    assert!(
+        take(&mut rt)
+            .into_iter()
+            .all(|call| !matches!(call.request, Request::Prepare(_)))
+    );
+    key(&mut rt, Key::Enter);
+    control(&mut rt, rule_box::ADD);
+    key(&mut rt, Key::Escape);
+    wait(&mut rt, "Mail list", |rt| {
+        rect_of(rt, ASSIGN).is_some() && rect_of(rt, super::super::BACK).is_none()
+    });
+    assert!(rect_of(&rt, "mail-assignment-repairs").is_some());
+}
+
+#[test]
+fn mail_types_chips_and_offers_to_keep_a_draft_before_leaving_or_closing() {
+    let (mut rt, id, _) = window();
+    set_up(&mut rt, &id, 13);
+    press(&mut rt, "mail-assignment-billing");
+    press(&mut rt, "mail-rule-field-from");
+    wait(&mut rt, "the From input to have the keyboard", |rt| {
+        keyboard_at(rt).as_deref() == Some("mail-rule-field-from")
+    });
+    key(&mut rt, Key::Text("ADA@example.org,".into()));
+    key(&mut rt, Key::Text("new@example.org".into()));
+    key(&mut rt, Key::Enter);
+    let editor = shown(&rt.state, FIRST)
+        .unwrap()
+        .window
+        .mail
+        .editor
+        .as_ref()
+        .unwrap();
+    assert_eq!(
+        editor.change.draft.from.as_deref().unwrap(),
+        ["ada@example.org", "bo@example.org", "new@example.org"],
+        "the remaining input was {:?}",
+        editor.from.text
+    );
+    control(&mut rt, "mail-rule-address-new@example.org");
+    press(&mut rt, COUNTS);
+    appears(&mut rt, "This address has to be in To or Cc.");
+    key(&mut rt, Key::Escape);
+    wait(&mut rt, "the help sheet to close", |rt| {
+        rect_of(rt, COUNTS_SHEET).is_none()
+    });
+    assert!(rect_of(&rt, "mail-rule-address-new@example.org").is_some());
+    key(&mut rt, Key::Escape);
+    appears(&mut rt, detail::LEAVE_TITLE);
+    key(&mut rt, Key::Escape);
+    control(&mut rt, "mail-rule-address-new@example.org");
+    turn_to(&mut rt, Part::About);
+    appears(&mut rt, detail::LEAVE_TITLE);
+    key(&mut rt, Key::Escape);
+    control(&mut rt, "mail-rule-address-new@example.org");
+    press(&mut rt, crate::dialog::CLOSE_BUTTON);
+    control(&mut rt, super::super::closing::KEEP);
+}
+
+#[test]
+fn mail_prepared_assign_and_an_unknown_commit_are_sent_once_and_read_back() {
+    let (mut rt, id, _) = window();
+    set_up(&mut rt, &id, 2);
+    press(&mut rt, ASSIGN);
+    press(&mut rt, "picker-row-0");
+    control(&mut rt, FINAL);
+    let opening_id = rt.state.windows.first_id();
+    assert!(!text(&rt, rules::VERIFY));
+    assert!(element(&rt, |el| el.key.as_deref() == Some(FINAL) && el.disabled).is_some());
+    let prepare = prepare_as(&mut rt, opening_id, 10);
+    assert!(matches!(
+        prepare.request,
+        Request::Prepare(rules::Prepare {
+            change: Change::Assign { .. },
+            ..
+        })
+    ));
+    appears(&mut rt, "Limit access and assign");
+    appears(&mut rt, rules::VERIFY);
+    press(&mut rt, FINAL);
+    let calls = take(&mut rt);
+    assert_eq!(calls.len(), 1);
+    let Request::Commit(commit) = &calls[0].request else {
+        panic!("the final press didn't send a commit")
+    };
+    assert_eq!(commit.review.id, "review-10");
+    assert_eq!(commit.review.digest, "digest-10");
+    assert_eq!(
+        crate::gate::take_authorized().last().unwrap().kind,
+        "desktop.mail_review"
+    );
+    reply(&mut rt, &calls[0], Answer::Commit(Outcome::Unknown));
+    appears(&mut rt, rules::UNCERTAIN);
+    let calls = take(&mut rt);
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].request,
+        Request::Result {
+            request_id: commit.request_id.clone()
+        }
+    );
+    reply(&mut rt, &calls[0], Answer::Result(Outcome::Unknown));
+    press(&mut rt, "mail-cancel");
+    appears(&mut rt, rules::UNCERTAIN);
+    press(&mut rt, ASSIGN);
+    assert!(take(&mut rt).is_empty());
+}
+
+#[test]
+fn mail_two_windows_share_facts_but_never_each_others_review_or_typed_rule() {
+    let (mut rt, id, _) = window();
+    set_up(&mut rt, &id, 13);
+    let first = rt.state.windows.first_id();
+    press(&mut rt, "mail-assignment-billing");
+    press(&mut rt, "mail-rule-remove-Subject contains");
+    prepare_as(&mut rt, first, 14);
+    let drawn = shown(&rt.state, first)
+        .unwrap()
+        .window
+        .mail
+        .editor
+        .as_ref()
+        .unwrap()
+        .review
+        .clone()
+        .unwrap();
+    rt.update(|s, _| s.open_test_window("mail-second"));
+    rt.set_window_key(Some("mail-second"));
+    let second = rt.state.windows.id_of(Some("mail-second"));
+    rt.update(|s, tx| {
+        super::super::super::open(s, &id, tx);
+        super::super::show(s, Part::Mail, tx);
+        *s.windows.get_mut(second).gate = Gate::settled(crate::gate::now(s));
+        review_press(s, &drawn, "Mira", tx);
+    });
+    assert_eq!(
+        shown(&rt.state, second).map(Opened::agent),
+        Some(id.as_str())
+    );
+    assert!(take(&mut rt).is_empty());
+    rt.update(|s, tx| {
+        open_assignment(s, "billing", tx);
+        editor_mut(s, second).unwrap().subject = TextEdit::new("Invoice two");
+        rule_box::changed(s, rules::Field::Subject, false, tx);
+        poll(s, tx);
+    });
+    let second_request = prepare_as(&mut rt, second, 18);
+    assert!(matches!(
+        second_request.request,
+        Request::Prepare(rules::Prepare {
+            change: Change::Rules { .. },
+            ..
+        })
+    ));
+    rt.update(|s, tx| {
+        assert!(
+            !editor_mut(s, second)
+                .unwrap()
+                .review
+                .as_ref()
+                .unwrap()
+                .prepared
+                .verifies
+        );
+        review_press(s, &drawn, "Mira", tx);
+    });
+    assert!(take(&mut rt).is_empty());
+    rt.update(|s, tx| {
+        let (mut assignments, _, _) = scenes::replies(&id, "cedar", 13);
+        assignments.rows[0].key.revision = "another window changed it".into();
+        s.data.mail.assignment_answer(&id, Ok(assignments));
+        review_press(s, &drawn, "Mira", tx);
+    });
+    let subject = &shown(&rt.state, second)
+        .unwrap()
+        .window
+        .mail
+        .editor
+        .as_ref()
+        .unwrap()
+        .subject
+        .text;
+    assert!(subject.contains("two"));
+    assert!(take(&mut rt).is_empty());
+    rt.set_window_key(None);
+    appears(&mut rt, rules::Conflict::AssignmentChanged.words());
+    assert!(rect_of(&rt, "mail-rule-field-subject").is_none());
+    assert!(element(&rt, |el| el.key.as_deref() == Some(FINAL) && el.disabled).is_some());
+}
+
+#[test]
+fn mail_unassign_has_a_separate_review_and_cannot_commit_from_a_look_only_window() {
+    let (mut rt, id, _) = window();
+    set_up(&mut rt, &id, 13);
+    press(&mut rt, "mail-assignment-billing");
+    press(&mut rt, "mail-ask-unassign");
+    appears(&mut rt, "Unassign billing@example.com?");
+    let window = rt.state.windows.first_id();
+    let call = prepare_as(&mut rt, window, 16);
+    assert!(matches!(
+        call.request,
+        Request::Prepare(rules::Prepare {
+            change: Change::Unassign { .. },
+            ..
+        })
+    ));
+    assert!(!text(&rt, rules::VERIFY));
+    rt.update(|s, _| s.windows.first_mut().gate.look_only());
+    press(&mut rt, FINAL);
+    assert!(take(&mut rt).is_empty());
+    appears(&mut rt, "Unassign billing@example.com?");
+}
+
+#[test]
+fn mail_gap_dismissal_binds_the_revision_and_keeps_the_line_until_read_back() {
+    let (mut rt, id, _) = window();
+    set_up(&mut rt, &id, 17);
+    let words = "Checks may have missed mail from 27 Dec, 18:20 to 28 Dec, 09:05.";
+    appears(&mut rt, words);
+    take(&mut rt);
+    press(&mut rt, "mail-dismiss-old");
+    let calls = take(&mut rt);
+    assert_eq!(calls.len(), 1);
+    let Request::GapSeen(gap) = &calls[0].request else {
+        panic!("the acknowledgement wasn't sent")
+    };
+    assert_eq!(gap.assignment.assignment_id, "old");
+    assert_eq!(gap.assignment.revision, "first");
+    assert_eq!(gap.gap_id, "gap-old");
+    reply(&mut rt, &calls[0], Answer::GapSeen(Ok(())));
+    assert!(text(&rt, words));
+    rt.update(|s, _| {
+        let (_, mut gmail, _) = scenes::replies(&id, "cedar", 17);
+        gmail
+            .checks
+            .iter_mut()
+            .find(|row| row.key.assignment_id == "old")
+            .unwrap()
+            .problems
+            .clear();
+        s.data
+            .mail
+            .source_answer(&id, rules::Source::Gmail, Ok(gmail));
+    });
+    wait(
+        &mut rt,
+        "an overview with the acknowledged gap gone",
+        |rt| !text(rt, words) && rect_of(rt, "mail-dismiss-old").is_none(),
+    );
+}
+
+#[test]
+fn mail_wrong_sign_in_keeps_the_expected_mailbox_and_names_the_problem() {
+    let (mut rt, id, _) = window();
+    set_up(&mut rt, &id, 17);
+    take(&mut rt);
+    press(&mut rt, "mail-action-billing");
+    let mut intent = None;
+    rt.update(|s, _| intent = s.data.mail.take_sign_in());
+    let intent = intent.expect("the action opened the exact-mailbox sign-in");
+    assert_eq!(intent.expected_address, scenes::BILLING);
+    assert_eq!(intent.credential.as_deref(), Some("gmail-billing"));
+    rt.update(|s, _| {
+        s.data
+            .mail
+            .sign_in_answer(intent.clone(), SignInAnswer::Closed)
+    });
+    appears(&mut rt, "Google wants you to sign in again.");
+    rt.update(|s, _| {
+        s.data
+            .mail
+            .sign_in_answer(intent, SignInAnswer::AnotherMailbox)
+    });
+    appears(
+        &mut rt,
+        "That’s another mailbox. Sign in as billing@example.com.",
+    );
+    let inbox = rt.state.data.mail.inbox(&id).unwrap();
+    assert_eq!(
+        inbox
+            .overview
+            .as_ref()
+            .unwrap()
+            .assignment("billing")
+            .unwrap()
+            .mailbox
+            .address,
+        scenes::BILLING
+    );
+    assert!(take(&mut rt).is_empty());
+}
+
+#[test]
+fn mail_copy_and_missing_sign_ins_and_an_address_on_another_computer_are_distinct() {
+    let (mut rt, id, _) = window();
+    set_up(&mut rt, &id, 17);
+    rt.update(|s, _| {
+        let (_, mut gmail, _) = scenes::replies(&id, "cedar", 17);
+        gmail
+            .checks
+            .iter_mut()
+            .find(|row| row.key.assignment_id == "billing")
+            .unwrap()
+            .problems = vec![Status::SignInNeeded(SignIn::Copy(scenes::computer(
+            "Studio", false,
+        )))];
+        gmail.addresses.rows[0].availability = Availability::Elsewhere;
+        gmail.addresses.rows[0].mailbox.computer = scenes::computer("Oak", false);
+        s.data
+            .mail
+            .source_answer(&id, rules::Source::Gmail, Ok(gmail));
+    });
+    appears(&mut rt, "Google wants you to sign in again on Studio.");
+    assert!(rect_of(&rt, "mail-action-billing").is_none());
+    press(&mut rt, ASSIGN);
+    key(&mut rt, Key::Text("bil".into()));
+    let reason = "This mail is only in Gmail on Oak.";
+    wait(&mut rt, "the reason the address is dimmed", |rt| {
+        element(rt, |el| {
+            el.text
+                .as_deref()
+                .is_some_and(|text| text.starts_with("Mira works on ") && text.ends_with(reason))
+        })
+        .is_some()
+    });
+    assert!(
+        element(&rt, |el| el.key.as_deref() == Some("picker-row-0")
+            && el
+                .label
+                .as_deref()
+                .is_some_and(|label| label.ends_with(reason)))
+        .is_some()
+    );
+    key(&mut rt, Key::Enter);
+    assert!(rect_of(&rt, picker::FIELD).is_some());
+    key(&mut rt, Key::Escape);
+    key(&mut rt, Key::Escape);
+    rt.update(|s, _| {
+        let (_, mut gmail, _) = scenes::replies(&id, "cedar", 17);
+        gmail
+            .checks
+            .iter_mut()
+            .find(|row| row.key.assignment_id == "billing")
+            .unwrap()
+            .problems = vec![Status::SignInNeeded(SignIn::Removed)];
+        s.data
+            .mail
+            .source_answer(&id, rules::Source::Gmail, Ok(gmail));
+    });
+    appears(&mut rt, "Gmail isn’t connected any more.");
+    press(&mut rt, "mail-action-billing");
+    let mut intent = None;
+    rt.update(|s, _| intent = s.data.mail.take_sign_in());
+    assert!(
+        matches!(intent, Some(SignInIntent { credential: None, expected_address, .. }) if expected_address == scenes::BILLING)
+    );
+}
+
+#[test]
+fn mail_for_a_fonso_on_a_paired_computer_asks_nothing_and_offers_nothing() {
+    let (mut rt, id, _) = window();
+    show(&mut rt, &id);
+    rt.update(|s, _| {
+        let elsewhere = crate::dialog::details::scenes::elsewhere::away(s, "Studio", true).unwrap();
+        assert_eq!(elsewhere, id);
+        crate::dialog::details::scenes::elsewhere::rename(s, &id, "Mira");
+        s.data.mail.offer(true);
+    });
+    control(&mut rt, &super::super::list_key(Part::Mail));
+    turn_to(&mut rt, Part::Mail);
+    appears(&mut rt, "Mail for Mira is set up in Alfonso on Studio.");
+    assert!(rect_of(&rt, ASSIGN).is_none());
+    assert!(!text(&rt, rules::EMPTY));
+    assert!(take(&mut rt).iter().all(|call| call.agent != id));
+}

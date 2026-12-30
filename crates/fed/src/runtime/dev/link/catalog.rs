@@ -184,12 +184,23 @@ impl CatalogWatch {
                 )
             })
             .collect();
+        let provisions = catalog
+            .modules
+            .into_iter()
+            .filter(|module| {
+                self.operations
+                    .iter()
+                    .any(|op| module.module_id == op.module)
+            })
+            .map(|module| (module.module_id, module.provides))
+            .collect();
         CatalogView {
             link: self.link.clone(),
             session,
             route_generation,
             generation: catalog.generation,
             offers,
+            provisions,
         }
     }
 }
@@ -209,6 +220,7 @@ pub struct CatalogView {
     route_generation: u64,
     generation: u64,
     offers: Arc<[(CatalogOp, Arc<AtomicBool>)]>,
+    provisions: Arc<[(String, Vec<String>)]>,
 }
 
 impl CatalogView {
@@ -219,6 +231,13 @@ impl CatalogView {
     pub fn offers(&self, op: CatalogOp) -> bool {
         self.token(op)
             .is_some_and(|valid| valid.load(Ordering::Acquire))
+    }
+
+    /// Capabilities carried by the applied catalog for the modules being watched.
+    pub fn provides(&self, module: &str, capability: &str) -> bool {
+        self.provisions.iter().any(|(id, capabilities)| {
+            id == module && capabilities.iter().any(|offered| offered == capability)
+        })
     }
 
     fn token(&self, op: CatalogOp) -> Option<&Arc<AtomicBool>> {

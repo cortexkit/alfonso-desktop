@@ -2,7 +2,7 @@ use serde_json::{Value, json};
 use subc_client_rs::CallError;
 use tokio::time::{Instant, timeout_at};
 
-use super::super::{Conn, Op, call_options, features_on};
+use super::super::{Conn, Features, Op, call_options, features_on};
 use super::{ListEvidence, ListPageMode, ObservedRead, ReadEvidence, ReadKind, ReadStart};
 
 pub(in crate::wire::consent) async fn call_list_page(
@@ -27,7 +27,7 @@ const LIST_TIMEOUT: &str = "the pending card list timed out";
 pub async fn read_grant_list(
     conn: Conn,
     start: ReadStart,
-    settings: bool,
+    features: Features,
 ) -> (ReadStart, Option<ObservedRead>) {
     if start.display
         || !matches!(start.kind, ReadKind::List)
@@ -37,8 +37,12 @@ pub async fn read_grant_list(
     }
 
     let deadline = Instant::now() + call_options().timeout;
-    let settings = super::super::include_settings(conn.paired_fingerprint().is_some(), settings);
-    let evidence = match timeout_at(deadline, read_grant_pages(&conn, deadline, settings)).await {
+    let evidence = match timeout_at(
+        deadline,
+        read_grant_pages(&conn, deadline, features.on(&conn)),
+    )
+    .await
+    {
         Ok(Ok(list)) if Instant::now() < deadline => ReadEvidence::List(list),
         Ok(Err(reason)) => ReadEvidence::ListFailed(reason),
         Ok(Ok(_)) | Err(_) => ReadEvidence::ListFailed(LIST_TIMEOUT.into()),
@@ -50,9 +54,9 @@ pub async fn read_grant_list(
 async fn read_grant_pages(
     conn: &Conn,
     deadline: Instant,
-    settings: bool,
+    features: Features,
 ) -> Result<ListEvidence, String> {
-    let features = features_on(settings);
+    let features = features_on(features);
     let mut list = ListEvidence::default();
     let mut continuation = None;
     let mut seen = Vec::new();

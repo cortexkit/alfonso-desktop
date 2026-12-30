@@ -870,11 +870,10 @@ fn draw_trailing(s: &App, waiting: &Waiting, compact: bool) -> Vec<El> {
     bar
 }
 
-/// The rail: its header (the title, Filter and sort, and New, with the tag
-/// of an applied filter; collapsed, one button for both), then the window's
-/// Alfonsos in the order its rail list sets (or, when its filter matches
-/// none, words saying so and a button that clears it) and any the view
-/// shows from outside it, the line the person drags to share the rail, then
+/// The rail: its header, then the window's Alfonsos in order, including any
+/// the view shows from outside the filter. Below the last Alfonso the open
+/// rail says how many the filter hides and offers to show them. Then come
+/// the line the person drags to share the rail,
 /// the places with Settings last (those past the line folded into More),
 /// and the switch between the rail's two widths. Collapsed, it shows
 /// creatures and icons; open, also names and what each Alfonso runs in.
@@ -929,9 +928,6 @@ fn rail_body(s: &InWindow, holds: &[(String, RailHold)], height: f32) -> El {
     let mut list = Vec::new();
     let mut first_workspace = true;
     let laid = lay_out(&s.model, &s.window().rail_list, &shown);
-    // A filter that matches no Alfonso says so where the Alfonsos would be,
-    // above any the view shows from outside it, once the fleet has answered.
-    let unmatched = laid.stops.is_empty() && rail::filter_answered(s, window);
     // While the Sessions list shows, no Fonso row is built.
     let rows = if sessions { Vec::new() } else { laid.rows };
     let mut lines = rows.into_iter().peekable();
@@ -1043,10 +1039,27 @@ fn rail_body(s: &InWindow, holds: &[(String, RailHold)], height: f32) -> El {
             }
         }
     }
-    let alfonsos = col()
-        .key(rail::sight::LIST)
+    let summary = if open && !sessions {
+        rail::filter_summary(s, laid.hidden, laid.hidden_waiting)
+    } else {
+        None
+    };
+    // Keep Show all in the same scroll and focus group as the rows, but
+    // outside the listbox: it's an action, not an Alfonso to select.
+    let gap = if open { S2 } else { S6 };
+    let show_rows = !list.is_empty() || summary.is_none();
+    let rows = col()
+        .key("rail-fonso-rows")
         .role("listbox")
         .label("Fonsos")
+        .orientation(Orientation::Vertical)
+        .w_full()
+        .gap(gap)
+        .shrink_by(0.)
+        .on_focus_within_change(crate::rail::split::alfonso_keyboard);
+    let rows = if open { rows } else { rows.items_center() }.children(list);
+    let alfonsos = col()
+        .key(rail::sight::LIST)
         .orientation(Orientation::Vertical)
         .focus_group()
         .w_full()
@@ -1055,16 +1068,11 @@ fn rail_body(s: &InWindow, holds: &[(String, RailHold)], height: f32) -> El {
         .pt(S4)
         .pb(S8)
         .px(if open { S8 } else { 0. })
-        .gap(if open { S2 } else { S6 })
-        .scroll(rune::ScrollSpec::default());
-    let alfonsos = crate::ui::scroll_edge_fade(alfonsos, rail::sight::FADE)
-        .on_focus_within_change(crate::rail::split::alfonso_keyboard);
-    let alfonsos = if open {
-        alfonsos
-    } else {
-        alfonsos.items_center()
-    }
-    .children(list);
+        .gap(gap)
+        .scroll(rune::ScrollSpec::default())
+        .children(show_rows.then_some(rows))
+        .children(summary);
+    let alfonsos = crate::ui::scroll_edge_fade(alfonsos, rail::sight::FADE);
     // The fixed rows leave the rest to the Alfonsos and places. Fold the
     // places before layout: waiting for the first layout let the last row
     // cover the rail switch for a frame, including on a resize. The
@@ -1074,14 +1082,10 @@ fn rail_body(s: &InWindow, holds: &[(String, RailHold)], height: f32) -> El {
     let room = height - TITLE_BAR - STATUS_BAR - top - foot_height;
     let parts = col().key("rail-parts").w_full().grow(1.).min_h(0.);
     let parts = if open { parts } else { parts.items_center() };
-    // The Sessions list ignores the Fonso filter, so it never says that
-    // nothing matches it.
     let parts = if sessions {
         parts.child(rail::sessions::list(s))
     } else {
-        parts
-            .children(unmatched.then(|| no_matches(s, open)))
-            .child(alfonsos)
+        parts.child(alfonsos)
     }
     .child(crate::rail::split::line(s))
     .child(crate::rail::split::places_part(s, room));
@@ -1120,37 +1124,10 @@ fn rail_body(s: &InWindow, holds: &[(String, RailHold)], height: f32) -> El {
     if !open {
         rail = rail.items_center();
     }
-    rail.child(rail::head::draw(s))
+    rail.child(rail::head::draw(s, laid.hidden_waiting))
         .child(parts)
         .child(el().h(S10))
         .child(foot)
-}
-
-/// What the rail shows in place of its Alfonsos when the window's filter
-/// matches none of them: open, the words and a Clear filters button;
-/// collapsed, with no room for words, one button that says both when
-/// spoken or pointed at. It stands outside the list of Alfonsos, so the
-/// keys of a rail Alfonso are never offered on it.
-fn no_matches(s: &InWindow, open: bool) -> El {
-    if open {
-        return rail::no_matches(s, "rail-no-matches".to_owned(), rail::RAIL_CLEAR);
-    }
-    let drawn = s.window().rail_list.choices.clone();
-    rail_button(
-        rail::clear_key(rail::RAIL_CLEAR, &drawn),
-        rail::NO_MATCHES_CLEAR,
-        &icons::X,
-        false,
-        false,
-        None,
-        &s.palette,
-    )
-    .keyboard_focus_only()
-    .preserve_focus_on_press(true)
-    .help(rail::NO_MATCHES_CLEAR)
-    .on_press(move |s: &mut App, tx: &mut rune::Tx| {
-        rail::clear_filters(s, tx, &drawn);
-    })
 }
 
 /// The columns beside a report in the open rail, one for each level it is
@@ -1460,7 +1437,10 @@ fn rail_alfonso(
             .and_then(|row| row.switch.as_ref()),
     )
     .or_else(|| alfonso_core::panes::details_dialog::computer::rail_line(agent.place.as_ref()));
-    let stopped = (start.is_none() && moving.is_none())
+    let pause = (start.is_none() && moving.is_none() && agent.paused.is_some())
+        .then(|| alfonso_core::panes::alfonso::pause_words(agent, s.shown_now(), s.zone()))
+        .flatten();
+    let stopped = (start.is_none() && moving.is_none() && pause.is_none())
         .then(|| s.stopped_by_error(&agent.id))
         .flatten();
     let working = start.is_none()
@@ -1515,6 +1495,12 @@ fn rail_alfonso(
             || words.clone(),
             |status| format!("{}. {words}", status.trim_end_matches('.')),
         ));
+    }
+    if let Some(pause) = &pause {
+        status = Some(match status {
+            Some(status) => format!("{}. {}", status.trim_end_matches('.'), pause.explanation()),
+            None => pause.explanation().to_owned(),
+        });
     }
     let spoken = status.as_ref().map_or_else(
         || agent.name.clone(),
@@ -1714,10 +1700,11 @@ fn rail_alfonso(
                     .help(mark.help()),
             ),
         );
-    } else if !harness.is_empty() {
+    } else if pause.is_some() || !harness.is_empty() {
+        let line = pause.map_or(harness, |pause| pause.line);
         chips.push(
             last_chip.child(
-                label(harness, LINE_TEXT, ui::REGULAR, p.ink_3)
+                label(line, LINE_TEXT, ui::REGULAR, p.ink_3)
                     .min_w(0.)
                     .shrink()
                     .truncate(),

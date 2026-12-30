@@ -183,6 +183,7 @@ fn next_revision() -> u64 {
 #[derive(Debug)]
 pub struct Shared {
     draft: Draft,
+    pub removals: crate::panes::chat_files::removals::History,
     revision: u64,
     /// The revision at which the words or quotes last changed. A change to
     /// what goes out with them moves `revision` alone, so a window keeps its
@@ -211,6 +212,7 @@ impl Shared {
         let revision = next_revision();
         Self {
             draft,
+            removals: Default::default(),
             revision,
             words_at: revision,
         }
@@ -274,6 +276,7 @@ impl Shared {
         if self.revision != sent {
             return false;
         }
+        self.removals.clear();
         self.set(Draft::default());
         true
     }

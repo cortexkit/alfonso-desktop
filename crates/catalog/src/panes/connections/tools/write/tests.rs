@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use serde_json::{Value, json};
 use subc_protocol::ErrorBody;
 
@@ -110,11 +112,13 @@ fn each_change_that_can_lift_a_restriction_waits_for_this_computers_confirmation
         );
     }
     assert_eq!(
-        Deadline::Confirmation.options().timeout,
+        Deadline::Confirmation
+            .options(Op::ConnectionsToolsSet)
+            .timeout,
         Duration::from_secs(300)
     );
     assert_eq!(
-        Deadline::Ordinary.options().timeout,
+        Deadline::Ordinary.options(Op::ConnectionsToolsSet).timeout,
         crate::wire::call_options().timeout
     );
 }

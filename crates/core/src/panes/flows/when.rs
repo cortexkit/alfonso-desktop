@@ -47,6 +47,27 @@ pub(crate) fn shape(when: &When) -> Shape<'_> {
     }
 }
 
+/// The instant at which `flow` runs, when it runs at one instant alone.
+pub(super) fn only_time(flow: &Flow) -> Option<i64> {
+    let schedule = flow.display.when.as_ref()?.schedule.as_ref()?;
+    (schedule.cron.is_none() && schedule.interval.is_none())
+        .then(|| schedule.at_ms())
+        .flatten()
+}
+
+pub const TIME_PASSED: &str = "Scheduled time passed";
+
+/// A one-time schedule can be in the past with no completed run. Allow
+/// three minutes for a late start before saying the scheduled time passed;
+/// the listing doesn't tell us whether a late run is already pending.
+pub(crate) fn missed(flow: &Flow, now: i64) -> bool {
+    const LATE_MS: i64 = 3 * 60 * 1000;
+    flow.state == "enabled"
+        && flow.hold.is_none()
+        && flow.last_run.is_none()
+        && only_time(flow).is_some_and(|at| at.saturating_add(LATE_MS) < now)
+}
+
 /// The viewer's time zone by its IANA name, such as "Europe/Madrid", which a
 /// schedule's own zone is compared with. Tests and pictures run in UTC.
 pub fn zone_name(zone: Zone) -> String {

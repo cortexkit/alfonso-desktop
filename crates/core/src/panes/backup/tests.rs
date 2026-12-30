@@ -57,6 +57,28 @@ fn overview(state: &str) -> Overview {
 }
 
 #[test]
+fn backup_notice_only_names_when_the_folder_was_saved_if_known() {
+    let all: Value = serde_json::from_str(include_str!(
+        "../../../../../fixtures/engram-folder-did-not-fit-1230-pretag/replies.json"
+    ))
+    .unwrap();
+    let make_head = |name| {
+        let reply = &all[name]["reply"]["result"];
+        let overview = body(reply.to_string().as_bytes(), "overview").unwrap();
+        head(&overview, AT, UTC)
+    };
+    let known = make_head("overview-project-folder-did-not-fit");
+    assert_eq!(
+        known.last_saved.as_deref(),
+        Some("Last saved Thursday 08:00")
+    );
+    let missing = make_head("overview-project-folder-never-saved");
+    assert!(known.notice.is_some());
+    assert_eq!(known.notice, missing.notice);
+    assert_eq!(missing.last_saved, None);
+}
+
+#[test]
 fn backup_head_says_up_to_date_with_the_last_and_next_backup() {
     let head = head(&sample("overview"), AT + HOUR, UTC);
     assert_eq!(
@@ -376,6 +398,7 @@ fn backup_forecast_falls_back_to_the_whole_english_sentence() {
 #[test]
 fn backup_forecast_words_soon_full_and_still() {
     let usage = |forecast: Option<Forecast>| Usage {
+        max_quota_bytes: None,
         used_bytes: Some(1),
         limit_bytes: Some(2),
         live_bytes: None,
@@ -960,6 +983,12 @@ fn backup_ended_restore_says_what_came_back_and_where() {
     assert_eq!(line.title, "Restored tree");
     assert_eq!(line.lines, ["2 files into ~/Restored/tree 2027-01-15."]);
     assert_eq!(line.buttons, [Button::Show, Button::Done]);
+    // "Copy to a folder…" never says that something was restored.
+    let mut copied = job.clone();
+    copied.copy = true;
+    let copied = jobs::line(&copied, Some("/home/me"));
+    assert_eq!(copied.title, "Copied tree");
+    assert_eq!((copied.look, copied.lines), (Look::Done, line.lines));
     // An ending holds: a late answer to an earlier read can't undo it.
     assert!(!job.apply(running((1, 2), (1, 2))));
     assert!(!job.lose());
@@ -1094,7 +1123,7 @@ fn backup_refusals_read_plainly() {
     );
     assert_eq!(
         DIALOG_SAYS,
-        "The files go into this folder. Nothing outside it changes, and CortexKit goes on with the data it has. Restore asks you to verify it\u{2019}s you first."
+        "The files go into this folder. Nothing outside it changes, and CortexKit goes on with the data it has. This computer asks you to verify it\u{2019}s you first."
     );
     assert_eq!(
         jobs::refusal(Action::Restore, &refusal_of("restore-busy")),

@@ -11,6 +11,15 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use super::reach::Away;
+use super::step_feed::{self, Detail, Wanted};
+use super::{Data, Live};
+use crate::{
+    panes::cache::{let_go, wants_older},
+    shown::{Change, Shown, ShownBy},
+    state::App,
+    views::{Component, NodeView as _},
+};
 use alfonso_core::panes::cache::{self, not_yet};
 use alfonso_core::wire::{
     bindings::{BindingState, Computer},
@@ -18,18 +27,9 @@ use alfonso_core::wire::{
     residence::Residences,
     steps::{
         self, FeedState, Steps,
-        history::{History, Loaded, Read, Refusal, Reply, Session},
+        current::Version,
+        history::{Compact, Edge, History, Loaded, Read, Refusal, Reply, Session},
     },
-};
-use tokio::task::AbortHandle;
-
-use super::reach::Away;
-use super::{Data, Live};
-use crate::{
-    panes::cache::{let_go, wants_older},
-    shown::{Change, Shown, ShownBy},
-    state::App,
-    views::{Component, NodeView as _},
 };
 
 pub(super) type Answer = (Read, Result<Reply, Refusal>);
@@ -52,7 +52,10 @@ pub(crate) struct Feed {
     /// Tells this feed from an earlier one of the same computer, so what
     /// the earlier one sent after it was let go is dropped.
     number: u64,
-    task: AbortHandle,
+    chart: step_feed::Chart,
+    details: step_feed::Details,
+    legacy: bool,
+    followed_chart: bool,
     steps: Steps,
 }
 
@@ -69,7 +72,7 @@ impl Feeds {
     pub(crate) fn of(&self, fingerprint: &str, link: &Arc<dyn PairedLink>) -> Option<&Steps> {
         self.by_computer
             .get(fingerprint)
-            .filter(|feed| Arc::ptr_eq(&feed.link, link))
+            .filter(|feed| Arc::ptr_eq(&feed.link, link) && (feed.legacy || feed.followed_chart))
             .map(|feed| &feed.steps)
     }
 
@@ -93,8 +96,11 @@ impl Feeds {
     fn apply(&mut self, fingerprint: &str, number: u64, event: steps::Event) -> bool {
         match self.by_computer.get_mut(fingerprint) {
             Some(feed) if feed.number == number => {
-                feed.steps.apply(event);
-                true
+                let new_chart =
+                    !feed.followed_chart && matches!(event, steps::Event::Strategy(Some(_)));
+                feed.followed_chart |= new_chart;
+                let changed = feed.steps.receive(event) || new_chart;
+                feed.steps.publish().is_some() || changed
             }
             _ => false,
         }
@@ -116,6 +122,7 @@ struct CachePanes {
     shown: HashSet<String>,
     /// Those in sight whose pane came near the oldest steps held.
     near_oldest: HashSet<String>,
+    details: HashMap<String, bool>,
 }
 
 impl CachePanes {
@@ -143,6 +150,18 @@ impl CachePanes {
                         }
                     }
                     panes.held.insert(agent.to_owned());
+                    if let Some(demand) = s
+                        .windows
+                        .get(window)
+                        .panes
+                        .cache
+                        .demands
+                        .borrow()
+                        .get(&pane)
+                        .filter(|demand| demand.key == agent && demand.details)
+                    {
+                        *panes.details.entry(agent.to_owned()).or_default() |= demand.full;
+                    }
                 }
             }
         }
@@ -158,6 +177,76 @@ fn home<'a>(
 }
 
 impl Data {
+    pub(crate) fn set_step_log_details(&mut self, keys: &HashSet<(String, String)>) {
+        self.step_feed.logs = keys
+            .iter()
+            .filter(|key| !self.chat_elsewhere(key))
+            .filter_map(|(harness, id)| {
+                Some((id.clone(), (Session::for_chat(harness, id)?, false)))
+            })
+            .collect();
+    }
+
+    fn cache_feed(&self, agent: &str) -> Option<&Steps> {
+        if self.elsewhere(agent) {
+            self.remote_feed(agent)
+        } else {
+            Some(&*self.steps)
+        }
+    }
+
+    fn only_compact_steps(&self, agent: &str) -> bool {
+        let feed = self.cache_feed(agent);
+        let Some(feed) = feed.filter(|feed| feed.chart_version() == Some(Version::V1)) else {
+            return false;
+        };
+        let home = self
+            .chat_of(agent)
+            .map(|(_, id)| id)
+            .or_else(|| home(&self.residences, agent)?.session.clone());
+        home.is_some_and(|id| feed.cache_scope(&id).is_none() && feed.before_compact(&id).is_none())
+    }
+
+    pub(crate) fn has_cache_bars(&self, agent: &str) -> bool {
+        self.cache_feed(agent)
+            .is_some_and(|feed| feed.chart_version() == Some(Version::V2))
+    }
+
+    fn offers_cache_bars(&self, agent: &str) -> bool {
+        let feed = self.cache_feed(agent);
+        feed.is_some_and(|feed| feed.offered_version() == Some(Version::V2))
+            || !self.elsewhere(agent)
+                && feed.is_none_or(|feed| feed.offered_compact().is_none())
+                && self
+                    .step_feed
+                    .offer
+                    .is_some_and(|(_, version)| version == Some(Version::V2))
+    }
+
+    pub(crate) fn compact_cache(&self, agent: &str) -> Option<&Compact> {
+        self.stored_steps.compact(agent)
+    }
+
+    fn legacy_cache(&self, agent: &str) -> bool {
+        if self.elsewhere(agent) {
+            self.remote_feed(agent)
+                .is_some_and(|feed| feed.offered_compact() == Some(false))
+        } else {
+            self.step_feed
+                .offer
+                .is_none_or(|(_, compact)| compact.is_none())
+                || self.steps.offered_compact() == Some(false)
+        }
+    }
+
+    /// How the Cache pane of `agent` has to draw, as of the last poll.
+    pub(crate) fn cache_form(&self, agent: &str) -> Form {
+        ShownBy::of(&self.cache_forms, agent)
+            .get(agent)
+            .copied()
+            .unwrap_or_default()
+    }
+
     pub(crate) fn cache_notice(&self, agent: &str) -> Option<&str> {
         ShownBy::of(&self.cache_notices, agent)
             .get(agent)
@@ -227,6 +316,13 @@ impl Data {
                 (self.steps.shown_state().clone(), Session::for_home(home))
             }
         };
+        if self.has_cache_bars(agent) && self.link.is_connected() && feed == FeedState::Live {
+            return match self.compact_cache(agent).map(Compact::edge) {
+                Some(Edge::First) => None,
+                Some(Edge::Failed) => Some(cache::EdgeLine::Failed.words().to_owned()),
+                _ => reading(),
+            };
+        }
         cache::alfonso_empty_notice(
             &self.link,
             &feed,
@@ -238,11 +334,21 @@ impl Data {
     }
 }
 
-/// A link or fleet answer can leave the notice unchanged. Publish only the
-/// Alfonsos whose Cache pane would show different words.
+/// A step, link or fleet answer can leave both unchanged. Publish only the
+/// Fonsos whose Cache pane would show different words or be drawn another way.
 pub(crate) fn refresh_notices(s: &mut App) {
-    let notices: HashMap<_, _> = CachePanes::of(s)
-        .held
+    let held = CachePanes::of(s).held;
+    let forms = held
+        .iter()
+        .map(|agent| {
+            let form = Form {
+                bars: s.data.has_cache_bars(agent),
+                only_compact: s.data.only_compact_steps(agent),
+            };
+            (agent.clone(), form)
+        })
+        .collect();
+    let notices = held
         .into_iter()
         .filter_map(|agent| {
             s.data
@@ -250,106 +356,193 @@ pub(crate) fn refresh_notices(s: &mut App) {
                 .map(|notice| (agent, notice))
         })
         .collect();
-    ShownBy::apply(&mut s.data.cache_notices, |held| {
+    replace(&mut s.data.cache_forms, forms);
+    replace(&mut s.data.cache_notices, notices);
+}
+
+/// Takes `now` in place of what is held, and tells only the panes whose own
+/// entry changed.
+fn replace<T: PartialEq>(cell: &mut ShownBy<String, HashMap<String, T>>, now: HashMap<String, T>) {
+    ShownBy::apply(cell, |held| {
         let changed: Vec<_> = held
             .keys()
-            .chain(notices.keys().filter(|agent| !held.contains_key(*agent)))
-            .filter(|agent| held.get(*agent) != notices.get(*agent))
+            .chain(now.keys().filter(|agent| !held.contains_key(*agent)))
+            .filter(|agent| held.get(*agent) != now.get(*agent))
             .cloned()
             .collect();
         if !changed.is_empty() {
-            *held = notices;
+            *held = now;
         }
         Change::Keys(changed)
     });
 }
 
-/// Follows the step feed of each paired computer that holds an Alfonso whose
-/// Cache pane is in sight, over that Alfonso's link, and lets go of every
-/// other feed: one over a link that another replaced, or of a computer none of
-/// whose Alfonsos has a Cache pane on a page. A feed already followed goes on
-/// while a quick session covers the page: a new one would start over from the
-/// computer's whole list of steps.
+/// What a Cache pane has to know of its Fonso's step feed before it draws.
+/// Kept in a cell of its own: the feed changes with every step of any Fonso,
+/// and this almost never.
+#[derive(Clone, Copy, Default, PartialEq)]
+pub(crate) struct Form {
+    /// The feed sends whole bars, so the older ones come as bars, too.
+    pub(crate) bars: bool,
+    /// Only short steps came so far. They can't fill the table of turns.
+    pub(crate) only_compact: bool,
+}
+
+#[derive(Default)]
+struct Charts {
+    wanted: Wanted,
+    details: Detail,
+}
+
+/// A fleet card needs only bars. A visible Cache pane also needs the full
+/// records of its chat, and an older paired computer only follows its feed
+/// for a Cache pane. A covered pane keeps an existing read, but starts none.
 fn follow_feeds(s: &mut App, panes: &CachePanes) {
-    let bindings = ShownBy::peek(&s.data.bindings);
-    let mut wanted = HashMap::new();
-    // A computer whose link is lost keeps the steps its feed sent: they are
-    // still what its charts show.
-    let mut unreached = HashSet::new();
-    for agent in &panes.held {
-        if let BindingState::Bound(binding) = bindings.binding(agent)
-            && let Computer::Paired { fingerprint, link } = &binding.computer
-        {
-            let name = s.data.holder_name(agent);
-            let (_, held_name, in_sight) = wanted
-                .entry(fingerprint.clone())
-                .or_insert_with(|| (link.clone(), name.clone(), false));
-            if held_name.is_none() {
-                *held_name = name;
-            }
-            *in_sight |= panes.in_sight.contains(agent);
-        } else if let BindingState::Waiting { fingerprint } = bindings.binding(agent) {
-            unreached.insert(fingerprint.clone());
-        }
-    }
-    let feeds = Shown::peek(&s.data.remote_steps);
-    let keeps = |fingerprint: &str, feed: &Feed| match wanted.get(fingerprint) {
-        Some((link, _, in_sight)) => Arc::ptr_eq(link, &feed.link) || !in_sight,
-        None => unreached.contains(fingerprint),
-    };
-    let stale = feeds
-        .by_computer
-        .iter()
-        .any(|(fingerprint, feed)| !keeps(fingerprint, feed));
-    let missing: Vec<_> = wanted
-        .iter()
-        .filter(|(fingerprint, (link, _, in_sight))| {
-            *in_sight && feeds.of(fingerprint, link).is_none()
-        })
-        .map(|(fingerprint, (link, name, _))| {
-            let name = name
-                .as_deref()
-                .or_else(|| s.data.computer_label(fingerprint))
-                .map(str::to_owned);
-            (fingerprint.clone(), link.clone(), name)
-        })
-        .collect();
-    if !stale && missing.is_empty() {
+    if s.sample() {
         return;
     }
     let Some(live) = s.live.as_ref() else {
         return;
     };
-    Shown::apply(&mut s.data.remote_steps, |feeds| {
-        let mut before = HashMap::new();
-        for (fingerprint, feed) in feeds
-            .by_computer
-            .extract_if(|fingerprint, feed| !keeps(fingerprint, feed))
-        {
-            feed.task.abort();
-            before.insert(fingerprint, feed.steps);
+    let bindings = ShownBy::peek(&s.data.bindings);
+    let elsewheres = s.data.read_elsewhere();
+    let mut here = Charts::default();
+    for (agent, residence) in &s.data.residences.rows {
+        if elsewheres.contains_key(agent) {
+            continue;
         }
-        for (fingerprint, link, name) in missing {
-            feeds.last_number += 1;
-            let number = feeds.last_number;
-            let task = live.follow_steps_there(fingerprint.clone(), link.clone(), name, number);
-            // A new link reads the feed from its start, and what the last one
-            // sent stands until that is done.
-            let mut steps = before.remove(&fingerprint).unwrap_or_default();
-            if !steps.is_empty() {
-                steps.receive(steps::Event::Restart);
+        if let Some(home) = residence.residence.as_ref()
+            && let Some(id) = home.session.as_ref().filter(|id| !id.is_empty())
+        {
+            here.wanted.sessions.insert(id.clone());
+            if let Some(&full) = panes.details.get(agent)
+                && let Some(detail) = Session::for_home(home)
+            {
+                here.details.insert(id.clone(), (detail, full));
             }
-            feeds.by_computer.insert(
-                fingerprint,
-                Feed {
-                    link,
-                    number,
-                    task,
-                    steps,
+        }
+    }
+    let mut wanted: HashMap<_, (_, Charts, _)> = HashMap::new();
+    let mut names = HashMap::new();
+    let mut unreached = HashSet::new();
+    for agent in elsewheres.keys().chain(
+        panes
+            .held
+            .iter()
+            .filter(|agent| !elsewheres.contains_key(*agent)),
+    ) {
+        if let BindingState::Bound(binding) = bindings.binding(agent)
+            && let Computer::Paired { fingerprint, link } = &binding.computer
+        {
+            if let Some(name) = s.data.holder_name(agent) {
+                names.entry(fingerprint.clone()).or_insert(name);
+            }
+            let (_, charts, in_sight) = wanted
+                .entry(fingerprint.clone())
+                .or_insert_with(|| (link.clone(), Charts::default(), false));
+            if let Some((_, id)) = s.data.chat_of(agent).filter(|(_, id)| !id.is_empty()) {
+                charts.wanted.sessions.insert(id.clone());
+                if let Some(&full) = panes.details.get(agent)
+                    && let Some(detail) = s.data.stored_home(agent)
+                {
+                    charts.details.insert(id, (detail, full));
+                }
+            }
+            charts.wanted.legacy |= panes.held.contains(agent);
+            *in_sight |= panes.in_sight.contains(agent);
+        } else if let BindingState::Waiting { fingerprint } = bindings.binding(agent) {
+            unreached.insert(fingerprint.clone());
+        }
+    }
+    drop(elsewheres);
+    step_feed::local(live, &mut s.data, here.wanted, here.details);
+    for id in wanted.keys() {
+        if !names.contains_key(id)
+            && let Some(name) = s.data.computer_label(id)
+        {
+            names.insert(id.clone(), name.to_owned());
+        }
+    }
+    Shown::apply(&mut s.data.remote_steps, |feeds| {
+        let before = feeds.by_computer.len();
+        feeds
+            .by_computer
+            .retain(|id, _| wanted.contains_key(id) || unreached.contains(id));
+        let mut changed = feeds.by_computer.len() != before;
+        for (fingerprint, (link, mut charts, in_sight)) in wanted {
+            let conn = Conn::Paired {
+                fingerprint: fingerprint.clone(),
+                link: link.clone(),
+                name: names.get(&fingerprint).cloned(),
+            };
+            let old = feeds.by_computer.get(&fingerprint);
+            // A covered Cache pane does not make an older peer start a feed.
+            charts.wanted.legacy &= in_sight || old.is_some_and(|feed| feed.legacy);
+            if old.is_none_or(|feed| !Arc::ptr_eq(&feed.link, &link)) {
+                let (steps, followed_chart) = feeds
+                    .by_computer
+                    .remove(&fingerprint)
+                    .map(|feed| (feed.steps, feed.followed_chart))
+                    .unwrap_or_default();
+                feeds.last_number += 1;
+                let number = feeds.last_number;
+                let id = fingerprint.clone();
+                let chart = live.chart(
+                    conn.clone(),
+                    charts.wanted.clone(),
+                    step_feed::Offer::Paired {
+                        link: link.clone(),
+                        chart_held: followed_chart,
+                    },
+                    move |data, _, event| {
+                        Shown::apply(&mut data.remote_steps, |feeds| {
+                            feeds.apply(&id, number, event)
+                        });
+                    },
+                );
+                feeds.by_computer.insert(
+                    fingerprint.clone(),
+                    Feed {
+                        link,
+                        number,
+                        chart,
+                        legacy: charts.wanted.legacy,
+                        followed_chart,
+                        steps,
+                        details: step_feed::Details::default(),
+                    },
+                );
+                changed = true;
+            }
+            let feed = feeds
+                .by_computer
+                .get_mut(&fingerprint)
+                .expect("following this computer");
+            changed |= feed.legacy != charts.wanted.legacy;
+            feed.legacy = charts.wanted.legacy;
+            feed.chart.want(charts.wanted);
+            if !feed.steps.is_compact() || feed.steps.offered_version() == Some(Version::V2) {
+                charts.details.clear();
+            }
+            let number = feed.number;
+            changed |= feed.details.follow(
+                live,
+                &conn,
+                &mut feed.steps,
+                charts.details,
+                move |data, id, session, event| {
+                    Shown::apply(&mut data.remote_steps, |feeds| {
+                        let Some(feed) = feeds.by_computer.get_mut(&fingerprint) else {
+                            return false;
+                        };
+                        feed.number == number
+                            && feed.details.current(&session, id)
+                            && feed.steps.receive_scope(session, event)
+                    });
                 },
             );
         }
-        true
+        changed
     });
 }
 
@@ -357,7 +550,16 @@ fn follow_feeds(s: &mut App, panes: &CachePanes) {
 /// where each Alfonso's home now is.
 pub(crate) fn poll(s: &mut App) -> bool {
     let panes = CachePanes::of(s);
+    let steps_before = (
+        Shown::stamp(&s.data.steps),
+        Shown::stamp(&s.data.remote_steps),
+    );
     follow_feeds(s, &panes);
+    let feeds_changed = steps_before
+        != (
+            Shown::stamp(&s.data.steps),
+            Shown::stamp(&s.data.remote_steps),
+        );
     if !s.sample() {
         let_go(s, |agent| panes.shown.contains(agent));
     }
@@ -378,6 +580,8 @@ pub(crate) fn poll(s: &mut App) -> bool {
     Shown::apply(&mut data.stored_steps, |history| {
         let forgot = history.retain(|agent, session, pending| {
             (!pending || panes.held.contains(agent)) && homes.get(agent) == Some(session)
+        }) | history.retain_compact(|agent, chat| {
+            homes.get(agent).is_some_and(|home| home.session == chat)
         }) | history.release_older(|agent| panes.shown.contains(agent));
         // A reply may be queued even though the window has already left the
         // pane or the session no longer matches the Alfonso's home.
@@ -404,9 +608,24 @@ pub(crate) fn poll(s: &mut App) -> bool {
         }
     }
     for agent in panes.in_sight {
+        if !panes.details.contains_key(&agent) && !data.legacy_cache(&agent) {
+            continue;
+        }
         let Some(session) = homes.get(&agent).cloned() else {
             continue;
         };
+        if data.offers_cache_bars(&agent) {
+            if let Some(live) = live {
+                let at_edge = panes.near_oldest.contains(&agent)
+                    || data.compact_cache(&agent).is_none_or(Compact::is_empty)
+                        && data.cache_feed(&agent).is_some_and(|feed| {
+                            feed.chart_version() == Some(Version::V2)
+                                && feed.session(&session.session).next().is_none()
+                        });
+                live.read_compact_cache_history(data, agent, session, at_edge);
+            }
+            continue;
+        }
         if data.cache_history_again.is_due(&agent, now) {
             data.cache_history_again.begin(&agent);
             Shown::quiet(&mut data.stored_steps).ask_again(&agent);
@@ -429,7 +648,7 @@ pub(crate) fn poll(s: &mut App) -> bool {
             live.read_cache_history(data, agent, session, older);
         }
     }
-    changed
+    changed || feeds_changed
 }
 
 /// Claims a read that is due: of a page of `older` steps, or of the newest.
@@ -443,6 +662,48 @@ fn begin(stored: &mut Shown<History>, agent: String, session: Session, older: bo
 }
 
 impl Live {
+    fn read_compact_cache_history(
+        &self,
+        data: &mut Data,
+        agent: String,
+        session: Session,
+        at_edge: bool,
+    ) {
+        let Some(reached) = self.reach(data, &agent) else {
+            return;
+        };
+        let mut read = None;
+        Shown::apply(&mut data.stored_steps, |stored| {
+            read = stored.begin_compact(agent, session, at_edge);
+            read.is_some()
+        });
+        let Some(read) = read else { return };
+        let (out, guard) = (self.out.clone(), reached.clone());
+        self.spawn_reached(data, &reached, async move {
+            let reply = read.fetch(&guard.conn).await;
+            out.change(move |data| {
+                if guard.current(data) {
+                    let agent = read.agent.clone();
+                    let refused = reply.version_refused();
+                    let mut accepted = false;
+                    Shown::apply(&mut data.stored_steps, |history| {
+                        accepted = history.finish_compact(read, reply);
+                        accepted
+                    });
+                    if refused && accepted && data.offers_cache_bars(&agent) {
+                        if let Some(fingerprint) = guard.conn.paired_fingerprint()
+                            && let Some(feed) = data.remote_steps.by_computer.get(fingerprint)
+                        {
+                            feed.chart.refuse_v2();
+                        } else if !data.elsewhere(&agent) {
+                            data.step_feed.refuse_v2();
+                        }
+                    }
+                }
+            });
+        });
+    }
+
     /// Reads the Alfonso's stored steps from the computer it is read from,
     /// the newest or a page of `older` ones.
     fn read_cache_history(&self, data: &mut Data, agent: String, session: Session, older: bool) {
@@ -461,38 +722,5 @@ impl Live {
                 }
             });
         });
-    }
-
-    /// Follows a paired computer's step feed over `link`, as feed `number`
-    /// of that computer. Aborting the returned task ends the feed.
-    fn follow_steps_there(
-        &self,
-        fingerprint: String,
-        link: Arc<dyn PairedLink>,
-        name: Option<String>,
-        number: u64,
-    ) -> AbortHandle {
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        let conn = Conn::Paired {
-            fingerprint: fingerprint.clone(),
-            link,
-            name,
-        };
-        let task = self.runtime.spawn(steps::follower(conn, tx));
-        let out = self.out.clone();
-        // Ends when the feed's task does, which drops its sender.
-        self.runtime.spawn(async move {
-            while let Some(event) = rx.recv().await {
-                let fingerprint = fingerprint.clone();
-                if !out.change(move |data| {
-                    Shown::apply(&mut data.remote_steps, |feeds| {
-                        feeds.apply(&fingerprint, number, event)
-                    });
-                }) {
-                    return;
-                }
-            }
-        });
-        task.abort_handle()
     }
 }

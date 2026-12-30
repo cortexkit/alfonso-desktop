@@ -166,6 +166,116 @@ fn joined() -> RuntimeState {
     }
 }
 
+#[test]
+fn the_local_watch_restores_option_grants_after_the_paired_setup_is_read_back() {
+    use alfonso_core::approval_registration::{
+        Action, ApprovalKey, Keys, Pairing, Permission, Slot,
+    };
+    use alfonso_core::wire::computers::{Device, Inventory};
+    use alfonso_core::wire::consent::Features;
+    use alfonso_core::wire::paired_approval::PairingFacts;
+    use alfonso_core::wire::paired_approval::registration::{
+        ApprovalPublicKey, Eligibility, RegisteredFacts, StatusObservation, StatusReply,
+    };
+    use sha2::{Digest, Sha256};
+
+    let mut rt = window_of((1200., 800.));
+    let (watch, requested) = tokio::sync::watch::channel(Features::default());
+    rt.update(|s, _| {
+        s.data.settings_cards_follow(watch);
+        let observe = |s: &mut crate::state::App| {
+            super::observe_shared_permissions(s);
+            (
+                requested.borrow().option_grants,
+                requested.borrow().revision,
+            )
+        };
+        s.data.computers.inventory = Some(Inventory {
+            devices: vec![Device {
+                fingerprint: "studio".into(),
+                class: "computer".into(),
+                ..Device::default()
+            }],
+            ..Inventory::default()
+        });
+        assert_eq!(observe(s), (false, 0), "enrollment is not known");
+        s.panes.computers.account = Driver::for_test(joined());
+        assert_eq!(observe(s), (false, 0), "joined but not paired");
+
+        let device_key = [7; 32];
+        let pairing = Pairing {
+            computer: "studio".into(),
+            remote_static_key: "studio-key".into(),
+            pairing_id: "pair".into(),
+            device_key,
+        };
+        let identity = PairingFacts {
+            computer: pairing.remote_static_key.clone(),
+            pairing_id: pairing.pairing_id.clone(),
+            device_fingerprint: hex::encode(&Sha256::digest(device_key)[..16]),
+        };
+        let registration = &mut s.data.approval_keys.registration;
+        registration.pair(pairing);
+        registration.observe_links([("studio", 1)]);
+        registration.observe_fresh_status(
+            "studio",
+            1,
+            &Ok(StatusObservation {
+                reply: StatusReply::None(identity.clone()),
+                eligibility: Eligibility::Unverified,
+            }),
+        );
+        s.panes
+            .computers
+            .account
+            .paired_for_test(vec!["studio".into()]);
+        assert_eq!(
+            observe(s),
+            (false, 0),
+            "paired, but no key registered there"
+        );
+
+        let registration = &mut s.data.approval_keys.registration;
+        let Some(Action::ReadStatus(ticket, _)) = registration.check_again("studio") else {
+            panic!("a status read")
+        };
+        assert_eq!(registration.permission("studio"), Some(Permission::Reading));
+        assert_eq!(
+            observe(s),
+            (false, 0),
+            "a read in flight does not erase the last answer"
+        );
+
+        // Only the recorded key identity is used here; nothing is signed.
+        let mut public = [0; 65];
+        public[0] = 4;
+        let key = ApprovalKey::from_public(ApprovalPublicKey::P256(&public)).unwrap();
+        let fingerprint = hex::encode(key.fingerprint());
+        let registration = &mut s.data.approval_keys.registration;
+        registration.observe_keys(Keys {
+            approval: Slot::Found(key),
+            deposit: Slot::Missing,
+        });
+        let _ = registration.status_finished(
+            &ticket,
+            Ok(StatusObservation {
+                reply: StatusReply::Registered(RegisteredFacts {
+                    pairing: identity,
+                    approval_key_fingerprint: fingerprint,
+                }),
+                eligibility: Eligibility::Eligible { since_ms: 100 },
+            }),
+        );
+        assert_eq!(
+            observe(s),
+            (true, 1),
+            "the setup read confirmed the key counts"
+        );
+        s.panes.computers.account = Driver::for_test(RuntimeState::NotJoined { reason: None });
+        assert_eq!(observe(s), (false, 2), "Alfonso left the account");
+    });
+}
+
 fn pending() -> RuntimeState {
     RuntimeState::Pending(alfonso_fed::PendingApproval {
         account_id: "01K00000000000000000000AA1".into(),

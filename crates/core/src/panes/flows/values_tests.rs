@@ -122,6 +122,52 @@ fn what_a_reminder_says_at_length_stands_first() {
     assert_eq!((name.as_str(), words.as_str()), ("Note", note));
 }
 
+#[test]
+fn same_title_reminders_show_their_own_scheduled_time_in_the_list() {
+    let mut held = Flows::default();
+    let name = json!({"text": "Reminder", "parts": [{"text": "Reminder"}]});
+    let first = reminder(|row| row["name"] = name.clone());
+    let second = reminder(|row| {
+        row["name"] = name;
+        row["flow_id"] = json!("a-second-reminder");
+        row["when"]["schedule"]["at"] = json!("2026-05-01T00:45:00Z");
+    });
+    held.lists.insert(
+        None,
+        Ok(Overview {
+            flows: vec![first, second],
+            ..Overview::default()
+        }),
+    );
+    held.opened
+        .insert(crate::wire::flows::GroupKey("remind-at".into()));
+    let mut model = Model::sample(0);
+    model.now = MIDNIGHT;
+    let list = list(&held, &model, &ModuleNames::default(), "", at())
+        .ok()
+        .unwrap();
+    let mut rows: Vec<_> = list
+        .items
+        .iter()
+        .filter_map(|row| match row {
+            ListItem::Flow(card) => Some(card),
+            _ => None,
+        })
+        .collect();
+    rows.sort_by(|a, b| a.id.cmp(&b.id));
+    let [second, first] = rows.as_slice() else {
+        panic!("expected both reminders");
+    };
+    assert_eq!(first.title, "Reminder");
+    assert_eq!(second.title, "Reminder");
+    for (row, time) in [(first, "1 May at 00:30"), (second, "1 May at 00:45")] {
+        let line = row.quiet();
+        assert!(line.starts_with(&format!("Waiting · {time}")), "{line}");
+        assert_eq!(line.matches(time).count(), 1);
+        assert!(row.spoken().contains(time));
+    }
+}
+
 /// After a short delay, describe the schedule rather than guessing whether
 /// a reminder has started.
 #[test]

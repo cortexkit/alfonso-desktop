@@ -295,6 +295,7 @@ pub(super) fn coordinator_error_name(error: &CoordinatorError) -> &'static str {
         CoordinatorError::RecoveryRequired => "RecoveryRequired",
         CoordinatorError::Recovery(_) => "Recovery",
         CoordinatorError::SessionReplaced => "SessionReplaced",
+        CoordinatorError::LeafConnectionBusy => "LeafConnectionBusy",
         CoordinatorError::SettlementConflict => "SettlementConflict",
         CoordinatorError::WriteTimedOut => "WriteTimedOut",
         CoordinatorError::Send(_) => "Send",

@@ -470,7 +470,7 @@ fn a_preview_reply_that_does_not_match_stops_with_no_second_preview_and_no_write
                 })))
             }) as Answer,
             None,
-            "A Fonso still works here. Move, archive or retire it before removing this registration.",
+            "A Fonso still works here. Move or retire it before removing this registration.",
         ),
         (
             (|_| Err(CallError::OutcomeUnknown("lost".into()))) as Answer,

@@ -24,7 +24,7 @@ fn sent(request: Request) -> Value {
 fn every_recorded_frame_and_row_of_an_account_change_is_read() {
     let old = samples();
     let current: Value =
-        serde_json::from_str(fixture!("login-account-change-v1-pretag/cases.json")).unwrap();
+        serde_json::from_str(fixture!("login-account-change-v1.1/cases.json")).unwrap();
     assert_eq!(old.as_object().unwrap().len(), 6);
     assert_eq!(current.as_object().unwrap().len(), 8);
     check_frames(&old, false);

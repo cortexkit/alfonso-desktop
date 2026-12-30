@@ -24,6 +24,7 @@ pub enum Row<A> {
 
 /// The entry that copies the selected words, in every menu that has it.
 pub const COPY: &str = "Copy";
+pub const COPY_PAIRING_ID: &str = "Copy pairing id";
 
 /// The rows after the app list in an Open in menu. Only app choices get a
 /// separator after them, not the status text shown when no apps are listed.

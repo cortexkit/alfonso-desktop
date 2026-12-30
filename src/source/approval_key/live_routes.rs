@@ -687,9 +687,9 @@ impl ApprovalKeys {
     /// the link it was bound to while the computer kept it, for the same
     /// pairing and account key, and about that pairing, counts: it is
     /// applied as the rules' read's answer always was. Any other answer is
-    /// set aside before it changes what was read, what is retried or what is
-    /// shown, and the rules stop waiting for its read.
-    pub(super) fn settle_paired(&mut self, routes: &dyn LiveRoutes) {
+    /// set aside without changing the registration. The rules stop waiting
+    /// for the read, and a card that still needs a read waits before retrying.
+    pub(super) fn settle_paired(&mut self, routes: &dyn LiveRoutes, now: i64) {
         if self.paired_answers.is_empty() {
             return;
         }
@@ -701,14 +701,17 @@ impl ApprovalKeys {
                     .is_some_and(|identity| names_pairing(&identity, &reply));
             if !current {
                 self.retire_paired_read(&ticket);
+                self.lasting_status_finished(&ticket, now, None, routes);
                 continue;
             }
             if let Some(held) = self.computers.get_mut(ticket.computer()) {
                 held.bound = None;
             }
             self.rules_read_answered(&ticket, &reply);
+            let failed = reply.is_err();
             let next =
                 self.registration_changed(|rules| rules.status_finished_on(routes, &ticket, reply));
+            self.lasting_status_finished(&ticket, now, Some(failed), routes);
             self.settled(next);
         }
     }

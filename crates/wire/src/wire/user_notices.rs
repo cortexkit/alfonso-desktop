@@ -381,6 +381,53 @@ pub fn list_params(cursor: Option<&str>) -> Value {
     }
 }
 
+/// A bounded bulk mark uses the same operation as a single notice mark.
+pub fn read_through_params(through_ms: i64) -> Value {
+    serde_json::json!({"throughMs": through_ms})
+}
+
+/// A receipt confirms the mark only if it answers the cutoff we requested.
+pub fn read_through_confirmed(body: &[u8], through_ms: i64) -> bool {
+    super::decode::<Value>(body).is_ok_and(|reply| {
+        reply.get("throughMs").and_then(Value::as_i64) == Some(through_ms)
+            && reply.get("readCount").and_then(Value::as_u64).is_some()
+    })
+}
+
+/// Asks for a larger page than the panel needs so older marks take fewer reads.
+pub fn read_walk_params(cursor: Option<&str>) -> Value {
+    let mut params = list_params(cursor);
+    params["limit"] = 200.into();
+    params
+}
+
+/// The unread ids on a page of the walk, and its next cursor. Unlike the
+/// panel's display decoder, the walk cannot skip a row it cannot read.
+pub fn read_walk_page(body: &[u8], through_ms: i64) -> Result<(Vec<u64>, Option<String>), String> {
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct WalkPage {
+        notices: Vec<WalkRow>,
+        next_cursor: Option<String>,
+    }
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct WalkRow {
+        id: u64,
+        state: String,
+        updated_at: i64,
+    }
+    let page: WalkPage =
+        super::decode(body).map_err(|error| format!("notices this app cannot read: {error}"))?;
+    let ids = page
+        .notices
+        .into_iter()
+        .filter(|row| row.state == "unread" && row.updated_at <= through_ms)
+        .map(|row| row.id)
+        .collect();
+    Ok((ids, page.next_cursor))
+}
+
 /// How long a mute lasts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum For {
@@ -510,6 +557,12 @@ pub struct Notices {
     older_cursor: Option<String>,
     /// The read of an older page that is on its way, by its number.
     reading: Option<u64>,
+    /// A failed read can be tried again by the person, but not on every poll.
+    older_failed: bool,
+    /// Cursors already answered in the current set of older pages.
+    older_seen: HashSet<String>,
+    /// A page already on its way can still list notices before a bulk mark.
+    reading_marked_through: Option<i64>,
     /// How many older pages were asked for, which numbers the next.
     reads: u64,
     /// Notices the person dismissed here, kept out until the watch's first
@@ -549,6 +602,51 @@ fn pushed_off<'a>(before: &'a [Notice], now: &[Notice]) -> Option<Vec<&'a Notice
 impl Notices {
     fn first_page(&self) -> Option<&Page> {
         self.first.rows.get("notices").map(|first| &first.0)
+    }
+
+    fn held_rows(&self) -> impl Iterator<Item = &Notice> {
+        self.first_page()
+            .into_iter()
+            .flat_map(|page| &page.notices)
+            .chain(&self.older)
+    }
+
+    /// The newest timestamp the list has shown, even if its row is already read.
+    pub fn newest_update(&self) -> Option<i64> {
+        self.held_rows().map(|notice| notice.updated_ms).max()
+    }
+
+    /// Whether a loaded notice is unread, optionally including muted ones.
+    pub fn has_unread(&self, include_muted: bool) -> bool {
+        self.held_rows().any(|notice| {
+            notice.state == State::Unread
+                && (include_muted || !notice.muted)
+                && !self.read_here.contains(&notice.id)
+                && !self.dismissed.contains(&notice.id)
+        })
+    }
+
+    /// Updates the held rows after the service confirms a bulk mark. The
+    /// service's unread count still comes from its own feed.
+    pub fn took_read_through(&mut self, through_ms: i64) {
+        if self.reading.is_some() {
+            self.reading_marked_through = self.reading_marked_through.max(Some(through_ms));
+        }
+        let is_marked =
+            |notice: &Notice| notice.state == State::Unread && notice.updated_ms <= through_ms;
+        if let Some(first) = self.first.rows.get("notices") {
+            self.read_here.extend(
+                first
+                    .0
+                    .notices
+                    .iter()
+                    .filter(|n| is_marked(n))
+                    .map(|n| n.id),
+            );
+        }
+        for notice in self.older.iter_mut().filter(|n| is_marked(n)) {
+            notice.state = State::Read;
+        }
     }
 
     /// Whether the first page was read.
@@ -704,6 +802,7 @@ impl Notices {
     pub fn reading_more(&mut self) -> u64 {
         // Kept from now on: the first page's own moves with each new notice.
         self.older_cursor = self.next_older();
+        self.older_failed = false;
         self.reads += 1;
         self.reading = Some(self.reads);
         self.reads
@@ -716,8 +815,12 @@ impl Notices {
             return;
         }
         self.reading = None;
+        let marked_through = self.reading_marked_through.take();
         match page {
             Ok(page) => {
+                if let Some(cursor) = self.older_cursor.take() {
+                    self.older_seen.insert(cursor);
+                }
                 let held: HashSet<u64> = self
                     .first_page()
                     .into_iter()
@@ -730,16 +833,29 @@ impl Notices {
                     .into_iter()
                     .filter(|notice| !held.contains(&notice.id))
                     .filter_map(|notice| self.as_done_here(notice))
+                    .map(|mut notice| {
+                        if notice.state == State::Unread
+                            && marked_through.is_some_and(|through| notice.updated_ms <= through)
+                        {
+                            notice.state = State::Read;
+                        }
+                        notice
+                    })
                     .collect();
                 self.older.extend(new);
                 // None at the end; an empty string never comes from Prefrontal.
-                self.older_cursor = page.next_cursor.or(Some(String::new()));
+                self.older_cursor = Some(
+                    page.next_cursor
+                        .filter(|cursor| !self.older_seen.contains(cursor))
+                        .unwrap_or_default(),
+                );
             }
             Err(reason) => {
+                self.older_failed = true;
                 crate::log_line!("notices: an older page: {reason}");
                 // With nothing held after the first page, its own cursor is
                 // where to go on.
-                if self.older.is_empty() {
+                if self.older.is_empty() && self.older_seen.is_empty() {
                     self.older_cursor = None;
                 }
             }
@@ -748,7 +864,10 @@ impl Notices {
 
     /// Whether anything of the pages after the first is held or on its way.
     pub fn holds_older(&self) -> bool {
-        self.reading.is_some() || self.older_cursor.is_some() || !self.older.is_empty()
+        self.reading.is_some()
+            || self.older_cursor.is_some()
+            || !self.older.is_empty()
+            || self.older_failed
     }
 
     /// Lets go of every page but the first, which would otherwise grow for as
@@ -757,11 +876,19 @@ impl Notices {
         self.older.clear();
         self.older_cursor = None;
         self.reading = None;
+        self.reading_marked_through = None;
+        self.older_failed = false;
+        self.older_seen.clear();
     }
 
     /// Whether there are older notices to read.
     pub fn has_more(&self) -> bool {
         self.more_cursor().is_some_and(|cursor| !cursor.is_empty())
+    }
+
+    /// Whether the Unread filter may still find a row in older pages.
+    pub fn searching_older(&self) -> bool {
+        !self.older_failed && (self.reading.is_some() || self.has_more())
     }
 }
 
@@ -778,6 +905,22 @@ mod tests {
 
     fn reply(sample: &Value) -> Vec<u8> {
         serde_json::to_vec(&sample["reply"]).unwrap()
+    }
+
+    #[test]
+    fn read_walk_uses_recorded_updated_at_and_rejects_an_unknown_cutoff() {
+        let samples = samples();
+        assert_eq!(
+            read_walk_page(&reply(&samples[0]), 10).unwrap(),
+            (vec![1], None)
+        );
+        assert_eq!(
+            read_walk_page(&reply(&samples[0]), 9).unwrap(),
+            (vec![], None)
+        );
+        let mut malformed = samples[0].clone();
+        malformed["reply"]["result"]["notices"][0]["updatedAt"] = Value::Null;
+        assert!(read_walk_page(&reply(&malformed), 10).is_err());
     }
 
     #[test]
@@ -1012,6 +1155,21 @@ mod tests {
         let read = notices.reading_more();
         notices.more(read, Ok(first_page_of(&[7], None)));
         assert_eq!(held_ids(&notices), [10, 9, 8, 7]);
+    }
+
+    #[test]
+    fn an_older_page_already_on_its_way_does_not_undo_a_confirmed_bulk_mark() {
+        let mut notices = Notices::default();
+        show(&mut notices, first_page_of(&[9, 8], Some("older")));
+        let read = notices.reading_more();
+        let mut late = first_page_of(&[7, 6], None);
+        late.notices[0].updated_ms = 9;
+        late.notices[1].updated_ms = 11;
+        notices.took_read_through(10);
+        notices.more(read, Ok(late));
+        let listed = notices.list();
+        assert_eq!(listed[2].state, State::Read);
+        assert_eq!(listed[3].state, State::Unread);
     }
 
     #[test]

@@ -26,7 +26,6 @@ required-features = ["mac-setup"]
 default = ["tooling"]
 mac-setup = []
 tooling = ["alfonso-desktop/tooling", "alfonso-ui-backup/tooling"]
-permissions-preview = ["alfonso-desktop/permissions-preview"]
 chat-probe = ["alfonso-desktop/chat-probe"]
 
 [dependencies]

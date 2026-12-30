@@ -131,7 +131,6 @@ impl Live {
             let (out, consumer) = (self.out.clone(), consumer.clone());
             self.runtime.spawn(async move {
                 let result = ledger::report::read_scoped(&consumer, &ask.request).await;
-                let clock = Instant::now();
                 out.change_at(move |data, received| {
                     if let Some(at) = Zone::Local.at(received) {
                         take_report_received(
@@ -139,7 +138,7 @@ impl Live {
                             &ask,
                             result,
                             consumer.current_epoch(),
-                            (at, clock),
+                            (at, Instant::now()),
                             &spend::zone(),
                         );
                     }
@@ -293,6 +292,9 @@ tests_in! { source: mod tests; }
 
 #[cfg(test)]
 tests_in! { source: mod long_reports; }
+
+#[cfg(test)]
+tests_in! { source: mod retained_reports; }
 
 #[cfg(test)]
 tests_in! { source: mod picker_report_floors; }
@@ -1321,10 +1323,9 @@ mod picker_tests {
     #[test]
     fn partial_refused_and_oversized_picker_replies_leave_earlier_days_available_until_reopen() {
         let clock = Instant::now();
-        let cases: serde_json::Value = serde_json::from_str(include_str!(
-            "../../fixtures/first-recorded-v1-pretag/cases.json"
-        ))
-        .unwrap();
+        let cases: serde_json::Value =
+            serde_json::from_str(include_str!("../../fixtures/first-recorded-v1/cases.json"))
+                .unwrap();
         let partial = Request {
             computers: Computers::All,
             origin: Origin::CortexKit,
@@ -1689,7 +1690,7 @@ mod report_ticket_tests {
     }
 
     #[test]
-    fn late_success_refusal_and_oversize_after_span_change_publish_nothing() {
+    fn late_success_refusal_and_oversize_stay_under_the_span_that_asked() {
         let at = noon();
         let clock = Instant::now();
         for computers in [Computers::This, Computers::All] {
@@ -1699,22 +1700,23 @@ mod report_ticket_tests {
                 Err(refusal("reply_too_large")),
             ] {
                 let mut held = report_state(computers);
+                held.tab = Tab::Explore;
                 let first = plan(&mut held, at, clock, EPOCH);
-                let old = chart(&first);
-                assert_eq!(old.request.grain(), Grain::Hour);
+                let old = &first.reports[0];
                 held.set_span(Span::Week);
                 let stamp = Shown::version(&held);
                 take_report(&mut held, old, result, EPOCH, at, ZONE);
                 assert_eq!(
                     Shown::version(&held),
                     stamp,
-                    "retired {computers:?} reply published"
+                    "off-view {computers:?} reply published"
                 );
-                assert!(held.reports.get(&old.key).is_none());
+                assert!(held.reports.get(&old.key).is_some());
+                assert!(held.reports.get(&held.wanted()[0]).is_none());
                 assert_eq!(held.read_wait(clock), Some(std::time::Duration::ZERO));
                 let current = plan(&mut held, at, clock, EPOCH);
                 assert_eq!(current.reports.len(), first.reports.len());
-                assert_eq!(chart(&current).key.span, Span::Week);
+                assert_eq!(current.reports[0].key.span, Span::Week);
             }
         }
     }
@@ -1767,65 +1769,59 @@ mod report_ticket_tests {
     }
 
     #[test]
-    fn choice_round_trip_retires_reports_without_reusing_them() {
+    fn choice_round_trip_keeps_each_reply_under_its_own_scope_and_issue() {
         let at = noon();
         let clock = Instant::now();
         let mut held = report_state(Computers::This);
+        held.tab = Tab::Explore;
         let mut kept = held.choices();
-        assert_eq!(held.computers(), Computers::This);
         let starting_visit = held.scope_visit();
         Shown::apply(&mut held, |held| held.set_computers(Computers::All));
         let first = plan(&mut held, at, clock, EPOCH);
-        let old = chart(&first);
-        take_report(&mut held, old, Ok(served(Computers::All)), EPOCH, at, ZONE);
-        let old = chart(&plan(&mut held, at, clock + analytics::REREAD, EPOCH)).clone();
+        let old = &first.reports[0];
         let stamp = Shown::version(&held);
         Shown::apply(&mut held, |held| held.set_computers(Computers::All));
         assert_eq!(Shown::version(&held), stamp, "the choice did not change");
         Shown::apply(&mut held, |held| held.set_computers(Computers::This));
-        Shown::apply(&mut held, |held| held.set_computers(Computers::All));
-        assert_ne!(
-            Shown::version(&held),
-            stamp,
-            "the cleared view must be published"
+        let local = plan(&mut held, at, clock, EPOCH);
+        let local = &local.reports[0];
+        assert_ne!(local.key, old.key);
+        let stamp = Shown::version(&held);
+        let fleet_reply = served(Computers::All);
+        take_report(&mut held, old, Ok(fleet_reply.clone()), EPOCH, at, ZONE);
+        assert_eq!(Shown::version(&held), stamp);
+        assert!(held.reports.get(&local.key).is_none());
+        let local_reply = served(Computers::This);
+        take_report(&mut held, local, Ok(local_reply.clone()), EPOCH, at, ZONE);
+        assert_eq!(
+            held.reports.get(&local.key).unwrap().as_ref().ok(),
+            Some(local_reply.report())
         );
+        assert!(held.reports.coverage(&local.key).is_none());
+
+        Shown::apply(&mut held, |held| held.set_computers(Computers::All));
         assert_eq!(held.scope_visit(), starting_visit + 3);
         kept.computers = Computers::All;
         assert_eq!(held.choices(), kept, "only the choice itself is kept");
-        let stamp = Shown::version(&held);
-        take_report(&mut held, &old, Ok(served(Computers::All)), EPOCH, at, ZONE);
-        assert_eq!(Shown::version(&held), stamp);
-        assert!(held.reports.get(&old.key).is_none());
-        assert!(held.reports.coverage(&old.key).is_none());
+        assert_eq!(held.wanted(), std::slice::from_ref(&old.key));
+        assert_eq!(held.reports.coverage(&old.key), fleet_reply.coverage());
+        assert!(plan(&mut held, at, clock, EPOCH).reports.is_empty());
 
         let next = plan(&mut held, at, clock + analytics::REREAD, EPOCH);
-        assert_eq!(chart(&next).request, old.request);
-        take_report(
-            &mut held,
-            chart(&next),
-            Err(refusal("fleet_unavailable")),
-            EPOCH,
-            at,
-            ZONE,
-        );
-        // The others can't be listed, so this computer is asked in their place.
-        assert!(held.reports.get(&old.key).is_none());
-        let next = plan(&mut held, at, clock + analytics::REREAD, EPOCH);
-        let alone = chart(&next);
+        let newer = &next.reports[0];
+        assert_eq!(newer.request, old.request);
+        let new_reply = scoped_case("shared-vault-different-start-times", Computers::All);
+        take_report(&mut held, newer, Ok(new_reply.clone()), EPOCH, at, ZONE);
+        let stamp = Shown::version(&held);
+        take_report(&mut held, old, Ok(fleet_reply), EPOCH, at, ZONE);
+        assert_eq!(Shown::version(&held), stamp);
+        assert_eq!(held.reports.coverage(&old.key), new_reply.coverage());
+        Shown::apply(&mut held, |held| held.set_computers(Computers::This));
+        assert_eq!(held.wanted(), std::slice::from_ref(&local.key));
         assert_eq!(
-            alone.request,
-            old.request.clone().computers(Computers::This)
+            held.reports.get(&local.key).unwrap().as_ref().ok(),
+            Some(local_reply.report())
         );
-        take_report(
-            &mut held,
-            alone,
-            Ok(served(Computers::This)),
-            EPOCH,
-            at,
-            ZONE,
-        );
-        assert!(matches!(held.reports.get(&old.key), Some(Ok(_))));
-        assert!(held.reports.coverage(&old.key).is_none());
     }
 
     #[test]
@@ -2159,7 +2155,7 @@ mod report_ticket_tests {
     }
 
     #[test]
-    fn reopening_a_filter_cannot_accept_a_late_issue_with_the_same_key() {
+    fn reopening_a_filter_cannot_accept_a_forgotten_issue_with_the_same_key() {
         let at = noon();
         let clock = Instant::now();
         for computers in [Computers::This, Computers::All] {
@@ -2172,9 +2168,11 @@ mod report_ticket_tests {
                 Shown::apply(&mut held, |held| {
                     held.drill(Grouping::Provider, &spend::Key::Unknown)
                 });
+                // A restarted service's late reply cannot replace the read made after the restart.
+                Shown::quiet(&mut held).reports.tracker_restarted();
                 Shown::apply(&mut held, Analytics::back);
                 let stamp = Shown::version(&held);
-                assert!(held.reports.get(&old.key).is_none());
+                assert!(matches!(held.reports.get(&old.key), Some(Ok(_))));
                 take_report(&mut held, &old, result.clone(), EPOCH, at, ZONE);
                 assert_eq!(Shown::version(&held), stamp);
 
@@ -2183,7 +2181,7 @@ mod report_ticket_tests {
                 assert_eq!(new.request, old.request);
                 take_report(&mut held, &old, result, EPOCH, at, ZONE);
                 assert_eq!(Shown::version(&held), stamp);
-                assert!(held.reports.get(&new.key).is_none());
+                assert!(matches!(held.reports.get(&new.key), Some(Ok(_))));
                 assert!(plan(&mut held, at, due, EPOCH).reports.is_empty());
                 take_report(&mut held, new, Ok(served(computers)), EPOCH, at, ZONE);
                 assert!(matches!(held.reports.get(&new.key), Some(Ok(_))));

@@ -102,6 +102,39 @@ async fn an_account_without_room_for_another_device_says_so() {
     runtime.shutdown().await;
 }
 
+/// The account answers at once and for good, so the card mustn't speak of a lost
+/// answer, which leaves the person waiting for one.
+#[tokio::test]
+async fn an_account_that_is_deleted_or_about_to_be_says_so() {
+    for (status, code, expected, words) in [
+        (
+            409,
+            "account_deletion_pending",
+            RuntimeError::AccountBeingDeleted,
+            "This account is being deleted, so nothing can join it. Cancel the deletion on one \
+             of its devices or with the link in its email, or sign in with another address.",
+        ),
+        (
+            403,
+            "account_deleted",
+            RuntimeError::AccountDeleted,
+            "This account was deleted, so nothing can join it any more.",
+        ),
+    ] {
+        let mut rdv = Rendezvous::new().await;
+        let fixture = Fixture::new();
+        let runtime = Arc::new(fixture.runtime(&rdv));
+        let started = start(&runtime, valid_input());
+        challenge_reply(challenge(&mut rdv).await);
+        rdv.next("POST", START)
+            .await
+            .reply(status, 0, json!({ "error": code }));
+        assert_eq!(result(started).await, Err(expected), "{code}");
+        assert_eq!(crate::desktop::refusal_words(&expected), words);
+        runtime.shutdown().await;
+    }
+}
+
 /// The warnings about joining on this thread, until the guard is dropped. The
 /// enrollment task runs there too, on the test's current-thread runtime.
 pub(super) fn capture() -> (Arc<Mutex<Vec<String>>>, DefaultGuard) {

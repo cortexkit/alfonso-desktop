@@ -14,12 +14,13 @@ const REMOVALS: &str =
 const DEPLOY: &str = "secrets-1-disclose-deploy-key";
 /// The grant of the automation in `fleet_own_grants`.
 const FLOW_GRANT: &str = "04040404040404040404040404040404";
+
 const COPY_REVOKE: &str = "secrets-revoke-fed-computer:2222bbbb2222bbbb2222bbbb2222bbbb-0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c-929e35301b9ae0c3ca029b41293db105873857a4dee28492f9460565d14bedc1";
 /// The Revoke of `copy_unconfirmed`'s copy, which the copies scene shows too.
 const UNCONFIRMED_REVOKE: &str = "secrets-revoke-fed-computer:2222bbbb2222bbbb2222bbbb2222bbbb-0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b-f47f86d520769728ac018205cef05f1f40a096dcd9c58aaf8165db79e1145e92";
 
 /// Answers the one request on its way, which must be `method`, with `body`.
-fn answer(rt: &mut Runtime<App>, method: &str, body: &Value) -> Value {
+pub(super) fn answer(rt: &mut Runtime<App>, method: &str, body: &Value) -> Value {
     let (purpose, message) = REQUESTS.with_borrow_mut(|requests| {
         assert_eq!(
             requests.len(),

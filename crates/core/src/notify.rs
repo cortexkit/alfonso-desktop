@@ -161,6 +161,19 @@ pub fn ask_words(
         .map(|agent| agent.name.as_str())
         .filter(|name| !name.is_empty());
     let name = alfonso.unwrap_or("A Fonso");
+    let program = ask.vault.as_ref().and_then(|vault| {
+        let [item] = vault.items.as_slice() else {
+            return None;
+        };
+        item.program_input.as_ref()?;
+        Some((vault.header.as_deref()?, item.use_lines.first()?.as_str()))
+    });
+    if let (Why::Asked, AskKind::Approval, Some((title, warning))) = (why, &ask.kind, program) {
+        return (
+            cut_at_word(title, TITLE_MOST),
+            cut_at_word(warning, BODY_MOST),
+        );
+    }
     let (title, text) = match (why, &ask.kind) {
         (Why::Replied { text, .. }, _) => (format!("{name} replied"), text.as_str()),
         (Why::AskedMore, _) => (format!("{name} asks more"), ask.q.as_str()),
@@ -182,7 +195,10 @@ pub fn ask_words(
                     }
                 },
             ),
-            ask.q.as_str(),
+            card.filter(|card| {
+                card.kind == crate::recovery_transfer_card::KIND && card.recovery_transfer.is_some()
+            })
+            .map_or(ask.q.as_str(), |card| card.title.as_str()),
         ),
         (Why::Asked, AskKind::Ask) => (format!("{name} asks"), ask.q.as_str()),
     };

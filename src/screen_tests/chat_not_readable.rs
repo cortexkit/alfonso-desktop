@@ -1,6 +1,7 @@
 use alfonso_core::wire::transcript::Key;
 use rune::Runtime;
 use serde_json::json;
+use std::time::Duration;
 
 use super::paired_reads::{self, Paired, REMOTE_WORDS, drawn};
 use crate::chat::levels::Level;
@@ -11,6 +12,10 @@ use crate::views::{self, Component, Node};
 
 const WORDS: &str = "This chat can’t be shown in the app.";
 const PAGE: &[u8] = include_bytes!("../../fixtures/phone-reader-chat-not-readable-v1/01-page.json");
+const UNKNOWN: &[u8] = include_bytes!(
+    "../../fixtures/phone-reader-quick-session-v1/model-runner-07-page-never-held.json"
+);
+const WATCH: &str = "session.chat_watch";
 
 /// The side beside a worker's transcript. It makes reads of its own (the
 /// session's context, its facts), which this window's recorder refuses, and
@@ -169,6 +174,169 @@ fn archived_chat_names_the_alfonso_and_stops_reading() {
         before,
         "the archived chat was read again"
     );
+}
+
+#[test]
+fn a_retired_fonsos_open_pane_stops_asking_for_its_chat() {
+    use alfonso_core::wire::{fleet::IdentityUpdate, residence};
+
+    let mut window = paired_reads::window_with_recorder(|s, agent, here| {
+        s.show_pane_alone(agent.to_owned(), Component::Chat);
+        s.chats.remove(agent);
+        here.reply_when(
+            "session.transcript_page",
+            json!({"session": agent}),
+            include_bytes!(
+                "../../fixtures/phone-reader-broca-renumber-v1/02-after-newest-page.json"
+            ),
+        );
+    });
+    let agent = window.agent.clone();
+    let key = ("broca".into(), agent.clone());
+    let here = window.here.clone();
+    window.until("the active chat and its watch", |rt| {
+        drawn(rt, REMOTE_WORDS) && here.watching_method(WATCH)
+    });
+    window.idle();
+    let before = reads(&window, &key);
+
+    // The registry and Agent Coordination both stop listing the retired Fonso.
+    let retired = agent.clone();
+    window
+        .rt
+        .state
+        .live
+        .as_ref()
+        .unwrap()
+        .queue_for_test(move |data| {
+            let remaining = data
+                .fleet
+                .agents
+                .values()
+                .filter(|row| row.agent_id != retired)
+                .cloned()
+                .collect();
+            data.apply_fleet_identity(IdentityUpdate::Listed(remaining));
+            let notice = json!({"kind": "changes", "cursor": "test:2", "final": true,
+            "agents": [{"agentId": retired, "removed": true}]});
+            data.apply_residences(residence::Update::Notice(residence::notice_for_tests(
+                notice.to_string().as_bytes(),
+            )));
+        });
+    window.until("the open pane no longer drawing the retired Fonso", |rt| {
+        rt.state.agent(&agent).is_none() && !drawn(rt, REMOTE_WORDS)
+    });
+    assert!(super::rect_of(&window.rt, "pane-2").is_some());
+
+    window.here.events(WATCH, Vec::new());
+    window.here.end_watches();
+    for _ in 0..4 {
+        // The chat service no longer knows the retired Fonso's session.
+        window.here.end_watch(
+            WATCH,
+            Err(alfonso_core::wire::conn::PairedError::Refused {
+                code: "session_unknown".into(),
+                message: "no such session".into(),
+                detail: None,
+            }),
+        );
+        window.idle();
+        window
+            .rt
+            .update(|s, _| s.data.let_chat_lists_time_pass(Duration::from_secs(30)));
+    }
+    window.idle();
+    assert_eq!(
+        reads(&window, &key),
+        before,
+        "the retired chat was asked for again"
+    );
+    assert!(!drawn(&window.rt, "This chat is no longer kept."));
+}
+
+fn pass_chat_time(window: &mut Paired, seconds: u64) {
+    window.idle();
+    window.rt.update(|s, _| {
+        s.data
+            .let_chat_lists_time_pass(Duration::from_secs(seconds));
+    });
+}
+
+fn watches(window: &Paired, session: &str) -> usize {
+    window
+        .here
+        .asked()
+        .iter()
+        .filter(|asked| asked.method == WATCH && asked.names(session))
+        .count()
+}
+
+#[test]
+fn a_new_fonsos_chat_starts_following_when_the_session_is_created() {
+    let mut window = paired_reads::window_with_recorder(|s, agent, here| {
+        s.show_pane_alone(agent.to_owned(), Component::Chat);
+        s.chats.remove(agent);
+        s.data.pause_chat_list_clock();
+        here.refuse_when(
+            "session.transcript_page",
+            json!({"session": agent}),
+            UNKNOWN,
+        );
+    });
+    let agent = window.agent.clone();
+    let key = ("broca".into(), agent.clone());
+    let here = window.here.clone();
+    window.until("the first watch for the new Fonso", |_| {
+        here.watching_method(WATCH)
+    });
+    pass_chat_time(&mut window, 2);
+    window.until("Chat Views still not knowing the new session", |rt| {
+        rt.state.data.chat_list_words(&key).is_some()
+    });
+    assert!(window.rt.state.data.fonso_chat_words(&key).is_none());
+    assert_eq!(watches(&window, &agent), 2);
+
+    here.replace_reply_when("session.transcript_page", json!({"session": agent}), CHAT);
+    pass_chat_time(&mut window, 8);
+    window.until("the new Fonso's chat", |rt| drawn(rt, REMOTE_WORDS));
+    assert!(watches(&window, &agent) > 2);
+}
+
+#[test]
+fn a_fonsos_chat_follows_again_after_its_service_restarts() {
+    let mut window = paired_reads::window_with_recorder(|s, agent, here| {
+        s.show_pane_alone(agent.to_owned(), Component::Chat);
+        s.chats.remove(agent);
+        s.data.pause_chat_list_clock();
+        here.reply_when("session.transcript_page", json!({"session": agent}), CHAT);
+    });
+    let agent = window.agent.clone();
+    let here = window.here.clone();
+    window.until("the established chat", |rt| drawn(rt, REMOTE_WORDS));
+    let before = watches(&window, &agent);
+    let newest = "The chat service is back.";
+    here.refuse_subscribe(WATCH, refusal(UNKNOWN));
+    here.chat_watch_drops(&agent, |chat| {
+        chat.stores(&[json!({
+            "messageId": "after-restart", "role": "user",
+            "parts": [{"type": "text", "text": newest}]
+        })])
+    });
+    pass_chat_time(&mut window, 2);
+    window.until("the first watch after the restart", |_| {
+        here.asked()
+            .iter()
+            .filter(|asked| asked.method == WATCH && asked.names(&agent))
+            .count()
+            > before
+    });
+    assert!(!drawn(&window.rt, newest));
+    let retries = watches(&window, &agent);
+    pass_chat_time(&mut window, 8);
+    window.until("the new message after the service returns", |rt| {
+        drawn(rt, newest)
+    });
+    assert!(watches(&window, &agent) > retries);
 }
 
 #[test]
@@ -353,9 +521,13 @@ fn an_archived_chat_on_screen_is_read_again_once_its_restore_has_ended() {
 fn an_archived_chat_on_screen_is_read_again_once_its_fonso_lives_somewhere() {
     let (mut window, _, words) = refused(ARCHIVED, |name| format!("{name} is archived."));
     lives(&mut window, Some("11112222333344445555666677778888"));
-    assert!(drawn(&window.rt, &words), "it is archived still");
+    let heading = words.trim_end_matches('.');
+    assert!(
+        drawn(&window.rt, heading),
+        "the confirmed archive page is shown"
+    );
     lives(&mut window, None);
-    is_back(&mut window, &words);
+    is_back(&mut window, heading);
 }
 
 /// Another Chat Views can answer behind a new link, as after an update.

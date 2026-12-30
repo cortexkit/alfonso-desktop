@@ -31,8 +31,13 @@ const WARNING: &str = "No Fonso can start in this folder until you approve it. A
 const FOLDER_ROW: f32 = 56.;
 
 pub(super) fn pane(s: &InWindow, pane: u64) -> Drawn {
+    if let Some(waiting) =
+        crate::panes::first_picture::pane_body(s, pane, Component::Projects, None)
+    {
+        return waiting_list(s, pane, waiting);
+    }
     let Some(listing) = s.data.projects.registry.as_ref() else {
-        return super::super::notice(
+        let notice = super::super::notice(
             s,
             pane,
             Component::Projects,
@@ -42,6 +47,7 @@ pub(super) fn pane(s: &InWindow, pane: u64) -> Drawn {
                 "Reading projects and workspaces…"
             },
         );
+        return waiting_list(s, pane, notice.body);
     };
     let narrow = narrow(s, s.id(), pane);
     // The form shows only in the pane and window it was opened from.
@@ -53,14 +59,7 @@ pub(super) fn pane(s: &InWindow, pane: u64) -> Drawn {
     // own way back.
     let reviewing = !editing
         && (bring::shown(s, s.id(), pane).is_some() || locate::view(s, s.id(), pane).is_some());
-    let mut body = row()
-        .w_full()
-        .grow(1.)
-        .min_h(0.)
-        .min_w(0.)
-        .px(card_rules::PAD)
-        .pt(S10)
-        .gap(card_rules::SIDE_GAP);
+    let mut body = columns();
     if !narrow || !open {
         body = body.child(cards::column(s, pane, listing));
     }
@@ -130,6 +129,30 @@ pub(super) fn pane(s: &InWindow, pane: u64) -> Drawn {
         trailing: None,
         // The cards and the side stand on the pane's ground, a step darker
         // than their own white.
+        recessed: true,
+        column: None,
+    }
+}
+
+fn columns() -> El {
+    row()
+        .w_full()
+        .grow(1.)
+        .min_h(0.)
+        .min_w(0.)
+        .px(card_rules::PAD)
+        .pt(S10)
+        .gap(card_rules::SIDE_GAP)
+}
+
+fn waiting_list(s: &InWindow, pane: u64, body: El) -> Drawn {
+    Drawn {
+        body: columns()
+            .child(cards::list_column(s, pane, None, body))
+            .children((!narrow(s, s.id(), pane)).then(|| rune::el().w(card_rules::SIDE_WIDTH))),
+        count: None,
+        bare: false,
+        trailing: None,
         recessed: true,
         column: None,
     }
@@ -1391,6 +1414,8 @@ fn agent_row(
 ) -> El {
     let p = &s.palette;
     let name = &identity.display_name;
+    let archived = s.data.archived_place(&identity.agent_id).is_some();
+    let computer = computer.filter(|_| !archived);
     let words = if identity.role == FleetAgentRole::Hiree {
         "hired Fonso"
     } else {
@@ -1402,7 +1427,7 @@ fn agent_row(
         .by_agent
         .get(&identity.agent_id)
         .and_then(|details| details.purpose.as_deref())
-        .filter(|_| !head);
+        .filter(|_| !head && !archived);
     let item = row()
         .key(Action::Agent(identity.agent_id.clone()).id())
         .w_full()
@@ -1413,17 +1438,37 @@ fn agent_row(
         .h(36.)
         .pl(if child { 26. } else { 0. })
         .children(child.then(|| icon(&icons::CORNER_DOWN_RIGHT, 14., p.ink_4).a11y_hidden()))
-        .children(
-            s.agent(&identity.agent_id)
-                .map(|agent| avatar(s, agent, 24.).a11y_hidden()),
-        )
+        .children(s.agent(&identity.agent_id).map(|agent| {
+            let picture = if archived {
+                crate::ui::avatar_for(
+                    s,
+                    agent,
+                    alfonso_core::model::Mood::Sleepy,
+                    s.fleet_model().source,
+                    24.,
+                )
+            } else {
+                avatar(s, agent, 24.)
+            };
+            picture.a11y_hidden()
+        }))
         .child(
             line(name, 13., REGULAR, p.ink)
                 .min_w(0.)
                 .shrink()
                 .truncate(),
         )
-        .children(head.then(|| crate::ui::kit::tag(s, "Head", crate::ui::kit::Tone::Plain, None)))
+        .children(if archived {
+            let words = if head { "Head · Archived" } else { "Archived" };
+            Some(
+                line(words, TEXT.size, REGULAR, p.ink_3)
+                    .min_w(0.)
+                    .shrink()
+                    .truncate(),
+            )
+        } else {
+            head.then(|| crate::ui::kit::tag(s, "Head", crate::ui::kit::Tone::Plain, None))
+        })
         // What a hire is in charge of, when the app holds it: one line that
         // gives way before the name does.
         .children(purpose.map(|purpose| {
@@ -1437,9 +1482,13 @@ fn agent_row(
         .children((purpose.is_none() && computer.is_some()).then(|| rune::el().grow(1.).min_w(0.)))
         .children(computer.map(|computer| super::computers::badge(s, computer)));
     // The computer it is on is said with it, as the row shows it.
-    let on = computer
-        .map(|computer| format!(", {computer}"))
-        .unwrap_or_default();
+    let on = if archived {
+        ", archived".to_owned()
+    } else {
+        computer
+            .map(|computer| format!(", {computer}"))
+            .unwrap_or_default()
+    };
     if let Some(action) = open_agent(s, identity) {
         item.role("button")
             .label(format!("Show Fonso {name}, {words}{on}"))

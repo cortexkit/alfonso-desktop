@@ -206,6 +206,11 @@ pub enum RuntimeError {
     EnrolledElsewhere,
     /// The account holds as many computers, phones and apps as it can.
     AccountFull,
+    /// The person asked for the account to be deleted, and until that is done
+    /// or cancelled no device can join it.
+    AccountBeingDeleted,
+    /// The account was deleted after the person signed in to it.
+    AccountDeleted,
     /// The service no longer takes requests from an app this old. Nothing
     /// saved was removed.
     AppTooOld,
@@ -290,6 +295,8 @@ impl fmt::Display for RuntimeError {
             | Self::EnrollmentCooldown(_) => "The service refused enrollment.",
             Self::EnrolledElsewhere => "This computer still belongs to another account.",
             Self::AccountFull => "The account has no room for another device.",
+            Self::AccountBeingDeleted => "The account is being deleted.",
+            Self::AccountDeleted => "The account was deleted.",
             Self::AppTooOld => "This app is too old for the account service.",
             Self::AccountKeyUnproven => ACCOUNT_KEY_UNPROVEN_WORDS,
             Self::ServiceUnreachable | Self::ServiceUnreachableRetry(_) => {

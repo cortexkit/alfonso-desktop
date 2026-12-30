@@ -10,6 +10,7 @@ use crate::screen_tests::window_draws::{in_window, two_windows};
 use crate::screen_tests::{click, labelled, offered, rect_of, settle, window_of};
 use driver::{Call, Purpose};
 
+mod edit;
 mod kept;
 mod unanswered;
 
@@ -1186,6 +1187,7 @@ fn secrets_window_keeps_only_the_grants_near_sight_of_a_long_access_list() {
 
 mod delete;
 mod fleet;
+mod reported_permissions;
 mod site_icons;
 mod there;
 mod there_delete;

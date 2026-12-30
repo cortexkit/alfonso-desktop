@@ -129,7 +129,7 @@ fn look_at_key(s: &mut App) {
         .computer_pairing
         .session
         .as_ref()
-        .is_some_and(|session| matches!(session.step, Step::Connecting | Step::Code { .. }));
+        .is_some_and(|session| matches!(session.step, Step::Connecting { .. } | Step::Code { .. }));
     if open && s.panes.computers.account.device_key().is_some() {
         s.data.approval_keys.need_keys();
     }

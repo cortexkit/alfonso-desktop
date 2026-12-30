@@ -26,6 +26,44 @@ const DECLINE: &str = "option-2";
 const BOX: &str = "vault-also-workers";
 const DURATIONS: [&str; 4] = ["Once", "For an hour", "For a day", "Until you revoke it"];
 
+#[test]
+fn a_paired_file_question_answers_for_the_folder_selected_on_its_card() {
+    use alfonso_core::wire::consent::folder_choice::sample;
+    let card = sample::card(true, sample::PathStyle::Windows);
+    let (mut w, a, _) = review_of(sample::NOW, &list_of(&card));
+    w.linked();
+    a.reply_when(
+        ANSWER,
+        json!({}),
+        answered_here(&card, sample::WIDER, sample::NOW),
+    );
+    let key = "folder-choice-answer";
+    let deadline = Instant::now() + std::time::Duration::from_secs(3);
+    while !w
+        .rt
+        .elements()
+        .iter()
+        .any(|el| el.key.as_deref() == Some(key) && !el.disabled && !el.exiting)
+    {
+        assert!(
+            Instant::now() < deadline,
+            "the paired folder chooser never became ready"
+        );
+        w.rt.frame(0.01);
+    }
+    assert!(w.rt.accessibility_action("folder-piece-5", rune::accesskit::Action::Click, None));
+    w.rt.frame(0.);
+    // Nothing checks who it is, so the first press only readies the answer.
+    super::keys::physical_number(&mut w, '2');
+    assert!(answers(&a).is_empty());
+    super::keys::physical_number(&mut w, '2');
+    closes(
+        &mut w,
+        "the accepted folder choice closes the paired review",
+    );
+    assert_eq!(answers(&a)[0]["choiceId"], sample::WIDER);
+}
+
 fn recorded() -> Value {
     let mut suite: Value = serde_json::from_str(include_str!(
         "../../../../../../fixtures/grant-card-alternatives-v1.1/cases.json"

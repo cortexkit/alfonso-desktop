@@ -373,13 +373,13 @@ fn the_first_hire_waits_for_the_program_even_if_the_model_was_already_listed() {
     };
     programs(
         &mut rig.rt,
-        include_str!("../../../fixtures/chat-hosts-v1-pretag/runner-not-answering.json"),
+        include_str!("../../../fixtures/chat-hosts-v1/runner-not-answering.json"),
     );
     assert!(!on(&rig.rt, hire::HIRE));
     assert!(writes(&rig.calls).is_empty());
     programs(
         &mut rig.rt,
-        include_str!("../../../fixtures/chat-hosts-v1-pretag/all-ready.json"),
+        include_str!("../../../fixtures/chat-hosts-v1/all-ready.json"),
     );
     until(&mut rig.rt, "the program can hire", |rt| on(rt, hire::HIRE));
     assert!(writes(&rig.calls).is_empty());

@@ -2,7 +2,7 @@
 //! the page's full width and narrow. Each holds only display facts, and the
 //! lines `ck` would have printed are the made-up ones in `fixtures/`.
 
-use alfonso_core::account_login::{JoinRequest, JoinState, Retry, Standing, line};
+use alfonso_core::account_login::{JoinRequest, JoinState, Retry, Standing, line, status};
 use alfonso_core::panes::computers::add_here::Run;
 use alfonso_core::panes::computers::desktop::{Joining, Way};
 use alfonso_core::wire::computers::DeviceEvent;
@@ -19,6 +19,16 @@ macro_rules! recorded {
         include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/fixtures/ck-account-login-made-up/",
+            $name
+        ))
+    };
+}
+
+macro_rules! joining_status {
+    ($name:literal) => {
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/fixtures/status-joining-refused-v1/",
             $name
         ))
     };
@@ -68,6 +78,8 @@ scenes! {
     "add-here-waiting-app-out" => Scene::AskedOutside,
     "add-here-waiting-held" => Scene::Saved(JoinState::Waiting, false, false),
     "add-here-approved" => Scene::Saved(JoinState::Approved, false, false),
+    "add-here-approved-refused-light" => Scene::RecordedStatus(joining_status!("approved-refused.json")),
+    "add-here-approved-light" => Scene::RecordedStatus(joining_status!("approved.json")),
     "add-here-unknown" => Scene::Saved(JoinState::Unknown, false, false),
     "add-here-cancelled" => Scene::Saved(JoinState::Cancelled, false, false),
     "add-here-waiting-warm" => Scene::Saved(JoinState::Waiting, true, true),
@@ -106,6 +118,7 @@ enum Scene {
     /// State of a saved request, whether it has a deadline, and whether the
     /// window uses the Warm theme.
     Saved(JoinState, bool, bool),
+    RecordedStatus(&'static str),
 }
 
 fn played(output: &str, lines: usize) -> Run {
@@ -122,7 +135,10 @@ fn heard(mut run: Run, output: &str, lines: usize) -> Run {
 fn show(s: &mut App, scene: Scene, narrow: bool) {
     crate::live_computers_scene(s);
     super::scenes::joined(s);
-    if matches!(scene, Scene::EmailWays | Scene::EmailBrowser) {
+    if matches!(
+        scene,
+        Scene::EmailWays | Scene::EmailBrowser | Scene::RecordedStatus(_)
+    ) {
         s.pick_theme(alfonso_core::appearance::Theme::Light);
     }
     if let Some(mut inventory) = s.data.computers.inventory.clone() {
@@ -194,6 +210,7 @@ fn show(s: &mut App, scene: Scene, narrow: bool) {
                 state: JoinState::Waiting,
                 account_id: ACCOUNT.into(),
                 by_itself_at_ms: Some(s.model.now + days),
+                reason: None,
             })
         }
         Scene::Saved(state, timed, warm) => {
@@ -210,7 +227,11 @@ fn show(s: &mut App, scene: Scene, narrow: bool) {
                 state,
                 account_id: ACCOUNT.into(),
                 by_itself_at_ms: timed.then(|| at("2026-12-27T10:17:00Z")),
+                reason: None,
             })
+        }
+        Scene::RecordedStatus(stdout) => {
+            status(Some(0), stdout.as_bytes()).expect("recorded status")
         }
         _ => Standing::NotIn,
     };
@@ -224,7 +245,9 @@ fn show(s: &mut App, scene: Scene, narrow: bool) {
         s.panes.computers.account.picture_signed_in_by(Way::Email);
     }
     let joining = match scene {
-        Scene::Deleted | Scene::AskedOutside => Some(Joining::NotJoined { ended: None }),
+        Scene::Deleted | Scene::AskedOutside | Scene::RecordedStatus(_) => {
+            Some(Joining::NotJoined { ended: None })
+        }
         Scene::SignIn => Some(Joining::Choosing),
         Scene::WithSignIn(joining, _) => Some(joining),
         _ => None,

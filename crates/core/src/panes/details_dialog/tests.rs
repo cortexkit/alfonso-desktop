@@ -11,7 +11,7 @@ fn details_rows_return_to_rest_on_escape() {
         [NAME, AVATAR, PERSONA, MEMORY],
         ["Name", "Avatar", "Persona", "Memory"]
     );
-    page = Page::Rename(Rename::default());
+    page = Page::Identity(Box::new(IdentityEdit::new(true, None)));
     assert!(page.escape());
     assert!(matches!(page, Page::Rows));
     assert_eq!(persona_title(None), None);

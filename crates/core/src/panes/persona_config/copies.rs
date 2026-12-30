@@ -23,12 +23,13 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use super::flow_groups::{FlowGroups, FlowRow};
-use crate::panes::flows::{first_attempt_words, reaches_agent, unsettled};
+use crate::panes::flows::{first_attempt_words, missed, reaches_agent, unsettled};
 use crate::wire::agent_configuration::{Configuration, Need, Runs};
 use crate::wire::flows::{FirstAttempt, Flow, Flows, Keeper, Overview, PersonaWrite};
 use crate::wire::persona_flows::{Declaration, Kind as DeclarationKind, List, Override, State};
 
 pub mod words;
+pub use crate::panes::flows::TIME_PASSED;
 
 /// The heading over the copies that are on.
 pub fn active_title(name: &str) -> String {
@@ -46,7 +47,6 @@ pub const OFF: &str = "Off";
 pub const ATTENTION: &str = "Needs attention";
 pub const HISTORY: &str = "History";
 pub const ENDED: &str = "Ended";
-pub const TIME_PASSED: &str = "Scheduled time passed";
 pub const STATE_UNKNOWN: &str = "State unknown";
 pub const RETURNING: &str = "Waiting for the automation to return";
 
@@ -88,8 +88,8 @@ pub enum Attention {
     SafetyStop,
     /// Its expiry is at or before now.
     Expired,
-    /// Its one instant to run at is at or before now. Nothing Basal lists
-    /// says it can still run; whether it ran is its last run's to say.
+    /// Its one scheduled time passed. For a reminder, there was still no
+    /// completed run after time to catch up.
     TimePassed,
     /// Basal says it needs reconciling.
     Reconcile,
@@ -897,8 +897,7 @@ fn home(
     }
     let disabled = state == "disabled" || (state == "pending_approval" && flow.move_stopped());
     let by = flow.disabled.as_ref().and_then(|(by, _)| by.as_deref());
-    // A reminder can still run after its scheduled time. Only a recorded
-    // outcome, an explicit cancellation or expiry ends an active reminder.
+    // Recorded outcomes and explicit stops take precedence over the schedule.
     if reminder {
         if disabled && by == Some("auto") {
             return attention(Attention::SafetyStop);
@@ -912,6 +911,20 @@ fn home(
             }
             None => {}
         }
+    }
+    // The list is the newer word on whether the persona has it off: it
+    // changes as soon as Prefrontal accepts a Turn off, before Basal does.
+    let off = declaration.map_or_else(
+        || {
+            flow.display
+                .persona
+                .as_ref()
+                .is_some_and(|persona| persona.off)
+        },
+        |declaration| declaration.off,
+    );
+    if reminder && !off && missed(flow, now) {
+        return attention(Attention::TimePassed);
     }
     if flow.display.expires_at_ms.is_some_and(|at| at <= now) {
         return attention(Attention::Expired);
@@ -928,17 +941,6 @@ fn home(
             _ => (Home::Off, None),
         };
     }
-    // The list is the newer word on whether the persona has it off: it
-    // changes as soon as Prefrontal accepts a Turn off, before Basal does.
-    let off = declaration.map_or_else(
-        || {
-            flow.display
-                .persona
-                .as_ref()
-                .is_some_and(|persona| persona.off)
-        },
-        |declaration| declaration.off,
-    );
     if off {
         return (Home::Off, None);
     }

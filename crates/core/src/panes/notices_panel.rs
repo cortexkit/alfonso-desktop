@@ -37,6 +37,8 @@ pub const ALL: &str = "All";
 pub const UNREAD: &str = "Unread";
 /// The control that reads every unread notice not covered by a mute.
 pub const MARK_ALL: &str = "Mark all read";
+/// What the Mark all read button and its confirmation say aloud.
+pub const MARK_ALL_SPOKEN: &str = "Mark all notices read";
 /// The control that asks for another page of notices.
 pub const OLDER: &str = "Show older notices";
 /// The row control that marks one notice read.
@@ -90,6 +92,20 @@ pub fn empty_words(read: bool, empty: bool, unread_only: bool) -> Option<Quiet> 
     }
 }
 
+/// The service's unread count can include notices outside the panel's loaded pages.
+pub fn mark_all_shown(service_unread: bool, notices: &Notices) -> bool {
+    service_unread || notices.has_unread(true)
+}
+
+/// While looking for older unread notices, keep saying that notices are being read.
+pub fn unread_search_words(searching: bool) -> Option<Quiet> {
+    if searching {
+        empty_words(false, true, true)
+    } else {
+        None
+    }
+}
+
 /// The mark beside a notice that hasn't been read, and the weight of its title.
 pub fn unread(notice: &Notice) -> bool {
     notice.state == State::Unread
@@ -117,10 +133,13 @@ pub fn tags(notice: &Notice) -> Vec<Tag> {
         tags.push(Tag::Urgent("Urgent"));
     }
     if notice.state == State::Resolved {
-        // The reason is meant as one line. Line breaks the sender left in
-        // it, even at its end, would each take a line of the tag's height
-        // while its words fill one, leaving the box tall and mostly empty.
-        let words = match notice.resolution.as_deref().map(spaced) {
+        // A resolution is a plain paragraph, even when the sender used
+        // Markdown or appended blank lines.
+        let words = match notice
+            .resolution
+            .as_deref()
+            .map(|reason| spaced(&markdown_words(reason, false, false)))
+        {
             Some(why) if !why.is_empty() => format!("Resolved \u{b7} {why}"),
             _ => "Resolved".into(),
         };
@@ -341,6 +360,15 @@ pub fn operation(action: &Action) -> Operation {
     }
 }
 
+/// One press covers the bulk mark and its older-service fallback, at this cutoff only.
+pub fn read_all_operation(through_ms: i64) -> Operation {
+    Operation {
+        kind: "notice.read_all",
+        target: String::new(),
+        choice: through_ms.to_string(),
+    }
+}
+
 /// The next row, starting at the first and never stepping past either end.
 pub fn step(shown: &[Notice], cursor: Option<u64>, by: isize) -> Option<usize> {
     step_from_index(
@@ -405,8 +433,8 @@ pub enum Input {
     ChooseMute(Action),
     /// End a mute in force.
     Unmute(u64),
-    /// Mark every unread notice not covered by a mute read.
-    ReadAll,
+    /// Mark every unread notice up through the timestamp shown at the press.
+    ReadAll(i64),
     /// Show all notices or only unread ones.
     Filter {
         /// Whether the person picked Unread instead of All.
@@ -468,6 +496,8 @@ pub struct Response {
     pub older: bool,
     /// The actions the same press sends, if the gate allows them.
     pub actions: Vec<Action>,
+    /// The cutoff of a bulk mark, if the button still names the current list.
+    pub read_all: Option<i64>,
     /// The attachment to open. Its read is only sent if the app opens it.
     pub attachment: Option<(Attachment, Option<Action>)>,
     /// The notice whose chat message to show. Showing it sends nothing, so
@@ -584,9 +614,9 @@ impl Panel {
                 response.actions.push(action);
             }
             Input::Unmute(id) => response.actions.push(Action::Unmute(id)),
-            Input::ReadAll => response
-                .actions
-                .extend(notices.unread().into_iter().map(|n| Action::Read(n.id))),
+            Input::ReadAll(through) => {
+                response.read_all = (Some(through) == notices.newest_update()).then_some(through);
+            }
             Input::Filter { unread_only } => {
                 self.unread_only = unread_only;
                 self.kept.clear();
@@ -1036,6 +1066,12 @@ mod tests {
             "Resolved \u{b7} Released. Checks passed."
         );
         assert_eq!(resolved(" \n "), "Resolved");
+        assert_eq!(
+            resolved(
+                "Restored **only on request**.\n\nUse `net_status` in [Settings](https://example.com)."
+            ),
+            "Resolved · Restored only on request. Use net_status in Settings."
+        );
     }
 
     /// The panel keeps its width where the window has room, and in a narrow

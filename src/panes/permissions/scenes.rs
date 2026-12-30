@@ -390,7 +390,7 @@ pub(super) fn restored(s: &mut App) {
     }
     name_modules(s);
     let recorded: Value = serde_json::from_str(include_str!(
-        "../../../fixtures/permissions-went-back-v1-pretag/list-local-desktop.json"
+        "../../../fixtures/permissions-went-back-v1/list-local-desktop.json"
     ))
     .unwrap();
     land(s, &recorded["reply"]);

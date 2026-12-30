@@ -59,6 +59,7 @@ const REMOVE: &str = "callosum.local_approval_key_remove";
 const LIST: &str = "consent.list_pending";
 const ANSWER: &str = "consent.answer";
 const GET: &str = "consent.get";
+const TRANSFER: &str = "approver.transfer_allow";
 const ROUTE: u16 = 9;
 /// Each opening of the consent route takes the next channel from here on.
 const CONSENT_ROUTE: u16 = 10;
@@ -78,6 +79,7 @@ struct Consent {
     gets: Option<GetScript>,
     /// An answered card can leave the pending list before its reply arrives.
     answer_after: Option<tokio::sync::oneshot::Receiver<()>>,
+    transfer: Option<tokio::sync::oneshot::Receiver<Option<Value>>>,
     /// The raw reply bodies of an operation of Approvals or the vault, in
     /// order. The last one is given again each time after it.
     replies: HashMap<&'static str, VecDeque<Vec<u8>>>,
@@ -133,6 +135,23 @@ impl StatusService {
             ..Consent::default()
         };
         Self::start_with(runtime, status, Some(consent))
+    }
+
+    /// Simulates a vault check that the test can finish or lose independently of Approvals.
+    pub(in crate::source) fn with_transfer(
+        runtime: &tokio::runtime::Runtime,
+        gets: Vec<Option<Vec<u8>>>,
+        transfer: tokio::sync::oneshot::Receiver<Option<Value>>,
+    ) -> Self {
+        Self::start_with(
+            runtime,
+            json!({"registered": false}),
+            Some(Consent {
+                gets: Some(gets.into()),
+                transfer: Some(transfer),
+                ..Consent::default()
+            }),
+        )
     }
 
     /// Also opens a pending consent route and serves one raw page per exact request in `lists`.
@@ -362,6 +381,23 @@ async fn serve(
             }
             "route.open" if consent.is_some() && body["target"]["module_id"] == "claustrum" => {
                 json!({"op":"route.open","route_channel":VAULT_ROUTE,"route_epoch":1})
+            }
+            TRANSFER
+                if frame.header.channel == VAULT_ROUTE
+                    && let Some(reply) = consent.as_mut().and_then(|c| c.transfer.take()) =>
+            {
+                match reply.await.ok().flatten() {
+                    Some(value) => {
+                        let kind = if value.get("code").is_some() {
+                            FrameType::Error
+                        } else {
+                            FrameType::Response
+                        };
+                        answer(&mut writer, &frame, kind, corr, value).await;
+                    }
+                    None => end_route(&mut writer, &frame).await,
+                }
+                continue;
             }
             _ if frame.header.channel != 0
                 && let Some(body) = consent.as_mut().and_then(|consent| consent.reply(&op)) =>

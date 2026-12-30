@@ -570,6 +570,16 @@ fn start_error(error: &EnrollmentError) -> RuntimeError {
             Some("enroll_limit") => RuntimeError::AccountFull,
             _ => RuntimeError::EnrollmentRefused,
         },
+        // The client reports these two answers as the end of the attempt, not as
+        // a refused start. They are as definite.
+        EnrollmentError::Terminal {
+            reason: TerminalReason::AccountDeletionPending,
+            ..
+        } => RuntimeError::AccountBeingDeleted,
+        EnrollmentError::Terminal {
+            reason: TerminalReason::AccountDeleted,
+            ..
+        } => RuntimeError::AccountDeleted,
         // The service can't prove its key right now and has done nothing.
         EnrollmentError::StartRefusal {
             status: 503, code, ..

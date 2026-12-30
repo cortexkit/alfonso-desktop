@@ -79,12 +79,8 @@ pub struct OnCard {
     asks_check: BTreeSet<String>,
 }
 
-/// The permissions of the served card `value`. None for a card without any,
-/// and while this app doesn't offer to sign them.
+/// The permissions of the served card `value`. None for a card without any.
 pub(crate) fn read(value: &Value) -> Option<Result<Arc<OnCard>, Unreadable>> {
-    if !super::offered() {
-        return None;
-    }
     let options = value["options"].as_array().map_or(&[][..], Vec::as_slice);
     let sections = value["cardPicks"]["sections"].as_array();
     let signs: Vec<&Value> = sections
@@ -312,10 +308,30 @@ pub struct Current<'a, Z> {
     /// This desktop's key, as the card's computer has it registered now.
     pub key: Option<&'a Key>,
     pub second: Second<'a>,
+    pub local_check: LocalCheck<'a>,
     pub known: Known<'a>,
     pub zone: &'a Z,
     /// The time on the card's computer.
     pub now_ms: i64,
+}
+
+/// The effective approval setting on this desktop, not the card's computer.
+#[derive(Clone, Copy, Default)]
+pub struct LocalCheck<'a> {
+    pub machine: Option<&'a str>,
+    /// False also covers a setting that has not been read or understood.
+    pub permits_tap: bool,
+}
+
+impl LocalCheck<'_> {
+    fn requires_check(self, permission: &Permission) -> bool {
+        let computers = permission.payload().computers();
+        !self.permits_tap
+            && (computers.is_empty()
+                || self
+                    .machine
+                    .is_none_or(|here| computers.iter().any(|id| id == here)))
+    }
 }
 
 /// Where this desktop's second key stands for the card's computer.
@@ -376,9 +392,11 @@ impl Answer {
             let first = current.key.ok_or(Refusal::NoKey)?;
             let prepared = Prepared::of_permissions(all(), &current.known, current.zone)
                 .ok_or(Refusal::Unaskable)?;
-            // The second key signs only where neither the card nor the answer
-            // asks for the check itself.
-            let press = prepared.press_is_enough() && !lasting.asks_check.contains(choice);
+            // A permission for this computer must also honor its own setting,
+            // even if the answering service would accept the second key.
+            let press = prepared.press_is_enough()
+                && !lasting.asks_check.contains(choice)
+                && !all().any(|permission| current.local_check.requires_check(permission));
             let key = match (current.second.ready, current.second.offer) {
                 (Some(second), _) if press => Key::Second(second.clone()),
                 (None, Some(may)) if press && may.is_for(first.approval_key()) => {

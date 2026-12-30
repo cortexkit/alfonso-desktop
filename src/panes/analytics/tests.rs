@@ -285,6 +285,103 @@ fn explore_window(size: (f32, f32)) -> Runtime<App> {
 }
 
 #[test]
+fn analytics_explore_draws_the_held_table_and_coverage_in_the_first_frame_back() {
+    use alfonso_core::wire::analytics::{computers::Computers, report::report_scoped};
+    use chrono::{TimeZone as _, Utc};
+    use std::time::{Duration, Instant};
+
+    let at = Utc.with_ymd_and_hms(2026, 11, 20, 12, 0, 0).unwrap();
+    let clock = Instant::now();
+    let cases: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../fixtures/analytics-fleet-v1/cases.json"
+    ))
+    .unwrap();
+    let case = cases["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|case| case["name"] == "peer-offline")
+        .unwrap();
+    let bytes = serde_json::to_vec(&case["exchanges"][0]["reply"]).unwrap();
+    let reply = report_scoped(&bytes, Computers::All).unwrap();
+    let mut rt = window_of((1400., 820.));
+    rt.update(|s, _| {
+        crate::pane_alone(s, Component::Analytics);
+        s.model.source = Source::Live;
+        s.panes.analytics.replay_at = Some(at.with_timezone(&s.zone()));
+        let held = &mut s.data.analytics;
+        held.apply_shortcut(Shortcut::Tab(Tab::Explore));
+        held.set_computers(Computers::All);
+        held.set_span(rules::Span::ThisMonth);
+        held.set_dimension(true, Grouping::Model);
+        held.set_dimension(false, Grouping::Workload);
+        let read = held
+            .begin_reads_on(at, "UTC", clock, 1)
+            .reports
+            .pop()
+            .unwrap();
+        assert!(held.apply_report_received(&read, Ok(reply.clone()), 1, at, "UTC", clock));
+    });
+    settle(&mut rt, 3);
+    let pane = pane_id(&rt);
+    let total = format!("analytics-{pane}-grand-total");
+    let coverage = spend::explore(
+        &rt.state.data.analytics,
+        &spend::Names::default(),
+        &rt.state.data.machines(),
+        false,
+    )
+    .computers
+    .unwrap()
+    .words;
+    assert!(top_of(&rt, "alpha").is_some());
+    assert!(top_of(&rt, &coverage).is_some());
+
+    let choose_row = |rt: &mut Runtime<App>, name| {
+        click_control(rt, &format!("analytics-{pane}-rows"));
+        let item = rt
+            .elements()
+            .into_iter()
+            .find(|item| {
+                !item.exiting && item.role == "menuitemradio" && item.label.as_deref() == Some(name)
+            })
+            .expect("row dimension in menu");
+        click(rt, item.rect);
+    };
+    choose_row(&mut rt, "Provider");
+    assert!(
+        rect_of(&rt, &total).is_none(),
+        "the other table has no answer yet"
+    );
+    rt.update(|s, _| {
+        let held = &mut s.data.analytics;
+        let read = held
+            .begin_reads_on(at, "UTC", clock, 1)
+            .reports
+            .pop()
+            .unwrap();
+        assert!(held.apply_report_received(&read, Ok(reply), 1, at, "UTC", clock));
+    });
+    rt.frame(0.);
+    assert!(rect_of(&rt, &total).is_some());
+    assert!(top_of(&rt, "alpha").is_none());
+
+    choose_row(&mut rt, "Model");
+    assert!(top_of(&rt, "alpha").is_some());
+    assert!(top_of(&rt, &coverage).is_some());
+    assert!(top_of(&rt, "Reading the ledger…").is_none());
+    rt.update(|s, _| {
+        assert!(
+            s.data
+                .analytics
+                .begin_reads_on(at, "UTC", clock + Duration::from_secs(60), 1)
+                .reports
+                .is_empty()
+        );
+    });
+}
+
+#[test]
 fn explore_usage_switch_drops_the_old_table_and_never_opens_runs_for_an_outside_total() {
     let mut rt = explore_window((1400., 820.));
     let pane = pane_id(&rt);

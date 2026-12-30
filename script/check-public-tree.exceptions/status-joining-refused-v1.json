@@ -1,0 +1,20 @@
+[
+  {
+    "path": "fixtures/status-joining-refused-v1/approved-refused.json",
+    "category": "account-id",
+    "sha256": "001428eebc71335d529764298dd11f404a430793cdea17dd4e4a43e33b3a4f79",
+    "reason": "The ck account test uses an invented account ID for these saved-request statuses, as documented in the recording README."
+  },
+  {
+    "path": "fixtures/status-joining-refused-v1/approved.json",
+    "category": "account-id",
+    "sha256": "d9d71dc4decdbc5bac5a8e1790b9aba9a267f5c6d836a70ed4e347b659eee96a",
+    "reason": "The ck account test uses an invented account ID for these saved-request statuses, as documented in the recording README."
+  },
+  {
+    "path": "fixtures/status-joining-refused-v1/waiting-refused.json",
+    "category": "account-id",
+    "sha256": "0abedb0339b0e219b9fa72abad68f615ff329f718cd8443232c6cfae9a62a282",
+    "reason": "The ck account test uses an invented account ID for these saved-request statuses, as documented in the recording README."
+  }
+]

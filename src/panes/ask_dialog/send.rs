@@ -46,6 +46,7 @@ pub(super) mod check;
 mod fleet;
 pub(super) mod fleet_decline;
 pub(super) mod fleet_readback;
+pub(super) mod vault_status;
 pub(super) mod with_notes;
 
 /// The wake that lets a readied option go, one for a window.
@@ -304,7 +305,8 @@ pub(super) fn can_act(s: &App, which: impl Which) -> bool {
     let Some(Dialog::Ask(opened)) = &*s.windows.get(which).dialog else {
         return false;
     };
-    !super::passed_on::settling(s, which)
+    current_features(s, opened)
+        && !super::passed_on::settling(s, which)
         && !grant_held(s, opened)
         && !super::settings_card::busy(s, &opened.id)
         && !super::lasting::busy(s, &opened.id)
@@ -332,6 +334,18 @@ pub(super) fn can_act(s: &App, which: impl Which) -> bool {
             .approval_recheck
             .as_ref()
             .is_some_and(|check| check.stale)
+}
+
+/// A pending local card still on screen after a change of declaration takes
+/// no press until the new full list supplies it and the window redraws it.
+fn current_features(s: &App, opened: &Opened) -> bool {
+    if s.data.approvals.computer_of(&opened.id).is_some()
+        || !s.data.approvals.cards.contains_key(&opened.id)
+    {
+        return true;
+    }
+    let settings = &s.data.approval_keys.settings;
+    settings.current_list() && settings.features().revision == opened.approval_features_drawn.get()
 }
 
 fn at(s: &App, which: impl Which) -> Option<&crate::source::reach::ChatAt> {
@@ -363,6 +377,10 @@ pub(super) fn bound_at(opened: &Opened, operation: Operation) -> Operation {
 /// A press on option `index` or its number key. The kind of card determines
 /// whether the option answers immediately or needs a second press.
 pub(super) fn option_pressed(s: &mut App, index: usize, press: Press, tx: &mut Tx) {
+    if matches!(&*s.windows.get(tx.window_key()).dialog, Some(Dialog::Ask(opened)) if !current_features(s, opened))
+    {
+        return;
+    }
     // The buttons of a card that has just taken another one's place are new:
     // a press this soon was meant for the old ones.
     if super::replaced::settling(s, tx.window_key()) {
@@ -394,6 +412,11 @@ pub(super) fn option_pressed(s: &mut App, index: usize, press: Press, tx: &mut T
         return;
     }
     if matches!(&*s.windows.get(tx.window_key()).dialog, Some(Dialog::Ask(opened))
+        if opened.approval_card.borrow().as_ref().is_some_and(|card| card.kind == alfonso_core::recovery_transfer_card::KIND))
+    {
+        return super::approval_view::recovery_transfer::pressed(s, index, press, tx);
+    }
+    if matches!(&*s.windows.get(tx.window_key()).dialog, Some(Dialog::Ask(opened))
         if opened.approval_card.borrow().as_ref().is_some_and(|card| card.kind == alfonso_core::vault_access_view::KIND))
     {
         return super::approval_view::access::pressed(s, index, press, tx);
@@ -412,7 +435,7 @@ pub(super) fn option_pressed(s: &mut App, index: usize, press: Press, tx: &mut T
             _ => None,
         };
         if let Some(choice) = choice {
-            command_pressed(s, tx.window_key(), choice, press);
+            command_pressed(s, choice, press, tx);
         }
         return;
     }
@@ -567,6 +590,13 @@ pub(super) fn option_pressed(s: &mut App, index: usize, press: Press, tx: &mut T
     let Some(option) = opened.taken.options.get(index).cloned() else {
         return;
     };
+    if let Some(id) = option.id.as_deref()
+        && opened.approval_card.borrow().as_ref().is_some_and(|card| {
+            card.ambiguous_folder_option(id) || card.folder_option(id).is_some()
+        })
+    {
+        return;
+    }
     use alfonso_core::panes::approval_key::CardStage;
     // Before this computer is set up for the card's computer, the card's
     // one set-up row stands in its first ordinary grant's place. It answers
@@ -642,11 +672,7 @@ pub(super) fn option_pressed(s: &mut App, index: usize, press: Press, tx: &mut T
             }
             approval::Pick::Answer => {
                 opened.armed = None;
-                if press == Press::Assistive && !option.grant && !s.sample() {
-                    check_decline(s, tx, index, option);
-                } else {
-                    give_approval(s, tx.window_key(), option, &option_key(index), press);
-                }
+                give_approval(s, option, &option_key(index), press, tx);
             }
         }
         return;
@@ -663,45 +689,8 @@ pub(super) fn option_pressed(s: &mut App, index: usize, press: Press, tx: &mut T
     give(s, option.label, Some(index), false, press, tx);
 }
 
-/// Keeps the decision from the second activation, not a row number to be
-/// looked up again after the password prompt.
-fn check_decline(s: &mut App, tx: &mut Tx, index: usize, option: AskOption) {
-    let window = s.windows.id_of(tx.window_key());
-    let Some(opened) = waiting(s, window) else {
-        return;
-    };
-    let (id, opening) = (opened.id.clone(), opened.serial);
-    let Some(card) = s.data.approvals.cards.get(&id).cloned() else {
-        return;
-    };
-    let operation = bound(s, window, approval::operation(&id, &option.label));
-    let shown = option.clone();
-    checked_decline(
-        s,
-        tx,
-        card,
-        operation,
-        move |s, owner| {
-            matches!(&*s.windows.get(owner).dialog, Some(Dialog::Ask(opened))
-            if opened.serial == opening
-                && opened.taken.options.get(index) == Some(&shown)
-                && !opened.hides_decline(&s.panes.ask_dialog)
-                && (!shown.danger || opened.danger_open))
-                && !grant_open(s, owner)
-        },
-        move |s, tx| {
-            give_approval(
-                s,
-                tx.window_key(),
-                option,
-                &option_key(index),
-                Press::Assistive,
-            );
-        },
-    );
-}
-
-fn checked_decline(
+/// Keeps the decision, not a row number to interpret again after the check.
+pub(super) fn checked_approval(
     s: &mut App,
     tx: &mut Tx,
     card: Card,
@@ -710,6 +699,16 @@ fn checked_decline(
     send: impl FnOnce(&mut App, &mut Tx) + 'static,
 ) {
     use crate::source::screen_reader::{self, Target};
+    let window = s.windows.id_of(tx.window_key());
+    let Some(opened) = waiting(s, window) else {
+        return;
+    };
+    let opening = opened.serial;
+    let revision = opened.approval_revision.get();
+    let has_preview = card.transient_preview.is_some();
+    let picks = opened.card_picks.picked().clone();
+    let worktrees = opened.sandbox_worktrees;
+    let secret_revision = opened.secret_revision;
     let computer = s.data.approvals.computer_of(&card.id).map(str::to_owned);
     let binding = computer.as_ref().and_then(|computer| {
         s.data
@@ -718,15 +717,22 @@ fn checked_decline(
             .map(|bound| bound.number)
     });
     let current = card.clone();
-    screen_reader::decline(
+    screen_reader::card_answer(
         s,
         tx,
+        opening,
         Target::new(
             move |s, owner| {
                 let Some(Dialog::Ask(opened)) = &*s.windows.get(owner).dialog else {
                     return None;
                 };
-                (opened.id == current.id
+                (owner == window
+                    && opened.serial == opening
+                    && (has_preview || opened.approval_revision.get() == revision)
+                    && opened.card_picks.picked() == &picks
+                    && opened.sandbox_worktrees == worktrees
+                    && opened.secret_revision == secret_revision
+                    && opened.id == current.id
                     && opened.approval_round == Some(current.round)
                     && s.data.approvals.cards.get(&current.id) == Some(&current)
                     && current.expires_at.is_none_or(|ends| {
@@ -750,7 +756,14 @@ fn checked_decline(
     );
 }
 
-fn command_pressed(s: &mut App, which: impl Which, choice: escape::Choice, press: Press) {
+pub(super) fn needs_assistive_check(s: &App, operation: &Operation, press: Press) -> bool {
+    press == Press::Assistive
+        && !s.sample()
+        && alfonso_core::gate::unasked::why(operation, s.data.link.is_connected()).is_none()
+}
+
+fn command_pressed(s: &mut App, choice: escape::Choice, press: Press, tx: &mut Tx) {
+    let which = s.windows.id_of(tx.window_key());
     if !answer::counts(press, can_act(s, which)) {
         return;
     }
@@ -824,22 +837,35 @@ fn command_pressed(s: &mut App, which: impl Which, choice: escape::Choice, press
         which,
         approval::command_operation(&card.id, choice, request.include_worktrees()),
     );
-    let allowed = match paired_grant {
-        Some(there) => crate::source::approval_key::presence_ui::allows_expecting(
-            s,
-            which,
-            &control,
-            &operation,
-            press,
-            &there.computer,
-            &card.id,
-        )
-        .unwrap_or(false),
-        None => s.allows_press(which, &control, &operation, press),
+    let computer = paired_grant.map(|there| there.computer.clone());
+    let check =
+        needs_assistive_check(s, &operation, press).then(|| (card.clone(), operation.clone()));
+    let commit = move |s: &mut App, _: &mut Tx| {
+        let allowed = match computer {
+            Some(computer) => crate::source::approval_key::presence_ui::allows_expecting(
+                s, which, &control, &operation, press, &computer, &card.id,
+            )
+            .unwrap_or(false),
+            None => s.allows_press(which, &control, &operation, press),
+        };
+        if allowed && !s.sample() {
+            send_command(s, which, row, &card, request);
+        }
     };
-    if !allowed || s.sample() {
+    if let Some((card, operation)) = check {
+        checked_approval(s, tx, card, operation, |_, _| true, commit);
         return;
     }
+    commit(s, tx);
+}
+
+fn send_command(
+    s: &mut App,
+    which: WindowId,
+    row: usize,
+    card: &Card,
+    request: Arc<AnswerRequest>,
+) {
     if let Some(opened) = waiting(s, which) {
         opened.approval_sending = Some((row, card.round));
         opened.answer_starts();
@@ -855,7 +881,7 @@ fn command_pressed(s: &mut App, which: impl Which, choice: escape::Choice, press
         );
     }
     if send_approval(s, &request) {
-        let _ = s.panes.ask_dialog.approval_requests.keep(&card, request);
+        let _ = s.panes.ask_dialog.approval_requests.keep(card, request);
     } else {
         land_approval(
             s,
@@ -921,8 +947,41 @@ pub(crate) fn option_as_drawn(index: usize) -> super::approval_view::permission:
 fn arm(opened: &mut Opened, what: Armed, clock: Now, tx: &mut Tx) {
     let until = clock.seconds() + ARMED_FOR.as_secs_f64();
     opened.armed_revision = opened.approval_revision.get();
+    opened.armed_epoch = None;
     opened.armed = Some((what, until));
     wake_unready(until, clock, tx);
+}
+
+/// A grant with no check uses the ordinary answer's first press and time
+/// limit. The caller has already matched the answer to what the row drew.
+pub(super) fn ready_card_answer(
+    s: &mut App,
+    index: usize,
+    checks: bool,
+    press: Press,
+    tx: &mut Tx,
+) -> bool {
+    if !answer::counts(press, can_act(s, tx.window_key())) {
+        return false;
+    }
+    if checks {
+        return true;
+    }
+    let clock = shared_clock::now(s, tx);
+    let epoch = s.data.page_epoch();
+    let Some(opened) = waiting(s, tx.window_key()) else {
+        return false;
+    };
+    let what = Armed::Option(index);
+    if !answer::readies(opened.readied(clock), what) && opened.armed_epoch == epoch {
+        return true;
+    }
+    arm(opened, what, clock, tx);
+    opened.armed_epoch = epoch;
+    if press == Press::Assistive {
+        crate::source::screen_reader::announce(s, tx, "Press again to answer");
+    }
+    false
 }
 
 /// Wakes the window just after `until`, when what was readied is let go.
@@ -1015,11 +1074,40 @@ fn give(
 /// option. A live answer goes to Cingulate by the shown choice's id.
 pub(super) fn give_approval(
     s: &mut App,
-    which: impl Which,
     option: AskOption,
     control: &str,
     press: Press,
+    tx: &mut Tx,
 ) {
+    give_approval_with(s, option, control, press, None, tx);
+}
+
+/// A folder chooser has one row but sends the id that stood on it at the press.
+pub(super) fn give_folder_approval(
+    s: &mut App,
+    option: AskOption,
+    control: &str,
+    press: Press,
+    operation: Operation,
+    row: usize,
+    tx: &mut Tx,
+) {
+    give_approval_with(s, option, control, press, Some((operation, row)), tx);
+}
+
+fn give_approval_with(
+    s: &mut App,
+    option: AskOption,
+    control: &str,
+    press: Press,
+    folder: Option<(Operation, usize)>,
+    tx: &mut Tx,
+) {
+    let which = s.windows.id_of(tx.window_key());
+    if matches!(&*s.windows.get(which).dialog, Some(Dialog::Ask(opened)) if !current_features(s, opened))
+    {
+        return;
+    }
     if grant_open(s, which) {
         return;
     }
@@ -1050,6 +1138,14 @@ pub(super) fn give_approval(
     }
     let card = s.data.approvals.cards.get(&id).cloned();
     if card.as_ref().map(|card| card.round) != round {
+        return;
+    }
+    if card.as_ref().is_some_and(|card| {
+        option.id.as_deref().is_some_and(|id| {
+            card.ambiguous_folder_option(id)
+                || (folder.is_none() && card.folder_option(id).is_some())
+        })
+    }) {
         return;
     }
     // A fleet card takes no answer by this path, by any means of pressing:
@@ -1084,22 +1180,150 @@ pub(super) fn give_approval(
     }
     // An Allow of a card with a temporary preview goes only on the text
     // shown whole here, which is checked before the press is spent.
-    if option.grant && preview_withheld(s, s.windows.id_of(which)) {
+    if option.grant && preview_withheld(s, which) {
         return;
     }
     // An Allow on a card with lists names its picks to the input gate too.
+    let folder_check = folder.is_some()
+        && card.as_ref().is_some_and(|card| {
+            option
+                .id
+                .as_deref()
+                .and_then(|id| card.folder_option(id))
+                .is_some_and(|option| card.runs_check(option))
+        });
+    let (folder_operation, folder_row) = match folder {
+        Some((operation, row)) => (Some(operation), Some(row)),
+        None => (None, None),
+    };
     let operation = bound(
         s,
         which,
-        match card
-            .as_ref()
-            .and_then(|card| card.picks.as_ref()?.as_ref().ok())
-            .filter(|_| option.grant)
-        {
-            Some(picks) => approval::picked_operation(&id, &option.label, picks, &picked),
-            None => approval::operation(&id, &option.label),
-        },
+        folder_operation.unwrap_or_else(|| {
+            match card
+                .as_ref()
+                .and_then(|card| card.picks.as_ref()?.as_ref().ok())
+                .filter(|_| option.grant)
+            {
+                Some(picks) => approval::picked_operation(&id, &option.label, picks, &picked),
+                None => approval::operation(&id, &option.label),
+            }
+        }),
     );
+    let check = card
+        .as_ref()
+        .filter(|_| needs_assistive_check(s, &operation, press))
+        .cloned();
+    if let Some(row) = folder_row
+        && !ready_card_answer(s, row, folder_check || check.is_some(), press, tx)
+    {
+        return;
+    }
+    let preview_read = check
+        .as_ref()
+        .and_then(|card| {
+            (option.grant && card.transient_preview.is_some() && route == approval::Route::Ordinary)
+                .then(|| {
+                    option
+                        .id
+                        .as_deref()
+                        .ok_or_else(|| approval::NO_CHOICE.to_owned())
+                        .and_then(|choice| {
+                            s.read_preview(which, &operation, choice, |card, text| {
+                                s.panes
+                                    .ask_dialog
+                                    .approval_requests
+                                    .previewed(card, choice, Some(text))
+                                    .map_or_else(
+                                        || {
+                                            AnswerRequest::previewed(card, choice, Some(text))
+                                                .map(Arc::new)
+                                        },
+                                        Ok,
+                                    )
+                            })
+                        })
+                })
+        })
+        .transpose();
+    let preview_read = match preview_read {
+        Ok(read) => read,
+        Err(reason) => {
+            if let Some(opened) = waiting(s, which) {
+                opened.exchange.failure = Some(reason);
+            }
+            return;
+        }
+    };
+    let control = control.to_owned();
+    let send = PlainAnswer {
+        which,
+        option,
+        control,
+        route,
+        picked,
+        operation: operation.clone(),
+        id,
+        card,
+        preview_read,
+        folder_row,
+        folder_check,
+    };
+    if let Some(card) = check {
+        let offered = send.option.clone();
+        let kept_preview = send.preview_read.is_some();
+        return checked_approval(
+            s,
+            tx,
+            card,
+            operation,
+            move |s, which| {
+                matches!(&*s.windows.get(which).dialog, Some(Dialog::Ask(opened))
+                    // A folder's answer stands on the chooser's one row, not in
+                    // a row of its own. The unchanged card still offers it.
+                    if (folder_row.is_some() || opened.taken.options.contains(&offered))
+                        && current_features(s, opened)
+                        && (!offered.danger || opened.danger_open)
+                        && (offered.grant || !opened.hides_decline(&s.panes.ask_dialog))
+                        && (!offered.grant || kept_preview || !preview_withheld(s, which)))
+                    && !grant_open(s, which)
+            },
+            move |s, _| commit_plain(s, send, press),
+        );
+    }
+    commit_plain(s, send, press);
+}
+
+struct PlainAnswer {
+    which: WindowId,
+    option: AskOption,
+    control: String,
+    route: approval::Route,
+    picked: Selections,
+    operation: Operation,
+    id: String,
+    card: Option<Card>,
+    preview_read: Option<crate::gate::ReadPreview<Arc<AnswerRequest>>>,
+    /// The chooser's row and whether its computer checks the person, for the
+    /// answer of a folder chooser.
+    folder_row: Option<usize>,
+    folder_check: bool,
+}
+
+fn commit_plain(s: &mut App, send: PlainAnswer, press: Press) {
+    let PlainAnswer {
+        which,
+        option,
+        control,
+        route,
+        picked,
+        operation,
+        id,
+        card,
+        preview_read,
+        folder_row,
+        folder_check,
+    } = send;
     #[cfg(test)]
     {
         s.panes.ask_dialog.last_answer_operation = Some(operation.clone());
@@ -1107,16 +1331,40 @@ pub(super) fn give_approval(
     // Approve on a paired computer's card that needs the person there also
     // waits for the presence request that computer then sends this one.
     let paired = s.data.approvals.computer_of(&id).map(str::to_owned);
-    let allowed =
-        match paired.filter(|_| option.grant && super::approval_view::allow_withheld(s, &id)) {
+    let paired = paired
+        .filter(|_| option.grant && (folder_check || super::approval_view::allow_withheld(s, &id)));
+    let prepared = if let Some(read) = preview_read {
+        let request = match paired {
+            Some(computer) => crate::source::approval_key::presence_ui::allows_preview_expecting(
+                s, which, &control, &operation, &computer, &id, read,
+            ),
+            None => s.admit_read_preview(
+                which,
+                &control,
+                &operation,
+                crate::gate::PreviewPress::Answer,
+                read,
+            ),
+        };
+        let Some(request) = request else { return };
+        Some(request)
+    } else {
+        let allowed = match paired {
             Some(computer) => crate::source::approval_key::presence_ui::allows_expecting(
-                s, which, control, &operation, press, &computer, &id,
+                s, which, &control, &operation, press, &computer, &id,
             )
             .unwrap_or(false),
-            None => s.allows_press(which, control, &operation, press),
+            None => s.allows_press(which, &control, &operation, press),
         };
-    if !allowed {
-        return;
+        if !allowed {
+            return;
+        }
+        None
+    };
+    if folder_row.is_some()
+        && let Some(opened) = waiting(s, which)
+    {
+        opened.armed = None;
     }
     if s.sample() {
         return leave_sample(s, which, &id);
@@ -1131,7 +1379,10 @@ pub(super) fn give_approval(
         .ok_or_else(|| approval::GONE.to_string())
         .and_then(|card| {
             let choice = option.id.as_deref().ok_or(approval::NO_CHOICE)?;
-            approval_request(s, which, card, choice, route, &picked)
+            prepared.map_or_else(
+                || approval_request(s, which, card, choice, route, &picked),
+                Ok,
+            )
         });
     let (card, request) = match (card, request) {
         (Some(card), Ok(request)) => (card, request),
@@ -1150,6 +1401,7 @@ pub(super) fn give_approval(
             .options
             .iter()
             .position(|shown| shown.id == option.id)
+            .or(folder_row)
             .map(|index| (index, card.round));
         opened.answer_starts();
         opened.settings_sent = settings;
@@ -1262,7 +1514,32 @@ fn fleet_allow_pressed(
         approval::Pick::Ready => arm(opened, Armed::Option(index), clock, tx),
         approval::Pick::Answer => {
             opened.armed = None;
-            activate_fleet_allow(s, tx.window_key(), index, drawn, &option_key(index), press);
+            let window = s.windows.id_of(tx.window_key());
+            let operation = bound(
+                s,
+                window,
+                approval::operation(drawn.card(), &drawn.choice_named()),
+            );
+            if needs_assistive_check(s, &operation, press) {
+                let Some(card) = s.data.approvals.cards.get(drawn.card()).cloned() else {
+                    return;
+                };
+                let checked = drawn.clone();
+                return checked_approval(
+                    s,
+                    tx,
+                    card,
+                    operation,
+                    move |s, which| {
+                        matches!(&*s.windows.get(which).dialog, Some(Dialog::Ask(opened))
+                        if super::vault_home::fleet_review(s, opened, s.app_clock_ms()).as_ref() == Ok(&checked))
+                    },
+                    move |s, _| {
+                        activate_fleet_allow(s, window, index, drawn, &option_key(index), press)
+                    },
+                );
+            }
+            activate_fleet_allow(s, window, index, drawn, &option_key(index), press);
         }
     }
 }
@@ -2066,7 +2343,7 @@ pub(super) fn typed_return(s: &mut App, tx: &mut Tx) {
     {
         return super::lasting::pressed(s, index, drawn, control, press, tx);
     }
-    give_approval(s, tx.window_key(), option, control, press);
+    give_approval(s, option, control, press, tx);
 }
 
 /// The button below the retained grant sends its next step on a fresh press.
@@ -2093,7 +2370,7 @@ pub(super) fn retry_vault(s: &mut App, tx: &mut Tx) {
     {
         return fleet::go_on(s, tx.window_key(), control, press);
     }
-    give_approval(s, tx.window_key(), option, control, press);
+    give_approval(s, option, control, press, tx);
 }
 
 /// The time on the computer whose list holds the card on top in `which`
@@ -2271,7 +2548,10 @@ pub(super) fn question(s: &mut App, control: &str, tx: &mut Tx) {
         .composer(&id, ASKED)
         .map_or_else(String::new, alfonso_core::drafts::Draft::message);
     let text = written.trim().to_string();
-    if text.is_empty() || state.sent_questions.contains_key(&id) || !can_act(s, tx.window_key()) {
+    if !super::closed_draft::question_holds(s, &id)
+        || state.sent_questions.contains_key(&id)
+        || !can_act(s, tx.window_key())
+    {
         return;
     }
     // Words from the field go only as this window showed them.
@@ -2361,9 +2641,8 @@ fn ask(s: &mut App, id: String, text: String, tx: &mut Tx) {
 /// photos, as the person's press at `at` sends it. The thread held `length`
 /// entries then. Nothing leaves yet.
 pub(super) fn start_question(s: &mut App, id: &str, length: usize, at: i64) {
-    let Some(revision) = super::field_revision(s, id, ASKED) else {
-        return;
-    };
+    // A box that holds only a picture may never have been written in.
+    let written = super::field_revision(s, id, ASKED);
     let route = super::unsent::Route::now(s, id);
     let computer = super::unsent::holder(s, id);
     let state = &mut s.panes.ask_dialog;
@@ -2391,7 +2670,9 @@ pub(super) fn start_question(s: &mut App, id: &str, length: usize, at: i64) {
             route,
         },
     );
-    super::consume_field(s, id, ASKED, revision);
+    if let Some(revision) = written {
+        super::consume_field(s, id, ASKED, revision);
+    }
     s.panes.ask_dialog.save_field(&mut s.drafts, id, ASKED);
 }
 
@@ -2921,6 +3202,20 @@ fn hand_over(
 /// changed to draw.
 pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
     let mut changed = crate::approvals_under_way::poll(s);
+    if crate::source::approval_key::recovery_transfer::follows(s) {
+        let open: Vec<_> = s
+            .windows
+            .ids()
+            .into_iter()
+            .filter_map(|which| {
+                let Some(Dialog::Ask(opened)) = &*s.windows.get(which).dialog else {
+                    return None;
+                };
+                Some(opened.id.clone())
+            })
+            .collect();
+        crate::source::approval_key::recovery_transfer::follow(s, &open);
+    }
     // Whether each paired computer listing a question offers the checked
     // Dismiss, observed only while it lists one.
     if let Some(live) = s.live.as_ref() {
@@ -2974,11 +3269,19 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
             match reply {
                 VaultReply::Fleet(reply) => fleet::returned(s, here, reply),
                 VaultReply::PairedFleet(reply) => paired_fleet_returned(s, reply),
+                VaultReply::Status {
+                    serial,
+                    body,
+                    connected,
+                } => {
+                    vault_status::landed(s, serial, body.as_deref(), connected);
+                }
                 reply => land_vault(s, here, reply),
             }
             changed = true;
         }
     }
+    changed |= vault_status::poll(s);
     if let Some(Dialog::Ask(opened)) = &*s.windows.get(here).dialog
         && opened.approval_sending.is_some()
         && opened.exchange.sending
@@ -3083,13 +3386,23 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
         _ => (false, false),
     };
     let card_time = card_now(s, tx.window_key());
-    let ended = match &*s.windows.get(tx.window_key()).dialog {
-        Some(Dialog::Ask(opened)) => super::left_words(s, opened),
+    let (ended, recovering_vault) = match &*s.windows.get(tx.window_key()).dialog {
+        Some(Dialog::Ask(opened)) => (
+            super::left_words(s, opened),
+            vault_status::held(s, opened).is_some(),
+        ),
         _ => return changed,
     };
     let Some(Dialog::Ask(opened)) = &mut *s.windows.get_mut(tx.window_key()).dialog else {
         return changed;
     };
+    // The card may have left the list before the vault reply was lost. Its
+    // status read now owns the explanation, and the watch may list it again.
+    if recovering_vault && opened.exchange.over.as_deref() == Some(super::rules::NO_LONGER_WAITING)
+    {
+        opened.exchange.over = None;
+        changed = true;
+    }
     if stale || (opened.armed.is_some() && opened.readied(clock).is_none()) {
         opened.armed = None;
         changed = true;
@@ -3125,7 +3438,7 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
         changed |= opened.secret.take().is_some();
         // The answer to a question on its way settles whether its words
         // stay in the drafts.
-        if !trying && opened.exchange.left_lists(ended) {
+        if !trying && !recovering_vault && opened.exchange.left_lists(ended) {
             if above {
                 opened.take_bubble_away();
             }
@@ -3210,7 +3523,12 @@ fn stale_arm(s: &App, opened: &Opened) -> bool {
     if opened.armed.is_none() {
         return false;
     }
-    grant_held(s, opened) || spending_changed(s, opened)
+    grant_held(s, opened)
+        || spending_changed(s, opened)
+        || opened.armed_epoch.is_some_and(|epoch| {
+            Some(epoch) != s.data.page_epoch() || opened.reach(s) != super::relink::Reach::Ready
+        })
+        || super::lasting::stale_arm(s, opened)
 }
 
 /// Settles the sent round and lands a reply in the open card. A refusal
@@ -3350,8 +3668,7 @@ fn land_approval(s: &mut App, which: impl Which, reply: ApprovalReply) {
             alfonso_core::log_line!("approval answer not taken: {reason}");
             // Approvals refuses an Allow of a card with a temporary preview
             // as changed when the text it carried isn't the one the card
-            // waits on now: the card says so, and isn't read again until
-            // the list shows it anew.
+            // waits on now: the text is read afresh for another press.
             if reason == alfonso_core::wire::consent::PICKS_CHANGED
                 && !for_newer_round
                 && s.data
@@ -3625,7 +3942,7 @@ fn land_vault(s: &mut App, here: WindowId, reply: VaultReply) {
         VaultReply::Returned(answer, _) => (answer.card(), answer.round()),
         VaultReply::Interrupted { id, round } => (id.as_str(), *round),
         // A fleet card's Allow never takes this path ([`fleet::returned`]).
-        VaultReply::Fleet(_) | VaultReply::PairedFleet(_) => return,
+        VaultReply::Fleet(_) | VaultReply::PairedFleet(_) | VaultReply::Status { .. } => return,
     };
     let which = holder_or(s, id, here);
     if grant_card(s, which, id) {
@@ -3644,7 +3961,7 @@ fn land_vault(s: &mut App, here: WindowId, reply: VaultReply) {
             let stopped = held.interrupted(&id, round);
             (id, round, Err(stopped))
         }
-        VaultReply::Fleet(_) | VaultReply::PairedFleet(_) => return,
+        VaultReply::Fleet(_) | VaultReply::PairedFleet(_) | VaultReply::Status { .. } => return,
     };
     // What came of a legacy grant stays kept for the legacy filing it was
     // made for. A fleet card listed under the same id and round now takes
@@ -3702,32 +4019,9 @@ fn apply_approval_outcome(
     if grant_card(s, which, id) {
         return;
     }
-    let spoken = sender::in_window(&s.windows, which, id).and_then(|opened| {
-        let (index, sent_round) = opened.approval_sending?;
-        if for_newer_round || sent_round != round {
-            return None;
-        }
-        let option = opened.taken.options.get(index)?;
-        Some(match &outcome.dialog {
-            Ok(_) if option.grant => feedback::GRANTED.to_owned(),
-            Ok(_) => feedback::DECLINED.to_owned(),
-            Err(refusal) => feedback::answer_refused(&refusal.reason),
-        })
-    });
     let which = s.windows.id_of(which);
-    if let Some(words) = spoken {
-        feedback::queue(s, which, words);
-    }
     if outcome.settled {
-        approval::settle(
-            &mut s.data.approvals,
-            &mut s.panes.ask_dialog.approval_requests,
-            id,
-            round,
-        );
-        if !s.data.approvals.cards.contains_key(id) {
-            s.model.asks.retain(|ask| ask.id != id);
-        }
+        settle_approval(s, id, round);
     }
     let Some(opened) =
         sending(s, which, id).filter(|opened| opened.taken.kind == AskKind::Approval)
@@ -3754,14 +4048,28 @@ fn apply_approval_outcome(
     {
         refused.reason = alfonso_core::panes::approval_key::HERE_NOT_TAKEN.into();
     }
-    if vault
-        && outcome.dialog.is_ok()
-        && let Some(card) = opened.approval_card.borrow().as_ref()
-        && let Some(access) = alfonso_core::vault_access_view::access(card.vault.as_ref())
-    {
+    let spoken = opened.spoken_answer.take().and_then(|(sent_round, label)| {
+        (!for_newer_round && round == sent_round).then(|| match &outcome.dialog {
+            Ok(_) => feedback::answered(&label),
+            Err(refusal) => feedback::answer_refused(&refusal.reason),
+        })
+    });
+    let access_done = (vault && outcome.dialog.is_ok())
+        .then(|| {
+            opened
+                .approval_card
+                .borrow()
+                .as_ref()
+                .and_then(|card| alfonso_core::vault_access_view::access(card.vault.as_ref()))
+                .map(|access| alfonso_core::vault_access_view::approval_done(&access.kind))
+        })
+        .flatten();
+    if let Some(done) = access_done {
         opened.exchange.sending = false;
-        opened.exchange.over =
-            Some(alfonso_core::vault_access_view::approval_done(&access.kind).into());
+        opened.exchange.over = Some(done.into());
+        if let Some(spoken) = spoken {
+            feedback::queue(s, which, spoken);
+        }
         return;
     }
     match opened.exchange.landed(outcome.dialog, true) {
@@ -3773,6 +4081,21 @@ fn apply_approval_outcome(
             opened.exchange.turned_away(refused);
         }
         Landed::QuestionTaken => {}
+    }
+    if let Some(spoken) = spoken {
+        feedback::queue(s, which, spoken);
+    }
+}
+
+fn settle_approval(s: &mut App, id: &str, round: u64) {
+    approval::settle(
+        &mut s.data.approvals,
+        &mut s.panes.ask_dialog.approval_requests,
+        id,
+        round,
+    );
+    if !s.data.approvals.cards.contains_key(id) {
+        s.model.asks.retain(|ask| ask.id != id);
     }
 }
 

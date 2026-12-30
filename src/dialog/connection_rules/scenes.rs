@@ -42,6 +42,7 @@ pub(crate) const SCENES: &[crate::Scene] = &[
     ("connection-rules-add-who-typed", |s| add_who(s, "c")),
     ("connection-rules-add-paragraph", add_paragraph),
     ("connection-rules-add-longest", add_longest),
+    ("connection-rules-add-narrow", add_narrow),
     ("connection-rules-computers", |s| {
         computers(s, Computers::Everywhere)
     }),
@@ -50,6 +51,13 @@ pub(crate) const SCENES: &[crate::Scene] = &[
     }),
     ("connection-rules-computers-here", |s| {
         computers(s, Computers::Here)
+    }),
+    ("connection-rules-set-up-approvals", |s| {
+        computers(s, Computers::Here);
+        crate::source::approval_key::local_setup::scene(
+            s,
+            alfonso_core::approval_registration::LocalState::Off,
+        );
     }),
     ("connection-rules-computers-changed", |s| {
         computers(s, Computers::Changed)
@@ -328,6 +336,26 @@ fn add_longest(s: &mut App) {
     );
 }
 
+fn add_narrow(s: &mut App) {
+    show(s, Scene::Long);
+    let who = s
+        .model
+        .agents
+        .first()
+        .map(|agent| Who::Alfonso(agent.id.clone()));
+    let window = s.windows.first_id();
+    if let Some(opened) = super::opened_mut(s, window) {
+        opened.state.open_form();
+        if let Some(form) = opened.state.form_mut() {
+            form.what = "send".into();
+            form.who = who;
+        }
+        opened.to = TextEdit::new(
+            "a.very.long.address.that.never.breaks@an-organisation-with-a-long-domain-name.example.com",
+        );
+    }
+}
+
 /// What an "Allow" says about the person's other computers.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Computers {
@@ -344,10 +372,22 @@ enum Computers {
 }
 
 /// Add a rule for a tool, with what Service Connections said of the person's
-/// other computers. That is switched off for people, so it's switched on here.
+/// other computers.
 fn computers(s: &mut App, scene: Computers) {
-    all_computers::offer_for_picture();
-    if scene == Computers::Long {
+    if scene == Computers::Everywhere {
+        show(s, Scene::Add(Add::Filled));
+        let laptop = "22".repeat(32);
+        let inventory = json!({"devices": [{
+            "fingerprint": laptop, "name": "Laptop", "device_class": "computer",
+            "tunnel": "established",
+        }]});
+        let (inventory, _) =
+            alfonso_core::wire::computers::inventory(inventory.to_string().as_bytes())
+                .expect("the shared rule's computer reads");
+        s.data.computers.inventory = Some(inventory);
+        s.data.links.scene(&[(&laptop, "laptop", false)]);
+        *s.data.this_computer = Some("Studio".into());
+    } else if scene == Computers::Long {
         add_titled(s, "export_reports_to_spreadsheet", "Export reports");
     } else {
         show(s, Scene::Add(Add::Blank));
@@ -365,6 +405,7 @@ fn computers(s: &mut App, scene: Computers) {
         Computers::Changed => {
             format!("{clio_named} may always use read_mail with Gmail and Calendar.")
         }
+        Computers::Everywhere => "Any Fonso may send mail to maya@example.com.".to_owned(),
         _ => format!("{clio_named} may always use read_mail with Gmail."),
     };
     let line = match scene {
@@ -382,7 +423,9 @@ fn computers(s: &mut App, scene: Computers) {
     };
     opened.all = AllComputers::sample(block, scene == Computers::Again);
     if let Some(form) = opened.state.form_mut() {
-        if scene != Computers::Long {
+        if scene == Computers::Everywhere {
+            form.who = Some(Who::Any);
+        } else if scene != Computers::Long {
             form.what = "read".into();
             form.who = Some(Who::Alfonso(clio));
         }
@@ -445,14 +488,15 @@ fn show(s: &mut App, scene: Scene) {
                 Add::Blank => "",
                 Add::Refused => "gmail.com",
                 Add::Deny => "ceo@example.com",
-                Add::Filled | Add::Declined => "example.com",
+                Add::Filled => "maya@example.com",
+                Add::Declined => "example.com",
             };
             opened.to = TextEdit::new(typed);
             if let Some(form) = opened.state.form_mut() {
                 form.what = "send".into();
                 if add != Add::Blank {
                     form.who = Some(Who::Alfonso(clio));
-                    form.domain = true;
+                    form.domain = matches!(add, Add::Refused | Add::Declined);
                 }
                 match add {
                     Add::Deny => {

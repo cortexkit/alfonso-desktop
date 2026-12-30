@@ -419,10 +419,18 @@ pub struct Panel {
     saved: Option<other_account::Saved>,
     /// The person allowed this very session to replace the saved account.
     replaces_account: bool,
+    /// Assigned mail can renew a sign-in, but never replace its account.
+    mail: bool,
     question: Option<words::AccountQuestion>,
     /// The person opened the sign-in's page in the browser, or copied its
     /// link for one.
     page_opened: bool,
+}
+
+pub enum MailAnswer {
+    Mailbox(String),
+    AnotherMailbox,
+    NoIdentity,
 }
 
 impl Panel {
@@ -1527,6 +1535,7 @@ impl State {
             secret: None,
             saved,
             replaces_account: replace_account,
+            mail: false,
             question: None,
             page_opened: false,
         });
@@ -1813,6 +1822,63 @@ impl State {
             return;
         }
         self.session_reply(watch, Ok(br#"{"event":"unknown"}"#));
+    }
+
+    /// Marks only the Google sign-in the Mail page opened, before its start
+    /// leaves the app. It still starts through the same sign-in gate.
+    pub fn hold_mail_sign_in(&mut self, start: WriteId, credential: Option<&str>) -> bool {
+        let Some(panel) = self.sessions.panel.as_mut().filter(|panel| {
+            panel.start == start && panel.phase == PanelPhase::Starting && !panel.replaces_account
+        }) else {
+            return false;
+        };
+        let google = "oauth:google-workspace";
+        panel.mail = match (&panel.form, credential) {
+            (
+                Form::Row {
+                    key,
+                    action: RowAction::SignInAgain,
+                    ..
+                },
+                Some(id),
+            ) => key.id() == id && (id == google || id.starts_with("oauth:google-workspace:")),
+            (Form::Add { entry, .. }, None) => {
+                entry.id == google && entry.provider == "google-workspace"
+            }
+            _ => false,
+        };
+        panel.mail
+    }
+
+    pub fn mail_sign_in_reply(
+        &mut self,
+        watch: &SessionWatch,
+        body: &[u8],
+    ) -> Option<(WriteId, MailAnswer)> {
+        let panel = self.watched_panel(watch).filter(|panel| panel.mail)?;
+        let answer = match login::decode_event(body).ok()? {
+            Event::Done { id, identity, .. } => {
+                let expected_id = match &panel.form {
+                    Form::Row { key, .. } => key.id(),
+                    Form::Add { id, .. } => id,
+                    _ => return None,
+                };
+                if id == expected_id {
+                    identity
+                        .email
+                        .filter(|email| !email.trim().is_empty())
+                        .map_or(MailAnswer::NoIdentity, MailAnswer::Mailbox)
+                } else {
+                    MailAnswer::NoIdentity
+                }
+            }
+            Event::Failed {
+                reason: Failure::AccountChanged,
+                ..
+            } => MailAnswer::AnotherMailbox,
+            _ => return None,
+        };
+        Some((panel.start, answer))
     }
 
     fn watched_panel(&mut self, watch: &SessionWatch) -> Option<&mut Panel> {
@@ -2286,6 +2352,7 @@ impl State {
             secret: None,
             saved: None,
             replaces_account: false,
+            mail: false,
             question: None,
             page_opened: false,
         });

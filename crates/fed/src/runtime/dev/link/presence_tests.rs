@@ -5,6 +5,7 @@ const METHOD: &str = "callosum.presence_watch";
 const REVIEWS: &[u8] = br#"{"any_device":true,"reviews":true}"#;
 const SHARED: &[u8] = br#"{"any_device":true}"#;
 const TARGETED: &[u8] = b"{}";
+const REVIEW_RESULTS: &[u8] = br#"{"any_device":true,"marks":true,"results":true,"reviews":true}"#;
 
 #[path = "presence_reply_tests.rs"]
 mod presence_reply_transport;
@@ -155,6 +156,57 @@ async fn paired_presence_transport_rechecks_each_hello_without_replacing_the_lin
     assert_eq!(
         requests,
         [(0, SHARED), (1, REVIEWS), (2, SHARED), (3, REVIEWS)]
+    );
+}
+
+#[tokio::test]
+async fn paired_presence_transport_results_follow_the_authenticated_hello() {
+    let mut world = World::with_peer(|desktop| {
+        let peer = Peer::new(desktop);
+        peer.announce_presence_review(true);
+        peer.announce_presence_result(true);
+        peer
+    })
+    .await;
+    let link = world.link().await;
+    let mut peer = world.peer.session().await;
+    let (mut watch, id) = opening(&link, &mut peer, true, REVIEW_RESULTS).await;
+    peer.open(id).await;
+    receive(
+        &mut watch,
+        &peer,
+        id,
+        PresenceWatchMode::ReviewResults,
+        br#"{"replayed":true}"#,
+    )
+    .await;
+    assert!(watch.presence_reply_route().is_some());
+
+    world.peer.announce_presence_result(false);
+    peer.kill();
+    assert_eq!(
+        within(watch.next()).await,
+        Some(Err(LinkError::CannotBeReached))
+    );
+    let mut peer = world.peer.session().await;
+    let (mut watch, id) = opening(&link, &mut peer, true, REVIEWS).await;
+    peer.open(id).await;
+    receive(&mut watch, &peer, id, Reviews, b"{}").await;
+
+    world.peer.announce_presence_result(true);
+    peer.kill();
+    assert_eq!(
+        within(watch.next()).await,
+        Some(Err(LinkError::CannotBeReached))
+    );
+    let mut peer = world.peer.session().await;
+    let (mut watch, id) = opening(&link, &mut peer, true, REVIEW_RESULTS).await;
+    let id = refused(&mut watch, &mut peer, id, REVIEWS).await;
+    peer.open(id).await;
+    receive(&mut watch, &peer, id, Reviews, b"{}").await;
+    assert!(
+        watch.presence_reply_route().is_some(),
+        "falling back from results kept full reviews"
     );
 }
 

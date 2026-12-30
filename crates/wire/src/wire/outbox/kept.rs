@@ -83,6 +83,10 @@ pub struct SavedMessage {
     model_list: Option<ModelList>,
     #[serde(default, skip_serializing_if = "Not::not")]
     uncertain: bool,
+    #[serde(default, skip_serializing_if = "Not::not")]
+    repeat_after_lost: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    evidence: Option<super::refusal::Evidence>,
     /// Chat Views said that it never had it, and the app can't be sure that
     /// it was asked about the right message. Only the person sends it again,
     /// after a restart as well.
@@ -166,6 +170,8 @@ impl SavedMessage {
                 .and_then(|waiting| waiting.counts_from),
             model_list: sent.model_list,
             uncertain: sent.uncertain,
+            repeat_after_lost: sent.repeat_after_lost,
+            evidence: sent.evidence.clone(),
             never_seen: sent.listed.never_seen(),
             had_entry: sent.listed.had_entry(),
             withdrawal: None,
@@ -263,6 +269,7 @@ impl SavedMessage {
             at: self.at,
             state,
             refusal: None,
+            evidence: self.evidence.clone(),
             not_before: self.not_before.filter(|_| whole),
             renew: whole && self.renew,
             promote: Promote::Not,
@@ -272,6 +279,7 @@ impl SavedMessage {
             waiting: None,
             model_list: self.model_list,
             uncertain: self.uncertain || sending,
+            repeat_after_lost: self.repeat_after_lost,
             resuming: None,
             listed: Listed::restored(self.never_seen && !sending, self.had_entry),
             replacement: self.replacement.clone(),

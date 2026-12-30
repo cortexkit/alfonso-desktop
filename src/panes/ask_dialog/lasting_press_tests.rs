@@ -1,4 +1,4 @@
-//! An everyday permission that a press alone gives, and the first one, whose
+//! An everyday permission that two presses give, and the first one, whose
 //! check sets that up, over Approvals' recorded cards. The keys lie in stores
 //! in memory and the services are played, so what Touch ID, Windows Hello or
 //! a real vault does isn't shown here.
@@ -10,7 +10,7 @@ use alfonso_approval_key::{CheckOutcome, GuardKind};
 use alfonso_core::panes::approval_key::DECLINED_APPROVAL;
 use alfonso_core::panes::computer_check;
 use alfonso_core::panes::lasting::{CHECK_NOW, PRESS_ENOUGH};
-use alfonso_core::permission_sign::samples::cards::{served, tapped};
+use alfonso_core::permission_sign::samples::cards::{edit, served, tapped};
 use alfonso_core::wire::Link;
 use alfonso_core::wire::consent::PRESENCE_REQUIRED;
 use serde_json::{Value, json};
@@ -39,13 +39,27 @@ fn with_services(mut page: Page) -> (Page, Arc<Services>) {
     let first = hex::encode(first.approval_key().fingerprint());
     let services = Services::new(first, EPOCH);
     let own = services.clone();
-    page.rt.update(move |s, _| s.test_second_key(&own));
+    page.rt.update(move |s, _| {
+        local_setting(s, json!("tap"));
+        s.test_second_key(&own);
+    });
     settle(&mut page.rt, 3);
     let read = ["approver.tap_key_status", "callosum.local_tap_key_status"];
     assert_eq!(services.asked(), read, "it is only read by itself");
     let _ = crate::gate::take_attempted();
     let _ = crate::gate::take_authorized();
     (page, services)
+}
+
+fn local_setting(s: &mut crate::state::App, value: Value) {
+    s.data
+        .approval_keys
+        .shared_description(Some((EPOCH, "10000000000000000000000000000000".into())));
+    crate::source::settings_reads::Driver::test_effective_user_setting(
+        &mut s.data,
+        super::card_check_key(),
+        json!({"card_check": value}),
+    );
 }
 
 fn first_time(outcome: CheckOutcome) -> (Page, Arc<Services>) {
@@ -101,8 +115,12 @@ fn kinds() -> Vec<&'static str> {
     passed.into_iter().map(|one| one.kind).collect()
 }
 
+fn readied(page: &Page, row: usize) -> bool {
+    crate::screen_tests::rect_of(&page.rt, &format!("option-{row}-tag")).is_some()
+}
+
 #[test]
-fn the_first_permission_asks_once_for_both_and_the_next_only_needs_the_press() {
+fn the_first_permission_asks_once_and_the_next_needs_two_presses() {
     let (mut page, services) = first_time(CheckOutcome::Approved);
     assert!(asks(&page, 2) && offers(&page), "the row says both");
     page.digit("2");
@@ -116,8 +134,13 @@ fn the_first_permission_asks_once_for_both_and_the_next_only_needs_the_press() {
     assert_eq!(services.asked(), [REGISTER], "registered after the answer");
 
     open(&mut page, &everyday("el_2"));
-    assert!(!asks(&page, 2) && !offers(&page), "the press is enough now");
+    assert!(!asks(&page, 2) && !offers(&page), "no computer check now");
     page.digit("2");
+    assert!(readied(&page, 2) && kinds().is_empty());
+    assert_eq!(page.check(), 0, "the first press does not sign");
+    assert_eq!(page.params().len(), 1, "the first press does not answer");
+    assert!(services.asked().is_empty(), "the first press makes no call");
+    page.click("option-2");
     assert_eq!(kinds(), ["lasting_card.press"]);
     assert!(
         !page.answer(1).focusable,
@@ -199,6 +222,7 @@ fn vaults_page() -> (Page, Arc<Services>) {
     let (services, public) = Services::keeping_both(EPOCH);
     let own = services.clone();
     page.rt.update(move |s, _| {
+        local_setting(s, json!("tap"));
         s.test_vaults_page_key(&public);
         s.test_second_key(&own);
     });
@@ -261,6 +285,7 @@ fn a_press_that_isnt_enough_after_all_is_made_again_with_the_check() {
     let refused = Err(PRESENCE_REQUIRED.to_owned());
     page.replies.borrow_mut().push_back(refused);
     page.digit("2");
+    page.digit("2");
     page.check();
     settle(&mut page.rt, 3);
     assert_eq!((page.checks(), page.params().len()), (1, 2));
@@ -281,6 +306,7 @@ fn what_the_vault_doesnt_sign_after_a_press_asks_for_the_check() {
         let (mut page, services) = set_up();
         services.refuses(SIGN, code);
         page.digit("2");
+        page.digit("2");
         page.check();
         assert_eq!(page.params().len(), 1, "{code}: nothing was sent");
         assert!(page.says(CHECK_NOW), "{code}");
@@ -299,21 +325,88 @@ fn a_card_that_changes_meanwhile_signs_and_sends_nothing() {
     let mut stricter = everyday("el_2");
     stricter["options"][1]["grant"]["signing"] = json!("check");
     page.digit("2");
+    assert!(readied(&page, 2));
     page.relist(&stricter);
-    page.check();
+    assert_eq!(page.check(), 0);
     assert_eq!(page.params().len(), 1);
+    assert!(!readied(&page, 2));
     assert!(asks(&page, 2), "the row says what the list says");
-    services.asked();
+    assert!(services.asked().is_empty());
     page.digit("2");
     page.check();
     assert_eq!((page.checks(), page.params().len()), (2, 2));
     assert_eq!(services.asked(), [""; 0], "the first key signed");
 }
 
+#[test]
+fn a_new_round_revision_or_computer_list_lets_go_of_the_first_press() {
+    let changes: [fn(&mut Value); 3] = [
+        |card| card["round"] = json!(1),
+        |card| card["options"][1]["detail"] = json!("A different description"),
+        |card| {
+            edit(card, 1, |payload, card, record| {
+                let one = json!(["10000000000000000000000000000000"]);
+                payload["computers"] = one.clone();
+                record["computers"] = one;
+                card["computers"].as_array_mut().unwrap().truncate(1);
+            })
+        },
+    ];
+    for change in changes {
+        let (mut page, services) = set_up();
+        page.digit("2");
+        assert!(readied(&page, 2));
+        let mut card = everyday("el_2");
+        change(&mut card);
+        page.relist(&card);
+        assert!(!readied(&page, 2));
+        assert!(!asks(&page, 2));
+        page.digit("2");
+        assert!(readied(&page, 2));
+        assert_eq!((page.check(), page.params().len()), (0, 1));
+        assert!(services.asked().is_empty());
+    }
+}
+
+#[test]
+fn losing_the_connection_lets_go_of_the_first_press() {
+    let (mut page, services) = set_up();
+    page.digit("2");
+    assert!(readied(&page, 2));
+    page.rt
+        .update(|s, _| s.data.sign_ins_transport_epoch = None);
+    settle(&mut page.rt, 3);
+    assert!(!readied(&page, 2));
+    page.rt
+        .update(|s, _| s.data.sign_ins_transport_epoch = Some(EPOCH));
+    settle(&mut page.rt, 3);
+    page.digit("2");
+    assert!(readied(&page, 2));
+    assert_eq!((page.check(), page.params().len()), (0, 1));
+    assert!(services.asked().is_empty());
+}
+
+#[test]
+fn a_lasting_permission_for_here_checks_if_the_effective_setting_is_stricter_or_unreadable() {
+    for setting in [json!("tap_and_check"), json!(null)] {
+        let (mut page, services) = set_up();
+        page.digit("2");
+        assert!(readied(&page, 2));
+        page.rt.update(|s, _| local_setting(s, setting));
+        settle(&mut page.rt, 3);
+        assert!(asks(&page, 2));
+        assert!(!readied(&page, 2));
+        page.digit("2");
+        assert_eq!(page.check(), 1);
+        assert_eq!((page.checks(), page.params().len()), (2, 2));
+        assert!(services.asked().is_empty());
+    }
+}
+
 /// The card of an installation with two lists, each tick of which gives an
 /// everyday permission.
 #[test]
-fn one_tick_needs_the_press_and_two_need_the_check() {
+fn one_tick_needs_two_presses_and_two_need_the_check() {
     let case = tapped("sections_with_two_everyday");
     let mut card = case["answer"]["reply"]["result"]["elicitation"].clone();
     card["state"] = json!("pending");
@@ -327,12 +420,19 @@ fn one_tick_needs_the_press_and_two_need_the_check() {
     page.click("approval-pick-gmail-cedar");
     page.prepared(Ok(&reply(&[&grants[0]])));
     assert!(!asks(&page, 1), "one permission");
+    page.digit("1");
+    assert!(readied(&page, 1));
     page.click("approval-pick-chat-cedar");
     page.prepared(Ok(&reply(&[&grants[0], &grants[1]])));
     assert!(asks(&page, 1) && !offers(&page), "two of them");
+    assert!(!readied(&page, 1));
     page.click("approval-pick-chat-cedar");
     page.prepared(Ok(&reply(&[&grants[0]])));
     assert!(!asks(&page, 1));
+    page.digit("1");
+    assert_eq!(page.check(), 0);
+    assert_eq!(page.params().len(), 1);
+    assert!(services.asked().is_empty());
     page.digit("1");
     page.check();
     assert_eq!((page.checks(), page.params().len()), (1, 2));
@@ -363,9 +463,7 @@ fn a_press_by_another_program_is_never_enough_by_itself() {
     played::activate(&mut page.rt, "option-2");
     assert_eq!((page.check(), page.params().len()), (0, 1));
     played::answer(&mut page.rt, true);
-    assert!(played::says_to_press_again(&page.rt));
-    assert_eq!(page.params().len(), 1);
-    played::activate(&mut page.rt, "option-2");
+    assert!(!played::says_to_press_again(&page.rt));
     assert_eq!((page.check(), page.params().len()), (1, 2));
 
     let (mut looks, services) = set_up();

@@ -13,6 +13,8 @@ use super::words::{
     CORRUPT, NONE_LISTED_HERE, flow_holder_of, flow_timing_of, last_used, timing_of,
 };
 use super::{State, authorize};
+mod reported;
+pub use reported::{REPORT_NOTE, REPORTS_HEADING, REPORTS_INCOMPLETE, ReportRow, waiting_note};
 
 pub const CATCHING_UP: &str = "This computer is still catching up with your other computers. Permissions show here when it’s done.";
 pub const NOT_ACTIVE: &str = "Not active yet";

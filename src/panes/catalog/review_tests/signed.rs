@@ -7,18 +7,20 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use alfonso_approval_key::CheckOutcome;
+use alfonso_core::approval_registration::Failure;
 use alfonso_core::model::Source;
-use alfonso_core::panes::approval_key::DECLINED_APPROVAL;
+use alfonso_core::panes::approval_key::{DECLINED_APPROVAL, SET_UP_APPROVALS, SETTING_UP};
 use alfonso_core::panes::computer_check;
 use alfonso_core::panes::lasting::{ASKS_TWICE, full};
+use alfonso_core::permission_sign::TICKED_AT_ONCE;
 use alfonso_core::permission_sign::samples::reviews;
-use alfonso_core::permission_sign::{Offered, TICKED_AT_ONCE, offer_for_tests};
 use alfonso_core::wire::computers::{Device, Inventory as Paired};
-use rune::ElementInfo;
+use alfonso_core::wire::paired_approval::{local::LocalRegistration, registration::ConfirmRefusal};
+use rune::{ElementInfo, Key, KeyEvent, Mods};
 
 use super::*;
 use crate::panes::ask_dialog::approval_view::signs;
-use crate::panes::catalog::review::INSTALL;
+use crate::panes::catalog::review::{CANCEL, INSTALL, SET_UP};
 use crate::screen_tests::click;
 
 const EPOCH: u64 = 7;
@@ -36,7 +38,6 @@ struct Page {
     /// What the service answers to each question about ticks, in turn.
     answers: Answers,
     review: Value,
-    _offered: Offered,
 }
 
 /// The review with nothing ticked, of a package that is `certified` as
@@ -63,11 +64,27 @@ fn page_with(
     more: usize,
     signed: usize,
 ) -> Page {
-    let offered = offer_for_tests(true);
+    page_in(
+        window_of((1280., 1000.)),
+        outcome,
+        registered,
+        certified,
+        more,
+        signed,
+    )
+}
+
+fn page_in(
+    mut rt: Runtime<App>,
+    outcome: CheckOutcome,
+    registered: bool,
+    certified: bool,
+    more: usize,
+    signed: usize,
+) -> Page {
     let checks = Arc::new(AtomicUsize::new(0));
     let sent: Sent = Arc::default();
     let answers: Answers = Arc::default();
-    let mut rt = window_of((1280., 1000.));
     let (count, calls, replies) = (checks.clone(), sent.clone(), answers.clone());
     let review = Arc::new(Mutex::new(Value::Null));
     let shown = review.clone();
@@ -125,7 +142,6 @@ fn page_with(
         sent,
         answers,
         review,
-        _offered: offered,
     }
 }
 
@@ -196,6 +212,24 @@ impl Page {
         self.control(INSTALL)
             .is_some_and(|install| install.focusable)
     }
+}
+
+#[test]
+fn the_plugin_install_ticks_go_unsigned_when_alfonso_has_not_joined() {
+    let mut page = page(CheckOutcome::Approved, true, true);
+    page.rt
+        .update(|s, _| s.data.approval_keys.settings.test_account(false));
+    settle(&mut page.rt, 3);
+    page.click(&format!("approval-pick-alfonsos-{ADA}"));
+    page.click(&format!("approval-pick-alfonsos-{GRACE}"));
+    assert!(page.ready() && !page.says(computer_check::badge()));
+    assert!(page.sent(Op::CatalogReviewPickedGrants).is_empty());
+    page.click(INSTALL);
+    assert_eq!(page.check(), 0);
+    let sent = page.sent(Op::CatalogReviewApply);
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0]["selections"], json!({"alfonsos": [ADA, GRACE]}));
+    assert!(sent[0].get("grant_containers").is_none());
 }
 
 const BOTH: &str = "Ada and Grace may use this service with Linear";
@@ -275,7 +309,9 @@ fn a_check_that_isnt_answered_or_a_changed_tick_sends_nothing() {
 fn what_cant_be_signed_says_why_and_installs_without_the_ticks() {
     let mut page = page(CheckOutcome::Approved, false, true);
     page.tick(ADA, &[ADA]);
-    assert!(!page.ready());
+    assert!(page.control(INSTALL).is_none());
+    assert!(page.control(SET_UP).is_some_and(|button| button.focusable));
+    assert!(page.says(SET_UP_APPROVALS) && !page.says(computer_check::badge()));
     assert!(page.says("Approvals aren\u{2019}t set up on this computer yet."));
     page.click(&format!("approval-pick-alfonsos-{ADA}"));
     assert!(page.ready() && !page.says(computer_check::badge()));
@@ -284,6 +320,244 @@ fn what_cant_be_signed_says_why_and_installs_without_the_ticks() {
     assert_eq!(sent.len(), 1);
     assert!(sent[0].get("grant_containers").is_none());
     assert_eq!(page.checks.load(Ordering::Relaxed), 0);
+}
+
+/// Where this computer can't sign what is ticked, the page can still be left
+/// in each way a person has: each asks about the ticks, and Discard closes it.
+#[test]
+fn a_page_that_cant_be_signed_can_be_left_in_every_way() {
+    use crate::dialog::discard;
+    use rune::{Key, KeyEvent, Mods};
+
+    type Way = (&'static str, fn(&mut Page));
+    fn press(page: &mut Page, key: Key) {
+        page.rt.key(KeyEvent {
+            key,
+            mods: Mods::default(),
+        });
+    }
+    let ways: [Way; 5] = [
+        ("Escape", |page| press(page, Key::Escape)),
+        ("Cancel", |page| page.click(CANCEL)),
+        ("Return on Cancel", |page| {
+            page.rt.update(|_, tx| crate::ui::focus(tx, CANCEL));
+            settle(&mut page.rt, 3);
+            press(page, Key::Enter);
+        }),
+        ("the close button", |page| {
+            page.click(crate::dialog::CLOSE_BUTTON)
+        }),
+        ("a press outside", |page| {
+            click(&mut page.rt, [4., 500., 2., 2.]);
+        }),
+    ];
+    for (name, leave) in ways {
+        let mut page = page(CheckOutcome::Approved, false, true);
+        page.tick(ADA, &[ADA]);
+        page.tick(GRACE, &[ADA, GRACE]);
+        assert!(!page.ready(), "{name}");
+        assert!(page.control(INSTALL).is_none() && page.control(SET_UP).is_some());
+        leave(&mut page);
+        settle(&mut page.rt, 4);
+        let state = &page.rt.state;
+        let open = state.windows.first().dialog.is_some();
+        assert!(
+            !open || discard::asks(state, crate::state::FIRST),
+            "{name} does nothing"
+        );
+        if open {
+            discard::let_go(&mut page.rt);
+        }
+        assert!(page.rt.state.windows.first().dialog.is_none(), "{name}");
+    }
+}
+
+#[test]
+fn set_up_by_return_keeps_ticks_and_waits_for_a_separate_install_press() {
+    let mut page = page(CheckOutcome::Approved, false, true);
+    page.tick(ADA, &[ADA]);
+    page.tick(GRACE, &[ADA, GRACE]);
+    let _ = crate::gate::take_authorized();
+    page.rt
+        .update(|_, tx| tx.focus(crate::dialog::SURFACE, false));
+    settle(&mut page.rt, 2);
+    page.rt.key(KeyEvent {
+        key: Key::Enter,
+        mods: Mods::default(),
+    });
+    settle(&mut page.rt, 2);
+    let passed = crate::gate::take_authorized();
+    assert_eq!(
+        passed.iter().map(|one| one.kind).collect::<Vec<_>>(),
+        ["approval_key.local_setup"]
+    );
+    assert!(page.says(SETTING_UP) && page.says(BOTH));
+    assert!(page.control(SET_UP).is_some_and(|button| !button.focusable));
+    assert!(!page.says(computer_check::badge()));
+    assert!(page.sent(Op::CatalogReviewApply).is_empty());
+    page.rt.update(|s, _| {
+        let keys = &mut s.data.approval_keys;
+        let (ticket, fingerprint) = keys.test_take_local_register().expect("one registration");
+        assert!(keys.test_take_local_register().is_none());
+        keys.test_local_registered(
+            &ticket,
+            Ok(LocalRegistration {
+                fingerprint,
+                registered_at_ms: 100,
+                computer: None,
+            }),
+        );
+    });
+    settle(&mut page.rt, 3);
+    assert!(page.ready() && page.says(computer_check::badge()) && page.says(BOTH));
+    assert!(page.sent(Op::CatalogReviewApply).is_empty());
+    assert_eq!(page.sent(Op::CatalogReviewPickedGrants).len(), 2);
+
+    page.click(INSTALL);
+    assert_eq!(page.check(), 1);
+    let sent = page.sent(Op::CatalogReviewApply);
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0]["selections"], json!({"alfonsos": [ADA, GRACE]}));
+    let ids: Vec<_> = sent[0]["grant_containers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|one| one["grant_id"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        ids,
+        [
+            "00000000000000000000000000000001",
+            "00000000000000000000000000000002"
+        ]
+    );
+}
+
+#[test]
+fn set_up_declined_brings_back_the_button_and_the_reason() {
+    let mut page = page(CheckOutcome::Approved, false, true);
+    page.tick(ADA, &[ADA]);
+    page.click(SET_UP);
+    let reason = "The check was cancelled.";
+    page.rt.update(|s, _| {
+        let keys = &mut s.data.approval_keys;
+        let (ticket, _) = keys.test_take_local_register().expect("setup started");
+        keys.test_local_registered(
+            &ticket,
+            Err(Failure::Refused(ConfirmRefusal::Unconfirmed {
+                code: "confirmation_declined".to_owned(),
+                sentence: reason.to_owned(),
+                declined: true,
+            })),
+        );
+    });
+    settle(&mut page.rt, 3);
+    assert!(page.control(SET_UP).is_some_and(|button| button.focusable));
+    assert!(page.says(reason));
+    assert!(page.sent(Op::CatalogReviewApply).is_empty());
+}
+
+#[test]
+fn closing_while_setup_is_out_retires_its_seat_and_installs_nothing() {
+    let mut page = page(CheckOutcome::Approved, false, true);
+    page.tick(ADA, &[ADA]);
+    page.click(SET_UP);
+    let request = page.rt.state.data.approval_keys.test_planned();
+    assert_eq!(
+        request
+            .iter()
+            .filter(|&&one| one == "local register")
+            .count(),
+        1
+    );
+    page.rt.update(crate::dialog::close);
+    crate::dialog::discard::let_go(&mut page.rt);
+    settle(&mut page.rt, 3);
+    page.rt.update(|s, _| {
+        let keys = &mut s.data.approval_keys;
+        let (ticket, fingerprint) = keys
+            .test_take_local_register()
+            .expect("the request already planned");
+        assert!(keys.test_local_orphaned(&ticket));
+        keys.test_local_registered(
+            &ticket,
+            Ok(LocalRegistration {
+                fingerprint,
+                registered_at_ms: 100,
+                computer: None,
+            }),
+        );
+    });
+    settle(&mut page.rt, 3);
+    assert!(page.control(SET_UP).is_none() && page.control(INSTALL).is_none());
+    assert!(page.sent(Op::CatalogReviewApply).is_empty());
+}
+
+#[test]
+fn screen_reader_set_up_asks_for_this_window_and_no_install() {
+    use crate::source::screen_reader::played;
+    use crate::test_support::two_windows;
+    let (rt, other) = two_windows();
+    let mut page = page_in(rt, CheckOutcome::Approved, false, true, 0, 2);
+    page.tick(ADA, &[ADA]);
+    page.rt.update(|s, _| {
+        *s.data.link = alfonso_core::wire::Link::Connected {
+            modules: 4,
+            ready: 4,
+        };
+    });
+    played::begin_on_its_link(&mut page.rt);
+    played::activate(&mut page.rt, SET_UP);
+    assert_eq!(
+        played::questions(&page.rt),
+        ["Set up approvals on this computer"]
+    );
+    assert!(
+        !page
+            .rt
+            .state
+            .data
+            .approval_keys
+            .test_planned()
+            .contains(&"local register")
+    );
+    played::answer(&mut page.rt, true);
+    assert!(played::says_to_press_again(&page.rt));
+    assert_eq!(
+        page.rt
+            .with_window(&other, |window| window.accessibility_action(
+                SET_UP,
+                rune::accesskit::Action::Click,
+                None
+            )),
+        Some(false)
+    );
+    assert!(
+        !page
+            .rt
+            .state
+            .data
+            .approval_keys
+            .test_planned()
+            .contains(&"local register")
+    );
+    played::activate(&mut page.rt, SET_UP);
+    assert_eq!(
+        crate::gate::take_authorized()
+            .iter()
+            .map(|one| one.kind)
+            .collect::<Vec<_>>(),
+        ["approval_key.local_setup"]
+    );
+    assert!(
+        page.rt
+            .state
+            .data
+            .approval_keys
+            .test_planned()
+            .contains(&"local register")
+    );
+    assert!(page.sent(Op::CatalogReviewApply).is_empty());
 }
 
 #[test]

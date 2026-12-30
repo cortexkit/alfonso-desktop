@@ -121,7 +121,6 @@ pub(crate) fn show(s: &mut App, scene: &str) {
             alfonso_desktop::ui::setup_offer::show_as_required(s);
             setup.reason = Some(Reason::NobodyCanConfirm);
         }
-        "off-no-prices" => setup.offer = None,
         "account-gone" => {
             setup = recorded_account_gone().setup.expect("the sample has one");
         }
@@ -394,6 +393,9 @@ pub(crate) fn show(s: &mut App, scene: &str) {
             );
         }
         if let Some(overview) = held.overview.as_mut() {
+            if setup.state.before_the_first() {
+                held.points = Some(Vec::new());
+            }
             overview.setup = Some(setup);
         }
     }

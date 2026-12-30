@@ -96,7 +96,7 @@ pub(super) fn accepts_reply(s: &mut App, which: impl Which, request: &Arc<Answer
 /// Where settings card `id` stands for this computer's own approval; none
 /// for any other card, and where only the phone can approve it.
 pub(super) fn stage(s: &App, which: Option<WindowId>, id: &str) -> Option<CardStage> {
-    if !asks_for_settings(s, id) {
+    if !asks_for_settings(s, id) || crate::source::settings_waiting::has_program_review(s, id) {
         return None;
     }
     if let Some(stage) = s.data.approval_keys.settings.scene {
@@ -300,7 +300,9 @@ pub(super) fn pressed_first(
         return;
     };
     let (id, serial) = (opened.id.clone(), opened.serial());
-    if first_approve(s, &id).as_ref() != Some(&drawn) {
+    if crate::source::settings_waiting::has_program_review(s, &id)
+        || first_approve(s, &id).as_ref() != Some(&drawn)
+    {
         alfonso_core::log_line!("settings approval: the card changed before the press");
         return;
     }
@@ -332,6 +334,9 @@ pub(crate) fn start_carried(
         return false;
     };
     let (id, opening) = (opened.id.clone(), opened.serial());
+    if crate::source::settings_waiting::has_program_review(s, &id) {
+        return false;
+    }
     let Some(signer) = s.data.approval_keys.settings_signer(&fresh.title, None) else {
         return false;
     };
@@ -379,6 +384,9 @@ pub(super) fn pressed(s: &mut App, index: usize, drawn: Review, press: Press, tx
     }
     let now = s.app_clock_ms();
     let id = drawn.card().id.clone();
+    if crate::source::settings_waiting::has_program_review(s, &id) {
+        return;
+    }
     let title = drawn.card().title.clone();
     let computer = drawn.computer_name().map(str::to_owned);
     // Only what was drawn is approved, and only while it is still so.

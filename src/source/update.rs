@@ -16,7 +16,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
 
 use alfonso_core::panes::settings::updates::Row;
-use alfonso_core::panes::update::{self as rules, Next, Plan, Run};
+use alfonso_core::panes::update::{self as rules, Next, Plan, Run, drain};
 #[cfg(not(test))]
 use alfonso_core::setup::inputs::Ck;
 use alfonso_core::setup::upgrade::{self, RunState};
@@ -36,6 +36,9 @@ use crate::shown::Shown;
 pub(crate) struct Read {
     pub(crate) plan: Plan,
     pub(crate) run: Option<Run>,
+    /// What the current connection advertised in server.describe.
+    drain_advertised: bool,
+    pub(crate) waiting: Vec<WaitingRow>,
     /// The newest child for each, so that a late answer of an older one
     /// changes nothing.
     plan_number: u64,
@@ -56,6 +59,20 @@ pub(crate) struct Read {
     /// This Alfonso has just opened and asked how the newest run stands. It
     /// takes a bad end from the answer, once ([`Run::ended_before`]).
     opening: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct WaitingRow {
+    pub(crate) part: String,
+    pub(crate) line: String,
+    pub(crate) key: Option<drain::Key>,
+    pub(crate) appearance: u64,
+}
+
+pub(crate) fn describe_drain(data: &mut Data, supported: bool) {
+    Shown::apply(&mut data.update, |read| {
+        std::mem::replace(&mut read.drain_advertised, supported) != supported
+    });
 }
 
 impl Read {
@@ -113,6 +130,10 @@ pub(crate) struct Script {
     pub(crate) runs: VecDeque<Recording>,
     /// Every command the app would have started.
     pub(crate) asked: Vec<Vec<String>>,
+    #[cfg(any(test, feature = "tooling"))]
+    pub(crate) drain_answers: Option<VecDeque<Result<bool, String>>>,
+    #[cfg(test)]
+    pub(crate) drained: Vec<String>,
     feed: Option<Feed>,
 }
 
@@ -167,7 +188,7 @@ impl Default for Driver {
 }
 
 /// Takes one thing a run's child said, if it is still the newest child.
-fn heard(data: &mut Data, number: u64, said: Said) {
+fn heard(data: &mut Data, number: u64, said: Said, now_ms: i64) {
     Shown::apply(&mut data.update, |read| {
         if read.run_number != number {
             return false;
@@ -176,7 +197,7 @@ fn heard(data: &mut Data, number: u64, said: Said) {
             return false;
         };
         match said {
-            Said::Line(line) => run.apply(line),
+            Said::Line(line) => run.apply_at(line, now_ms.max(0) as u64),
             Said::Stopped(Stopped::Exit(code)) => {
                 let next = run.process_ended(code);
                 if next != Next::Nothing {
@@ -282,7 +303,109 @@ fn stop_answered(data: &mut Data, number: u64, id: &str, answer: Answer) {
     });
 }
 
+fn drain_answered(data: &mut Data, key: &drain::Key, attempt: u64, answer: Result<bool, String>) {
+    // Both successful replies leave the stream in charge of ending the wait.
+    // `ended: false` only says the service did not need to end it for us.
+    if let Err(why) = answer {
+        alfonso_core::log_line!("update: restarting a part early: {why}");
+        Shown::apply(&mut data.update, |read| {
+            read.run
+                .as_mut()
+                .is_some_and(|run| run.drain_failed(key, attempt))
+        });
+    }
+}
+
 impl Driver {
+    pub(crate) fn drain_supported(&self, data: &Data) -> bool {
+        #[cfg(any(test, feature = "tooling"))]
+        if self
+            .script
+            .as_ref()
+            .is_some_and(|script| script.drain_answers.is_none())
+        {
+            return false;
+        }
+        Shown::peek(&data.update).drain_advertised
+    }
+
+    pub(crate) fn drain_available(
+        &self,
+        data: &Data,
+        live: Option<&Live>,
+        run: instance::Run,
+    ) -> bool {
+        if !self.drain_supported(data) {
+            return false;
+        }
+        #[cfg(any(test, feature = "tooling"))]
+        if self
+            .script
+            .as_ref()
+            .is_some_and(|script| script.drain_answers.is_some())
+        {
+            return true;
+        }
+        run.read_live(|| run.desktop(|| ())).flatten().is_some()
+            && live
+                .and_then(|live| live.consumer.get())
+                .is_some_and(|consumer| data.settings_reads.reads_over(consumer.current_epoch()))
+    }
+
+    /// Only the gate-approved press for this run, part and wait calls here.
+    pub(crate) fn drain_now(
+        &mut self,
+        data: &mut Data,
+        live: Option<&Live>,
+        run: instance::Run,
+        key: drain::Key,
+        attempt: u64,
+        now_ms: u64,
+    ) -> bool {
+        if !self.drain_available(data, live, run) {
+            return false;
+        }
+        let mut pressed = false;
+        Shown::apply(&mut data.update, |read| {
+            pressed = read
+                .run
+                .as_mut()
+                .is_some_and(|run| run.press_drain(&key, attempt, now_ms));
+            pressed
+        });
+        if !pressed {
+            return false;
+        }
+        let out = self.out(live);
+        #[cfg(any(test, feature = "tooling"))]
+        if let Some(script) = &mut self.script
+            && let Some(answers) = &mut script.drain_answers
+        {
+            #[cfg(test)]
+            script.drained.push(key.module_id.clone());
+            if let Some(answer) = answers.pop_front() {
+                out.change(move |data| drain_answered(data, &key, attempt, answer));
+            }
+            return true;
+        }
+        if let Some((live, consumer)) = live.and_then(|live| {
+            live.consumer
+                .get()
+                .cloned()
+                .map(|consumer| (live, consumer))
+        }) {
+            let epoch = consumer.current_epoch();
+            live.runtime.spawn(async move {
+                if consumer.current_epoch() != epoch {
+                    return;
+                }
+                let answer = alfonso_core::wire::conn::drain_now(&consumer, &key.module_id).await;
+                out.change(move |data| drain_answered(data, &key, attempt, answer));
+            });
+        }
+        true
+    }
+
     /// Whether a run is on, so that the dialog shows it and starts none.
     pub(crate) fn running(data: &Data) -> bool {
         Shown::peek(&data.update)
@@ -339,7 +462,7 @@ impl Driver {
             script.asked.push(args);
             let feed = script
                 .feed
-                .insert(Feed::new("update", out, number, false, heard));
+                .insert(Feed::timed("update", out, number, false, heard));
             #[cfg(any(feature = "tooling", test))]
             if let Some(recording) = script.runs.pop_front() {
                 recording.replay(feed);
@@ -359,7 +482,7 @@ impl Driver {
             } else {
                 Child::FollowsUpdate
             };
-            let feed = Feed::new("update", out, number, true, heard);
+            let feed = Feed::timed("update", out, number, true, heard);
             // Nothing here keeps hold of the child, so nothing can stop it.
             drop(process::start(live, feed, Ck::Installed, args, kind));
         }
@@ -615,13 +738,23 @@ impl Driver {
         live: Option<&Live>,
         run: instance::Run,
     ) -> bool {
+        self.take_at(data, live, run, 0)
+    }
+
+    pub(crate) fn take_at(
+        &mut self,
+        data: &mut Data,
+        live: Option<&Live>,
+        run: instance::Run,
+        now_ms: i64,
+    ) -> bool {
         let before = crate::shown::write_stamp();
         loop {
             while let Ok(change) = self.changes.try_recv() {
                 #[cfg(any(feature = "tooling", test))]
-                crate::poll_log::arrival(change.producer, || (change.apply)(data, 0));
+                crate::poll_log::arrival(change.producer, || (change.apply)(data, now_ms));
                 #[cfg(not(any(feature = "tooling", test)))]
-                (change.apply)(data, 0);
+                (change.apply)(data, now_ms);
             }
             match Shown::quiet(&mut data.update).next.take() {
                 None | Some(Next::Nothing) => break,

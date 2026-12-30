@@ -9,7 +9,7 @@ use std::rc::Rc;
 use alfonso_core::panes::backup::delete as deleting;
 use alfonso_core::panes::backup::jobs::{self, Button as JobButton, DamagedFile, Look};
 use alfonso_core::panes::backup::{self as rules, Part, Tone};
-use alfonso_core::wire::backup::{ChildKind, Place};
+use alfonso_core::wire::backup::{ChildKind, Place, State as BackupState};
 use rune::{Color, Cursor, El, GrowthSpec, ScrollSpec, TextStyle, col, el, row, text};
 
 use super::{Rows, State, boxes, cannot_ask, dialog, own, own_mut, point_of, removal, rows, setup};
@@ -122,7 +122,6 @@ pub(super) fn page(s: &InWindow, pane: u64) -> El {
     if let Some(page) = &own(s, s.id()).replacement {
         return page.draw(s, pane);
     }
-    let local = s.data.backup.setup.unfinished();
     let page = col()
         .key(format!("backup-{pane}"))
         .w_full()
@@ -134,7 +133,7 @@ pub(super) fn page(s: &InWindow, pane: u64) -> El {
         .pb(20.)
         .gap(S16)
         .child(head(s, pane));
-    if let Some(card) = local.and_then(|_| setup::local_card(s, pane)) {
+    if let Some(card) = setup::local_card(s, pane) {
         let gone = s
             .data
             .backup
@@ -153,18 +152,26 @@ pub(super) fn page(s: &InWindow, pane: u64) -> El {
                 .child(on_sheet(card, p)),
         );
     }
+    if !super::page_ready(s) {
+        return page.children(notice(s));
+    }
     let open = own(s, s.id()).open.clone();
     let narrow = alfonso_desktop::panes::room(pane).is_some_and(|[width, _]| one_column(width));
     let left = match &open {
         Some(place) => opened(s, pane, place, narrow),
         None => points(s, pane, narrow),
     };
-    let side = [
-        on_sheet(storage(s, pane), p),
-        on_sheet(computers(s, pane), p),
-        on_sheet(runs(s), p),
-        on_sheet(super::recovery::card(s, pane), p),
-    ];
+    let comparing = open.as_ref().is_some_and(|place| place.entry.is_none());
+    let storage = on_sheet(storage(s, pane, comparing), p).key(format!("backup-{pane}-storage"));
+    let computers = on_sheet(computers(s, pane), p).key(format!("backup-{pane}-computers"));
+    let runs = on_sheet(runs(s), p).key(format!("backup-{pane}-recent"));
+    let recovery =
+        on_sheet(super::recovery::card(s, pane), p).key(format!("backup-{pane}-recovery-card"));
+    let side = if comparing {
+        [storage, recovery, computers, runs]
+    } else {
+        [storage, computers, runs, recovery]
+    };
     // The box with the control that was refused is gone, so the page itself
     // has the keyboard after this Set up….
     let page_key = alfonso_desktop::holder::pane_key(pane);
@@ -196,7 +203,8 @@ pub(super) fn page(s: &InWindow, pane: u64) -> El {
                     ..
                 } = place;
                 let entry = entry.unwrap_or_default();
-                format!("{computer}-{generation}-{entry}-{}", path.join("/"))
+                let parts = own(s, s.id()).module_parts;
+                format!("{computer}-{generation}-{entry}-{}-{parts}", path.join("/"))
             },
         );
         return page.child(
@@ -254,7 +262,7 @@ fn head(s: &InWindow, pane: u64) -> El {
             Tone::Quiet,
         ),
     };
-    let unfinished = held.setup.unfinished();
+    let unfinished = setup::local_setup(s);
     let first_backup = held
         .overview
         .as_ref()
@@ -263,16 +271,42 @@ fn head(s: &InWindow, pane: u64) -> El {
     // a `copied` computer (or its question on itself), whose backups are
     // still paused until the person answers. A computer that came back
     // (`returns()`) has a last backup to name, so its own line stays.
-    let (line, tone) = if let Some(setup) = unfinished.filter(|setup| !setup.state.returns()) {
+    let (line, tone) = if setup::enrollment(s).is_some() {
+        (
+            alfonso_core::panes::backup::setup::BACKUP_OFF.into(),
+            Tone::Quiet,
+        )
+    } else if let Some(setup) = unfinished.filter(|setup| !setup.state.returns()) {
         let (words, tone) = alfonso_core::panes::backup::setup::head_status(setup);
         (words.into(), tone)
     } else if first_backup {
         let (words, tone) = alfonso_core::panes::backup::setup::status(setup::Status::On);
         (words.into(), tone)
+    } else if own(s, s.id())
+        .open
+        .as_ref()
+        .is_some_and(|place| place.entry.is_none())
+        && let Some(overview) = held
+            .overview
+            .as_ref()
+            .filter(|overview| overview.state == BackupState::UpToDate)
+    {
+        let line = overview.next_backup_at.map_or_else(
+            || "Up to date".to_owned(),
+            |next| {
+                format!(
+                    "Up to date · next backup {}",
+                    rules::next_backup(next, now, zone)
+                )
+            },
+        );
+        (line, tone)
     } else {
         (line, tone)
     };
-    let show_toggle = unfinished.is_none() && held.overview.as_ref().is_none_or(rules::is_on);
+    let show_toggle = super::page_ready(s)
+        && unfinished.is_none()
+        && held.overview.as_ref().is_some_and(rules::is_on);
     let toggle = &held.toggle;
     let sending = toggle.as_ref().is_some_and(|writing| writing.out);
     let button = head.as_ref().filter(|_| show_toggle).map(|head| {
@@ -347,11 +381,12 @@ fn notice(s: &InWindow) -> Option<El> {
     let p = &s.palette;
     let overview = s.data.backup.overview.as_ref()?;
     let head = rules::head(overview, s.shown_now(), s.zone());
-    let (notice, stopping) = (head.notice?, head.stopping);
-    let spoken = match stopping {
-        Some(stopping) => format!("{notice} {stopping}"),
-        None => notice.clone(),
-    };
+    let (notice, last_saved, stopping) = (head.notice?, head.last_saved, head.stopping);
+    let spoken = std::iter::once(notice.as_str())
+        .chain(last_saved.as_deref())
+        .chain(stopping)
+        .collect::<Vec<_>>()
+        .join(" ");
     Some(
         row()
             .test_id("notice")
@@ -373,6 +408,11 @@ fn notice(s: &InWindow) -> Option<El> {
                     .gap(S2)
                     .a11y_hidden()
                     .child(words(notice, 13., 18., REGULAR, p.ink).min_w(0.).wrap())
+                    .children(
+                        last_saved.map(|saved| {
+                            text(saved).font(TEXT).color(p.ink_3).test_id("last-saved")
+                        }),
+                    )
                     .children(stopping.map(|stopping| {
                         text(stopping).font(TEXT).color(p.ink_3).test_id("stopping")
                     })),
@@ -975,6 +1015,10 @@ fn point_line(s: &App, window: WindowId, pane: u64, line: &Line) -> El {
 struct EntryLine {
     name: String,
     help: Option<String>,
+    detail: Option<&'static str>,
+    top: bool,
+    copy: bool,
+    uncertain: bool,
     file: bool,
     items: Option<String>,
     size: Option<String>,
@@ -1000,21 +1044,68 @@ fn opened(s: &InWindow, pane: u64, place: &Place, narrow: bool) -> El {
         )
     });
     let module_name = |id: &str| super::module_name(s, id);
-    let cursor = own(s, window).row;
-    let lines: Vec<EntryLine> = match rows(s, place) {
-        Rows::Entries(entries) => entries
-            .iter()
+    let view = own(s, window);
+    let cursor = view.row;
+    let parts = view.module_parts;
+    let lines: Vec<EntryLine> = match rows(s, place, parts) {
+        Rows::Entries(entries) => {
+            let grouped = !entries.parts.is_empty();
+            let summary = grouped.then(|| EntryLine {
+                name: rules::contents::TITLE.into(),
+                help: None,
+                detail: Some(rules::contents::DETAIL),
+                top: true,
+                copy: false,
+                uncertain: false,
+                file: false,
+                items: None,
+                size: entries.cortexkit_size().map(rules::size),
+                restore: false,
+                opens: true,
+                picked: cursor == 0,
+            });
+            summary
+                .into_iter()
+                .chain(entries.other.into_iter().enumerate().map(|(at, entry)| {
+                    let (name, help) = rules::entry_name(entry, module_name);
+                    EntryLine {
+                        name,
+                        help,
+                        detail: None,
+                        top: true,
+                        copy: false,
+                        uncertain: false,
+                        file: false,
+                        items: None,
+                        size: entry.size.map(rules::size),
+                        restore: can_restore && entry.to_folder(place).is_some(),
+                        opens: rules::opens(entry.kind),
+                        picked: at + usize::from(grouped) == cursor,
+                    }
+                }))
+                .collect()
+        }
+        Rows::Parts(entries) => entries
+            .into_iter()
             .enumerate()
-            .map(|(at, entry)| {
-                let (name, help) = rules::entry_name(entry, module_name);
+            .map(|(at, part)| {
+                let restore = can_restore
+                    .then(|| part.restore(place, String::new()))
+                    .flatten();
                 EntryLine {
-                    name,
-                    help,
+                    size: part.size().map(rules::size),
+                    name: part.name,
+                    help: None,
+                    detail: None,
+                    top: false,
+                    copy: true,
+                    uncertain: restore
+                        .as_ref()
+                        .is_some_and(|restore| held.copy_uncertain(restore)),
                     file: false,
-                    items: rules::entry_items(entry),
-                    size: entry.size.map(rules::size),
-                    restore: can_restore && entry.to_folder(place).is_some(),
-                    opens: rules::opens(entry.kind),
+                    items: None,
+                    restore: restore.is_some(),
+                    opens: false,
                     picked: at == cursor,
                 }
             })
@@ -1025,6 +1116,10 @@ fn opened(s: &InWindow, pane: u64, place: &Place, narrow: bool) -> El {
             .map(|(at, child)| EntryLine {
                 name: child.name.clone(),
                 help: None,
+                detail: None,
+                top: false,
+                copy: false,
+                uncertain: false,
                 file: child.kind == ChildKind::File,
                 items: None,
                 size: child.size.map(rules::size),
@@ -1070,7 +1165,9 @@ fn opened(s: &InWindow, pane: u64, place: &Place, narrow: bool) -> El {
         _ => None,
     };
     let more = listing
-        .filter(|listing| listing.next.is_some() && listing.failure.is_none())
+        .filter(|listing| {
+            place.entry.is_some() && listing.next.is_some() && listing.failure.is_none()
+        })
         .map(|_| rules::more_line(shown, total));
     let failed = listing.and_then(|listing| Some((listing.failure.as_deref()?, listing.settled)));
     let note = match failed {
@@ -1085,18 +1182,29 @@ fn opened(s: &InWindow, pane: u64, place: &Place, narrow: bool) -> El {
             );
             Some(line.py(S4))
         }
-        None if listing.is_some_and(|listing| listing.read) && shown == 0 => {
+        None if listing.is_some_and(|listing| listing.read && listing.next.is_none())
+            && shown == 0 =>
+        {
             Some(quiet("Nothing here.".into(), p))
         }
         None => None,
     };
     let sub = match (point, &computer) {
+        (Some(_), Some(computer)) if place.entry.is_none() => computer.clone(),
         (Some(point), Some(computer)) => rules::opened_sub(point, computer, place.entry.is_none()),
         _ => String::new(),
     };
     let when = point.map_or_else(String::new, |point| {
         rules::when(point.captured_at, now, zone)
     });
+    let (heading, sub) = if parts {
+        (
+            rules::contents::TITLE.into(),
+            computer.map_or_else(|| when.clone(), |computer| format!("{when} · {computer}")),
+        )
+    } else {
+        (when, sub)
+    };
     let back = pressable(
         row()
             .test_id("back")
@@ -1136,7 +1244,7 @@ fn opened(s: &InWindow, pane: u64, place: &Place, narrow: bool) -> El {
                             .min_w(0.)
                             .shrink()
                             .child(
-                                words(when, 15., 20., SEMIBOLD, p.ink)
+                                words(heading, 15., 20., SEMIBOLD, p.ink)
                                     .role("heading")
                                     .min_w(0.)
                                     .shrink()
@@ -1149,7 +1257,12 @@ fn opened(s: &InWindow, pane: u64, place: &Place, narrow: bool) -> El {
                                     .truncate(),
                             ),
                     )
-                    .children(boxes::head_actions(s, pane, place)),
+                    .children(
+                        (!parts)
+                            .then(|| boxes::head_actions(s, pane, place))
+                            .into_iter()
+                            .flatten(),
+                    ),
             )
             .children(boxes::kept_note(s, place).map(|note| {
                 // Under the heading's words, past the arrow before them.
@@ -1191,7 +1304,12 @@ fn entry_list(s: &InWindow, pane: u64, lines: Vec<EntryLine>, narrow: bool) -> E
     let rows = lines.clone();
     let count = lines.len();
     let sight = own(s, window).sight.clone();
-    list_box(format!("backup-{pane}-entry-list"), narrow).child(
+    let level = if own(s, window).module_parts {
+        "parts"
+    } else {
+        "entry"
+    };
+    list_box(format!("backup-{pane}-{level}-list"), narrow).child(
         col()
             .w_full()
             .min_w(0.)
@@ -1199,8 +1317,8 @@ fn entry_list(s: &InWindow, pane: u64, lines: Vec<EntryLine>, narrow: bool) -> E
             .virtual_rows(
                 count,
                 ENTRY_ROW,
-                move |_: &App, at| format!("backup-entry-{at}").into(),
-                move |s: &App, at| entry_line(s, pane, at, &rows[at]),
+                move |_: &App, at| format!("backup-{level}-{at}").into(),
+                move |s: &App, at| entry_line(s, window, pane, at, &rows[at]),
             )
             .virtual_rows_version((
                 Shown::version(&s.data.backup),
@@ -1216,7 +1334,10 @@ fn entry_list(s: &InWindow, pane: u64, lines: Vec<EntryLine>, narrow: bool) -> E
     )
 }
 
-fn entry_line(s: &App, pane: u64, at: usize, line: &EntryLine) -> El {
+fn entry_line(s: &App, window: WindowId, pane: u64, at: usize, line: &EntryLine) -> El {
+    if line.copy {
+        return module_line(s, window, pane, at, line);
+    }
     let p = &s.palette;
     let glyph = if line.file {
         &icons::FILE_TEXT
@@ -1225,6 +1346,7 @@ fn entry_line(s: &App, pane: u64, at: usize, line: &EntryLine) -> El {
     };
     let spoken = [
         Some(line.name.clone()),
+        line.detail.map(str::to_owned),
         line.items.clone(),
         line.size.clone(),
     ]
@@ -1247,6 +1369,8 @@ fn entry_line(s: &App, pane: u64, at: usize, line: &EntryLine) -> El {
         .key(dialog::row_button(pane, at))
         .test_id(format!("button:restore:{at}"))
         .w(RESTORE_COLUMN)
+    } else if line.top {
+        el().w(0.).a11y_hidden()
     } else {
         // A row with nothing to restore on its own (a link, or a part
         // engram offers no folder recipe for) keeps the button's room, so
@@ -1263,7 +1387,7 @@ fn entry_line(s: &App, pane: u64, at: usize, line: &EntryLine) -> El {
         .gap(S12)
         .center_y()
         .radius(RADIUS_CARD)
-        .fill(if line.picked {
+        .fill(if line.picked && !line.top {
             p.sheet_3
         } else {
             Color::TRANSPARENT
@@ -1271,17 +1395,35 @@ fn entry_line(s: &App, pane: u64, at: usize, line: &EntryLine) -> El {
         .role("button")
         .label(spoken)
         .focus_selected(line.picked)
-        .child(icon(glyph, 16., p.ink_3).a11y_hidden())
+        .children((!line.top).then(|| icon(glyph, 16., p.ink_3).a11y_hidden()))
         .child({
             let name = words(line.name.clone(), 13., 18., REGULAR, p.ink)
-                .grow(1.)
                 .min_w(0.)
                 .shrink()
                 .truncate()
                 .a11y_hidden();
-            match &line.help {
+            let name = match &line.help {
                 Some(help) => name.help(help.clone()),
                 None => name,
+            };
+            match line.detail {
+                Some(detail) => col()
+                    .grow(1.)
+                    .min_w(0.)
+                    .shrink()
+                    // Without `grow`, here or before: it starts the name at
+                    // no height, and the line below it hangs out of the row.
+                    .child(name)
+                    .child(
+                        text(detail)
+                            .font(TEXT)
+                            .color(p.ink_3)
+                            .min_w(0.)
+                            .shrink()
+                            .truncate()
+                            .a11y_hidden(),
+                    ),
+                None => name.grow(1.),
             }
         })
         .children(line.items.clone().map(|items| {
@@ -1291,7 +1433,7 @@ fn entry_line(s: &App, pane: u64, at: usize, line: &EntryLine) -> El {
         }))
         .child(
             words(
-                line.size.clone().unwrap_or_default(),
+                line.size.clone().unwrap_or_else(|| rules::DASH.to_owned()),
                 12.,
                 16.,
                 REGULAR,
@@ -1311,14 +1453,127 @@ fn entry_line(s: &App, pane: u64, at: usize, line: &EntryLine) -> El {
     if opens {
         row = row.hover(p.sheet_2).cursor(Cursor::Pointer);
     }
-    pressable(row, move |s: &mut App, tx| {
+    if line.detail.is_some() {
+        row = row
+            .key(format!("backup-{pane}-contents"))
+            .focusable(true)
+            .keyboard_focus_only();
+    }
+    let control = pressable(row, move |s: &mut App, tx| {
         super::open_row(s, tx.window_key(), at);
-    })
+    });
+    if line.top {
+        with_rule(control, p)
+    } else {
+        control
+    }
+}
+
+fn with_rule(control: El, p: &Palette) -> El {
+    col()
+        .w_full()
+        .min_w(0.)
+        .h(ENTRY_ROW)
+        .child(el().w_full().h(1.).fill(p.rule).a11y_hidden())
+        .child(control.h(ENTRY_ROW - 1.))
+}
+
+fn point_at_part(s: &mut App, tx: &mut rune::Tx, part: (u64, usize), on: bool, focus: bool) {
+    let window = tx.window_key();
+    let find = |view: &super::View| {
+        if focus {
+            view.focused_part
+        } else {
+            view.hovered_part
+        }
+    };
+    let before = find(own(s, window));
+    let after = if on {
+        Some(part)
+    } else {
+        before.filter(|&current| current != part)
+    };
+    if before != after {
+        let view = own_mut(s, window);
+        if focus {
+            view.focused_part = after;
+        } else {
+            view.hovered_part = after;
+        }
+    }
+}
+
+fn module_line(s: &App, window: WindowId, pane: u64, at: usize, line: &EntryLine) -> El {
+    let p = &s.palette;
+    let part = (pane, at);
+    let view = own(s, window);
+    let shown = view.hovered_part == Some(part) || view.focused_part == Some(part);
+    let size = line.size.as_deref().unwrap_or(rules::DASH);
+    let note = "It’s not known whether the copy began.";
+    let button = line.restore.then(|| {
+        let open = move |s: &mut App, tx: &mut rune::Tx| dialog::open(s, pane, at, tx);
+        let control = if shown {
+            command(s, dialog::COPY, Weight::Plain, Size::Compact, true, open).w(132.)
+        } else {
+            // A painted command would clutter every row, but its keyboard
+            // stop must already be mounted when Tab moves here.
+            row()
+                .size(S2, S24)
+                .role("button")
+                .focusable(true)
+                .keyboard_focus_only()
+                .press_on_return()
+                .on_press(open)
+        };
+        control
+            .label(format!("Copy {} to a folder", line.name))
+            .key(dialog::row_button(pane, at))
+            .test_id(format!("button:copy:{at}"))
+            .on_focus_within_change(move |s, on, tx| point_at_part(s, tx, part, on, true))
+    });
+    with_rule(
+        row()
+            .test_id(format!("part:{at}"))
+            .w_full()
+            .min_w(0.)
+            .px(S12)
+            .gap(S12)
+            .center_y()
+            .radius(RADIUS_CARD)
+            .fill(if shown { p.sheet_3 } else { Color::TRANSPARENT })
+            .on_hover_change(move |s, on, tx| point_at_part(s, tx, part, on, false))
+            .child(
+                col()
+                    .grow(1.)
+                    .min_w(0.)
+                    .shrink()
+                    .child(
+                        text(line.name.as_str())
+                            .font(BODY)
+                            .color(p.ink)
+                            .min_w(0.)
+                            .shrink()
+                            .truncate(),
+                    )
+                    .children(line.uncertain.then(|| {
+                        text(note)
+                            .font(TEXT)
+                            .color(p.ink_3)
+                            .role("status")
+                            .min_w(0.)
+                            .shrink()
+                            .truncate()
+                    })),
+            )
+            .child(text(size).font(TEXT).color(p.ink_3).nowrap())
+            .children(button),
+        p,
+    )
 }
 
 // ---- The side ----
 
-fn storage(s: &InWindow, pane: u64) -> El {
+fn storage(s: &InWindow, pane: u64, compact: bool) -> El {
     let p = &s.palette;
     let held = &s.data.backup;
     let storage = rules::storage(held.usage.as_ref(), held.overview.as_ref(), s.shown_now());
@@ -1372,8 +1627,8 @@ fn storage(s: &InWindow, pane: u64) -> El {
         .child(row().gap(S8).center_y().child(title("Storage", p)))
         .child(words(storage.big, 20., 24., SEMIBOLD, p.ink).nowrap())
         .child(bar)
-        .child(legend)
-        .children(storage.forecast.map(|(said, warn)| {
+        .children((!compact).then_some(legend.key("storage-legend")))
+        .children(storage.forecast.filter(|_| !compact).map(|(said, warn)| {
             words(
                 said,
                 12.,
@@ -1384,6 +1639,7 @@ fn storage(s: &InWindow, pane: u64) -> El {
             .w_full()
             .min_w(0.)
             .wrap()
+            .key("storage-forecast")
         }))
         .children(
             s.data

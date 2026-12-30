@@ -5,7 +5,7 @@
 //! nothing here reads a clock.
 //!
 //! The tests press the dialog's own controls by pointer and keyboard. They pin
-//! the words of each way the review stops, with Close alone beside them; the
+//! the words of each way the review stops and the controls beside them; the
 //! shared records' heading; a shared group the computers report differently;
 //! the count of checked groups; and an outcome that can't be confirmed. They
 //! check each request the review hands out and each operation the window's
@@ -420,7 +420,7 @@ const SHARING_OFF: &str =
 const RECORDS_DIGEST: &str = "f8d83359c204999b2f8f575d82273ee9b5fb1462d40e617662399a3631a93bb3";
 /// The dialog's body, which scrolls between its head and its foot.
 const BODY: &str = "dialog-content";
-const SUMMARY: &str = "removal-review-summary";
+const READY: &str = "removal-review-ready";
 
 // The checkboxes the tests press. Section 0 is the shared records, 1 is
 // Studio (this computer) and 2 is Workshop.
@@ -1263,7 +1263,7 @@ fn assert_ends_in_sight(host: &mut Host, state: State, size: (f32, f32), what: &
     match &shown {
         Shown::Review { .. } => {
             if state.ready() {
-                ends.push(("the confirmation".into(), by_key(SUMMARY)));
+                ends.push(("the end of the review".into(), by_key(READY)));
             }
             if let Some(warning) = last_warning(&shown) {
                 ends.push((
@@ -1812,7 +1812,7 @@ fn every_stop_says_why_beside_its_actions_and_sends_nothing() {
         // on the project, no one can confirm here, a reply missing what
         // the confirmation shows, and no answer.
         (
-            "A Fonso still works here. Move, archive or retire it before removing this registration.",
+            "A Fonso still works here. Move or retire it before removing this registration.",
             |host| {
                 host.open(opening());
                 host.reviews(as_recorded);
@@ -2083,6 +2083,186 @@ fn a_refused_removal_is_final_and_sends_nothing_more() {
     until(&mut host.rt, closed);
     assert!(host.recorder.writes().is_empty());
     assert!(crate::gate::take_authorized().is_empty());
+}
+
+fn removal_blocked_by(host: &mut Host, ids: Vec<String>) {
+    host.open(opening());
+    host.reviews(as_recorded);
+    let read = host.previews().pop().unwrap();
+    host.answer(vec![read], |_| {
+        bytes(&json!({"code": "bound_by_live_agent", "message": "busy",
+            "detail": {"agent_ids": ids}}))
+    });
+}
+
+#[test]
+fn removal_blocked_details_return_tab_and_escape() {
+    let mut host = Host::new(SIZES[0], Look::Light, 1.);
+    let ids: Vec<_> = host
+        .rt
+        .state
+        .model
+        .agents
+        .iter()
+        .take(2)
+        .map(|a| a.id.clone())
+        .collect();
+    assert_eq!(ids.len(), 2);
+    let duplicate = ids[1].clone();
+    host.rt.update(|s, _| {
+        let name = s
+            .model
+            .agents
+            .iter()
+            .find(|a| a.id == ids[0])
+            .unwrap()
+            .name
+            .clone();
+        s.model
+            .agents
+            .iter_mut()
+            .find(|a| a.id == ids[1])
+            .unwrap()
+            .name = name;
+    });
+    removal_blocked_by(&mut host, vec![duplicate.clone()]);
+    until(&mut host.rt, |rt| rect_of(rt, review::DETAILS).is_some());
+    until(&mut host.rt, |rt| {
+        keys::focused(rt).as_deref() == Some(review::DETAILS)
+    });
+    tab_to(&mut host.rt, CLOSE);
+    tab(&mut host.rt);
+    until(&mut host.rt, |rt| {
+        keys::focused(rt).as_deref() == Some(review::DETAILS)
+    });
+    key(&mut host.rt, Key::Enter);
+    until(&mut host.rt, |rt| {
+        crate::dialog::details::shown_agent(&rt.state, rt.state.windows.first_id())
+            == Some(duplicate.as_str())
+    });
+    until(&mut host.rt, |rt| {
+        rect_of(rt, crate::dialog::details::RENAME).is_some()
+    });
+    assert!(host.recorder.writes().is_empty());
+    assert!(crate::gate::take_authorized().is_empty());
+
+    let mut host = Host::new(SIZES[0], Look::Light, 1.);
+    removal_blocked_by(&mut host, vec![duplicate]);
+    until(&mut host.rt, |rt| rect_of(rt, review::DETAILS).is_some());
+    key(&mut host.rt, Key::Escape);
+    until(&mut host.rt, closed);
+    assert!(host.recorder.writes().is_empty());
+    assert!(crate::gate::take_authorized().is_empty());
+}
+
+#[test]
+fn removal_blocked_by_a_paired_fonso_opens_its_details() {
+    let mut host = Host::new(SIZES[0], Look::Light, 1.);
+    let id = host.rt.state.model.agents[0].id.clone();
+    host.rt.update(|s, _| {
+        let place = crate::source::reach::tests::elsewhere(&id, "paired-box", "Workshop");
+        s.data
+            .links
+            .stand_in(&[("paired", "paired-box")], vec![("paired".into(), None)]);
+        s.data.places.by_agent.insert(id.clone(), place);
+    });
+    removal_blocked_by(&mut host, vec![id.clone()]);
+    until(&mut host.rt, |rt| rect_of(rt, review::DETAILS).is_some());
+    press(&mut host.rt, review::DETAILS);
+    until(&mut host.rt, |rt| {
+        crate::dialog::details::shown_agent(&rt.state, rt.state.windows.first_id())
+            == Some(id.as_str())
+    });
+    assert!(host.recorder.writes().is_empty());
+    assert!(crate::gate::take_authorized().is_empty());
+}
+
+#[test]
+fn removal_archived_blocker_opens_its_exact_fleet_card() {
+    let mut host = Host::new(SIZES[0], Look::Light, 1.);
+    let id = host.rt.state.model.agents[0].id.clone();
+    let name = host.rt.state.model.agents[0].name.clone();
+    host.rt.update(|s, _| {
+        s.windows.first_mut().rail_list.choices = vec![alfonso_core::panes::rail::Choice::Project(
+            "a-different-project".into(),
+        )];
+        let agent = s
+            .model
+            .agents
+            .iter_mut()
+            .find(|agent| agent.id == id)
+            .unwrap();
+        let place = alfonso_core::model::Place {
+            agent_id: id.clone(),
+            status: "archived".into(),
+            holder_name: None,
+            holder_box: None,
+            archive_id: Some("the-exact-archive".into()),
+            archived_on: None,
+            archived_on_name: Some("Workshop".into()),
+            stale: false,
+            moving: None,
+        };
+        agent.place = Some(place.clone());
+        s.data.places.by_agent.insert(id.clone(), place);
+    });
+    removal_blocked_by(&mut host, vec![id.clone()]);
+    let message = format!(
+        "{name} is archived, but still belongs to this project. Bring {name} back to move it, or retire it. Nothing was removed."
+    );
+    until(&mut host.rt, |rt| top_of(rt, &message).is_some());
+    assert!(top_of(&host.rt, &format!("Show {name} in Fleet")).is_some());
+    until(&mut host.rt, |rt| {
+        keys::focused(rt).as_deref() == Some(review::DETAILS)
+    });
+    key(&mut host.rt, Key::Enter);
+    until(&mut host.rt, |rt| {
+        let window = rt.state.windows.first_id();
+        rt.state
+            .shown_panes(window)
+            .into_iter()
+            .any(|(pane, component)| {
+                component == crate::views::Component::Fleet
+                    && crate::panes::fleet::archived::picked_in(
+                        &rt.state,
+                        window,
+                        pane,
+                        "the-exact-archive",
+                    )
+            })
+    });
+    assert!(host.rt.state.windows.first().rail_list.is_all());
+    assert!(host.recorder.writes().is_empty());
+    assert!(crate::gate::take_authorized().is_empty());
+}
+
+#[test]
+fn removal_with_multiple_or_unknown_blockers_offers_no_details() {
+    for multiple in [false, true] {
+        let mut host = Host::new(SIZES[0], Look::Light, 1.);
+        let ids = if multiple {
+            host.rt
+                .state
+                .model
+                .agents
+                .iter()
+                .take(2)
+                .map(|agent| agent.id.clone())
+                .collect()
+        } else {
+            vec!["unknown".to_owned()]
+        };
+        removal_blocked_by(&mut host, ids);
+        until(&mut host.rt, |rt| {
+            top_of(
+                rt,
+                "A Fonso still works here. Move or retire it before removing this registration.",
+            )
+            .is_some()
+        });
+        assert!(rect_of(&host.rt, review::DETAILS).is_none());
+        assert_eq!(foot_controls(&host.rt), [CLOSE]);
+    }
 }
 
 #[test]

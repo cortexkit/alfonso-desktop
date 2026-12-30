@@ -494,10 +494,11 @@ fn reviewed(selection: &Selection, row: &Row) -> Option<u64> {
         .find(|g| g.id == row.group())?;
     match group.counts {
         Counts::Chats { chats } => Some(chats),
-        // Observations alone are not memories.
+        // A group may hold only rows that no count covers. Observations alone
+        // are not memories.
         Counts::Memories { memories, .. } => (memories != 0).then_some(memories),
-        Counts::Answers { answers, .. } => Some(answers),
-        Counts::Notes { notes } => Some(notes),
+        Counts::Answers { answers, .. } => (answers != 0).then_some(answers),
+        Counts::Notes { notes } => (notes != 0).then_some(notes),
         Counts::ChatSummaries { .. } | Counts::Records { .. } => None,
     }
 }

@@ -2,8 +2,9 @@
 //! may do, the rules, what was done in the person's name), Add a rule, and
 //! one call of the history.
 
+use alfonso_core::panes::computer_check;
 use alfonso_core::panes::connection_rules::all_computers::{
-    Block, EVERYWHERE, TRY_AGAIN, here_only,
+    Block, CHANGED, EVERYWHERE, NOT_YET, TRY_AGAIN, UNANSWERED, here_only,
 };
 use alfonso_core::panes::connection_rules::{
     self as rules, ActionRow, AddLine, EntryRow, Lead, Mark, RowWrite, RuleRow, View, Who,
@@ -13,7 +14,7 @@ use alfonso_core::wire::connection_rules::{Listed, RuleEffect};
 use rune::{
     Color, Cursor, El, IntoPressHandler, LiveRegion, TextStyle, Tx, col, el, row, text_input,
 };
-use rune_kit::{SegmentedControl, Switch};
+use rune_kit::{Checkbox, SegmentedControl};
 
 use super::{
     ADD, ADD_RULE, DOMAIN, EFFECT, Opened, SHOW_OLDER, TO, WHAT, WHO, action_key, alfonsos,
@@ -26,7 +27,7 @@ use crate::state::{App, InWindow};
 use crate::ui::action::{self, Size};
 use crate::ui::scale::{
     BODY, CAPTION, CONTROL_CHIP, CONTROL_REGULAR, GROUP_BELOW, LABEL, RADIUS_CARD, RADIUS_CONTROL,
-    S2, S4, S6, S8, S10, S12, S16, TEXT, TITLE, pill,
+    S2, S4, S6, S8, S10, S12, S16, S24, TEXT, TITLE, pill,
 };
 use crate::ui::{avatar, icon, picker};
 
@@ -44,6 +45,10 @@ const LEAD: f32 = 26.;
 const FACE: f32 = 18.;
 /// The dot that stands in a history row's mark when its outcome is unknown.
 const DOT: f32 = 6.;
+/// A short label and a clear gap before the fields' common left edge.
+const FIELD_LABEL: f32 = S24 + S16;
+pub(super) const TO_FRAME: &str = "connection-add-to-frame";
+pub(super) const STATUS: &str = "connection-add-status";
 
 pub(in crate::dialog) fn draw(s: &InWindow, opened: &Opened) -> Frame {
     let p = &s.palette;
@@ -57,42 +62,82 @@ pub(in crate::dialog) fn draw(s: &InWindow, opened: &Opened) -> Frame {
         ),
         View::Add(form) => {
             foot.cancel = true;
+            let (block, drawn, no_key) = for_all::block(s, opened)
+                .map_or((None, None, false), |(block, drawn, no_key)| {
+                    (Some(block), drawn, no_key)
+                });
+            let setup = no_key
+                .then(|| for_all::setup(s, s.id(), opened.serial))
+                .flatten();
+            let setup_revision = opened.setup_drawn.keep(setup.as_ref());
             let ready = form.who.is_some()
                 && form.available(opened.state.listed.as_ref())
                 && !form.sending();
+            let ready = setup.as_ref().map_or(ready, |offer| offer.ready());
             let weight = if ready {
                 Weight::Primary
             } else {
                 Weight::Preparing
             };
-            let words = if for_all::goes_again(s, opened) {
-                TRY_AGAIN.to_owned()
-            } else {
-                form.button()
-            };
-            let mut button = foot_action(s, ADD, &words, weight).bind(move |button| {
+            let again = for_all::goes_again(s, opened);
+            let words = setup.as_ref().map_or_else(
+                || if again { TRY_AGAIN } else { rules::ADD_RULE },
+                |offer| offer.label.as_str(),
+            );
+            let key = if setup.is_some() { super::SET_UP } else { ADD };
+            let listed = opened.state.listed.as_ref();
+            let description = setup.is_none().then(|| {
+                form.sentence(listed, &namer(s), &opened.to.text)
+                    .unwrap_or_else(|| {
+                        if form.available(listed) {
+                            rules::CHOOSE_WHO.to_owned()
+                        } else {
+                            rules::CHOOSE_ANOTHER.to_owned()
+                        }
+                    })
+            });
+            let mut button = foot_action(s, key, words, weight).bind(move |button| {
+                let button = match description {
+                    Some(words) => button.description(words),
+                    None => button,
+                };
                 button
                     .cursor(crate::ui::hand_if(ready))
                     .focusable(true)
-                    .tab_index(BODY_TAB)
                     .press_on_return()
                     .disabled(!ready)
                     .on_press(super::press_add)
             });
-            let (block, drawn) = for_all::block(s, opened).unzip();
-            let drawn = drawn.flatten();
-            if block.is_some() {
+            if setup.is_some() {
+                button = button.for_review(opened.serial, setup_revision, None, None, ready);
+            } else if block.is_some() {
                 // A press that began on what stood here before must not end
                 // on this.
                 let revision = opened.all.revision() * 2 + u64::from(drawn.is_some());
                 button = button.for_review(opened.serial, revision, None, None, ready);
             }
             for_all::note_drawn(opened, drawn);
+            add_status(
+                s,
+                &mut foot,
+                form,
+                setup.as_ref().map(|offer| offer.note.as_str()),
+                ready && !again,
+            );
             foot.actions.push(button);
             (
                 rules::ADD_TITLE.to_owned(),
                 opened.name.clone(),
-                add_view(s, opened, form, block),
+                add_view(
+                    s,
+                    opened,
+                    form,
+                    if setup.is_some() {
+                        Some(Block::Empty)
+                    } else {
+                        block
+                    },
+                ),
                 NARROW,
             )
         }
@@ -214,9 +259,11 @@ fn small_button<M>(s: &App, words: &str, enabled: bool, press: impl IntoPressHan
 }
 
 /// A menu button's face: the choice in force and a chevron.
-fn dropdown_face(p: &Palette, lead: Option<El>, words: &str, width: f32, placeholder: bool) -> El {
+fn dropdown_face(p: &Palette, lead: Option<El>, words: &str, placeholder: bool) -> El {
     row()
-        .w(width)
+        .w_full()
+        .min_w(0.)
+        .shrink()
         .h(CONTROL_REGULAR)
         .px(S10)
         .gap(S6)
@@ -256,7 +303,6 @@ fn dropdown(
             .label(label)
             .focusable(enabled)
             .disabled(!enabled)
-            .tab_index(BODY_TAB)
             .cursor(crate::ui::hand_if(enabled))
             .press_on_return()
             .on_press(move |s: &mut App, tx: &mut Tx| {
@@ -431,12 +477,13 @@ fn action_row(s: &InWindow, opened: &Opened, shown: &ActionRow) -> El {
             } else {
                 rules::CHOOSE
             },
-            132.,
             false,
-        ),
+        )
+        .w(132.),
         !sending,
         move |s, tx| super::open_setting_menu(s, &action, tx),
-    );
+    )
+    .tab_index(BODY_TAB);
     let refused = match write {
         Some(RowWrite::Refused(words)) => Some(words.as_str()),
         _ => None,
@@ -570,35 +617,123 @@ fn labelled(p: &Palette, label: &str, control: El) -> El {
         .gap(S12)
         .items_start()
         .child(
-            el().w(64.)
-                .pt(S6)
+            col()
+                .w(FIELD_LABEL)
+                .h(CONTROL_REGULAR)
+                .justify_center()
                 .a11y_hidden()
                 .child(line(label, LABEL, p.ink_2)),
         )
-        .child(control)
+        .child(col().min_w(0.).grow(1.).shrink().child(control))
 }
 
-/// Where the rule counts, above the buttons. Its room is there before there
-/// is anything to say, so that an answer moves nothing: two lines for what
-/// would be signed, which one long name can take, and one for where it counts.
-fn computers_block(s: &InWindow, block: Block) -> El {
-    const LINE: f32 = 16.;
-    let p = &s.palette;
-    let (lines, counts) = match block {
-        Block::Empty => (Vec::new(), None),
-        Block::Everywhere(lines) => (lines, Some(EVERYWHERE.to_owned())),
-        Block::HereOnly(from) => (Vec::new(), Some(here_only(from, s.model.now, s.zone()))),
+fn shared_notice(form: &rules::AddForm) -> Option<&str> {
+    match form.line.as_ref()? {
+        AddLine::Danger(words) if matches!(words.as_str(), CHANGED | NOT_YET | UNANSWERED) => {
+            Some(words)
+        }
+        _ => None,
+    }
+}
+
+fn add_status(
+    s: &InWindow,
+    foot: &mut Foot,
+    form: &rules::AddForm,
+    setup: Option<&str>,
+    checks: bool,
+) {
+    let not_set_up = alfonso_core::panes::lasting::Blocked::NotSetUp {
+        once_sets_up: false,
     };
-    col()
+    let note = if let Some(note) = setup {
+        Some(if note == not_set_up.words() {
+            rules::APPROVALS_NOT_SET_UP
+        } else {
+            note
+        })
+    } else {
+        match &form.line {
+            Some(AddLine::Quiet(words)) => Some(words.as_str()),
+            Some(AddLine::Danger(words)) if shared_notice(form).is_none() => {
+                foot.note_ink = Some(s.palette.danger);
+                Some(words.as_str())
+            }
+            _ => None,
+        }
+    };
+    if let Some(note) = note {
+        foot.note = Some(note.to_owned());
+        foot.note_wraps = true;
+        foot.note_key = Some(STATUS);
+    } else if checks && form.effect == RuleEffect::Allow {
+        foot.actions.push(
+            crate::dialog::permission_review::footer(s, computer_check::badge())
+                .bind(|note| note.key(STATUS)),
+        );
+    }
+}
+
+// Name all the computers or use the general description. Showing just the
+// known names would wrongly suggest that a shared rule stops at those names.
+fn shared_scope(s: &App) -> String {
+    let names = s.data.computer_names();
+    let mut peers = s
+        .data
+        .links
+        .paired_computers()
+        .into_iter()
+        .filter(|id| names.this_id() != Some(id.as_str()))
+        .map(|id| s.data.computer_label(&id))
+        .collect::<Option<Vec<_>>>();
+    let named = peers
+        .as_mut()
+        .filter(|peers| !peers.is_empty())
+        .zip(s.data.this_label());
+    let Some((peers, here)) = named else {
+        return EVERYWHERE.to_owned();
+    };
+    peers.sort_unstable();
+    let (last, rest) = peers.split_last().expect("there is at least one peer");
+    let first = std::iter::once(here)
+        .chain(rest.iter().copied())
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("On {first} and {last} \u{b7} Until you remove it")
+}
+
+/// Keep one line ready for the answer in a form that can count on other
+/// computers, even when the person switches to an unsigned denial.
+fn computers_line(s: &InWindow, form: &rules::AddForm, block: Option<Block>) -> El {
+    let p = &s.palette;
+    let words = shared_notice(form)
+        .map(str::to_owned)
+        .or_else(|| match block {
+            Some(Block::Everywhere(_)) => Some(shared_scope(s)),
+            Some(Block::HereOnly(from)) => Some(here_only(from, s.model.now, s.zone())),
+            _ => None,
+        });
+    row()
         .key("connection-add-computers")
         .w_full()
         .min_w(0.)
-        .min_h(3. * LINE + S4)
-        .gap(S4)
+        .h(TEXT.line_height)
+        .gap(S6)
+        .center_y()
         .role("status")
         .live_region(LiveRegion::Polite)
-        .children(lines.into_iter().map(|words| caption(words, p.ink)))
-        .children(counts.map(|words| caption(words, p.ink_3)))
+        .children(
+            words
+                .as_ref()
+                .map(|_| icon(&icons::MONITOR, TEXT.size, p.ink_3).a11y_hidden()),
+        )
+        .children(words.map(|words| {
+            line(words.clone(), TEXT, p.ink_3)
+                .help(&words)
+                .min_w(0.)
+                .shrink()
+                .truncate()
+        }))
 }
 
 fn add_view(s: &InWindow, opened: &Opened, form: &rules::AddForm, computers: Option<Block>) -> El {
@@ -616,13 +751,18 @@ fn add_view(s: &InWindow, opened: &Opened, form: &rules::AddForm, computers: Opt
         .into_iter()
         .find(|(action, _)| *action == form.what)
         .map_or_else(|| rules::UNAVAILABLE.to_owned(), |(_, title)| title);
+    let mut kit = (*s.kit).clone();
+    if let Some(metrics) = &mut kit.metrics.segmented {
+        metrics.height = CONTROL_REGULAR;
+    }
     let effect = SegmentedControl::new(
         &[rules::ALLOW, rules::DONT_ALLOW],
         Some(usize::from(form.effect == RuleEffect::Deny)),
     )
+    .width(None)
     .label(format!("{} or {}", rules::ALLOW, rules::DONT_ALLOW))
     .on_pick(super::pick_effect)
-    .build(&s.kit)
+    .build(&kit)
     .key(EFFECT);
     let who_shown = who.clone().unwrap_or_else(|| rules::CHOOSE.to_owned());
     let face = match &form.who {
@@ -635,7 +775,7 @@ fn add_view(s: &InWindow, opened: &Opened, form: &rules::AddForm, computers: Opt
             s,
             WHO.into(),
             format!("{}, {who_shown}", rules::WHO),
-            dropdown_face(p, face, &who_shown, 260., who.is_none()),
+            dropdown_face(p, face, &who_shown, who.is_none()),
             true,
             super::open_who,
         ),
@@ -645,7 +785,7 @@ fn add_view(s: &InWindow, opened: &Opened, form: &rules::AddForm, computers: Opt
         s,
         WHAT.into(),
         format!("{}, {what}", rules::WHAT),
-        dropdown_face(p, None, &what, 260., false),
+        dropdown_face(p, None, &what, false),
         true,
         super::open_what_menu,
     );
@@ -654,10 +794,11 @@ fn add_view(s: &InWindow, opened: &Opened, form: &rules::AddForm, computers: Opt
         _ => None,
     };
     let to = form.kind(listed).map(|kind| {
-        let placeholder = rules::placeholder(kind);
+        let placeholder = form.placeholder(listed);
         let field = text_input(&opened.to, BODY)
             .key(TO)
-            .label(placeholder.to_owned())
+            .label(rules::TO)
+            .description(placeholder)
             .single_line()
             .placeholder(placeholder.to_owned(), p.ink_3)
             .color(p.ink)
@@ -665,7 +806,6 @@ fn add_view(s: &InWindow, opened: &Opened, form: &rules::AddForm, computers: Opt
             .grow(1.)
             .min_w(0.)
             .no_focus_ring()
-            .tab_index(BODY_TAB)
             .on_input_key(super::field_key)
             .on_edit(move |s: &mut App| {
                 s.editor_or_spare(|s| {
@@ -677,7 +817,8 @@ fn add_view(s: &InWindow, opened: &Opened, form: &rules::AddForm, computers: Opt
                 })
             });
         let frame = row()
-            .w(260.)
+            .key(TO_FRAME)
+            .w_full()
             .min_w(0.)
             .shrink()
             .h(CONTROL_REGULAR)
@@ -696,81 +837,49 @@ fn add_view(s: &InWindow, opened: &Opened, form: &rules::AddForm, computers: Opt
             .border_layout()
             .focus_within_ring(2., 0., p.control_ring)
             .child(field);
+        let (words, complete) = rules::domain_tick(kind, typed);
+        // A dim label explains that there is no complete domain yet. The
+        // scope can still be chosen before typing, as it can after a refusal.
+        let tick = Checkbox::new(form.domain)
+            .on_toggle_tx(super::toggle_domain)
+            .build(&s.kit)
+            .label(words.clone())
+            .key(DOMAIN)
+            .min_w(0.)
+            .shrink()
+            .child(
+                line(words, TEXT, if complete { p.ink_2 } else { p.ink_3 })
+                    .min_w(0.)
+                    .shrink()
+                    .truncate()
+                    .a11y_hidden(),
+            );
         let control = col()
             .gap(S6)
             .min_w(0.)
-            .grow(1.)
-            .shrink()
             .child(frame)
-            .child(
-                row()
-                    .gap(S8)
-                    .center_y()
-                    .child(
-                        Switch::new(form.domain)
-                            .label(rules::ANYONE_AT_DOMAIN)
-                            .hide_label()
-                            .on_toggle_tx(super::toggle_domain)
-                            .build(&s.kit)
-                            .tab_index(BODY_TAB)
-                            .key(DOMAIN),
-                    )
-                    // The switch's spoken label, drawn after it.
-                    .child(line(rules::ANYONE_AT_DOMAIN, TEXT, p.ink_2).a11y_hidden()),
-            )
             .children(field_line.map(|words| caption(words, p.danger).role("alert")))
-            .children(
-                (field_line.is_none() && typed.trim().is_empty())
-                    .then(|| caption(rules::LEFT_EMPTY, p.ink_3)),
-            );
+            .child(tick);
         labelled(p, rules::TO, control)
     });
-    let sentence = match form.sentence(listed, &name, typed) {
-        Some(words) => line(words, TITLE, p.ink),
-        None if !form.available(listed) => line(rules::CHOOSE_ANOTHER, BODY, p.ink_3),
-        None => line(rules::CHOOSE_WHO, BODY, p.ink_3),
-    };
-    let under = match &form.line {
-        Some(AddLine::Quiet(words)) => Some(caption(words.clone(), p.ink_3).role("status")),
-        Some(AddLine::Danger(words)) => Some(caption(words.clone(), p.danger).role("alert")),
-        Some(AddLine::Field(_)) => None,
-        None => {
-            (form.who.is_some() && form.available(listed)).then(|| caption(form.note(), p.ink_3))
-        }
-    };
+    let reserves_scope = opened.all.picture().is_some()
+        || (s.data.signs_shared_permissions() && s.data.module_names.rules_prepare());
     col()
         .w_full()
         .min_w(0.)
-        .px(INSET)
+        .px(S16)
         .pt(S16)
-        .pb(INSET)
-        .gap(S12)
-        .child(effect)
+        .pb(S16)
+        .gap(S10)
+        // The choice above decides about everything below, so it stands apart.
+        .child(col().w_full().pb(S4).child(effect))
         .child(labelled(p, rules::WHO, who_control))
         .child(labelled(p, rules::WHAT, what_control))
         .children(to)
-        .child(
-            col()
-                .w_full()
-                .min_w(0.)
-                .gap(S6)
-                .pt(S4)
-                .child(line(rules::RULE.to_uppercase(), CAPTION, p.ink_3).role("heading"))
-                .child(
-                    // A column gives the sentence its own width, so it wraps.
-                    col()
-                        .w_full()
-                        .min_w(0.)
-                        .px(S12)
-                        .py(S10)
-                        .radius(RADIUS_CARD)
-                        .fill(p.sheet_2)
-                        .role("status")
-                        .child(sentence.min_w(0.).wrap_anywhere()),
-                )
-                .children(under),
+        .children(
+            (reserves_scope || computers.is_some() || shared_notice(form).is_some())
+                .then(|| computers_line(s, form, computers)),
         )
-        .children(computers.map(|block| computers_block(s, block)))
 }
 
 // ---- One call

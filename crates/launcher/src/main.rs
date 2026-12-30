@@ -2,10 +2,9 @@
 //! file runs this small program rather than the app itself. It asks the
 //! CortexKit daemon to start the app (`app.open`), because there the daemon
 //! recognises a running app as the signed Alfonso app (its `operator_app`
-//! stamp) only when the daemon started that process itself. The daemon starts
-//! the app from the install path built into the daemon, with no arguments and
-//! nothing else that marks the launch; once connected, the app asks the
-//! daemon whether it was recognised.
+//! stamp) only when the daemon started that process itself. The daemon
+//! verifies the app at its built-in install path before starting it; once
+//! connected, the app asks the daemon whether it was recognised.
 //!
 //! Right after login the daemon may still be starting, so the launcher asks
 //! again for a few seconds while there is no daemon to take the request. It
@@ -42,7 +41,7 @@ use std::time::Duration;
 #[cfg(target_os = "linux")]
 use alfonso_older_glibc as _;
 
-use alfonso_launcher::{OpenCopy, Shown, show_open_copy};
+use alfonso_launcher::{OpenCopy, Shown, show_running_alfonso};
 use subc_client_rs::{
     AppOpenError, AppOpenReply, AppOpenStatus, CallError, ConsumerOptions, SubcConsumer,
 };
@@ -90,7 +89,7 @@ enum Next {
     /// The daemon started the app, so its window is on its way.
     Done,
     /// The app was running already, so show the person where it is.
-    AlreadyOpen,
+    AlreadyOpen(Option<u32>),
     /// Start the app beside the launcher, for this reason.
     StartHere(String),
     /// Start nothing, and tell the person why.
@@ -104,7 +103,9 @@ fn next(answer: Result<AppOpenReply, AppOpenError>) -> Next {
         // request, so starting a second copy here would be wrong.
         Ok(reply) => match reply.status {
             AppOpenStatus::Launched | AppOpenStatus::Unknown(_) => Next::Done,
-            AppOpenStatus::AlreadyRunning => Next::AlreadyOpen,
+            AppOpenStatus::AlreadyRunning => {
+                Next::AlreadyOpen((reply.pid != 0).then_some(reply.pid))
+            }
         },
         Err(AppOpenError::Refused { code, message }) if code == FAILED_CHECKS => {
             Next::Stop(format!(
@@ -181,7 +182,7 @@ async fn ask_until_taken<F: Future<Output = Asked>>(mut ask: impl FnMut() -> F) 
 async fn main() {
     match ask_until_taken(ask).await {
         Next::Done => {}
-        Next::AlreadyOpen => show_running_app(),
+        Next::AlreadyOpen(pid) => show_running_app(pid),
         Next::StartHere(why) => {
             eprintln!("alfonso-launcher: starting Alfonso directly, since {why}");
             if let Err(error) = start_here() {
@@ -198,13 +199,15 @@ fn app_file() -> std::io::Result<PathBuf> {
 }
 
 /// Brings the running app's window forward, or tells the person it's open.
-fn show_running_app() {
-    let shown = show_open_copy(OpenCopy {
-        name: APP_NAME,
-        // Without the file no window is found, and the person is told.
-        program: &app_file().unwrap_or_default(),
-        bundle_id: None,
-    });
+fn show_running_app(pid: Option<u32>) {
+    let shown = show_running_alfonso(
+        OpenCopy {
+            name: APP_NAME,
+            program: &app_file().unwrap_or_default(),
+            bundle_id: None,
+        },
+        pid,
+    );
     if shown == Shown::Told {
         eprintln!(
             "alfonso-launcher: {}. {}",
@@ -321,21 +324,35 @@ mod tests {
             reply["status"] = "a_status_from_the_future".into();
             Ok(serde_json::from_value(reply).unwrap())
         };
-        // The answer, whether a window came forward, and what the person saw.
+        let no_pid = || {
+            let mut reply = sample("already_running")["reply"].clone();
+            reply["pid"] = 0.into();
+            Ok(serde_json::from_value(reply).unwrap())
+        };
         for (answer, came, saw) in [
             (answer("launched"), true, None),
             (answer("launched"), false, None),
             (newer(), true, None),
             (newer(), false, None),
-            (answer("already_running"), true, Some(Shown::CameForward)),
-            (answer("already_running"), false, Some(Shown::Told)),
+            (
+                answer("already_running"),
+                true,
+                Some((Some(4242), Shown::CameForward)),
+            ),
+            (
+                answer("already_running"),
+                false,
+                Some((Some(4242), Shown::Told)),
+            ),
+            (no_pid(), true, Some((None, Shown::CameForward))),
         ] {
             let case = format!("{answer:?}, came forward: {came}");
             let shown = match next(answer) {
                 Next::Done => None,
-                Next::AlreadyOpen => {
-                    Some(alfonso_launcher::show_with(APP_NAME, || came, |_, _| ()))
-                }
+                Next::AlreadyOpen(pid) => Some((
+                    pid,
+                    alfonso_launcher::show_with(APP_NAME, || came, |_, _| ()),
+                )),
                 other => panic!("{case}: {other:?}"),
             };
             assert_eq!(shown, saw, "{case}");

@@ -96,6 +96,7 @@ pub(super) fn begin(
     live: &Live,
     owners: &mut StatusContext<'_, Zone>,
     now: i64,
+    declarations: alfonso_core::wire::consent::Features,
 ) {
     for held in driver.held.values_mut() {
         if !held.reread_due || held.reading.is_some() || held.attempt.is_some() {
@@ -109,7 +110,7 @@ pub(super) fn begin(
             && let Some(read) = driver.rules.begin_reread(owners, now, opening)
         {
             held.reading = Some(Reading {
-                number: live.read_grant_card(read, Of::Review),
+                number: live.read_grant_card(read, Of::Review, declarations),
                 then: None,
             });
         }

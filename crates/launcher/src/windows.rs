@@ -8,7 +8,10 @@ use std::{
     ptr::null_mut,
 };
 
-use crate::OpenCopy;
+use crate::{
+    OpenCopy,
+    windows_match::{choose_window, matches_program},
+};
 
 type Window = *mut c_void;
 
@@ -26,6 +29,31 @@ unsafe extern "system" {
     fn MessageBoxW(window: Window, text: *const u16, caption: *const u16, kind: u32) -> i32;
     fn SetForegroundWindow(window: Window) -> i32;
     fn ShowWindowAsync(window: Window, how: i32) -> i32;
+}
+
+#[repr(C)]
+struct Guid(u32, u16, u16, [u8; 8]);
+
+const LOCAL_APP_DATA: Guid = Guid(
+    0xf1b3_2785,
+    0x6fba,
+    0x4fcf,
+    [0x9d, 0x55, 0x7b, 0x8e, 0x7f, 0x15, 0x70, 0x91],
+);
+
+#[link(name = "shell32")]
+unsafe extern "system" {
+    fn SHGetKnownFolderPath(
+        folder: *const Guid,
+        flags: u32,
+        token: *mut c_void,
+        path: *mut *mut u16,
+    ) -> i32;
+}
+
+#[link(name = "ole32")]
+unsafe extern "system" {
+    fn CoTaskMemFree(memory: *mut c_void);
 }
 
 #[link(name = "kernel32")]
@@ -60,10 +88,11 @@ const MB_SETFOREGROUND: u32 = 0x1_0000;
 /// last, restored if it's minimized. False when there is none, or when
 /// Windows refuses this program the right to change the foreground.
 pub(crate) fn bring_forward(copy: OpenCopy) -> bool {
-    let Some(window) = last_used_window(copy.program) else {
-        return false;
-    };
-    present(window)
+    last_used_window(copy.program, None, None).is_some_and(present)
+}
+
+pub(crate) fn bring_alfonso_forward(program: &Path, pid: Option<u32>) -> bool {
+    last_used_window(program, app_launch().as_deref(), pid).is_some_and(present)
 }
 
 fn present(window: Window) -> bool {
@@ -82,7 +111,7 @@ fn present(window: Window) -> bool {
 }
 
 /// A successful first launch reports a process start, not a visible window.
-/// Setup can give its own place in front directly to the installed program.
+/// Setup can give its own place in front directly to Alfonso.
 /// Never take it back if the person has gone to another application.
 pub fn finish_setup(program: &Path) {
     use std::time::{Duration, Instant};
@@ -100,7 +129,7 @@ pub fn finish_setup(program: &Path) {
     };
     hand_off(
         foreground,
-        || last_used_window(program),
+        || last_used_window(program, app_launch().as_deref(), None),
         present,
         || {
             if Instant::now() >= deadline {
@@ -183,33 +212,56 @@ pub fn message_box(title: &str, text: &str, kind: u32) {
     unsafe { MessageBoxW(null_mut(), text.as_ptr(), title.as_ptr(), kind) };
 }
 
-struct Search {
-    program: PathBuf,
-    found: Option<Window>,
-}
-
-fn last_used_window(program: &Path) -> Option<Window> {
-    let mut search = Search {
-        program: std::fs::canonicalize(program).ok()?,
-        found: None,
+/// The service keeps its copies in the current user's local app data. Ask
+/// Windows for the known folder so an environment override cannot substitute
+/// a different place for the service's files.
+fn app_launch() -> Option<PathBuf> {
+    let mut raw = null_mut();
+    // SAFETY: the folder ID and writable output pointer live through the call.
+    // A null token requests the folder of the current user.
+    let status = unsafe { SHGetKnownFolderPath(&LOCAL_APP_DATA, 0, null_mut(), &raw mut raw) };
+    let local = if status >= 0 && !raw.is_null() {
+        // SAFETY: a successful call returned a readable, zero-terminated path.
+        // Copy its code units before freeing the allocation.
+        let path = unsafe {
+            let len = (0..).take_while(|&index| *raw.add(index) != 0).count();
+            OsString::from_wide(std::slice::from_raw_parts(raw, len))
+        };
+        Some(PathBuf::from(path))
+    } else {
+        None
     };
-    // Windows goes through the windows from front to back, so the first match
-    // is the one used last.
-    // SAFETY: `look` takes the data as the `Search` it is, which outlives the
-    // call.
-    unsafe { EnumWindows(look, &raw mut search as isize) };
-    search.found
+    // SAFETY: the Shell transfers ownership of any allocation written to
+    // `raw`, even on failure. CoTaskMemFree also accepts null.
+    unsafe { CoTaskMemFree(raw.cast()) };
+    let data = std::fs::canonicalize(local?.join("cortexkit")).ok()?;
+    Some(data.join("app-launch"))
 }
 
-/// Ends the search with 0 at the first window that fits.
-unsafe extern "system" fn look(window: Window, search: isize) -> i32 {
-    // SAFETY: `last_used_window` passes its own `Search`, which nothing else
-    // uses during the call.
-    let search = unsafe { &mut *(search as *mut Search) };
-    if is_app_window(window) && program_of(window).as_ref() == Some(&search.program) {
-        search.found = Some(window);
-        return 0;
+fn last_used_window(program: &Path, app_launch: Option<&Path>, pid: Option<u32>) -> Option<Window> {
+    let installed = std::fs::canonicalize(program).ok();
+    if installed.is_none() && app_launch.is_none() {
+        return None;
     }
+    let mut windows = Vec::<Window>::new();
+    // SAFETY: the synchronous callback only appends to this vector, which
+    // outlives the call and is otherwise unused until the call returns.
+    unsafe { EnumWindows(collect_window, &raw mut windows as isize) };
+    let windows = windows
+        .into_iter()
+        .filter(|&window| is_app_window(window))
+        .filter_map(|window| owner_of(window).map(|id| (window, id)));
+    choose_window(windows, pid, |id| {
+        program_file(id)
+            .and_then(|path| std::fs::canonicalize(path).ok())
+            .is_some_and(|path| matches_program(&path, installed.as_deref(), app_launch))
+    })
+}
+
+unsafe extern "system" fn collect_window(window: Window, data: isize) -> i32 {
+    // SAFETY: `last_used_window` passes an exclusive pointer to its vector.
+    let windows = unsafe { &mut *(data as *mut Vec<Window>) };
+    windows.push(window);
     1
 }
 
@@ -234,12 +286,11 @@ fn is_app_window(window: Window) -> bool {
     visible && !owned && style & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE) == 0 && class != DIALOG_CLASS
 }
 
-/// The file of the program `window` belongs to, with links followed.
-fn program_of(window: Window) -> Option<PathBuf> {
+fn owner_of(window: Window) -> Option<u32> {
     let mut id = 0;
     // SAFETY: `id` lives until the call returns.
     unsafe { GetWindowThreadProcessId(window, &raw mut id) };
-    std::fs::canonicalize(program_file(id)?).ok()
+    (id != 0).then_some(id)
 }
 
 /// The file process `id` runs, or none where Windows doesn't say.

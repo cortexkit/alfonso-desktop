@@ -170,6 +170,8 @@ fn the_microphone_shows_only_where_an_engine_can_turn_a_recording_into_text() {
     assert!(microphone(&rt, pane).is_none(), "no word list read yet");
     let pack = |audio| Pack {
         audio,
+        version: None,
+        bias_remote: false,
         terms: Vec::new(),
     };
     let leaves = agent.clone();
@@ -198,6 +200,8 @@ fn checking() -> (Runtime<App>, String, u64) {
             &leaves,
             Pack {
                 audio: Audio::MayLeave,
+                version: None,
+                bias_remote: false,
                 terms: Vec::new(),
             },
         )
@@ -282,6 +286,8 @@ fn a_late_system_permission_still_needs_the_same_foreground_composer() {
                     &agent,
                     Pack {
                         audio: Audio::StaysHere,
+                        version: None,
+                        bias_remote: false,
                         terms: vec![],
                     },
                 );
@@ -316,6 +322,8 @@ fn an_old_speech_check_cannot_start_the_microphone() {
                     &agent,
                     Pack {
                         audio: Audio::StaysHere,
+                        version: None,
+                        bias_remote: false,
                         terms: vec![],
                     },
                 )

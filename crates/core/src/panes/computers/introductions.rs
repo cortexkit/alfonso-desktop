@@ -532,24 +532,9 @@ fn may_add(device: &Device) -> bool {
         .is_some_and(|permission| permission.allows_computers())
 }
 
-/// Whether the row of the computer `id` has the switch for adding computers.
-pub(super) fn adds_computers(held: &Computers, id: &str) -> bool {
-    enabled(held)
-        && held
-            .inventory
-            .as_ref()
-            .is_some_and(|inventory| paired(inventory, id).is_some())
-}
-
 /// Comes after the phone and app switches. A service that doesn't list
 /// introductions can't accept the field this switch would change.
-pub fn computer_switch(
-    held: &Computers,
-    id: &str,
-    first: usize,
-    changing: bool,
-    local: &str,
-) -> Option<Switch> {
+pub fn computer_switch(held: &Computers, id: &str, changing: bool, _local: &str) -> Option<Switch> {
     let device = paired(held.inventory.as_ref()?, id).filter(|_| enabled(held))?;
     let on = may_add(device);
     let (action, control) = if changing {
@@ -560,12 +545,11 @@ pub fn computer_switch(
         ("Hold to turn on", Control::Hold)
     };
     Some(Switch {
-        label: format!("{ADD} to {local}"),
+        label: ADD.into(),
         status: if on { "On" } else { "Off" },
         tone: if on { SwitchTone::On } else { SwitchTone::Off },
         action,
         control,
-        key: super::switch_key(first),
     })
 }
 

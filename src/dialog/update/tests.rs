@@ -1,5 +1,8 @@
 use std::borrow::Cow;
 
+#[path = "drain_tests.rs"]
+mod drain_tests;
+
 use alfonso_core::gate::Gate;
 use alfonso_core::wire::Link;
 use alfonso_core::wire::update_restart::RESTARTING as RESTARTS;
@@ -526,7 +529,7 @@ fn too_late_hides_stop_and_explains_why() {
     wait_for(&mut rt, |rt| {
         shows(
             rt,
-            "The new parts are being installed now, so it can’t be stopped any more.",
+            "This update can’t be stopped any more, because it has begun to make changes.",
         )
     });
     assert!(rect_of(&rt, STOP).is_none());

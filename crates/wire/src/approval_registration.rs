@@ -656,7 +656,10 @@ pub struct LocalVault {
     binds_connect_refs: bool,
     moves_sign_ins: bool,
     deletes_elsewhere: bool,
+    edits_secrets: bool,
     takes_access_requests: bool,
+    transfers_recovery_key: bool,
+    asks_to_give_recovery_key: bool,
 }
 
 impl LocalVault {
@@ -675,9 +678,15 @@ impl LocalVault {
                     && catalog.is_some_and(|catalog| {
                         crate::wire::served::serves(catalog, Op::VaultSecretDelete)
                     }),
+                edits_secrets: vault_advertises(catalog, crate::wire::secrets::edit::FEATURE),
                 takes_access_requests: catalog.is_some_and(|catalog| {
                     crate::wire::served::serves(catalog, Op::VaultAccessRequest)
                 }),
+                transfers_recovery_key: catalog.is_some_and(recovery_transfer_served),
+                asks_to_give_recovery_key: vault_advertises(
+                    catalog,
+                    crate::recovery_transfer_card::CAPABILITY,
+                ),
             },
         );
         *self != before
@@ -690,6 +699,11 @@ impl LocalVault {
         link.is_some() && self.link == link && self.binds_connect_refs
     }
 
+    /// The vault on this connection can check the person before giving its recovery key.
+    pub fn asks_to_give_recovery_key(&self, link: Option<u64>) -> bool {
+        link.is_some() && self.link == link && self.asks_to_give_recovery_key
+    }
+
     /// Whether the vault reached over the current connection `link` can let
     /// another of the person's computers keep a sign-in that it keeps.
     /// False while its catalog hasn't been read on that connection.
@@ -700,6 +714,10 @@ impl LocalVault {
     /// Older vaults also offer secret.delete, but only for their own secrets.
     pub fn deletes_elsewhere(&self, link: Option<u64>) -> bool {
         link.is_some() && self.link == link && self.deletes_elsewhere
+    }
+
+    pub fn edits_secrets(&self, link: Option<u64>) -> bool {
+        link.is_some() && self.link == link && self.edits_secrets
     }
 
     /// The same by the vault's last word, on whichever connection that came:
@@ -715,6 +733,39 @@ impl LocalVault {
     /// entry in the module catalog lists the operation.
     pub fn takes_access_requests(&self, link: Option<u64>) -> bool {
         link.is_some() && self.link == link && self.takes_access_requests
+    }
+
+    pub fn transfers_recovery_key(&self, link: Option<u64>) -> bool {
+        link.is_some() && self.link == link && self.transfers_recovery_key
+    }
+}
+
+fn recovery_transfer_served(catalog: &subc_client_rs::CatalogList) -> bool {
+    use subc_protocol::manifest::ProviderRole;
+    let mut vaults = catalog
+        .modules
+        .iter()
+        .filter(|module| module.module_id == crate::wire::recovery::VAULT && module.is_running());
+    let Some(vault) = vaults
+        .next()
+        .filter(|vault| vault.nonce_verified && vaults.next().is_none())
+    else {
+        return false;
+    };
+    if vault
+        .roles
+        .iter()
+        .any(|role| matches!(role, ProviderRole::ManagementSurface { .. }))
+    {
+        [
+            Op::VaultRecoveryTransferStatus,
+            Op::VaultRecoveryTransferStart,
+            Op::VaultRecoveryTransferCancel,
+        ]
+        .into_iter()
+        .all(|op| crate::wire::served::serves(catalog, op))
+    } else {
+        vault_advertises(Some(catalog), crate::wire::recovery::transfer::CAPABILITY)
     }
 }
 

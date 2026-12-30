@@ -37,7 +37,7 @@ fn both_local_declarations_are_required_and_neither_survives_a_relist() {
 fn fleet_computers_recordings_require_every_reader_and_a_complete_account() {
     let cases: Value = serde_json::from_str(include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../fixtures/fleet-computers-v1-pretag/cases.json"
+        "/../../fixtures/fleet-computers-v1/cases.json"
     )))
     .unwrap();
     let (target, _, bytes) = read_request();

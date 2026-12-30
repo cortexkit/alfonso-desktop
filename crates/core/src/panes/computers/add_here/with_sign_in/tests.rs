@@ -154,43 +154,43 @@ fn each_recorded_run_lets_the_app_join_at_its_first_line() {
                     01K00000000000000000000F99; refusing to sign.";
     for (output, exit, first, last) in [
         (
-            fixture!("login-pair-signed-in-v1-pretag/joined.jsonl"),
+            fixture!("login-pair-signed-in-v1/joined.jsonl"),
             0,
             None,
             None,
         ),
         (
-            fixture!("login-pair-signed-in-v1-pretag/retired-key.jsonl"),
+            fixture!("login-pair-signed-in-v1/retired-key.jsonl"),
             0,
             None,
             None,
         ),
         (
-            fixture!("login-pair-signed-in-v1-pretag/waiting-for-approval.jsonl"),
+            fixture!("login-pair-signed-in-v1/waiting-for-approval.jsonl"),
             0,
             Some(approval),
             None,
         ),
         (
-            fixture!("login-pair-signed-in-v1-pretag/not-first-computer.jsonl"),
+            fixture!("login-pair-signed-in-v1/not-first-computer.jsonl"),
             0,
             Some(browser),
             None,
         ),
         (
-            fixture!("login-pair-signed-in-v1-pretag/not-first-computer-at-registration.jsonl"),
+            fixture!("login-pair-signed-in-v1/not-first-computer-at-registration.jsonl"),
             0,
             Some(browser),
             None,
         ),
         (
-            fixture!("login-pair-signed-in-v1-pretag/bad-input.jsonl"),
+            fixture!("login-pair-signed-in-v1/bad-input.jsonl"),
             1,
             Some(refused_input),
             Some(refused_input),
         ),
         (
-            fixture!("login-pair-signed-in-v1-pretag/other-account.jsonl"),
+            fixture!("login-pair-signed-in-v1/other-account.jsonl"),
             1,
             Some(mismatch),
             Some(mismatch),

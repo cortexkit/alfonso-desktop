@@ -2,6 +2,7 @@
 
 use alfonso_core::menus::{self, Row, TextAction, TextTarget};
 use alfonso_core::panes::ask_dialog::composer;
+use alfonso_core::panes::chat_files::removals::Item;
 use alfonso_core::panes::room::quote_box::{Remove, chat_source};
 use rune::{El, KeyEvent, Tx};
 use std::rc::Rc;
@@ -187,7 +188,7 @@ pub(super) fn quote_item(ask: &str, action: TextAction, words: String) -> crate:
     crate::menu::Item::action(action.label(), move |s, tx| quote(s, &ask, &words, tx))
 }
 
-fn keys() -> Keys {
+pub(super) fn keys() -> Keys {
     // Only one ask dialog is mounted in a window.
     Keys::new("ask", 0, QUESTION.into())
 }
@@ -197,7 +198,11 @@ fn keep(s: &mut App, ask: &str, tx: &Tx) {
 }
 
 fn remove(s: &mut App, ask: &str, index: usize, tx: &mut Tx) {
-    if field_editor(s, tx.window_key(), ask, ASKED).remove(index, &keys(), tx) {
+    let draft = field_editor(s, tx.window_key(), ask, ASKED);
+    draft.break_typing();
+    if let Some(quote) = draft.remove(index, &keys(), tx) {
+        let words = draft.saved();
+        super::removals_mut(s, ask, ASKED).record(words, Item::Quote(quote));
         keep(s, ask, tx);
     }
 }
@@ -207,23 +212,67 @@ pub(super) fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return false;
     };
     let id = opened.id.clone();
-    let files = photos::removable_count(s, tx.window_key(), &id, ASKED);
-    if s.panes.ask_dialog.composer(&id, ASKED).is_none() {
-        return false;
-    }
-    let draft = field_editor(s, tx.window_key(), &id, ASKED);
-    match draft.key(&keys(), ev, tx, files) {
-        KeyUse::Pass => false,
-        KeyUse::Moved => true,
-        KeyUse::Remove(Remove::Quote(index)) => {
-            remove(s, &id, index, tx);
-            true
+    for field in [ASKED, super::ANSWER] {
+        let (keys, editor) = photos::editor_for_tray(s, &id, field, tx);
+        let which = s.windows.id_of(tx.window_key());
+        let Some(held) = s
+            .windows
+            .get(which)
+            .boxes
+            .ask(&super::draft_at(&id, &editor))
+        else {
+            continue;
+        };
+        if !held.draft.has_keyboard(&keys, tx) {
+            continue;
         }
-        KeyUse::Remove(Remove::File(index)) => {
-            photos::remove(s, tx.window_key(), &id, ASKED, index);
-            true
+        if let Some((step, can_type)) = held.draft.history_key(&keys, ev, tx) {
+            let words = held.draft.saved();
+            let next = s
+                .panes
+                .ask_dialog
+                .drafts
+                .get(&super::draft_at(&id, field))
+                .and_then(|shared| shared.removals.next(step, &words, can_type))
+                .map(|(id, item)| (id, item.clone()));
+            let Some((removal, item)) = next else {
+                return false;
+            };
+            let changed = match item {
+                Item::Quote(quote) => {
+                    let draft = field_editor(s, which, &id, &editor);
+                    let changed = draft.quote_history(step, quote, &keys, tx);
+                    if changed.is_some() {
+                        keep(s, &id, tx);
+                    }
+                    changed
+                }
+                item => photos::file_history(s, &id, field, step, item, tx),
+            };
+            if let Some(item) = changed {
+                let draft = field_editor(s, which, &id, &editor);
+                draft.break_typing();
+                let words = draft.saved();
+                super::removals_mut(s, &id, field).did(step, removal, words, item);
+            }
+            return true;
         }
+        let files = photos::removable_count(s, which, &id, field);
+        let draft = field_editor(s, which, &id, &editor);
+        return match draft.key(&keys, ev, tx, files) {
+            KeyUse::Pass => false,
+            KeyUse::Moved => true,
+            KeyUse::Remove(Remove::Quote(index)) => {
+                remove(s, &id, index, tx);
+                true
+            }
+            KeyUse::Remove(Remove::File(index)) => {
+                photos::remove_in_box(s, &id, field, index, tx);
+                true
+            }
+        };
     }
+    false
 }
 
 /// The quotes over the question's box, from the window's editors `draft`.

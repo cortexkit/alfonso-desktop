@@ -319,6 +319,16 @@ pub fn part_in_progress(state: &SetupState) -> Option<usize> {
     let parts = &state.parts;
     let through = |at: usize| part_mark(&parts[at], Standing::UnderWay).through();
     let latest = state.latest_part().filter(|&at| at < parts.len());
+    // Several parts can download at the same time and take turns to report.
+    // The list then stays at the first of them until that one is here.
+    let mut loading = (0..parts.len()).filter(|&at| downloads(&parts[at]) == Some(true));
+    let first = loading.next();
+    if first.is_some()
+        && (loading.next().is_some()
+            || latest.is_some_and(|at| downloads(&parts[at]) == Some(false)))
+    {
+        return first;
+    }
     if let Some(at) = latest.filter(|&at| !through(at)) {
         return Some(at);
     }
@@ -335,6 +345,32 @@ pub fn part_in_progress(state: &SetupState) -> Option<usize> {
     (after..parts.len())
         .chain(0..after)
         .find(|&at| !through(at))
+}
+
+/// Whether a part's bytes are still on their way: false once all of them are
+/// here, None for a part that downloads nothing now.
+fn downloads(part: &Part) -> Option<bool> {
+    match (&part.state, part.done_bytes, part.total_bytes) {
+        (Some(PartState::Working), Some(done), Some(total)) if total > 0 => Some(done < total),
+        _ => None,
+    }
+}
+
+/// How much of all the parts' downloads is here, and how much there is.
+/// Parts download at the same time, so no single one says how far it all is.
+/// None where the plan has nothing to download.
+pub fn downloaded(state: &SetupState) -> Option<(u64, u64)> {
+    let (done, total) = state
+        .parts
+        .iter()
+        .map(|part| {
+            let total = part.total_bytes.unwrap_or(part.plan.download_bytes);
+            (part.done_bytes.unwrap_or(0).min(total), total)
+        })
+        .fold((0_u64, 0_u64), |sum, part| {
+            (sum.0.saturating_add(part.0), sum.1.saturating_add(part.1))
+        });
+    (total > 0).then_some((done, total))
 }
 
 /// How long after the person scrolls the parts list themselves it stays

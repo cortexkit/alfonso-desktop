@@ -74,6 +74,11 @@ pub enum Heading {
 pub struct Rail<'a> {
     /// What the rail draws, top to bottom.
     pub rows: Vec<Row<'a>>,
+    /// Active Fonsos left out by the filter, not counting those still drawn
+    /// under "Also in this view".
+    pub hidden: usize,
+    /// Hidden Fonsos whose rows would have a waiting badge, counted once each.
+    pub hidden_waiting: usize,
     /// The Alfonsos the rail's keys reach, in the order drawn, each with how
     /// it stands to the Alfonso it reports to: next and previous step through
     /// them, and the number keys pick from them. Alfonsos the filter leaves
@@ -111,13 +116,21 @@ pub fn order<'a>(model: &'a Model, list: &RailList) -> Vec<&'a Agent> {
 /// under their own heading, after everything else.
 pub fn lay_out<'a>(model: &'a Model, list: &RailList, shown: &[&str]) -> Rail<'a> {
     let fleet = Fleet::new(model);
+    let mut rail = Rail::default();
     let listed: Vec<Entry> = model
         .agents
         .iter()
-        .filter(|agent| active(agent) && list.admits(agent))
-        .map(|agent| fleet.entry(agent))
+        .filter(|agent| active(agent))
+        .filter_map(|agent| {
+            if list.admits(agent) {
+                Some(fleet.entry(agent))
+            } else {
+                rail.hidden += 1;
+                rail.hidden_waiting += usize::from(fleet.badge(agent) > 0);
+                None
+            }
+        })
         .collect();
-    let mut rail = Rail::default();
     let blocks = groups(&listed, 0..listed.len(), Entry::workspace);
     // Named workspaces take headings even when only one is listed; the
     // Alfonsos with no workspace take one only beside a named workspace.
@@ -173,6 +186,7 @@ pub fn lay_out<'a>(model: &'a Model, list: &RailList, shown: &[&str]) -> Rail<'a
         }
     }
     let outside = outside(&fleet, &rail, list.sort, shown);
+    rail.hidden -= outside.len();
     if !outside.is_empty() {
         if open {
             rail.rows.push(Row::Gap);
@@ -181,6 +195,7 @@ pub fn lay_out<'a>(model: &'a Model, list: &RailList, shown: &[&str]) -> Rail<'a
         // Outside the filter, a report never sits under another: each names
         // the Alfonso it reports to.
         for entry in outside {
+            rail.hidden_waiting -= usize::from(entry.badge > 0);
             let reports_to = fleet.reports_to(entry.agent);
             rail.rows.push(Row::Alfonso(
                 entry.agent,
@@ -192,6 +207,46 @@ pub fn lay_out<'a>(model: &'a Model, list: &RailList, shown: &[&str]) -> Rail<'a
         }
     }
     rail
+}
+
+pub struct HiddenSummary {
+    pub visible: String,
+    pub spoken: String,
+}
+
+/// Words below the last Fonso. The visible line leaves room for Show all;
+/// the spoken line still explains what the filter left out.
+pub fn hidden_words(list: &RailList, hidden: usize, waiting: usize) -> Option<HiddenSummary> {
+    if list.is_all() || hidden == 0 {
+        return None;
+    }
+    let whole = list.choices.iter().all(super::Choice::is_whole);
+    let words = if whole {
+        if hidden == 1 {
+            "1 more in another workspace".to_owned()
+        } else {
+            format!("{hidden} more in other workspaces")
+        }
+    } else {
+        format!("{hidden} more hidden by the filter")
+    };
+    let ending = match waiting {
+        0 => {
+            return Some(HiddenSummary {
+                visible: format!(
+                    "{hidden} more {}",
+                    if whole { "elsewhere" } else { "hidden" }
+                ),
+                spoken: words,
+            });
+        }
+        1 => "1 waits for you".to_owned(),
+        n => format!("{n} wait for you"),
+    };
+    Some(HiddenSummary {
+        visible: format!("{hidden} more, {ending}"),
+        spoken: format!("{words}, {ending}"),
+    })
 }
 
 /// The Alfonsos of `shown` that are still at work but not listed above, each
@@ -241,13 +296,17 @@ impl<'a> Fleet<'a> {
         }
     }
 
+    fn badge(&self, agent: &Agent) -> usize {
+        self.counts.get(agent.id.as_str()).copied().unwrap_or(0)
+    }
+
     fn entry(&self, agent: &'a Agent) -> Entry<'a> {
         let (workspace, project) = placement(agent);
         Entry {
             agent,
             workspace,
             project,
-            badge: self.counts.get(agent.id.as_str()).copied().unwrap_or(0),
+            badge: self.badge(agent),
             name: agent.name.to_lowercase(),
         }
     }

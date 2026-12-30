@@ -63,6 +63,7 @@
     "test.home.arpa": "Invented name in the domain reserved for home networks, which must be refused",
     "thanks.rust-lang.org": "Rust's list of contributors, named in its copyright line",
     "unrelated.co.uk": "A second name under a public suffix of two parts, for the site-icon tests",
+    "uploads.github.com": "GitHub's public release upload endpoint, shown in a saved key's example websites",
     "www.adobe.com": "Adobe, named in the glyph list's license",
     "www.apache.org": "The Apache License, named in the notices",
     "www.apple.com": "Apple website hosting the XML Property List DTD",

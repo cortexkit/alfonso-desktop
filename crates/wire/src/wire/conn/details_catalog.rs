@@ -10,12 +10,15 @@ use crate::{
     details_calls::{Action, Offer},
     wire::{
         Op,
-        backup::CHECKED_WAIT,
+        backup::checked_options,
         bindings::{Binding, Computer},
-        request,
+        operation_options, request,
     },
 };
 use std::{error::Error, fmt, future::Future, sync::Arc, time::Duration};
+
+#[cfg(test)]
+use crate::wire::backup::CHECKED_WAIT;
 
 mod logins;
 mod permissions;
@@ -273,6 +276,9 @@ pub trait PairedCatalogWatch: Send {
 pub trait PairedCatalogView: Send + Sync {
     fn generation(&self) -> u64;
     fn offers(&self, op: CatalogOp) -> bool;
+    fn provides(&self, _module: &str, _capability: &str) -> bool {
+        false
+    }
     fn recheck(&self, required: &[CatalogOp]) -> Result<(), PairedError>;
     fn call(
         &self,
@@ -453,13 +459,14 @@ impl DetailsCatalog {
         let view = self.view(binding)?;
         let offer = operation_for(op, CatalogKind::Mutate)?;
         let listing = operation_for(Op::ProjectsEnumerate, CatalogKind::Query)?;
+        let deadline = operation_options(op, checked_options(), None).timeout;
         if op == Op::ProjectRelocateRoot {
             let browse = operation_for(Op::CoreFolderBrowse, CatalogKind::Query)?;
             return view
-                .change(offer, &[listing, browse, offer], body, CHECKED_WAIT, cancel)
+                .change(offer, &[listing, browse, offer], body, deadline, cancel)
                 .await;
         }
-        view.change(offer, &[listing, offer], body, CHECKED_WAIT, cancel)
+        view.change(offer, &[listing, offer], body, deadline, cancel)
             .await
     }
 
@@ -477,7 +484,7 @@ impl DetailsCatalog {
     /// unless the link says it didn't. The request is handed over once and
     /// never again here, even when engram answers `busy`, and its answer is
     /// awaited as long as engram's own wait for the receiving computer's
-    /// confirmation allows ([`CHECKED_WAIT`]).
+    /// confirmation allows ([`crate::wire::backup::CHECKED_WAIT`]).
     pub async fn send_project_files<Checked>(
         &self,
         binding: &Binding,
@@ -500,8 +507,9 @@ impl DetailsCatalog {
         if cancel.cancelled() || !may_send().await || cancel.cancelled() {
             return Err(detached().into());
         }
+        let deadline = operation_options(op, checked_options(), None).timeout;
         Ok(view
-            .change(offer, &[listing, offer], body, CHECKED_WAIT, cancel)
+            .change(offer, &[listing, offer], body, deadline, cancel)
             .await?)
     }
 

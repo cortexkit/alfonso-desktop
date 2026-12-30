@@ -17,7 +17,7 @@ const MACHINE: &str = "0000000000000000000000000000000b";
 
 fn cases() -> Vec<Value> {
     let data: Value =
-        serde_json::from_str(fixture!("desktop-fleet-local-v1.1-pretag/cases.json")).unwrap();
+        serde_json::from_str(fixture!("desktop-fleet-local-v1.1/cases.json")).unwrap();
     let cases = data["cases"].as_array().unwrap();
     assert_eq!(cases.len(), 9);
     cases.clone()

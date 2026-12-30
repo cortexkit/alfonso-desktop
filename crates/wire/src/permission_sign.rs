@@ -47,53 +47,6 @@ pub mod samples;
 #[cfg(test)]
 mod tests;
 
-/// Whether the app shows permissions that count on several computers, and
-/// has them confirmed and lifted here. Read it only through [`offered`]. A
-/// trial program has it on, and with it the parts on a connection's page and on
-/// Permissions.
-pub const OFFERED: bool = cfg!(feature = "permissions-preview");
-
-/// [`OFFERED`], or what a test set for its own thread.
-pub fn offered() -> bool {
-    #[cfg(any(test, feature = "test-support"))]
-    if let Some(on) = SWITCHED.get() {
-        return on;
-    }
-    OFFERED
-}
-
-#[cfg(any(test, feature = "test-support"))]
-thread_local! {
-    /// What a test set in place of [`OFFERED`].
-    static SWITCHED: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
-}
-
-/// Has [`offered`] answer `on` on this thread until the returned scope is
-/// dropped, by the end of a test or by a panic unwinding through it.
-#[cfg(any(test, feature = "test-support"))]
-pub fn offer_for_tests(on: bool) -> Offered {
-    Offered {
-        before: SWITCHED.replace(Some(on)),
-        _thread: std::marker::PhantomData,
-    }
-}
-
-/// See [`offer_for_tests`]. It can't leave its thread, since what it sets is
-/// that thread's alone.
-#[cfg(any(test, feature = "test-support"))]
-#[must_use = "the switch is set only while the scope is held"]
-pub struct Offered {
-    before: Option<bool>,
-    _thread: std::marker::PhantomData<*const ()>,
-}
-
-#[cfg(any(test, feature = "test-support"))]
-impl Drop for Offered {
-    fn drop(&mut self) {
-        SWITCHED.set(self.before);
-    }
-}
-
 /// What a read of the list, and [`prepare`], declare in `clientFeatures`.
 /// Without it Approvals lists no permission that waits and no "no" that can
 /// be lifted here.

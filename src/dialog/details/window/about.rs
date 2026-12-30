@@ -8,9 +8,9 @@ use alfonso_core::panes::details_dialog::window as rules;
 use alfonso_core::panes::details_dialog::{self as details_rules, Page};
 use alfonso_core::panes::private_personas::Versions;
 use alfonso_core::panes::{chat_start, hire};
-use rune::{Cursor, El, Tx, col, row};
+use rune::{El, Tx, col, row};
 
-use super::super::draw::{button, name_editor, purpose_editor, wrap};
+use super::super::draw::{button, purpose_editor, wrap};
 use super::super::{
     PERSONA, PURPOSE_CHANGE, RENAME, REPORTS_OPEN, avatar, computer, elsewhere, harness, open_name,
     open_persona, open_purpose, open_supervisor, place, questions, supervisor,
@@ -21,7 +21,7 @@ use crate::dialog::{Weight, persona_for_fonso as instructions};
 use crate::icons;
 use crate::state::{App, InWindow, WindowId};
 use crate::ui::icon;
-use crate::ui::scale::{DETAILS_ROW_GAP, DETAILS_ROW_PAD, RADIUS_CARD, S4, S12, S16, TEXT};
+use crate::ui::scale::{DETAILS_ROW_GAP, DETAILS_ROW_PAD, S4, S12, S16, TEXT};
 
 /// How many lines a purpose takes in its row; the whole of it is its help.
 const PURPOSE_LINES: usize = 3;
@@ -62,7 +62,9 @@ pub(super) fn keys(s: &App, held: &Opened, which: WindowId) -> Vec<String> {
     if elsewhere::setup_target(s, which).is_some() {
         keys.push(elsewhere::SETUP.to_owned());
     }
-    keys.push(RENAME.to_owned());
+    if avatar::can_change(s, held) {
+        keys.push(RENAME.to_owned());
+    }
     if shows(Change::Purpose) {
         keys.push(PURPOSE_CHANGE.to_owned());
     }
@@ -143,47 +145,24 @@ fn approvals(s: &InWindow, opened: &Opened, agent: &Agent, tab: i32) -> Option<E
 }
 
 fn name(s: &InWindow, opened: &Opened, agent: &Agent) -> El {
-    let picture = avatar::small(s, opened, agent);
-    match &opened.page {
-        Page::Avatar(picker) => avatar::editor(s, opened, picker),
-        Page::Rename(change) => name_editor(s, opened, change, picture),
-        _ => {
-            // The picture is the short way to another one.
-            let picture = if avatar::can_change(s, opened) {
-                crate::ui::pressable(
-                    row()
-                        .key(avatar::CHANGE)
-                        .size(ART, ART)
-                        .shrink_by(0.)
-                        .radius(RADIUS_CARD)
-                        .role("button")
-                        .label(rules::CHANGE_AVATAR)
-                        .focusable(true)
-                        .keyboard_focus_only()
-                        .cursor(Cursor::Pointer)
-                        .child(picture),
-                    avatar::open,
-                )
-                .tab_index(crate::dialog::BODY_TAB)
-            } else {
-                picture
-            };
-            fact(
+    if let Page::Identity(edit) = &opened.page {
+        avatar::editor(s, opened, edit)
+    } else {
+        fact(
+            s,
+            "details-name-row",
+            avatar::small(s, opened, agent),
+            rules::NAME_AND_AVATAR,
+            [under(
                 s,
-                "details-name-row",
-                picture,
-                rules::NAME_AND_AVATAR,
-                [under(
-                    s,
-                    rules::name_line(&agent.name, avatar::kind(s, opened, agent)),
-                )],
-                Some(
-                    button(s, RENAME, rules::CHANGE, Weight::Plain, true, open_name)
-                        .control
-                        .label(format!("{}, {}", rules::NAME_AND_AVATAR, rules::CHANGE)),
-                ),
-            )
-        }
+                rules::name_line(&agent.name, avatar::kind(s, opened, agent)),
+            )],
+            avatar::can_change(s, opened).then(|| {
+                button(s, RENAME, rules::CHANGE, Weight::Plain, true, open_name)
+                    .control
+                    .label(format!("{}, {}", rules::NAME_AND_AVATAR, rules::CHANGE))
+            }),
+        )
     }
 }
 

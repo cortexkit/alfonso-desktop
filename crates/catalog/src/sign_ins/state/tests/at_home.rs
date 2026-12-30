@@ -15,7 +15,7 @@ const MAC: Option<&str> = Some("Mac Studio");
 const LOGIN: &str = "antigravity:google:manage-condition";
 
 fn recorded() -> Value {
-    serde_json::from_str(fixture!("manage-phone-v1.2-pretag/cases.json")).unwrap()
+    serde_json::from_str(fixture!("manage-phone-v1.2/cases.json")).unwrap()
 }
 
 /// The recorded row `id` of the vault that keeps it.

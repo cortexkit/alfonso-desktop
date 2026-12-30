@@ -306,6 +306,24 @@ fn chat_quote_edges_move_the_caret_and_only_a_fresh_empty_backspace_removes() {
 }
 
 #[test]
+fn chat_removal_undo_restores_the_quote_and_the_words_on_each_side() {
+    let (mut rt, agent) = chat_window((1100., 900.));
+    press_return(&mut rt, false);
+    press_text(&mut rt, "Before ");
+    quote(&mut rt);
+    press_text(&mut rt, "After");
+    let expected = draft(&rt, &agent).saved();
+    let remove = rect_of(&rt, "chat-unquote-0").unwrap();
+    click(&mut rt, remove);
+    assert!(draft(&rt, &agent).quotes.is_empty());
+    chat_files::undo_key(&mut rt, false);
+    assert_eq!(draft(&rt, &agent).saved(), expected);
+    chat_files::undo_key(&mut rt, true);
+    assert!(draft(&rt, &agent).quotes.is_empty());
+    assert_eq!(draft(&rt, &agent).after.text, "Before\n\nAfter");
+}
+
+#[test]
 fn pressing_remove_joins_the_two_fields_at_the_caret_and_keeps_other_quotes() {
     let (mut rt, agent) = chat_window((1100., 900.));
     press_return(&mut rt, false);

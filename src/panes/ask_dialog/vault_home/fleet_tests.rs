@@ -37,6 +37,8 @@ mod choice_tests;
 mod commit_tests;
 mod day_tests;
 mod decline_tests;
+mod lost_status_tests;
+mod program_input_tests;
 mod recovery_tests;
 mod sign_in_tests;
 mod two_window_tests;
@@ -1072,7 +1074,7 @@ fn pressed_as(w: &mut Fleet, index: usize, how: Press) {
 
 /// Once a press reaches the option handler, whatever kind of press it was, it
 /// goes through the window's gate: one on Allow hands on one commit once the
-/// person confirmed an assistive press to the computer and pressed again, and
+/// person confirms an assistive press to the computer, and
 /// on Decline the first readies it, the next has the computer ask, and the
 /// answer sends it. A held key's repeat acts on nothing and asks the gate
 /// nothing. With fleet cards switched off, no Allow is drawn and a press hands
@@ -1087,11 +1089,21 @@ fn an_assistive_press_acts_through_the_gate_and_a_repeat_does_nothing() {
         pressed_as(&mut w, 0, Press::Refused);
         assert!(crate::gate::take_authorized().is_empty(), "a repeat");
         assert_eq!(w.handoffs(), 0);
-        crate::source::screen_reader::played::person_agrees(&mut w.rt);
+        use crate::source::screen_reader::played;
+        w.rt.update(|s, _| {
+            *s.data.link = alfonso_core::wire::Link::Connected {
+                modules: 4,
+                ready: 4,
+            };
+        });
+        played::begin_on_its_link(&mut w.rt);
         pressed_as(&mut w, 0, Press::Assistive);
         assert_eq!(w.handoffs(), 0, "before the person confirmed it");
         assert!(crate::gate::take_authorized().is_empty());
-        pressed_as(&mut w, 0, Press::Assistive);
+        assert_eq!(played::questions(&w.rt).len(), usize::from(on));
+        if on {
+            played::answer(&mut w.rt, true);
+        }
         let authorized = crate::gate::take_authorized();
         if on {
             assert_eq!(authorized, [answering("el_1", fleet_secret_card::ALLOW)]);
@@ -1125,7 +1137,7 @@ fn an_assistive_press_acts_through_the_gate_and_a_repeat_does_nothing() {
         assert!(w.sent().is_empty());
         assert!(crate::gate::take_authorized().is_empty());
     }
-    assert_eq!(played::questions(&w.rt), ["Decline the request"]);
+    assert_eq!(played::questions(&w.rt), ["Decline a request"]);
     played::answer(&mut w.rt, true);
     assert_eq!(w.sent().len(), 1);
     assert_eq!(

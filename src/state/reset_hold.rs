@@ -511,6 +511,22 @@ impl App {
         false
     }
 
+    pub(crate) fn cancel_computer_hold(&mut self, key: &str, tx: &mut Tx) -> bool {
+        if self
+            .windows
+            .get(tx.window_key())
+            .holding
+            .as_ref()
+            .is_some_and(|holding| {
+                matches!(&holding.action, HeldFor::Physical(hold)
+                if matches!(&hold.action, Action::Computer { access, .. } if access.key() == key))
+            })
+        {
+            return self.cancel_physical_hold(tx);
+        }
+        false
+    }
+
     fn cancel_physical_hold(&mut self, tx: &mut Tx) -> bool {
         let Some(Holding {
             action: HeldFor::Physical(hold),

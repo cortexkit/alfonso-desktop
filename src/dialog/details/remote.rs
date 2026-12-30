@@ -142,8 +142,17 @@ pub(crate) fn control(
     action: Action,
     subject: &Subject<'_>,
 ) -> Option<Control> {
+    control_for(s, opened.agent(), action, subject)
+}
+
+/// The same eligibility rule for a command that has not opened the details yet.
+pub(super) fn control_for(
+    s: &App,
+    agent: &str,
+    action: Action,
+    subject: &Subject<'_>,
+) -> Option<Control> {
     const DISABLED: Control = Control::Button { enabled: false };
-    let agent = opened.agent();
     let catalog = action.requirements().map(|required| required.catalog);
     let source = s.data.shown_source(agent);
     let holder = match (&source, catalog) {
@@ -350,8 +359,8 @@ pub(crate) fn accepts(s: &App, which: WindowId, review: &Review<WindowId>) -> bo
 /// details a window holds open, shown or covered, of every computer a move
 /// those windows follow started on, of every computer an operation this
 /// app started is still on its way to, of every computer a Projects page
-/// in sight needs, and of every paired computer whose permissions are
-/// wanted; of no other. Each stops when the last of these
+/// in sight needs, and of paired computers whose permissions or command
+/// list entries are wanted; of no other. Each stops when the last of these
 /// lets it go. Observing reads the offers a link already holds: it asks
 /// the computer for nothing, its projects least of all.
 pub(crate) fn observe_offers(s: &mut App) -> bool {
@@ -375,6 +384,11 @@ pub(crate) fn observe_offers(s: &mut App) -> bool {
             .map(|origin| origin.pair.fingerprint.clone()),
     );
     for window in s.windows.ids() {
+        if let Some(agent) = crate::panes::commands::review_agent(s, window)
+            && let ShownSource::Paired(holder) = s.data.shown_source(agent)
+        {
+            needed.insert(holder.fingerprint);
+        }
         needed.extend(
             super::followed_origins(s, window)
                 .into_iter()

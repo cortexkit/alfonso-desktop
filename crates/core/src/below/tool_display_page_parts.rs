@@ -234,6 +234,7 @@ fn parts(tree: &lang::Tree) {
                         number: Some(12),
                         text: "café: send(sent).await;".into(),
                         spans: vec![span(7, 11)],
+                        cut: false,
                     }],
                 },
                 // memory:42 is not an id the app can open: the group keeps
@@ -246,6 +247,7 @@ fn parts(tree: &lang::Tree) {
                         number: None,
                         text: "Sends are held while the runner restarts.".into(),
                         spans: Vec::new(),
+                        cut: false,
                     }],
                 },
             ],

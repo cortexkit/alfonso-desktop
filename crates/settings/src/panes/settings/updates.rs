@@ -11,6 +11,7 @@
 use crate::app_update::Placement;
 use crate::clock::Zone;
 use crate::versions::newer;
+use serde::Deserialize;
 
 /// The page's title, its entry in the list of Settings pages, and the
 /// title bar's entry.
@@ -35,8 +36,12 @@ pub const UP_TO_DATE: &str = "Up to date";
 pub const COMPUTER_CURRENT: &str = "Alfonso and the installed modules have no updates.";
 /// The line under Catalog's Up to date.
 pub const CATALOG_CURRENT: &str = "There are no updates for your installed packages.";
-/// The button beside each update to this computer's software.
+/// The link beside an update whose changes aren't available in the app.
 pub const RELEASE_NOTES: &str = "Release notes";
+pub const EARLIER_CHANGES: &str = "Earlier changes are on GitHub.";
+/// Under a version whose notes the service had to cut.
+pub const REST_ON_GITHUB: &str = "The rest is on GitHub.";
+pub const CHANGES_WITH_CORTEXKIT: &str = "Its changes stand under CortexKit.";
 /// The button at the end of This computer's heading, which starts all its
 /// updates.
 pub const UPDATE_THIS_COMPUTER: &str = "Update this computer\u{2026}";
@@ -129,8 +134,10 @@ pub struct Updates {
     /// milliseconds since the epoch. None when that isn't known; the page
     /// then says nothing about when it last checked.
     pub checked_at: Option<i64>,
-    /// This computer's own software: Alfonso and its modules.
+    /// What the check found for Alfonso and its modules on this computer.
     pub computer: Section<Computer>,
+    /// What happened to the new version already downloaded for Alfonso.
+    pub own: Own,
     /// The catalog's packages that have an update, in the order to list
     /// them. Empty when none has, or, for an incomplete check, when none
     /// could be confirmed.
@@ -142,19 +149,9 @@ pub const ALFONSO: &str = "alfonso-desktop";
 /// Alfonso's own name on the page.
 pub const ALFONSO_NAME: &str = "Alfonso";
 
-/// What a successful check found for this computer's own software. Each
-/// part may be there alongside the others; with all of them empty (the
-/// default), it is up to date.
+/// What a successful check found for this computer's software.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Computer {
-    /// A new version of Alfonso that couldn't be put in place, while it is
-    /// still the version to install ([`Computer::with_placement`]).
-    pub failed: Option<Failed>,
-    /// The version in `restart` waits for something other than Alfonso
-    /// closing, so no restart is offered for it.
-    pub by_hand: bool,
-    /// An update that is installed and waits for Alfonso to restart.
-    pub restart: Option<Ready>,
     /// Updates that can be installed, in the order to list them.
     pub pending: Vec<Pending>,
     /// Software the check leaves as it is, each with the reason, in the
@@ -163,8 +160,25 @@ pub struct Computer {
     pub skipped: Vec<Skipped>,
 }
 
+/// The installation of a new version of Alfonso does not depend on the
+/// service being able to check the published list of releases.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Own {
+    /// The last installed version reported by the service, which rules out
+    /// failures for versions that are already installed or superseded.
+    pub installed: Option<String>,
+    /// A new version of Alfonso that couldn't be put in place, while it is
+    /// still the version to install ([`Own::with_placement`]).
+    pub failed: Option<Failed>,
+    /// The version in `restart` waits for something other than Alfonso
+    /// closing, so no restart is offered for it.
+    pub by_hand: bool,
+    /// An update that waits to be put in place when Alfonso closes.
+    pub restart: Option<Ready>,
+}
+
 /// One update to this computer's software that can be installed.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Pending {
     /// What the update is to, as the source of the facts names it; the
     /// release notes action carries it back.
@@ -179,6 +193,75 @@ pub struct Pending {
     pub finish: Finish,
     /// The release the report links to, not a guess from the version.
     pub notes: Option<Notes>,
+    /// Changes supplied with this update; absent is not a claim of no changes.
+    pub changes: Option<Changes>,
+}
+
+impl Pending {
+    pub fn release_notes(&self) -> Option<Action> {
+        Some(Action::ReleaseNotes {
+            id: self.id.clone(),
+            from: self.from.clone(),
+            to: self.to.clone(),
+            notes: self.notes.clone()?,
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Changes {
+    Listed(Changelog),
+    WithCortexKit,
+}
+
+/// The publisher's changes, newest version first, for this update only.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Deserialize)]
+pub struct Changelog {
+    pub entries: Vec<ReleaseNote>,
+    /// Omitted when the service has no earlier gap to report.
+    #[serde(default)]
+    pub earlier_missing: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Deserialize)]
+pub struct ReleaseNote {
+    pub version: String,
+    /// The publisher's date is optional; unreadable dates never hide notes.
+    #[serde(default, deserialize_with = "published_at")]
+    pub published_at: Option<String>,
+    pub notes: String,
+    #[serde(default)]
+    pub truncated: bool,
+}
+
+fn published_at<'de, D: serde::Deserializer<'de>>(value: D) -> Result<Option<String>, D::Error> {
+    Ok(serde_json::Value::deserialize(value)?
+        .as_str()
+        .map(str::to_owned))
+}
+
+impl Changelog {
+    pub(super) fn read(value: &serde_json::Value, from: Option<&str>, to: &str) -> Option<Self> {
+        let log = Self::deserialize(value).ok()?;
+        (log.entries.len() <= 10
+            && log.entries.first().is_some_and(|entry| entry.version == to)
+            && log
+                .entries
+                .windows(2)
+                .all(|pair| newer(&pair[0].version, &pair[1].version))
+            && log.entries.iter().all(|entry| {
+                !entry.version.trim().is_empty()
+                    && from.is_none_or(|installed| {
+                        entry.version != installed && !newer(installed, &entry.version)
+                    })
+                    && entry.notes.len() <= 16 * 1024
+                    && !entry.notes.trim().is_empty()
+                    && !entry
+                        .notes
+                        .contains(|c: char| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+            }))
+        .then_some(log)
+    }
 }
 
 pub const RUNNING: &str = "Updating this computer";
@@ -214,7 +297,7 @@ impl Notes {
 }
 
 /// What finishing an update to this computer's software takes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Finish {
     /// Alfonso itself restarts.
     RestartAlfonso,
@@ -235,7 +318,7 @@ pub struct Skipped {
     pub reason: String,
 }
 
-/// An update installed and waiting for Alfonso to restart.
+/// A downloaded update waiting for Alfonso to close.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Ready {
     /// Its name as the person reads it.
@@ -252,12 +335,12 @@ pub struct Failed {
     pub message: String,
 }
 
-impl Computer {
+impl Own {
     /// Adds how the last installation of Alfonso's own version ended,
-    /// while `installed` is the version there now. A failure is said only
-    /// of the version still to install: not once that version runs, and
-    /// not once a later one waits or is listed in its place.
-    pub fn with_placement(mut self, placement: Placement, installed: Option<&str>) -> Self {
+    /// using the last known list of updates. A failure is said only of the
+    /// version still to install: not once that version runs, and not once a
+    /// later one waits or is listed in its place.
+    pub(super) fn with_placement(mut self, placement: Placement, listed: Option<&Pending>) -> Self {
         let (version, why) = match placement {
             Placement::Failed { version, why, .. } => (version, why),
             Placement::ByHand { version } => {
@@ -269,13 +352,15 @@ impl Computer {
             }
             Placement::None => return self,
         };
-        let over =
-            installed.is_some_and(|installed| installed == version || newer(installed, &version));
+        let over = self
+            .installed
+            .as_deref()
+            .is_some_and(|installed| installed == version || newer(installed, &version));
         let replaced = self
             .restart
             .iter()
             .map(|ready| &ready.version)
-            .chain(self.alfonso().map(|update| &update.to))
+            .chain(listed.map(|update| &update.to))
             .any(|other| *other != version);
         if !over && !replaced {
             self.failed = Some(Failed {
@@ -286,37 +371,42 @@ impl Computer {
         self
     }
 
-    /// Alfonso's own update among those that can be installed.
-    fn alfonso(&self) -> Option<&Pending> {
-        self.pending.iter().find(|update| update.id == ALFONSO)
+    fn restarts_into(&self) -> Option<&str> {
+        self.restart
+            .as_ref()
+            .filter(|_| !self.by_hand)
+            .map(|ready| ready.version.as_str())
     }
 
-    /// The rows on This computer's card. Alfonso has one at most: a failed
-    /// installation stands in place of the same version's other row, and
-    /// offers the restart while that version still waits.
-    fn rows(&self) -> Vec<Row> {
-        let restart = (RESTART, Action::RestartAlfonso);
-        let first = match (&self.failed, &self.restart) {
-            (Some(failed), ready) => Some(Row {
+    fn row(&self) -> Option<Row> {
+        let action = self
+            .restarts_into()
+            .map(|_| (RESTART, Action::RestartAlfonso));
+        match (&self.failed, &self.restart) {
+            (Some(failed), _) => Some(Row {
                 title: Some(format!(
                     "{ALFONSO_NAME} {} couldn\u{2019}t be installed",
                     failed.version
                 )),
                 detail: failed.message.clone(),
-                action: ready.is_some().then_some(restart),
+                action,
             }),
             (None, Some(ready)) => Some(Row {
                 title: Some(format!("{} {} is ready", ready.name, ready.version)),
                 detail: if self.by_hand { BY_HAND } else { RESTART_LATER }.into(),
-                action: (!self.by_hand).then_some(restart),
+                action,
             }),
             (None, None) => None,
-        };
-        let shown = self
-            .pending
-            .iter()
-            .filter(|update| self.failed.is_none() || update.id != ALFONSO);
-        first.into_iter().chain(shown.map(pending_row)).collect()
+        }
+    }
+
+    /// A version already waiting for restart doesn't need installing again.
+    fn already_waiting(&self, update: &Pending) -> bool {
+        update.id == ALFONSO
+            && self
+                .restart
+                .as_ref()
+                .is_some_and(|ready| ready.version == update.to)
     }
 }
 
@@ -388,26 +478,34 @@ pub struct Shown {
     pub all: Option<(&'static str, Action)>,
     pub caption: Option<&'static str>,
     pub rows: Vec<Row>,
+    /// The software updates, in the same order as the last rows of the card.
+    /// A status such as an interrupted update can take their place.
+    pub pending: Vec<Pending>,
+}
+
+impl Shown {
+    pub fn pending_at(&self, index: usize) -> Option<&Pending> {
+        self.pending
+            .get(index.checked_sub(self.rows.len() - self.pending.len())?)
+    }
 }
 
 impl Updates {
     /// Whether the title bar shows its Updates entry: only while the facts
     /// say for certain that an update can be installed, waits for a restart,
-    /// couldn't be put in place or was cut off. Unread, checking and up to date sections never show it,
-    /// and neither does software the check left as it is. A catalog update
-    /// that an incomplete check confirmed shows it like any other.
+    /// couldn't be put in place or was cut off. Software the check left as
+    /// it is never shows it. A catalog update that an incomplete check
+    /// confirmed shows it like any other.
     pub fn title_entry(&self) -> bool {
         let computer = matches!(
             &self.computer,
-            Section::Known(found) if found.restart.is_some()
-                || found.failed.is_some()
-                || !found.pending.is_empty()
+            Section::Known(found) if !found.pending.is_empty()
         ) || matches!(&self.computer, Section::CutOff(_));
         let catalog = matches!(
             &self.catalog,
             Section::Known(packages) | Section::Incomplete(packages) if !packages.is_empty()
         );
-        computer || catalog
+        self.own.restart.is_some() || self.own.failed.is_some() || computer || catalog
     }
 
     /// The words of that entry. An update that was cut off is named: the dot
@@ -419,9 +517,8 @@ impl Updates {
         }
     }
 
-    /// The line under the page's title: when both sections were last
-    /// checked, in words that change with the clock. None while that time
-    /// isn't known.
+    /// What Check again says about when both sections were last checked,
+    /// in words that change with the clock. None while that time isn't known.
     pub fn checked_line(&self, now: i64, zone: Zone) -> Option<String> {
         self.checked_at.map(|at| {
             format!(
@@ -433,11 +530,17 @@ impl Updates {
 
     /// The This computer section: Alfonso's own version first when it
     /// waits for a restart or couldn't be put in place,
-    /// then the updates to install, and the button that installs them
-    /// while there are any. Its card has no rows when all the check found
-    /// is software it left as it is, which [`Updates::skipped`] lists.
+    /// then what the check found. An interrupted update takes the whole
+    /// card, because it must be finished first. Software the check left as
+    /// it is has its own list ([`Updates::skipped`]).
     pub fn computer(&self) -> Shown {
-        let (rows, all) = match &self.computer {
+        let own = if matches!(self.computer, Section::CutOff(_)) {
+            None
+        } else {
+            self.own.row()
+        };
+        let mut displayed = Vec::new();
+        let (mut rows, all) = match &self.computer {
             Section::Unavailable | Section::Incomplete(_) => (vec![lone(UNAVAILABLE)], None),
             Section::Failed(why) => (vec![lone(why)], None),
             Section::Checking => (vec![lone(CHECKING)], None),
@@ -449,20 +552,53 @@ impl Updates {
                 }],
                 Some((FINISH_UPDATE, Action::UpdateThisComputer)),
             ),
-            Section::Known(found) if *found == Computer::default() => {
+            Section::Known(found) if *found == Computer::default() && own.is_none() => {
                 (vec![current(COMPUTER_CURRENT)], None)
             }
             Section::Known(found) => {
-                let all = (!found.pending.is_empty())
+                let mut pending = found
+                    .pending
+                    .iter()
+                    .filter(|update| !self.own.already_waiting(update))
+                    .peekable();
+                let all = pending
+                    .peek()
+                    .is_some()
                     .then_some((UPDATE_THIS_COMPUTER, Action::UpdateThisComputer));
-                (found.rows(), all)
+                // A failed installation takes the place of the listing for
+                // that version, even if it needs downloading again.
+                displayed = pending
+                    .filter(|update| {
+                        update.id != ALFONSO
+                            || self
+                                .own
+                                .failed
+                                .as_ref()
+                                .is_none_or(|failed| failed.version != update.to)
+                    })
+                    .cloned()
+                    .collect();
+                displayed.sort_by_cached_key(|part| {
+                    let order = match part.id.as_str() {
+                        "core" => 0,
+                        ALFONSO => 1,
+                        _ => 2,
+                    };
+                    (order, part.name.to_lowercase(), part.id.clone())
+                });
+                let rows = displayed.iter().map(pending_row).collect();
+                (rows, all)
             }
         };
+        if let Some(own) = own {
+            rows.insert(0, own);
+        }
         Shown {
             heading: THIS_COMPUTER,
             all,
             caption: None,
             rows,
+            pending: displayed,
         }
     }
 
@@ -479,11 +615,10 @@ impl Updates {
     /// The version that Restart Alfonso… restarts into, while the facts
     /// offer it.
     pub fn restarts_into(&self) -> Option<&str> {
-        match &self.computer {
-            Section::Known(found) if !found.by_hand => {
-                found.restart.as_ref().map(|ready| ready.version.as_str())
-            }
-            _ => None,
+        if matches!(self.computer, Section::CutOff(_)) {
+            None
+        } else {
+            self.own.restarts_into()
         }
     }
 
@@ -498,13 +633,18 @@ impl Updates {
             return None;
         }
         Some(Shown {
-            heading: if found.pending.is_empty() {
-                SKIPPED
-            } else {
+            heading: if found
+                .pending
+                .iter()
+                .any(|update| !self.own.already_waiting(update))
+            {
                 NOT_INCLUDED
+            } else {
+                SKIPPED
             },
             all: None,
             caption: None,
+            pending: Vec::new(),
             rows: found
                 .skipped
                 .iter()
@@ -546,6 +686,7 @@ impl Updates {
             all: (packages.len() > 1).then(|| (UPDATE_ALL, Action::UpdateAll(packages.to_vec()))),
             caption: (packages.len() == 1).then_some(CATALOG_CAPTION),
             rows,
+            pending: Vec::new(),
         }
     }
 }
@@ -557,6 +698,7 @@ pub fn running(line: &str) -> Shown {
         heading: THIS_COMPUTER,
         all: None,
         caption: None,
+        pending: Vec::new(),
         rows: vec![Row {
             title: Some(RUNNING.into()),
             detail: line.into(),
@@ -589,36 +731,19 @@ fn versions(from: &str, to: &str) -> String {
     format!("{from} \u{2192} {to}")
 }
 
-/// An update's row: its versions and what finishing it takes, when that is
-/// known, and its release notes button while it has notes to show.
+/// An update's versions and a fallback link when its changes aren't supplied.
 fn pending_row(update: &Pending) -> Row {
     let versions = update
         .from
         .as_deref()
         .map_or_else(|| update.to.clone(), |from| versions(from, &update.to));
-    let finish = match update.finish {
-        Finish::RestartAlfonso => Some("Restart Alfonso to finish the update."),
-        Finish::ModuleRestarts => Some("This module will restart."),
-        Finish::ServiceRestarts => Some("The service will restart."),
-        Finish::Unknown => None,
-    };
     Row {
         title: Some(update.name.clone()),
-        detail: match finish {
-            Some(finish) => format!("{versions} \u{b7} {finish}"),
-            None => versions,
-        },
-        action: update.notes.as_ref().map(|notes| {
-            (
-                RELEASE_NOTES,
-                Action::ReleaseNotes {
-                    id: update.id.clone(),
-                    from: update.from.clone(),
-                    to: update.to.clone(),
-                    notes: notes.clone(),
-                },
-            )
-        }),
+        detail: versions,
+        action: update
+            .release_notes()
+            .filter(|_| update.changes.is_none())
+            .map(|action| (RELEASE_NOTES, action)),
     }
 }
 

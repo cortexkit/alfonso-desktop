@@ -29,8 +29,8 @@ pub use flow_key::{FlowEnding, FlowKey, FlowKeyPress, FlowStep, NameSuggestion};
 pub use moving::{Said as MoveSaid, Step as MoveStep};
 pub use reads::{InventoryWatch, Read, ReadKind};
 pub use sessions::{
-    Close, ConnectMethod, ConnectTarget, Ending as CardEnding, Finished, NameRefused, Panel,
-    PanelPhase, PersonalConnect, PersonalFacts, PersonalOrigin, PersonalReview, Reply,
+    Close, ConnectMethod, ConnectTarget, Ending as CardEnding, Finished, MailAnswer, NameRefused,
+    Panel, PanelPhase, PersonalConnect, PersonalFacts, PersonalOrigin, PersonalReview, Reply,
     ReviewRefusal, SessionWatch,
 };
 pub use versions::subject as versions_subject;

@@ -113,7 +113,7 @@ impl From<&'static str> for Refused {
     }
 }
 
-fn clear(edit: &mut TextEdit, secure: bool) {
+pub(super) fn clear(edit: &mut TextEdit, secure: bool) {
     drop(SecretText::new(std::mem::take(&mut edit.text)));
     *edit = if secure {
         TextEdit::default().secure()
@@ -264,23 +264,9 @@ impl Form {
                     ));
                 }
             };
-            if prefix.len() > 1024 {
-                return Err("The path prefix is too long.".into());
-            }
-            if !prefix.is_empty()
-                && (!prefix.starts_with('/')
-                    || prefix.ends_with('/')
-                    || prefix.contains("//")
-                    || prefix.split('/').any(|part| matches!(part, "." | "..")))
-            {
-                return Err(
-                    "A path prefix must start with /, must not end with /, and can’t contain . or .. segments."
-                        .into(),
-                );
-            }
             let rule = HostRule {
                 host: place.host,
-                path_prefix: (!prefix.is_empty()).then(|| prefix.into()),
+                path_prefix: rules::key_path(prefix)?,
                 port: place.port,
             };
             if places.contains(&rule) {
@@ -387,7 +373,7 @@ impl Drop for Form {
 
 pub(super) fn start(s: &mut App, tx: &mut Tx) {
     let page = &mut s.panes.sign_ins.secrets;
-    if page.add.is_none() && page.book.writable() && !page.busy && !page.waits() {
+    if !page.fills_in() && page.book.writable() && !page.busy && !page.waits() {
         page.add = Some(Form::default());
         page.question = None;
         crate::ui::focus(tx, NAME);

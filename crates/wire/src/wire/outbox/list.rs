@@ -19,8 +19,8 @@
 //!    is up to date. Even then the message can stand far above what is held. So
 //!    Chat Views is asked for it by name ([`Outbox::asks_for`]).
 //! 4. **What Chat Views never had goes again** under the same id
-//!    ([`Outbox::never_seen`]). It takes an id once in 90 days, so a first
-//!    request that is only slow can't make it two messages.
+//!    ([`Outbox::never_seen`]), but only while the host can still recognise
+//!    a repeat of an unanswered request under that id.
 //! 5. **A message stays here** with its words, quotes and files until it
 //!    arrived, was withdrawn, or the person deletes it or takes it back to edit.
 //!    So one that was refused after its host took it can still be edited and
@@ -172,6 +172,7 @@ impl Sent {
     fn open(&self) -> Option<Asked> {
         match self.state {
             _ if self.listed.never_seen => None,
+            _ if self.cached_account().is_some() => Some(Asked::Accepted),
             SendState::Unknown(_) => Some(Asked::Lost),
             SendState::Taken | SendState::Held => Some(Asked::Accepted),
             SendState::Sending => None,
@@ -183,6 +184,10 @@ impl Sent {
     fn is_news(&self, entry: &QueuedSend) -> bool {
         if self.is_out() {
             false
+        } else if let Some(code) = self.cached_account() {
+            entry.unsent()
+                && entry.runner_code.as_deref() == Some(code)
+                && entry.ended_at_ms.is_some()
         } else if entry.held() {
             self.state != SendState::Held
         } else if entry.runner_queued() {
@@ -192,11 +197,33 @@ impl Sent {
         }
     }
 
+    /// Chat Views can correct the pool snapshot on an existing refusal. Only
+    /// replace its display evidence; the message has not been refused again.
+    fn take_pool_update(&mut self, entry: &QueuedSend) -> bool {
+        let Some(previous) = &self.listed.ended else {
+            return false;
+        };
+        if previous.pool_reset == entry.pool_reset
+            || (previous.account_limit_reset().is_none() && entry.account_limit_reset().is_none())
+        {
+            return false;
+        }
+        let mut corrected = previous.clone();
+        corrected.pool_reset.clone_from(&entry.pool_reset);
+        if corrected != *entry {
+            return false;
+        }
+        self.evidence = super::refusal::Evidence::queued(entry, self);
+        self.listed.ended = Some(corrected);
+        true
+    }
+
     /// Its host has it, whatever this app made of the answer. Nothing sends it
     /// again from here on, also not a try that was due or a move that ends.
     fn accepted(&mut self) {
         self.state = SendState::Taken;
         self.refusal = None;
+        self.evidence = None;
         self.not_before = None;
         self.renew = false;
         self.model_list = None;
@@ -243,7 +270,7 @@ impl Outbox {
         let mut settled = Settled::default();
         let mut news = Vec::new();
         let mut withdrawn = Vec::new();
-        self.sent.retain(|sent| {
+        self.sent.retain_mut(|sent| {
             if session.is_empty() || sent.session != session {
                 return true;
             }
@@ -262,12 +289,27 @@ impl Outbox {
             if entry.kind != Kind::Person {
                 return true;
             }
+            if sent.is_listed_retry() {
+                // This device has no local copy to reconcile with a refusal
+                // of the replacement. Its own entry now tells the whole story.
+                settled.arrived.push(Arrived {
+                    id: sent.id.clone(),
+                    message: entry.message.clone(),
+                });
+                return true;
+            }
             match QueuedSend::of_entry(entry) {
                 None => settled.arrived.push(Arrived {
                     id: sent.id.clone(),
                     message: entry.message.clone(),
                 }),
-                Some(entry) if is_here && sent.is_news(&entry) => news.push(entry),
+                Some(entry) if is_here && sent.is_news(&entry) => {
+                    if sent.take_pool_update(&entry) {
+                        settled.changed = true;
+                    } else {
+                        news.push(entry);
+                    }
+                }
                 Some(_) => {}
             }
             true
@@ -309,6 +351,7 @@ impl Outbox {
                 || !is_elsewhere
                 || sent.is_out()
                 || sent.replacement.is_some()
+                || sent.cached_account().is_some()
             {
                 continue;
             }
@@ -339,7 +382,8 @@ impl Outbox {
     /// The messages of a chat to ask Chat Views for by name: those whose
     /// answer was lost and those it took, also when they ended since, if the
     /// list has no entry of their name although it reaches the chat's end and
-    /// is up to date. The oldest first, and at most a hundred.
+    /// is up to date. The oldest first, leaving room in the read for the
+    /// original id of each retry from another device.
     ///
     /// The caller says when it asks ([`Self::asked`]) and when the answer is in
     /// ([`Self::answered`]). It must ask the computer the message went to: that
@@ -354,8 +398,10 @@ impl Outbox {
             .filter(|sent| sent.is_of(session, harness))
             .filter(|sent| sent.open().is_some() && sent.listed.asked.is_none())
             .filter(|sent| held.entry(&sent.id).is_none() && !held.is_withdrawn(&sent.id))
-            .map(|sent| sent.id.clone())
-            .take(ASKED_AT_ONCE)
+            .scan(0, |entries, sent| {
+                *entries += 1 + usize::from(sent.is_listed_retry());
+                (*entries <= ASKED_AT_ONCE).then(|| sent.id.clone())
+            })
             .collect()
     }
 
@@ -397,6 +443,7 @@ impl Outbox {
             let sent = &mut self.sent[index];
             let asked = sent.listed.asked.take();
             match sent.open() {
+                Some(Asked::Lost) if sent.is_listed_retry() => {}
                 Some(Asked::Lost) if sent.replacement.is_some() => {
                     // This is a replacement, not a first send. Only an explicit
                     // retry with its saved ids can resolve a missing receipt.
@@ -409,6 +456,13 @@ impl Outbox {
                 Some(Asked::Lost) => {
                     crate::log_line!("message {id}: never seen, so it goes again");
                     self.go_again(index);
+                    changed = true;
+                }
+                Some(Asked::Accepted)
+                    if sent.is_listed_retry() && asked == Some(Asked::Accepted) =>
+                {
+                    // A missing entry cannot undo a positive receipt or allow a repeat.
+                    sent.state = SendState::Unconfirmed;
                     changed = true;
                 }
                 Some(Asked::Accepted) if asked == Some(Asked::Accepted) => {
@@ -426,6 +480,29 @@ impl Outbox {
         changed
     }
 
+    /// A lost listed retry can go again only after the same read shows the
+    /// original still refused and its replacement never seen.
+    pub fn confirm_missing_listed_retries(&mut self, ids: &[String], held: &Held) -> bool {
+        let mut changed = false;
+        for sent in &mut self.sent {
+            if sent.is_listed_retry()
+                && sent.listed.asked == Some(Asked::Lost)
+                && sent.open() == Some(Asked::Lost)
+                && ids.contains(&sent.id)
+                && held.entry(&sent.id).is_none()
+                && !held.is_withdrawn(&sent.id)
+                && sent
+                    .replacing()
+                    .and_then(|id| held.entry(id))
+                    .is_some_and(QuotaRetry::can_retry_listed)
+            {
+                sent.listed.never_seen = true;
+                changed = true;
+            }
+        }
+        changed
+    }
+
     /// Lets a message that never arrived go again by itself. While others to
     /// the same Fonso wait for a move to end, it waits with them, in its own
     /// place among them. Otherwise the later ones would all go before it.
@@ -433,7 +510,9 @@ impl Outbox {
         let moving = self.has_move_queue(&self.sent[index].agent);
         let sent = &mut self.sent[index];
         sent.uncertain = false;
+        sent.repeat_after_lost = true;
         sent.refusal = None;
+        sent.evidence = None;
         sent.not_before = None;
         if moving && sent.computer.is_none() {
             sent.state = SendState::DeferredByMove;

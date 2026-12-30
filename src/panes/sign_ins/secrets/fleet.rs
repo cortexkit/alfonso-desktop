@@ -217,8 +217,18 @@ fn grant_row(
         Place::Own => false,
     };
     let permission = fleet::permission_line(grant, &place, now);
+    let entry = if matches!(place, Place::Own) {
+        page.book.entry(name)
+    } else {
+        None
+    };
+    let coverage = grant
+        .covers
+        .as_ref()
+        .and_then(|covers| super::rules::edit::coverage(covers, entry));
     let words = grant_words(s, &holder(s, grant), &permission, face)
-        .children(state.as_deref().map(|state| note(s, state)));
+        .children(state.as_deref().map(|state| note(s, state)))
+        .children(coverage.as_deref().map(|words| note(s, words)));
     // An automation on this computer opens on its page, as in forwarded mode.
     let open = match (&place, &grant.holder) {
         (Place::Own, Holder::Flow(flow)) => Some(open_flow(s, flow)),

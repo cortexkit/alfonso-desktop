@@ -498,7 +498,19 @@ fn pane(
     // another pane's header where that is the one to name it.
     let mut owner_label = None;
     let mut owner_trailing = None;
+    let waiting = visit
+        .is_none()
+        .then(|| crate::panes::first_picture::waiting_pane(s, id, component, agent))
+        .flatten();
     let drawn = match agent.and_then(|agent| s.agent(agent)) {
+        owner if let Some(waiting) = waiting => {
+            // These panes tell their reader what's in sight when drawn.
+            // Keep those reads going even while the opening body is blank.
+            if matches!(component, Component::Reader | Component::Cache) {
+                crate::panes::draw(s, id, component, owner);
+            }
+            Some(waiting)
+        }
         _ if component == Component::Empty => Some(Drawn {
             recessed: false,
             column: None,
@@ -550,7 +562,11 @@ fn pane(
                 body: crate::chat::pane::pane(s, id, agent, &binding),
                 count: None,
                 bare: false,
-                trailing: Some(crate::chat::detail::trailing(s, id, &binding)),
+                trailing: s
+                    .data
+                    .archived_place(&agent.id)
+                    .is_none()
+                    .then(|| crate::chat::detail::trailing(s, id, &binding)),
             })
         }
         agent => crate::panes::draw(s, id, component, agent),
@@ -576,15 +592,21 @@ fn pane(
     let head = headed.then(|| {
         // A control at the header's end keeps the title's gutter, so its
         // edge lines up with the cards and rows of the body below it.
-        let mut head = row().h(HEAD).px(GUTTER).gap(S8).center_y().child(title(
-            s,
-            id,
-            component,
-            heading(s, component),
-            tabs,
-            can_drag,
-            visit.map(Visit::at),
-        ));
+        let mut head = row()
+            .key("pane-heading")
+            .h(HEAD)
+            .px(GUTTER)
+            .gap(S8)
+            .center_y()
+            .child(title(
+                s,
+                id,
+                component,
+                heading(s, component),
+                tabs,
+                can_drag,
+                visit.map(Visit::at),
+            ));
         if let Some(count) = count {
             let count = match component {
                 Component::Work => {
@@ -1063,69 +1085,74 @@ fn group(s: &InWindow, id: u64, agent: &str, body: El) -> El {
     let tint = ui::accent(alfonso, p);
     let current = s.focused_group() == Some(id);
     let needs = s.agent_model(agent).needs();
-    let name = alfonso.map_or_else(|| "This Fonso".to_string(), |a| a.name.clone());
+    let name = alfonso.map(|a| a.name.as_str()).or_else(|| {
+        (s.sample() || s.data.fleet.read || s.data.fleet.failed.is_some()).then_some("This Fonso")
+    });
     let mut header = row()
+        .key("group-heading")
         .h(GROUP_HEADER)
         .px(S6)
         .gap(7.)
         .center_y()
         .min_w(0.)
-        .shrink()
-        .role("button")
-        .label(name.clone())
-        .on_press(move |s: &mut App, tx: &mut Tx| {
-            if let Some(pane) =
-                alfonso_core::views::group_focus(&s.view_of(tx.window_key()).root, id)
-            {
-                crate::ui::focus(tx, pane_key(pane));
-            }
-        });
-    if let Some(alfonso) = alfonso {
-        header = header.child(avatar(s, alfonso, 18.));
+        .shrink();
+    if let Some(name) = name {
+        header = header
+            .role("button")
+            .label(name)
+            .on_press(move |s: &mut App, tx: &mut Tx| {
+                if let Some(pane) =
+                    alfonso_core::views::group_focus(&s.view_of(tx.window_key()).root, id)
+                {
+                    crate::ui::focus(tx, pane_key(pane));
+                }
+            })
+            .children(alfonso.map(|alfonso| avatar(s, alfonso, 18.)))
+            .child(
+                label(name, 12.5, SEMIBOLD, if current { p.ink } else { p.ink_2 })
+                    .min_w(0.)
+                    .shrink()
+                    .truncate(),
+            );
     }
-    header = header.child(
-        label(
-            name.clone(),
-            12.5,
-            SEMIBOLD,
-            if current { p.ink } else { p.ink_2 },
-        )
-        .min_w(0.)
-        .shrink()
-        .truncate(),
-    );
     if needs > 0 {
         header = header.child(badge(needs, p));
     }
     let close = if s.zoom().group == Some(id) {
-        row()
-            .key(format!("group-all-{id}"))
-            .role("button")
-            .label("All groups")
-            .focusable(true)
-            .h(CONTROL_SMALL)
-            .px(7.)
-            .center_y()
-            .radius(7.)
-            .hover(p.sheet.alpha(0.75))
-            .on_press(crate::layout_mode::show_all_groups)
-            .child(label("All groups", 11., SEMIBOLD, p.ink_3))
+        Some(
+            row()
+                .key(format!("group-all-{id}"))
+                .role("button")
+                .label("All groups")
+                .focusable(true)
+                .h(CONTROL_SMALL)
+                .px(7.)
+                .center_y()
+                .radius(7.)
+                .hover(p.sheet.alpha(0.75))
+                .on_press(crate::layout_mode::show_all_groups)
+                .child(label("All groups", 11., SEMIBOLD, p.ink_3)),
+        )
     } else {
-        row()
-            .key(format!("group-close-{id}"))
-            .role("button")
-            .label(format!("Remove {name} from this view"))
-            .focusable(true)
-            .size(24., 24.)
-            .center()
-            .radius(7.)
-            .hover(p.sheet.alpha(0.75))
-            // Shown for the focused group only, so a row of headers stays quiet.
-            .opacity(if current { 1. } else { 0. })
-            .on_press(move |s: &mut App, tx: &mut Tx| crate::layout_mode::remove_group(s, id, tx))
-            .child(icon(&icons::X, 13., p.ink_3))
+        name.map(|name| {
+            row()
+                .key(format!("group-close-{id}"))
+                .role("button")
+                .label(format!("Remove {name} from this view"))
+                .focusable(true)
+                .size(24., 24.)
+                .center()
+                .radius(7.)
+                .hover(p.sheet.alpha(0.75))
+                // Shown for the focused group only, so a row of headers stays quiet.
+                .opacity(if current { 1. } else { 0. })
+                .on_press(move |s: &mut App, tx: &mut Tx| {
+                    crate::layout_mode::remove_group(s, id, tx)
+                })
+                .child(icon(&icons::X, 13., p.ink_3))
+        })
     };
-    let header = header.child(el().grow(1.)).child(close);
+    let header = header.child(el().grow(1.)).children(close);
     // A margin around the wash keeps neighbouring groups apart.
     el().w_full().h_full().padding(GROUP_MARGIN).child(
         col()

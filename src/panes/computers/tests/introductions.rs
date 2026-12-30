@@ -470,12 +470,16 @@ fn open_row(rt: &mut Runtime<App>, name: &str) {
     settle(rt, 3);
 }
 
-/// Holds the key 3 down for `seconds`, as a person does.
-fn hold_three(rt: &mut Runtime<App>, seconds: f64) {
+/// Opens the switch `button` for a hold, and holds the space bar on it for
+/// `seconds`, as a person does.
+fn hold_space(rt: &mut Runtime<App>, button: &str, seconds: f64) {
+    let at = rect_of(rt, button).expect("the switch");
+    crate::screen_tests::click(rt, at);
+    pass(rt);
     for pressed in [true, false] {
         rt.physical_key_input(
             PhysicalInput::Key {
-                key: PhysicalKeyCode::Digit3,
+                key: PhysicalKeyCode::Space,
                 mods: Mods::default(),
                 text: None,
                 consumed_mods: Mods::default(),
@@ -483,16 +487,17 @@ fn hold_three(rt: &mut Runtime<App>, seconds: f64) {
                 repeat: false,
             },
             KeyEvent {
-                key: Key::Text("3".into()),
+                key: Key::Text(" ".into()),
                 mods: Mods::default(),
             },
-            Some('3'),
+            Some(' '),
         );
         rt.frame(0.);
         if pressed {
             wait(rt, seconds);
         }
     }
+    pass(rt);
 }
 
 fn wait(rt: &mut Runtime<App>, seconds: f64) {
@@ -502,7 +507,7 @@ fn wait(rt: &mut Runtime<App>, seconds: f64) {
 }
 
 /// The open row says through which computer it was paired, and its third
-/// switch turns on only after a whole hold, by pointer or by its number.
+/// switch turns on only after a whole hold, by pointer or by the space bar.
 #[test]
 fn the_row_names_its_introducer_and_its_third_switch_takes_a_hold() {
     let seen = Seen::default();
@@ -510,16 +515,19 @@ fn the_row_names_its_introducer_and_its_third_switch_takes_a_hold() {
     let mut rt = window(&seen, answer, introduced_by_studio);
     open_row(&mut rt, "laptop");
     assert!(shows(&rt, "Paired through studio"));
-    let apps = top_of(&rt, "Add desktop apps to this computer").unwrap();
-    assert!(apps < top_of(&rt, "Add computers to this computer").unwrap());
-    hold_three(&mut rt, 0.7);
-    assert!(ops(&seen).is_empty(), "a short press turned it on");
-    hold_three(&mut rt, 1.7);
+    let apps = top_of(&rt, "Add desktop apps").unwrap();
+    assert!(apps < top_of(&rt, "Add computers").unwrap());
     let button = format!("computers-{}-permit-{LAPTOP}-computer", pane_id(&rt));
-    let [x, y, w, h] = rect_of(&rt, &button).expect("the third switch");
-    let (x, y) = (x + w / 2., y + h / 2.);
-    rt.pointer_move(x, y);
+    hold_space(&mut rt, &button, 0.7);
+    assert!(ops(&seen).is_empty(), "a short press turned it on");
+    hold_space(&mut rt, &button, 1.7);
     for seconds in [0.7, 1.7] {
+        let at = rect_of(&rt, &button).expect("the third switch");
+        crate::screen_tests::click(&mut rt, at);
+        pass(&mut rt);
+        let [x, y, w, h] = rect_of(&rt, &button).expect("the hold button");
+        let (x, y) = (x + w / 2., y + h / 2.);
+        rt.pointer_move(x, y);
         rt.pointer_down(x, y);
         rt.frame(0.);
         wait(&mut rt, seconds);
@@ -549,7 +557,10 @@ fn the_row_names_its_introducer_and_its_third_switch_takes_a_hold() {
     press(&mut rt, Key::Up);
     open_row(&mut rt, "studio");
     assert!(!shows(&rt, "Paired through studio"));
-    letter(&mut rt, "3");
+    let button = format!("computers-{}-permit-{STUDIO}-computer", pane_id(&rt));
+    let at = rect_of(&rt, &button).expect("studio's third switch");
+    crate::screen_tests::click(&mut rt, at);
+    pass(&mut rt);
     let last = seen.borrow().last().unwrap().1["params"].clone();
     assert_eq!(
         last,
@@ -750,13 +761,11 @@ fn nothing_is_drawn_without_a_connection_that_lists_introductions() {
     letter(&mut rt, "h");
     open_row(&mut rt, "laptop");
     silent(&rt);
-    letter(&mut rt, "3");
-    assert!(ops(&seen).is_empty() && crate::gate::take_attempted().is_empty());
     // The same reads speak once the connection lists the operation.
     rt.update(|s, _| s.data.computers.introduction_epoch = Some(2));
     settle(&mut rt, 2);
     assert!(shows(&rt, "Paired through studio"));
-    assert!(shows(&rt, "Add computers to this computer"));
+    assert!(shows(&rt, "Add computers"));
     assert!(shows(&rt, "studio isn't paired with laptop."));
 }
 

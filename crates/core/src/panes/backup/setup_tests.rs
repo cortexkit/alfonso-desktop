@@ -13,8 +13,8 @@ const NOW: i64 = DECEMBER_3 + 15 * 3_600_000;
 const DAY: i64 = 24 * 3_600_000;
 const AT_09_12: i64 = DECEMBER_3 + (9 * 60 + 12) * 60_000;
 
-fn show(setup: &Setup, here: bool, limit: Limit) -> Card {
-    card(setup, ASKED, here, "Test VM", limit, NOW, Zone::Utc).unwrap()
+fn show(setup: &Setup, here: bool) -> Card {
+    card(setup, ASKED, here, "Test VM", NOW, Zone::Utc).unwrap()
 }
 
 fn paired(
@@ -82,7 +82,7 @@ fn approval(face: Card) -> Approval {
 }
 
 #[test]
-fn backup_setup_prices_follow_the_selected_decimal_limit() {
+fn backup_setup_offers_decimal_limits_and_names_no_price() {
     let mut setup = Setup {
         offer: Some(Offer {
             currency: "USD".into(),
@@ -91,60 +91,26 @@ fn backup_setup_prices_follow_the_selected_decimal_limit() {
         }),
         ..Setup::default()
     };
-    let without_credit = |gb, cost| {
-        format!(
-            "Storing a full {gb} GB costs about {cost} a month. Backing up and restoring also use some credit."
-        )
-    };
-    for (limit, gb, cost) in [
-        (Limit::Ten, 10, "$0.15"),
-        (Limit::TwentyFive, 25, "$0.38"),
-        (Limit::Fifty, 50, "$0.75"),
+    assert_eq!(Limit::default(), Limit::Fifty);
+    for (limit, gb) in [
+        (Limit::Ten, 10),
+        (Limit::TwentyFive, 25),
+        (Limit::Fifty, 50),
     ] {
         assert_eq!(limit.bytes(), gb * 1_000_000_000);
+    }
+    for (here, title) in [(true, "Back up this computer"), (false, "Back up Test VM")] {
         assert_eq!(
-            show(&setup, true, limit),
+            show(&setup, here),
             Card {
-                title: "Back up this computer".into(),
+                title: title.into(),
                 buttons: &[Button::TurnOn],
-                body: Body::Storage {
-                    price: Some(format!("{} You have $5.00.", without_credit(gb, cost))),
-                    note: None
-                },
+                body: Body::Storage { note: None },
                 waiting: None,
             }
         );
+        setup.offer = None;
     }
-    assert_eq!(Limit::default(), Limit::Fifty);
-    setup.offer.as_mut().unwrap().credit_nanos = None;
-    assert_eq!(
-        show(&setup, true, Limit::Fifty).body,
-        Body::Storage {
-            price: Some(without_credit(50, "$0.75")),
-            note: None
-        }
-    );
-    setup.offer.as_mut().unwrap().currency = "EUR".into();
-    assert_eq!(
-        show(&setup, true, Limit::Ten).body,
-        Body::Storage {
-            price: Some(without_credit(10, "EUR 0.15")),
-            note: None
-        }
-    );
-    setup.offer = None;
-    assert_eq!(
-        show(&setup, false, Limit::Fifty),
-        Card {
-            title: "Back up Test VM".into(),
-            buttons: &[Button::TurnOn],
-            body: Body::Storage {
-                price: None,
-                note: None
-            },
-            waiting: None,
-        }
-    );
 }
 
 #[test]
@@ -182,12 +148,10 @@ fn backup_setup_off_reasons_leave_the_button_available() {
                 ..Setup::default()
             },
             true,
-            Limit::Fifty,
         );
         assert_eq!(
             face.body,
             Body::Storage {
-                price: None,
                 note: Some((note, tone))
             }
         );
@@ -219,13 +183,13 @@ fn backup_setup_says_what_is_needed_before_turning_on() {
         (
             State::NeedsRecoveryKey,
             true,
-            "Create your recovery key first. It will open your backups on a new computer, even if you lose every other one. Alfonso can’t do that yet.",
+            "Create your recovery key first. With a later version of CortexKit, it can bring your backups back even if you lose every computer.",
             &[Button::CreateRecoveryKey][..],
         ),
         (
             State::NeedsRecoveryKey,
             false,
-            "Create your recovery key on Test VM first. It will open your backups on a new computer, even if you lose every other one. Alfonso can’t do that yet.",
+            "Create your recovery key on Test VM first. With a later version of CortexKit, it can bring your backups back even if you lose every computer.",
             &[],
         ),
         (
@@ -241,7 +205,6 @@ fn backup_setup_says_what_is_needed_before_turning_on() {
                 ..Setup::default()
             },
             here,
-            Limit::Fifty,
         );
         assert_eq!(face.body, Body::Message(words.into(), Tone::Quiet));
         assert_eq!(face.buttons, buttons);
@@ -259,7 +222,7 @@ fn backup_setup_waiting_running_and_first_backup_have_their_own_faces() {
         }),
         ..Setup::default()
     };
-    let face = show(&setup, true, Limit::Fifty);
+    let face = show(&setup, true);
     assert_eq!(face.buttons, [Button::Cancel]);
     assert_eq!(
         face.body,
@@ -272,14 +235,14 @@ fn backup_setup_waiting_running_and_first_backup_have_their_own_faces() {
     setup.confirm_by_ms = None;
     setup.first_computer = None;
     assert_eq!(
-        show(&setup, true, Limit::Fifty).body,
+        show(&setup, true).body,
         Body::Waiting {
             heading: "Verify it’s you",
             line: "Verify it\u{2019}s you on this computer.".into(),
             until: None,
         }
     );
-    let there = show(&setup, false, Limit::Fifty);
+    let there = show(&setup, false);
     assert!(
         matches!(&there.body, Body::Waiting { line, .. } if line == "Verify it\u{2019}s you on Test VM."),
         "{:?}",
@@ -287,7 +250,7 @@ fn backup_setup_waiting_running_and_first_backup_have_their_own_faces() {
     );
     assert_eq!(status(setup.state), ("Turning on backup", Tone::Quiet));
     setup.state = State::SettingUp;
-    let face = show(&setup, true, Limit::Fifty);
+    let face = show(&setup, true);
     assert!(face.buttons.is_empty());
     assert_eq!(
         face.body,
@@ -298,7 +261,7 @@ fn backup_setup_waiting_running_and_first_backup_have_their_own_faces() {
     );
     assert_eq!(status(setup.state), ("Turning on backup", Tone::Quiet));
     setup.state = State::On;
-    assert!(card(&setup, ASKED, true, "", Limit::Fifty, NOW, Zone::Utc).is_none());
+    assert!(card(&setup, ASKED, true, "", NOW, Zone::Utc).is_none());
     assert_eq!(
         status(setup.state),
         ("Backup is on. The first backup is running.", Tone::Ok)
@@ -312,16 +275,7 @@ fn backup_setup_can_be_cancelled_before_asking_the_person() {
         state: State::SettingUp,
         ..Setup::default()
     };
-    let face = card(
-        &setup,
-        Known::default(),
-        true,
-        "",
-        Limit::Fifty,
-        NOW,
-        Zone::Utc,
-    )
-    .unwrap();
+    let face = card(&setup, Known::default(), true, "", NOW, Zone::Utc).unwrap();
     assert_eq!(face.buttons, [Button::Cancel]);
 }
 
@@ -332,7 +286,7 @@ fn backup_setup_a_ready_computer_offers_the_existing_backups() {
         paired("studio", Some("Studio"), ComputerState::Ready, None),
         paired("study", Some("Study"), ComputerState::Unavailable, None),
     ]);
-    let face = show(&setup, true, Limit::Fifty);
+    let face = show(&setup, true);
     assert_eq!(face.buttons, [Button::UseBackups]);
     assert_eq!(
         approval(face),
@@ -354,15 +308,15 @@ fn backup_setup_a_ready_computer_offers_the_existing_backups() {
 
     setup.reason = Some(Reason::Declined);
     assert_eq!(
-        approval(show(&setup, true, Limit::Fifty)).failure,
+        approval(show(&setup, true)).failure,
         Some("You declined, so nothing changed.".into())
     );
     // A computer going away during a failed try does not displace a ready one.
     setup.reason = Some(Reason::ComputerAway);
-    assert_eq!(approval(show(&setup, true, Limit::Fifty)).failure, None);
+    assert_eq!(approval(show(&setup, true)).failure, None);
 
     setup.reason = None;
-    let face = show(&setup, false, Limit::Fifty);
+    let face = show(&setup, false);
     assert_eq!(face.title, "Back up Test VM");
     assert_eq!(
         approval(face).paragraphs[1],
@@ -378,7 +332,7 @@ fn backup_setup_b_asks_for_one_away_computer_without_offering_to_join() {
         ComputerState::Away,
         Some(AT_09_12),
     )]);
-    let face = show(&setup, true, Limit::Fifty);
+    let face = show(&setup, true);
     assert!(face.buttons.is_empty());
     assert!(!face.buttons.contains(&Button::UseBackups));
     assert_eq!(
@@ -399,7 +353,7 @@ fn backup_setup_b_asks_for_one_away_computer_without_offering_to_join() {
         }
     );
     setup.computers.as_mut().unwrap()[0].last_seen_ms = None;
-    assert_eq!(approval(show(&setup, true, Limit::Fifty)).detail, None);
+    assert_eq!(approval(show(&setup, true)).detail, None);
 }
 
 #[test]
@@ -417,7 +371,7 @@ fn backup_setup_b_names_two_computers_and_generalizes_three() {
         Some(AT_09_12 - DAY),
     );
     let mut setup = existing(vec![studio.clone(), mini]);
-    let face = show(&setup, true, Limit::Fifty);
+    let face = show(&setup, true);
     assert!(!face.buttons.contains(&Button::UseBackups));
     let body = approval(face);
     assert_eq!(
@@ -434,7 +388,7 @@ fn backup_setup_b_names_two_computers_and_generalizes_three() {
         .as_mut()
         .unwrap()
         .push(paired("desk", Some("Desk"), ComputerState::Away, None));
-    let face = show(&setup, true, Limit::Fifty);
+    let face = show(&setup, true);
     assert!(!face.buttons.contains(&Button::UseBackups));
     let body = approval(face);
     assert_eq!(
@@ -460,10 +414,7 @@ fn backup_setup_last_seen_uses_full_dates_after_yesterday() {
             ComputerState::Away,
             Some(last_seen_ms),
         )]);
-        assert_eq!(
-            approval(show(&setup, true, Limit::Fifty)).detail,
-            Some(expected.into())
-        );
+        assert_eq!(approval(show(&setup, true)).detail, Some(expected.into()));
     }
 }
 
@@ -475,7 +426,7 @@ fn backup_setup_b2_updates_an_unavailable_computer_without_pairing() {
         ComputerState::Unavailable,
         Some(AT_09_12),
     )]);
-    let face = show(&setup, true, Limit::Fifty);
+    let face = show(&setup, true);
     assert!(face.buttons.is_empty());
     assert_eq!(
         approval(face),
@@ -502,7 +453,7 @@ fn backup_setup_b2_generalizes_several_unavailable_computers() {
         paired("mini", Some("Mini"), ComputerState::Unavailable, None),
         paired("study", Some("Study"), ComputerState::Unavailable, None),
     ]);
-    let face = show(&setup, true, Limit::Fifty);
+    let face = show(&setup, true);
     assert!(face.buttons.is_empty());
     assert_eq!(
         approval(face).paragraphs[1],
@@ -512,7 +463,7 @@ fn backup_setup_b2_generalizes_several_unavailable_computers() {
 
 #[test]
 fn backup_setup_recorded_computers_keep_away_and_unavailable_apart() {
-    let face = show(&existing(recorded_computers()), true, Limit::Fifty);
+    let face = show(&existing(recorded_computers()), true);
     assert_eq!(face.buttons, [Button::UseBackups]);
     assert_eq!(
         approval(face).detail,
@@ -525,7 +476,7 @@ fn backup_setup_recorded_computers_keep_away_and_unavailable_apart() {
         .into_iter()
         .filter(|computer| computer.state != ComputerState::Ready)
         .collect();
-    let face = show(&existing(computers), true, Limit::Fifty);
+    let face = show(&existing(computers), true);
     assert!(face.buttons.is_empty());
     let body = approval(face);
     assert_eq!(
@@ -544,7 +495,7 @@ fn backup_setup_recorded_computers_keep_away_and_unavailable_apart() {
 #[test]
 fn backup_setup_c_pairs_with_the_named_backup_computer() {
     let setup = existing(Vec::new());
-    let face = show(&setup, true, Limit::Fifty);
+    let face = show(&setup, true);
     assert_eq!(face.buttons, [Button::Pair, Button::UnknownComputer]);
     assert_eq!(Button::Pair.label(), "Pair with another computer…");
     assert_eq!(
@@ -576,7 +527,7 @@ fn backup_setup_c_handles_a_missing_name() {
         ..existing(Vec::new())
     };
     assert_eq!(
-        approval(show(&setup, true, Limit::Fifty)),
+        approval(show(&setup, true)),
         Approval {
             paragraphs: vec![
                 "Your account already has backups from another computer, since 3 December.".into(),
@@ -638,18 +589,18 @@ fn backup_setup_failed_join_tries_leave_a_quiet_line_where_they_can_retry() {
         )]);
         setup.reason = Some(reason);
         assert_eq!(
-            approval(show(&setup, true, Limit::Fifty)).failure,
+            approval(show(&setup, true)).failure,
             expected.map(str::to_owned)
         );
     }
     let mut setup = existing(Vec::new());
     setup.reason = Some(Reason::ComputerAway);
     assert_eq!(
-        approval(show(&setup, true, Limit::Fifty)).failure,
+        approval(show(&setup, true)).failure,
         Some("Studio isn’t answering right now. Nothing changed.".into())
     );
     setup.reason = Some(Reason::NotPaired);
-    let face = show(&setup, true, Limit::Fifty);
+    let face = show(&setup, true);
     assert_eq!(face.buttons, [Button::Pair, Button::UnknownComputer]);
     assert_eq!(approval(face).failure, None);
 }
@@ -673,7 +624,7 @@ fn backup_setup_join_waiting_has_a_calendar_deadline() {
         ..Setup::default()
     };
     assert_eq!(
-        show(&setup, true, Limit::Fifty).body,
+        show(&setup, true).body,
         Body::Waiting {
             heading: "Verify it’s you",
             line: "Verify it\u{2019}s you on Studio, or in Alfonso on your phone.".into(),
@@ -688,7 +639,7 @@ fn backup_setup_join_waiting_has_a_calendar_deadline() {
     ] {
         setup.reason = Some(reason);
         assert_eq!(
-            show(&setup, true, Limit::Fifty).body,
+            show(&setup, true).body,
             Body::Waiting {
                 heading: "Verify it’s you",
                 line: "Verify it\u{2019}s you on Studio, or in Alfonso on your phone.".into(),
@@ -706,7 +657,7 @@ fn backup_setup_interrupted_join_waits_and_can_always_be_cancelled() {
         waiting_for: Some("Studio".into()),
         ..Setup::default()
     };
-    let face = card(&setup, ASKED, true, "", Limit::Fifty, NOW, Zone::Utc).unwrap();
+    let face = card(&setup, ASKED, true, "", NOW, Zone::Utc).unwrap();
     assert_eq!(face.buttons, [Button::Cancel]);
     assert_eq!(
         face.body,
@@ -717,7 +668,7 @@ fn backup_setup_interrupted_join_waits_and_can_always_be_cancelled() {
     );
     setup.waiting_for = None;
     assert_eq!(
-        show(&setup, true, Limit::Fifty).body,
+        show(&setup, true).body,
         Body::Running {
             heading: "Waiting for the other computer…".into(),
             line: "Turn it on again, and this goes on by itself.".into(),
@@ -725,7 +676,7 @@ fn backup_setup_interrupted_join_waits_and_can_always_be_cancelled() {
     );
     setup.reason = Some(Reason::Interrupted);
     assert_eq!(
-        show(&setup, true, Limit::Fifty).body,
+        show(&setup, true).body,
         Body::Running {
             heading: "Setting up…".into(),
             line: "This takes less than a minute.".into(),
@@ -773,7 +724,6 @@ fn backup_setup_failure_words_and_retry_are_distinct_from_an_unchanged_computer(
                 ..Setup::default()
             },
             true,
-            Limit::Fifty,
         );
         assert_eq!(face.buttons, [Button::TryAgain]);
         assert_eq!(face.body, Body::Message(words.into(), Tone::Danger));
@@ -796,7 +746,7 @@ fn backup_setup_a_failure_names_the_computer_it_is_about() {
             reason: Some(reason),
             ..Setup::default()
         };
-        let face = show(&failed, false, Limit::Fifty);
+        let face = show(&failed, false);
         assert_eq!(face.body, Body::Message(words.into(), Tone::Danger));
     }
 }
@@ -812,7 +762,7 @@ fn backup_setup_says_when_it_asks_again_after_asking_too_often() {
     };
     let now = DECEMBER_3 + 14 * 60 * 60_000;
     let line = |setup: &Setup, here, now| {
-        let face = card(setup, ASKED, here, "Studio", Limit::Fifty, now, Zone::Utc).unwrap();
+        let face = card(setup, ASKED, here, "Studio", now, Zone::Utc).unwrap();
         assert_eq!(face.buttons, [Button::Cancel]);
         let Body::Running { line, .. } = face.body else {
             panic!("it waits");
@@ -859,7 +809,7 @@ fn backup_setup_waits_for_a_proxy_by_itself_while_a_computer_joins() {
             request_key: Some("request".into()),
             ..Setup::default()
         };
-        let face = card(&setup, ASKED, here, "Studio", Limit::Fifty, 0, Zone::Utc).unwrap();
+        let face = card(&setup, ASKED, here, "Studio", 0, Zone::Utc).unwrap();
         assert_eq!(face.buttons, [Button::Cancel]);
         let Body::Running { heading, line } = face.body else {
             panic!("nothing failed: it waits");
@@ -881,7 +831,7 @@ fn backup_setup_waits_for_a_locked_vault_by_itself() {
         (true, "Waiting for the Credential Vault…"),
         (false, "Waiting for the Credential Vault on Studio…"),
     ] {
-        let face = card(&setup, ASKED, here, "Studio", Limit::Fifty, NOW, Zone::Utc).unwrap();
+        let face = card(&setup, ASKED, here, "Studio", NOW, Zone::Utc).unwrap();
         assert_eq!(face.buttons, [Button::Cancel]);
         assert_eq!(
             face.body,
@@ -893,9 +843,9 @@ fn backup_setup_waits_for_a_locked_vault_by_itself() {
         );
     }
     // Nobody started this one, so there is nothing to cancel.
-    let started = show(&setup, true, Limit::Fifty).body;
+    let started = show(&setup, true).body;
     setup.request_key = None;
-    let face = show(&setup, true, Limit::Fifty);
+    let face = show(&setup, true);
     assert_eq!(face.body, started);
     assert!(face.buttons.is_empty());
 }
@@ -910,7 +860,7 @@ fn backup_setup_after_a_deleted_backup_names_when_it_can_start_again() {
             cleanup_until_ms,
             ..Setup::default()
         };
-        show(&setup, true, Limit::Fifty)
+        show(&setup, true)
     };
     let at = Zone::Utc.at(NOW + 72 * hour).unwrap();
     let later = format!(
@@ -939,7 +889,6 @@ fn backup_setup_a_reason_this_app_does_not_know_offers_nothing_to_press() {
                 ..existing(Vec::new())
             },
             true,
-            Limit::Fifty,
         )
     };
     let failed = with(State::Failed);
@@ -962,11 +911,29 @@ fn backup_setup_a_reason_this_app_does_not_know_offers_nothing_to_press() {
 }
 
 #[test]
-fn backup_setup_the_page_with_the_limit_says_what_the_recovery_key_will_open() {
+fn backup_setup_enrollment_depends_on_sign_in_invitation_and_backup_history() {
+    let mut setup = Setup {
+        state: State::NeedsAccount,
+        ..Setup::default()
+    };
     assert_eq!(
-        recovery_key_line(),
-        "Your recovery key will open your backups on a new computer, even if you lose every other one. Alfonso can’t do that yet."
+        enrollment(&setup, false).unwrap().buttons,
+        &[Button::SignIn]
     );
+    assert!(enrollment(&setup, true).is_none());
+    setup.state = State::Off;
+    assert!(enrollment(&setup, false).is_none());
+    setup.invitation = Invitation::NotInvited;
+    assert_eq!(
+        enrollment(&setup, false).unwrap().title,
+        "Cloud backup is by invitation for now"
+    );
+    assert!(enrollment(&setup, true).is_none());
+    setup.invitation = Invitation::Invited;
+    assert!(enrollment(&setup, false).is_none());
+    setup.state = State::NeedsAccount;
+    setup.reason = Some(Reason::UpdateRequired);
+    assert!(enrollment(&setup, false).is_none());
 }
 
 #[test]
@@ -975,7 +942,7 @@ fn backup_setup_a_list_not_known_yet_offers_no_pairing() {
         computers: None,
         ..existing(Vec::new())
     };
-    let face = show(&setup, true, Limit::Fifty);
+    let face = show(&setup, true);
     assert!(
         face.buttons.is_empty(),
         "a list that isn’t known was taken as an empty one: {:?}",
@@ -997,7 +964,7 @@ fn backup_setup_offers_nothing_until_the_account_has_answered() {
         reason: Some(Reason::Cancelled),
         ..Setup::default()
     };
-    let face = show(&looking(State::Off, true), true, Limit::Fifty);
+    let face = show(&looking(State::Off, true), true);
     assert_eq!(
         face.body,
         Body::Message("Looking for your backups…".into(), Tone::Quiet)
@@ -1007,13 +974,13 @@ fn backup_setup_offers_nothing_until_the_account_has_answered() {
         row_words(&looking(State::Off, true)),
         ("Looking for your backups…", false)
     );
-    let face = show(&looking(State::Off, false), true, Limit::Fifty);
+    let face = show(&looking(State::Off, false), true);
     assert_eq!(face.buttons, [Button::TurnOn]);
 }
 
 #[test]
 fn backup_setup_another_computer_is_paired_and_signed_in_there() {
-    let face = show(&existing(Vec::new()), false, Limit::Fifty);
+    let face = show(&existing(Vec::new()), false);
     assert_eq!(face.buttons, [Button::UnknownComputer]);
 }
 
@@ -1059,7 +1026,7 @@ fn returning(state: State, computers: Vec<PairedComputer>) -> Setup {
 fn backup_setup_a_removed_computer_says_so_and_comes_back_with_the_join() {
     let ready = vec![paired("studio", Some("Studio"), ComputerState::Ready, None)];
     let mut setup = returning(State::Removed, ready.clone());
-    let face = show(&setup, true, Limit::Fifty);
+    let face = show(&setup, true);
     assert_eq!(face.title, "Back up this computer");
     assert_eq!(face.buttons, [Button::UseBackups]);
     assert_eq!(
@@ -1069,7 +1036,7 @@ fn backup_setup_a_removed_computer_says_so_and_comes_back_with_the_join() {
             "Use your backups here again, and this computer is backed up with them as before. Every computer in your backup can read everything in it.",
         ]
     );
-    let face = show(&setup, false, Limit::Fifty);
+    let face = show(&setup, false);
     assert_eq!(face.buttons, [Button::UseBackups]);
     assert_eq!(
         approval(face).paragraphs[0],
@@ -1077,7 +1044,7 @@ fn backup_setup_a_removed_computer_says_so_and_comes_back_with_the_join() {
     );
     // An attempt that ends without success comes back to where it began.
     setup.reason = Some(Reason::Declined);
-    let face = show(&setup, true, Limit::Fifty);
+    let face = show(&setup, true);
     assert_eq!(face.buttons, [Button::UseBackups]);
     assert_eq!(
         approval(face).failure,
@@ -1086,7 +1053,7 @@ fn backup_setup_a_removed_computer_says_so_and_comes_back_with_the_join() {
 
     let setup = returning(State::KeysLost, ready);
     assert_eq!(
-        approval(show(&setup, true, Limit::Fifty)).paragraphs[0],
+        approval(show(&setup, true)).paragraphs[0],
         "This computer lost its backup keys."
     );
 }
@@ -1099,7 +1066,7 @@ fn backup_setup_a_returning_computer_waits_for_one_that_is_in_the_backup() {
         ComputerState::Away,
         Some(AT_09_12),
     );
-    let face = show(&returning(State::Removed, vec![away]), true, Limit::Fifty);
+    let face = show(&returning(State::Removed, vec![away]), true);
     assert!(face.buttons.is_empty());
     assert_eq!(
         approval(face).paragraphs[1],
@@ -1108,15 +1075,15 @@ fn backup_setup_a_returning_computer_waits_for_one_that_is_in_the_backup() {
     // The backups are the person's own: nothing asks about an unknown
     // computer, and there is nothing to press from another one.
     let nobody = returning(State::Removed, Vec::new());
-    let face = show(&nobody, true, Limit::Fifty);
+    let face = show(&nobody, true);
     assert_eq!(face.buttons, [Button::Pair]);
-    assert!(show(&nobody, false, Limit::Fifty).buttons.is_empty());
+    assert!(show(&nobody, false).buttons.is_empty());
     // Which computers could let it in isn't known yet.
     let unread = Setup {
         state: State::Removed,
         ..Setup::default()
     };
-    let face = show(&unread, true, Limit::Fifty);
+    let face = show(&unread, true);
     assert_eq!(
         face.body,
         looking("This computer was removed from your backups.")
@@ -1127,14 +1094,14 @@ fn backup_setup_a_returning_computer_waits_for_one_that_is_in_the_backup() {
 #[test]
 fn backup_setup_keys_that_no_computer_has_offer_no_pairing() {
     let mut setup = returning(State::KeysLost, Vec::new());
-    assert_eq!(show(&setup, true, Limit::Fifty).buttons, [Button::Pair]);
+    assert_eq!(show(&setup, true).buttons, [Button::Pair]);
     assert_eq!(row_words(&setup), ("Lost its backup keys", true));
     setup.alone = true;
-    let face = show(&setup, true, Limit::Fifty);
+    let face = show(&setup, true);
     assert_eq!(
         face.body,
         Body::Message(
-            "This computer lost its backup keys. No other computer has them. Your recovery key will open your backups. Alfonso can’t do that yet.".into(),
+            "This computer lost its backup keys. No other computer has them. Your recovery key can bring your backups back with a later version of CortexKit.".into(),
             Tone::Danger
         )
     );
@@ -1167,7 +1134,7 @@ fn backup_setup_recorded_ways_back_name_the_computer_that_helps() {
         ),
         ("overview_keys_lost", "This computer lost its backup keys."),
     ] {
-        let face = show(&way_back(name), true, Limit::Fifty);
+        let face = show(&way_back(name), true);
         assert_eq!(face.buttons, [Button::UseBackups], "{name}");
         let said = approval(face);
         assert_eq!(said.paragraphs[0], cause);
@@ -1178,16 +1145,12 @@ fn backup_setup_recorded_ways_back_name_the_computer_that_helps() {
         );
         assert_eq!((said.failure, said.command), (None, None), "{name}");
     }
-    let alone = show(&way_back("overview_keys_lost_alone"), true, Limit::Fifty);
+    let alone = show(&way_back("overview_keys_lost_alone"), true);
     assert!(alone.buttons.is_empty());
     assert!(matches!(alone.body, Body::Message(_, Tone::Danger)));
-    let nobody = show(
-        &way_back("overview_removed_no_computer"),
-        true,
-        Limit::Fifty,
-    );
+    let nobody = show(&way_back("overview_removed_no_computer"), true);
     assert_eq!(nobody.buttons, [Button::Pair]);
-    let replacing = show(&way_back("overview_replacing"), true, Limit::Fifty);
+    let replacing = show(&way_back("overview_replacing"), true);
     assert!(replacing.buttons.is_empty());
 }
 
@@ -1196,7 +1159,7 @@ fn backup_setup_recorded_ways_back_name_the_computer_that_helps() {
 #[test]
 fn backup_setup_recorded_ends_say_why_before_the_computers_are_known() {
     assert_eq!(
-        show(&way_back("overview_removed"), true, Limit::Fifty).body,
+        show(&way_back("overview_removed"), true).body,
         looking("This computer was removed from your backups.")
     );
     for (reason, words) in [
@@ -1229,11 +1192,7 @@ fn backup_setup_recorded_ends_say_why_before_the_computers_are_known() {
         ),
         ("internal", "Backup couldn’t be turned on."),
     ] {
-        let face = show(
-            &way_back(&format!("overview_removed_{reason}")),
-            true,
-            Limit::Fifty,
-        );
+        let face = show(&way_back(&format!("overview_removed_{reason}")), true);
         assert!(face.buttons.is_empty(), "{reason}");
         assert_eq!(
             face.body,
@@ -1258,7 +1217,7 @@ fn backup_setup_computers_that_disagree_lead_to_another_one_or_to_a_report() {
             disagreed: &disagreed,
             ..Known::default()
         };
-        card(&setup, known, true, "", Limit::Fifty, NOW, Zone::Utc).unwrap()
+        card(&setup, known, true, "", NOW, Zone::Utc).unwrap()
     };
     let another = face(&[home.clone(), work.clone()], &["home"]);
     assert_eq!(another.buttons, [Button::UseBackups]);
@@ -1327,7 +1286,7 @@ fn pinned_copied_setup(name: &str) -> Setup {
 #[test]
 fn backup_copied_this_computers_card_says_the_design_words_and_offers_its_own_button() {
     let setup = pinned_copied_setup("overview_copied");
-    let face = show(&setup, true, Limit::Fifty);
+    let face = show(&setup, true);
     assert_eq!(face.title, "This computer looks like a copy of another one");
     assert_eq!(face.buttons, [Button::OwnBackup]);
     assert_eq!(
@@ -1361,7 +1320,7 @@ fn backup_copied_a_paired_computers_card_offers_no_button_and_says_where_to_go()
             decline_paused: true,
             ..ASKED
         };
-        let face = card(&setup, known, false, "studio", Limit::Fifty, NOW, Zone::Utc).unwrap();
+        let face = card(&setup, known, false, "studio", NOW, Zone::Utc).unwrap();
         assert_eq!(face.title, "studio looks like a copy of another one");
         assert!(face.buttons.is_empty(), "{reason:?}: no button from here");
         let body = copied_body(&face);
@@ -1384,7 +1343,7 @@ fn backup_copied_while_asking_has_no_countdown_and_nothing_about_a_phone() {
     assert_eq!(question.state, State::WaitingForPerson);
     assert!(question.only_here);
 
-    let here = card(&question, ASKED, true, "", Limit::Fifty, NOW, Zone::Utc).unwrap();
+    let here = card(&question, ASKED, true, "", NOW, Zone::Utc).unwrap();
     assert_eq!(here.title, "This computer looks like a copy of another one");
     assert_eq!(here.buttons, [Button::Cancel]);
     let body = copied_body(&here);
@@ -1394,16 +1353,7 @@ fn backup_copied_while_asking_has_no_countdown_and_nothing_about_a_phone() {
     assert_eq!(body.in_button_place, None);
     assert_eq!(head_status(&question), ("Paused", Tone::Warn));
 
-    let there = card(
-        &question,
-        ASKED,
-        false,
-        "studio",
-        Limit::Fifty,
-        NOW,
-        Zone::Utc,
-    )
-    .unwrap();
+    let there = card(&question, ASKED, false, "studio", NOW, Zone::Utc).unwrap();
     assert_eq!(there.title, "studio looks like a copy of another one");
     assert!(
         there.buttons.is_empty(),
@@ -1440,7 +1390,7 @@ fn backup_copied_each_reason_has_its_words_and_only_a_no_pauses_the_button() {
             reason,
             ..Setup::default()
         };
-        let face = card(&setup, ASKED, true, "", Limit::Fifty, NOW, Zone::Utc).unwrap();
+        let face = card(&setup, ASKED, true, "", NOW, Zone::Utc).unwrap();
         assert_eq!(face.buttons, [Button::OwnBackup], "{reason:?}");
         assert_eq!(copied_body(&face).note, note, "{reason:?}");
     }
@@ -1454,7 +1404,7 @@ fn backup_copied_each_reason_has_its_words_and_only_a_no_pauses_the_button() {
         decline_paused: true,
         ..ASKED
     };
-    let face = card(&declined, paused, true, "", Limit::Fifty, NOW, Zone::Utc).unwrap();
+    let face = card(&declined, paused, true, "", NOW, Zone::Utc).unwrap();
     assert_eq!(face.buttons, [Button::OwnBackup]);
     assert_eq!(
         copied_body(&face).note.as_deref(),
@@ -1468,7 +1418,7 @@ fn backup_copied_each_reason_has_its_words_and_only_a_no_pauses_the_button() {
         reason: Some(Reason::NobodyCanConfirm),
         ..Setup::default()
     };
-    let face = card(&nobody, ASKED, true, "", Limit::Fifty, NOW, Zone::Utc).unwrap();
+    let face = card(&nobody, ASKED, true, "", NOW, Zone::Utc).unwrap();
     assert_eq!(face.buttons, [Button::OwnBackup]);
     let plain =
         crate::wire::projects::presence_words(crate::wire::projects::PRESENCE_UNAVAILABLE).unwrap();
@@ -1485,7 +1435,7 @@ fn backup_copied_each_reason_has_its_words_and_only_a_no_pauses_the_button() {
         prompt: Some(&prompt),
         ..ASKED
     };
-    let face = card(&nobody, with_prompt, true, "", Limit::Fifty, NOW, Zone::Utc).unwrap();
+    let face = card(&nobody, with_prompt, true, "", NOW, Zone::Utc).unwrap();
     assert_eq!(
         copied_body(&face).note,
         Some(format!("{plain} {}", prompt.message))
@@ -1497,7 +1447,7 @@ fn backup_copied_each_reason_has_its_words_and_only_a_no_pauses_the_button() {
         reason: Some(Reason::Unknown),
         ..Setup::default()
     };
-    let face = card(&unknown, ASKED, true, "", Limit::Fifty, NOW, Zone::Utc).unwrap();
+    let face = card(&unknown, ASKED, true, "", NOW, Zone::Utc).unwrap();
     assert!(face.buttons.is_empty());
 }
 
@@ -1511,9 +1461,9 @@ fn backup_copied_when_both_computers_are_copied_each_card_stands_by_its_own_stat
         state: State::Copied,
         ..Setup::default()
     };
-    let first = card(&mine, ASKED, true, "", Limit::Fifty, NOW, Zone::Utc).unwrap();
+    let first = card(&mine, ASKED, true, "", NOW, Zone::Utc).unwrap();
     assert_eq!(first.buttons, [Button::OwnBackup]);
-    let peer_first = card(&peer, ASKED, false, "studio", Limit::Fifty, NOW, Zone::Utc).unwrap();
+    let peer_first = card(&peer, ASKED, false, "studio", NOW, Zone::Utc).unwrap();
     assert!(peer_first.buttons.is_empty());
 
     // Even a list naming the other computer leaves this computer's card as
@@ -1527,7 +1477,7 @@ fn backup_copied_when_both_computers_are_copied_each_card_stands_by_its_own_stat
             computers: Some(computers),
             ..mine.clone()
         };
-        let still = card(&listed, ASKED, true, "", Limit::Fifty, NOW, Zone::Utc).unwrap();
+        let still = card(&listed, ASKED, true, "", NOW, Zone::Utc).unwrap();
         assert_eq!(still, first);
     }
 }
@@ -1542,7 +1492,7 @@ fn backup_setup_says_what_becomes_of_backups_that_still_wait() {
     let recorded: crate::wire::backup::Overview =
         crate::wire::backup::body(&reply, "overview").unwrap();
     let recorded = recorded.setup.unwrap();
-    let expected = show(&recorded, true, Limit::Fifty).waiting.unwrap();
+    let expected = show(&recorded, true).waiting.unwrap();
     assert!(expected.starts_with("A backup from "));
     assert!(expected.ends_with("that wasn’t uploaded yet is replaced by a new one."));
     let ready = vec![paired("studio", Some("Studio"), ComputerState::Ready, None)];
@@ -1559,7 +1509,7 @@ fn backup_setup_says_what_becomes_of_backups_that_still_wait() {
             waiting_backups: waiting,
             ..recorded.clone()
         };
-        show(&setup, true, Limit::Fifty).waiting
+        show(&setup, true).waiting
     };
     let one = "A backup from 09:12 that wasn’t uploaded yet is replaced by a new one.";
     for state in [State::Removed, State::KeysLost, State::Copied] {
@@ -1597,7 +1547,7 @@ fn backup_setup_says_what_becomes_of_backups_that_still_wait() {
         waiting_backups: at(AT_09_12, 1),
         ..recorded
     };
-    assert_eq!(show(&setup, true, Limit::Fifty).waiting, None);
+    assert_eq!(show(&setup, true).waiting, None);
 }
 
 #[test]
@@ -1642,7 +1592,7 @@ fn an_account_that_was_turned_down_reads_why_and_isnt_offered_another_try() {
         reason: Some(Reason::NotInvited),
         ..Setup::default()
     };
-    let card = show(&refused, true, Limit::Fifty);
+    let card = show(&refused, true);
     let words = "Cloud backup isn\u{2019}t open to your account yet.".to_owned();
     assert_eq!(card.body, Body::Message(words, Tone::Danger));
     assert!(card.buttons.is_empty());

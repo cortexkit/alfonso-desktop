@@ -124,6 +124,21 @@ fn open_address_page(rt: &mut Runtime<App>) {
     open_page_showing(rt, "Mail to one address");
 }
 
+#[test]
+fn old_address_ability_is_hidden_only_while_mail_is_offered() {
+    let (mut rt, _, _, _) =
+        window_with_choices(reply("list.none").into(), String::new(), choices_of);
+    open_address_page(&mut rt);
+    let check = ability_key(MAIL_ADDRESS, "check");
+    wait_for(&mut rt, "the old address ability", |rt| shows(rt, &check));
+    rt.update(|s, _| s.data.mail.offer(true));
+    wait_for(&mut rt, "the old ability to be hidden", |rt| {
+        !shows(rt, &check)
+    });
+    rt.update(|s, _| s.data.mail.offer(false));
+    wait_for(&mut rt, "the old ability to return", |rt| shows(rt, &check));
+}
+
 /// The other Fonso's name stands under the field, the text stays, and
 /// typing on takes the words away. Calendar, turned on in the same save,
 /// keeps its tick with nothing said.

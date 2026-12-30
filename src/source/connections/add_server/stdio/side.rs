@@ -506,9 +506,12 @@ fn send(s: &mut App, request: Request) -> Vec<Request> {
             }
         }
         Request::Remove { press, connection } => {
-            let sent = write(s, local_server::remove(&connection), move |reply| {
-                Event::Removed(press, local_server::remove_reply(reply))
-            });
+            let sent = write(
+                s,
+                Op::ConnectionsRemoveMcp,
+                local_server::remove(&connection),
+                move |reply| Event::Removed(press, local_server::remove_reply(reply)),
+            );
             if !sent {
                 let answer = local_server::remove_reply(Err(no_link()));
                 return judged(s, |sides| sides.removed(press, answer));
@@ -521,6 +524,7 @@ fn send(s: &mut App, request: Request) -> Vec<Request> {
         } => {
             let sent = write(
                 s,
+                Op::ConnectionsAcceptMcpChange,
                 local_server::accept(&connection, &digest),
                 move |reply| Event::Accepted(press, local_server::accept_reply(reply)),
             );
@@ -553,6 +557,7 @@ fn event(event: Event) -> connections::Event {
 /// may take. False when there is no link, and nothing left.
 fn write(
     s: &mut App,
+    op: Op,
     request: alfonso_core::wire::Request,
     answer: impl FnOnce(Result<Vec<u8>, CallError>) -> Event + Send + 'static,
 ) -> bool {
@@ -561,7 +566,7 @@ fn write(
             s,
             request,
             Duration::ZERO,
-            local_server::options(),
+            local_server::options(op),
             move |reply| event(answer(reply)),
         )
 }

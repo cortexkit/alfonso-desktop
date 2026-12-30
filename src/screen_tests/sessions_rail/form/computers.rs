@@ -115,11 +115,11 @@ fn the_computers_programs_follow_the_selection_even_while_a_menu_is_open() {
     let (a, b) = (offering(&ops), offering(&ops));
     let hosts = Op::CoreChatHosts.name();
     let ready: Value = serde_json::from_str(include_str!(
-        "../../../../fixtures/chat-hosts-v1-pretag/all-ready.json"
+        "../../../../fixtures/chat-hosts-v1/all-ready.json"
     ))
     .unwrap();
     let limited: Value = serde_json::from_str(include_str!(
-        "../../../../fixtures/chat-hosts-v1-pretag/runner-not-answering.json"
+        "../../../../fixtures/chat-hosts-v1/runner-not-answering.json"
     ))
     .unwrap();
     a.reply(hosts, bytes(&json!({"result":ready})));

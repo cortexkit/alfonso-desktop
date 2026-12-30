@@ -79,6 +79,12 @@ impl Refusal {
         first_line(&self.message)
     }
 
+    /// Whether the person said no in the browser. Before `ck account` 0.1.9
+    /// that came as an ordinary refusal.
+    pub fn declined(&self) -> bool {
+        self.code == "declined"
+    }
+
     /// Whether this computer is in no CortexKit account, which has to come
     /// first.
     pub fn signed_out(&self) -> bool {

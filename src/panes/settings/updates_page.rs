@@ -9,28 +9,38 @@
 //! (`dialog/restart.rs`).
 
 mod automatic;
+mod changes;
+mod compact;
+mod note_prose;
+#[cfg(test)]
+tests_in! { settings: mod opening_tests; }
+
+pub(crate) use changes::retain_changes;
 
 #[cfg(test)]
 pub(crate) use automatic::press_as_drawn;
 
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use alfonso_core::panes::settings::updates::{
-    self as rules, Action, PackageUpdate, Row, Section, Shown, Updates,
+    self as rules, Action, PackageUpdate, Pending, Row, Section, Shown, Updates,
 };
 use alfonso_core::spoken;
-use rune::{El, Tx, col, row};
+use rune::{El, Key, Mods, Tx, col, row};
 
 use super::toolbar::styled;
 use super::{Edge, fields};
 use crate::panes::catalog::review;
+use crate::panes::first_picture::{FirstPicture, Picture};
 use crate::source::catalog_reads::{discovered_updates, drawn_updates};
 use crate::state::{App, InWindow};
 use crate::ui::action::{self, Size, Weight};
 use crate::ui::scale::{
-    CONTROL_SMALL, S4, S8, S10, S12, S16, S24, SETTINGS_ROW_TITLE, TITLE, UPDATES_DETAIL,
-    UPDATES_ROW, UPDATES_ROW_END, UPDATES_ROW_START, UPDATES_SECTION,
+    CONTROL_SMALL, S4, S10, S12, S16, SETTINGS_ROW_TITLE, UPDATES_DETAIL, UPDATES_DIVIDER,
+    UPDATES_NARROW, UPDATES_ROW_END, UPDATES_ROW_START, UPDATES_SECTION, UPDATES_SECTION_GAP,
+    UPDATES_STATUS_ROW,
 };
 
 /// What carries out one press on the Updates page, in the window `Tx`
@@ -49,6 +59,17 @@ pub(crate) struct Source {
     /// Whether the page offers to update this computer
     /// ([`rules::UPDATE_FROM_APP`]).
     pub(crate) installs: bool,
+    pub(crate) opening: Option<Opening>,
+}
+
+/// A catalog inventory answers both the offer list and its automatic update
+/// setting. The service reporting this computer's software answers independently.
+#[derive(Clone, Default)]
+pub(crate) struct Opening {
+    first: FirstPicture,
+    computer: bool,
+    catalog: bool,
+    catalog_after: Option<Instant>,
 }
 
 impl Source {
@@ -61,12 +82,28 @@ impl Source {
         run.desktop(|| Self {
             facts: Updates {
                 checked_at: None,
+                own: Default::default(),
                 computer: Section::Checking,
                 catalog: Section::Checking,
             },
             record: None,
             installs: rules::UPDATE_FROM_APP,
+            opening: Some(Opening::default()),
         })
+    }
+
+    pub(crate) fn software_answered(&mut self) -> bool {
+        if let Some(first) = &mut self.opening {
+            !std::mem::replace(&mut first.computer, true)
+        } else {
+            false
+        }
+    }
+
+    fn opening_empty(&self) -> bool {
+        self.opening
+            .as_ref()
+            .is_some_and(|first| first.first.picture() == Picture::Empty)
     }
 
     /// What section `part` shows. While an update of this computer runs,
@@ -80,9 +117,21 @@ impl Source {
                 Part::Computer => rules::running(line),
                 _ => Shown {
                     rows: Vec::new(),
+                    pending: Vec::new(),
                     ..part.shown(&self.facts)
                 },
             };
+        }
+        if self.opening.as_ref().is_some_and(|first| match part {
+            Part::Computer | Part::Skipped => !first.computer,
+            Part::Catalog => !first.catalog || first.catalog_after.is_some(),
+        }) {
+            return part.shown(&Updates {
+                checked_at: None,
+                own: Default::default(),
+                computer: Section::Checking,
+                catalog: Section::Checking,
+            });
         }
         let mut shown = if part == Part::Computer && self.record.is_none() {
             self.facts.computer_report(self.installs)
@@ -98,6 +147,7 @@ impl Source {
         // after the person has looked at it.
         if let Some(left) = &outside.left {
             let seen = outside.ended.as_ref() != Some(left);
+            shown.pending.clear();
             shown.rows = vec![Row {
                 action: left.action.clone().filter(|_| !seen),
                 ..left.clone()
@@ -110,6 +160,59 @@ impl Source {
         }
         shown
     }
+}
+
+/// Settle the opening picture after the sources have taken their replies.
+/// If neither section answered in time, keep the lower one's offers back
+/// briefly so the upper one's first rows won't push them after they appear.
+pub(crate) fn poll_opening(s: &mut App, now: Instant) -> (bool, Option<Duration>) {
+    use crate::shown::Shown;
+
+    #[cfg(test)]
+    let now = s.settings_reads.now.unwrap_or(now);
+
+    if Shown::peek(&s.data.updates)
+        .as_ref()
+        .is_none_or(|source| source.opening.is_none())
+    {
+        return (false, None);
+    }
+    let shown = s.windows.ids().into_iter().any(|id| {
+        super::views(s, id).page == super::Page::Updates
+            && super::query(s, id).is_none()
+            && super::shows_settings(s, id)
+    });
+    use crate::source::catalog_reads::CheckState;
+    let catalog = matches!(
+        s.data.cloud_catalog.installed_check.state,
+        CheckState::Checked | CheckState::Incomplete | CheckState::Failed
+    );
+    let mut due = None;
+    let mut changed = false;
+    Shown::apply(&mut s.data.updates, |source| {
+        let first = source.as_mut().unwrap().opening.as_mut().unwrap();
+        let before = (first.first.picture(), first.catalog, first.catalog_after);
+        first.catalog |= catalog;
+        due = first
+            .first
+            .poll(now, shown, first.computer && first.catalog);
+        if before.0 == Picture::Empty
+            && first.first.picture() == Picture::Waiting
+            && !first.computer
+            && !first.catalog
+        {
+            first.catalog_after = Some(now + Duration::from_secs(3));
+        }
+        if first.computer || first.catalog_after.is_some_and(|at| at <= now) {
+            first.catalog_after = None;
+        }
+        if shown && let Some(at) = first.catalog_after {
+            due = due.into_iter().chain(Some(at - now)).min();
+        }
+        changed = before != (first.first.picture(), first.catalog, first.catalog_after);
+        changed
+    });
+    (changed, due)
 }
 
 /// Whether the last check says that the last update isn't finished.
@@ -217,10 +320,15 @@ impl Part {
                 all: None,
                 caption: None,
                 rows: Vec::new(),
+                pending: Vec::new(),
             }),
             Self::Catalog => facts.catalog(),
         }
     }
+}
+
+pub(super) fn heading_key(pane: u64, part: Part) -> String {
+    format!("settings-updates-{}-head-{pane}", part.name())
 }
 
 /// A number that stands for everything `value` holds, so a key made from
@@ -260,10 +368,10 @@ fn shows_run(line: &Row) -> bool {
 /// updates it would install (`rows`) and the software it would leave as it
 /// is (`skipped`), as [`row_key`] is. A change to either list gives it
 /// another key.
-pub(super) fn update_key(pane: u64, rows: &[Row], skipped: &[Row]) -> String {
+pub(super) fn update_key(pane: u64, shown: &Shown, skipped: &[Row]) -> String {
     format!(
         "settings-updates-computer-{:016x}-{pane}",
-        identity(&(rows, skipped))
+        identity(&(&shown.rows, &shown.pending, skipped))
     )
 }
 
@@ -288,12 +396,14 @@ pub(super) fn divider_key(pane: u64, part: Part, i: usize) -> String {
 #[derive(Clone)]
 enum Drawn {
     Row(Part, Row),
+    Earlier(Pending),
     /// Update all…, by the action it was drawn with, which names every
     /// package.
     All(Action),
     Computer {
         rows: Vec<Row>,
         skipped: Vec<Row>,
+        pending: Vec<Pending>,
     },
 }
 
@@ -309,14 +419,20 @@ fn still_offered(s: &App, drawn: &Drawn) -> bool {
             let rows = source.shown(s, *part).rows;
             rows.contains(line) || (shows_run(line) && rows.iter().any(shows_run))
         }
+        Drawn::Earlier(update) => source.shown(s, Part::Computer).pending.contains(update),
         Drawn::All(action) => source
             .shown(s, Part::Catalog)
             .all
             .is_some_and(|(_, now)| now == *action),
-        Drawn::Computer { rows, skipped } => {
+        Drawn::Computer {
+            rows,
+            skipped,
+            pending,
+        } => {
             let shown = source.shown(s, Part::Computer);
             shown.all.is_some()
                 && shown.rows == *rows
+                && shown.pending == *pending
                 && Part::Skipped.shown(&source.facts).rows == *skipped
         }
     }
@@ -324,6 +440,9 @@ fn still_offered(s: &App, drawn: &Drawn) -> bool {
 
 /// Check again, at the end of the page's title.
 pub(super) fn check_again(s: &App, pane: u64) -> El {
+    if s.data.updates.as_ref().is_none_or(Source::opening_empty) {
+        return row().h(CONTROL_SMALL);
+    }
     let face = fields::command(
         &s.palette,
         rules::CHECK_AGAIN,
@@ -332,67 +451,83 @@ pub(super) fn check_again(s: &App, pane: u64) -> El {
         true,
     )
     .key(refresh_key(pane));
+    let checked = s
+        .data
+        .updates
+        .as_ref()
+        .and_then(|source| source.facts.checked_line(s.fleet_model().now, s.zone()));
+    let face = match checked {
+        Some(words) => face.help(&words).description(words),
+        None => face,
+    };
     crate::ui::pressable(face, |s: &mut App, tx: &mut Tx| act(s, Action::Check, tx))
-}
-
-/// The line under the page's title: when updates were last checked. None
-/// while that isn't known.
-pub(super) fn checked(s: &App) -> Option<El> {
-    let facts = &s.data.updates.as_ref()?.facts;
-    let words = facts.checked_line(s.fleet_model().now, s.zone())?;
-    Some(
-        styled(words, UPDATES_DETAIL, s.palette.ink_3)
-            .min_w(0.)
-            .wrap(),
-    )
 }
 
 /// The page under its title: This computer, the software its check left
 /// as it is while there is any, then Catalog.
 pub(super) fn page(s: &InWindow, pane: u64, width: f32) -> El {
-    let Some(source) = s.data.updates.as_ref() else {
-        return col();
-    };
-    let bare = source.shown(s, Part::Computer).rows.is_empty();
-    let listed = !source.shown(s, Part::Skipped).rows.is_empty();
+    let source = s.data.updates.as_ref();
+    let shown = source.filter(|source| !source.opening_empty());
+    let checked = shown.and_then(|source| source.facts.checked_line(s.fleet_model().now, s.zone()));
+    let checked_line = row()
+        .key(format!("settings-updates-last-checked-{pane}"))
+        .w_full()
+        .h(crate::ui::scale::S24)
+        .min_w(0.)
+        .children(checked.map(|words| styled(words, UPDATES_DETAIL, s.palette.ink_3)));
     col()
         .w_full()
         .min_w(0.)
-        // The first heading keeps clear of the line under the page's
-        // title.
-        .child(section(s, pane, width, Part::Computer, source).pt(S8))
-        // A check can find software to leave as it is and nothing to install:
-        // then this heading follows the other with no card between them.
-        .children(listed.then(|| {
-            section(s, pane, width, Part::Skipped, source).pt(if bare { S12 } else { S16 })
-        }))
-        .child(section(s, pane, width, Part::Catalog, source).pt(S24 + S12))
+        // The check time occupies the same line before it is known.
+        .pt(S12)
+        .gap(UPDATES_SECTION_GAP)
+        .child(checked_line)
+        .children(shown.map(|source| section(s, pane, width, Part::Computer, source)))
+        .children(
+            shown
+                .filter(|source| !source.shown(s, Part::Skipped).rows.is_empty())
+                .map(|source| section(s, pane, width, Part::Skipped, source)),
+        )
+        .children(shown.map(|source| section(s, pane, width, Part::Catalog, source)))
 }
 
 /// One section: its heading, with the button for the whole section at its
-/// end, the line under it while it has one, and its card of rows while it
-/// has any. The list of skipped software takes a row title's heading, smaller
-/// than a section's, as it stands under This computer.
+/// end, and its card of rows while it has any.
 fn section(s: &InWindow, pane: u64, width: f32, part: Part, source: &Source) -> El {
     let p = &s.palette;
     let shown = source.shown(s, part);
     let count = shown.rows.len();
-    let all = shown.all.map(|(words, action)| {
+    let all = shown.all.clone().map(|(words, action)| {
         if part == Part::Catalog {
             return all_button(s, pane, words, action);
         }
         let skipped = Part::Skipped.shown(&source.facts).rows;
-        let key = update_key(pane, &shown.rows, &skipped);
+        let key = update_key(pane, &shown, &skipped);
         let drawn = Drawn::Computer {
             rows: shown.rows.clone(),
             skipped,
+            pending: shown.pending.clone(),
         };
         button(s, words, action, key, drawn)
     });
     let mut reasons = (part == Part::Catalog).then(|| automatic::reasons(s));
+    let control_key = |i, line: &Row| match shown.pending_at(i) {
+        Some(update) if update.changes.is_some() => changes::row_key(pane, update),
+        _ => row_key(pane, part, line),
+    };
+    let stops: Rc<[String]> = shown
+        .rows
+        .iter()
+        .enumerate()
+        .filter(|(i, line)| {
+            line.action.is_some() || shown.pending_at(*i).is_some_and(|p| p.changes.is_some())
+        })
+        .map(|(i, line)| control_key(i, line))
+        .collect();
     let rows: Vec<_> = shown
         .rows
-        .into_iter()
+        .iter()
+        .cloned()
         .enumerate()
         .map(|(i, line)| {
             let edge = Edge::at(i, count);
@@ -404,51 +539,52 @@ fn section(s: &InWindow, pane: u64, width: f32, part: Part, source: &Source) -> 
                     .map(|(_, words)| words),
                 _ => None,
             };
-            let content = card_row(s, width, part, edge, (line, reason), pane);
+            let key = control_key(i, &line);
+            let content = if let Some(pending) = shown.pending_at(i) {
+                compact::computer(s, width, edge, (line, pending), key.clone())
+            } else if matches!(line.action, Some((_, Action::ReviewUpdate { .. }))) {
+                compact::catalog(s, pane, width, edge, (line, reason), key.clone())
+            } else if part == Part::Skipped {
+                compact::skipped(s, width, edge, line)
+            } else {
+                card_row(s, width, part, edge, line, pane)
+            };
+            let stops = stops.clone();
             super::frame_with_divider(content, edge, p, || {
                 row().w_full().px(UPDATES_ROW_START).child(
                     rune::el()
                         .key(divider_key(pane, part, i))
                         .w_full()
-                        .h(1.)
+                        .h(UPDATES_DIVIDER)
                         .fill(p.rule),
                 )
             })
             .key(piece_key(pane, part, i))
+            .on_key(move |_: &mut App, ev, tx| row_arrow(&key, &stops, pane, ev, tx))
         })
         .collect();
-    let switch = (part == Part::Catalog && (s.live.is_some() || drawn_updates(s).is_some()))
-        .then(|| automatic::card(s, pane));
-    let caption = shown.caption.filter(|_| switch.is_none());
-    let captioned = caption.is_some();
-    let heading = if part == Part::Skipped {
-        TITLE
-    } else {
-        UPDATES_SECTION
-    };
-    let card = (!rows.is_empty()).then(|| {
-        col()
-            .w_full()
-            .min_w(0.)
-            .pt(if switch.is_some() {
-                S16
-            } else if captioned {
-                S12
-            } else {
-                S8
-            })
-            .children(rows)
+    let switch = (part == Part::Catalog
+        && (source.opening.is_some() || s.live.is_some() || drawn_updates(s).is_some()))
+    .then(|| {
+        automatic::card(
+            s,
+            pane,
+            source.opening.as_ref().is_some_and(|first| !first.catalog),
+        )
     });
-    let title = styled(shown.heading, heading, p.ink)
+    let caption = shown.caption.filter(|_| switch.is_none());
+    let card = (!rows.is_empty()).then(|| col().w_full().min_w(0.).children(rows));
+    let title = styled(shown.heading, UPDATES_SECTION, p.ink)
         .role("heading")
         .label(shown.heading)
         .min_w(0.)
         .wrap_anywhere();
-    col()
+    let head = col()
         .w_full()
         .min_w(0.)
         .child(
             row()
+                .key(heading_key(pane, part))
                 .w_full()
                 .min_w(0.)
                 // The line is as high as its button also while it has none, so
@@ -459,45 +595,40 @@ fn section(s: &InWindow, pane: u64, width: f32, part: Part, source: &Source) -> 
                 .child(title.grow(1.).shrink())
                 .children(all),
         )
-        .children(switch)
         .children(caption.map(|caption| {
             styled(caption, UPDATES_DETAIL, p.ink_3)
                 .pt(S4)
                 .min_w(0.)
                 .wrap()
-        }))
+        }));
+    col()
+        .w_full()
+        .min_w(0.)
+        .gap(S16)
+        .child(head)
+        .children(switch)
         .children(card)
 }
 
 /// One row on a section's card: its title over its line, and its button at the
 /// end, both in the middle of the row, which is as tall as every other row of
 /// the page while its words fit. A narrow page puts the button under the words.
-fn card_row(
-    s: &App,
-    width: f32,
-    part: Part,
-    edge: Edge,
-    (line, reason): (Row, Option<String>),
-    pane: u64,
-) -> El {
+fn card_row(s: &App, width: f32, part: Part, edge: Edge, line: Row, pane: u64) -> El {
     let p = &s.palette;
     // The row's own room: its least height less the card's top edge on the
     // first row, and the card's bottom edge or the line between rows,
     // which are each one point, under every row.
-    let least = UPDATES_ROW - if edge.first { 1. } else { 0. } - 1.;
+    let least =
+        UPDATES_STATUS_ROW - if edge.first { UPDATES_DIVIDER } else { 0. } - UPDATES_DIVIDER;
     let key = row_key(pane, part, &line);
     let drawn = Drawn::Row(part, line.clone());
     // The rows of a part have the same button, so each says what it is for.
     let about = line.title.clone().unwrap_or_else(|| line.detail.clone());
-    let mut detail = line.detail;
-    if let Some(reason) = reason {
-        detail.push_str(" · ");
-        detail.push_str(&reason);
-    }
+    let detail = line.detail;
     let words = col()
         .min_w(0.)
         .shrink()
-        .grow(if width < NARROW { 0. } else { 1. })
+        .grow(if width < UPDATES_NARROW { 0. } else { 1. })
         .children(line.title.map(|title| {
             styled(title, SETTINGS_ROW_TITLE, p.ink)
                 .min_w(0.)
@@ -509,58 +640,13 @@ fn card_row(
                 .wrap_anywhere()
         }));
     let control = line.action.map(|(label, action)| {
-        if let Action::ReviewUpdate { package, from, to } = &action
-            && (s.live.is_some() || drawn_updates(s).is_some())
-        {
-            // A live review must name one whole offer from the read that
-            // drew this row. The same words can survive a reconnection. The
-            // button stands as it did while the offers are read again, and
-            // a press then opens nothing.
-            let Some(stamp) = drawn_updates(s).map(|offers| offers.stamp().clone()) else {
-                return action::button(p, label, Weight::Plain, Size::Compact, false)
-                    .key(key)
-                    .label(spoken::about_text(
-                        label,
-                        &about,
-                        sentences::Language::English,
-                    ));
-            };
-            let container = review::offer_row(&stamp, package);
-            let (package, from, to) = (package.clone(), from.clone(), to.clone());
-            let control = action::button(p, label, Weight::Plain, Size::Compact, true)
-                .key(key.clone())
-                .label(spoken::about_text(
-                    label,
-                    &about,
-                    sentences::Language::English,
-                ));
-            return container.child(crate::ui::pressable(
-                control,
-                move |s: &mut App, tx: &mut Tx| {
-                    if still_offered(s, &drawn)
-                        && let Some(offers) = discovered_updates(s)
-                        && offers.stamp() == &stamp
-                        && let Some(choice) = offers
-                            .rows()
-                            .iter()
-                            .filter_map(|row| row.choice())
-                            .find(|choice| {
-                                choice.package == package && choice.from == from && choice.to == to
-                            })
-                            .cloned()
-                    {
-                        review::open_update(s, pane, key.clone(), &choice, tx);
-                    }
-                },
-            ));
-        }
         button(s, label, action, key, drawn).label(spoken::about_text(
             label,
             &about,
             sentences::Language::English,
         ))
     });
-    let content = if width < NARROW {
+    let content = if width < UPDATES_NARROW {
         col().justify_center().gap(S10)
     } else {
         row().center_y().gap(S16)
@@ -622,6 +708,22 @@ fn button(s: &App, words: &str, action: Action, key: String, drawn: Drawn) -> El
     crate::ui::pressable(control, press)
 }
 
-/// The page's width under which a row's button goes under its words, as
-/// on Settings' Setup page.
-const NARROW: f32 = 500.;
+/// Move between actionable rows of the same card without taking arrows from
+/// controls outside the list. At either end, leave the arrow to the page.
+fn row_arrow(key: &str, stops: &[String], pane: u64, event: &rune::KeyEvent, tx: &mut Tx) -> bool {
+    if event.mods != Mods::default() {
+        return false;
+    }
+    let Some(at) = stops.iter().position(|stop| stop == key) else {
+        return false;
+    };
+    let next = match event.key {
+        Key::Up => at.checked_sub(1).and_then(|at| stops.get(at)),
+        Key::Down => stops.get(at + 1),
+        _ => return false,
+    };
+    let Some(next) = next else { return false };
+    crate::ui::focus(tx, next.clone());
+    tx.scroll_into_view_in(super::scroll(pane, "page"), next.clone());
+    true
+}

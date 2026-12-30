@@ -37,6 +37,11 @@ pub struct Fleet {
     pub ssh_keys: Option<Vec<SshKey>>,
     /// The vault leaves the member out when no other computer holds a copy.
     pub other_computers: Option<Vec<Computer>>,
+    /// Applying computers' reports, not locally checked permissions. Missing
+    /// evidence says nothing about whether a permission still works there.
+    pub reported: Vec<super::Report>,
+    /// The vault couldn't read everything it keeps about pending revocations.
+    pub shown_grants_incomplete: bool,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
@@ -89,6 +94,7 @@ pub struct FleetGrant {
     /// can't read is logged and read as absent, never costing the grant.
     #[serde(default, deserialize_with = "local_use")]
     pub local_use: Option<LocalUse>,
+    pub covers: Option<super::edit::Coverage>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
@@ -163,6 +169,8 @@ pub(super) struct Members {
     catch_up: Option<Value>,
     ssh_keys: Option<Value>,
     other_computers: Option<Value>,
+    shown_grants: Option<Value>,
+    shown_grants_incomplete: Option<Value>,
 }
 
 impl Members {
@@ -193,6 +201,8 @@ impl Members {
             ssh_keys: list(self.ssh_keys, "ssh_keys")?.map(|values| decode_rows(values, "ssh key")),
             other_computers: list(self.other_computers, "other_computers")?
                 .map(|values| decode_rows(values, "computer")),
+            reported: super::reported::decode(self.shown_grants),
+            shown_grants_incomplete: self.shown_grants_incomplete == Some(Value::Bool(true)),
         }))
     }
 }

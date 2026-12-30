@@ -236,6 +236,11 @@ fn the_start_says_nothing_for_half_a_second() {
 #[test]
 fn a_break_of_less_than_two_seconds_changes_nothing_above_the_status_bar() {
     let mut rt = workspace("Focus");
+    // Some panes here still wait for their first answer.
+    rt.update(|s, _| crate::panes::first_picture::play(s));
+    settle(&mut rt, 2);
+    rt.frame(0.5);
+    settle(&mut rt, 2);
     let (before, checks) = (sight(&rt), rt.state.service.hint_checks);
     assert!(before.len() > 10);
     breaks(&mut rt);

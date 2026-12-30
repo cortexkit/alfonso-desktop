@@ -111,11 +111,7 @@ async fn call<T: DeserializeOwned>(
 }
 
 fn options(op: Op) -> subc_client_rs::CallOptions {
-    // The operator prompt can still be open after a normal read times out.
-    match op {
-        Op::ArchiveDelete | Op::AgentArchive | Op::AgentRestore => super::confirmation_options(),
-        _ => call_options(),
-    }
+    super::operation_options(op, call_options(), None)
 }
 
 fn operation(op: Op, target: &str, choice: &str) -> Operation {

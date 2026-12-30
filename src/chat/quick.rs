@@ -491,6 +491,7 @@ pub(super) fn composer(s: &InWindow, pane: u64, side: f32, column: f32, c: &Tone
             wake_note: None,
             tray: super::files::tray(
                 s,
+                pane,
                 ChatRef::Quick(chat),
                 &files.staged,
                 &files.lost,
@@ -621,7 +622,7 @@ fn refused(
     files
         .iter()
         .filter(|file| !accepts.is_some_and(|accepts| quick::send::accepted(file, accepts)))
-        .map(|file| format!("{} \u{b7} the model can\u{2019}t take this file", file.name))
+        .map(|file| alfonso_core::panes::chat_files::quick_file_refusal(&file.name))
         .collect()
 }
 

@@ -324,11 +324,11 @@ impl Live {
             return;
         };
         let body: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
+        let mut params = params(&body);
+        data.approval_declarations()
+            .add_recovery(write.conn(), &mut params);
         self.runtime.spawn(async move {
-            if let Err(error) = write
-                .call(Op::ConsentAnswer, &params(&body), call_options())
-                .await
-            {
+            if let Err(error) = write.call(Op::ConsentAnswer, &params, call_options()).await {
                 alfonso_core::log_line!(
                     "approval key: the card's choice wasn't recorded on {computer}: {error}"
                 );

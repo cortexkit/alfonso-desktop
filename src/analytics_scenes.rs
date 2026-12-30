@@ -648,7 +648,7 @@ pub(crate) fn live_analytics_readings(s: &mut App, large_estimate: bool) {
     // A report is kept by how its rows are read as well: a chart reads them
     // bucket by bucket, a table or a ranked list only sums them. The scene
     // answers both, since which one a pane asks depends on the split shown.
-    let fleet = Analytics::default();
+    let fleet = Analytics::this_computer();
     let both = [RowUse::Buckets, RowUse::Totals];
     for row_use in both {
         add(
@@ -682,7 +682,7 @@ pub(crate) fn live_analytics_readings(s: &mut App, large_estimate: bool) {
             include_bytes!("../fixtures/analytics-reads-v4/attribution-filter.json").as_slice(),
         ),
     ] {
-        let mut page = Analytics::default();
+        let mut page = Analytics::this_computer();
         page.drill(filter, &Key::Named(value.into()));
         let answer = report(bytes).expect("pinned Analytics page report");
         for row_use in both {

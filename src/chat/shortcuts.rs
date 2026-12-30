@@ -48,6 +48,11 @@ pub(crate) fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return false;
     };
     let chat = chat.as_ref();
+    if let ChatRef::Agent(agent) = chat
+        && s.data.archived_place(agent).is_some()
+    {
+        return false;
+    }
     // In the message box the model's chord records a voice message where
     // the box offers one; from the chat itself it still opens the picker.
     if command == chat_ring::Key::Model && in_box(s, pane, chat, tx) {

@@ -25,11 +25,6 @@ use crate::wire::paired_approval::tap_key;
 mod said;
 pub use said::said;
 
-/// Whether the app shows permissions that count on several computers, on
-/// cards, in reviews and on the Permissions page. A test or a named picture
-/// shows its own made-up ones ([`Switched::sample`]).
-pub use crate::permission_sign::{OFFERED, offered};
-
 /// Whether the services on this computer know a second key, by the list of
 /// its modules: the Credential Vault, which keeps one, and Connected Devices,
 /// which registers it.
@@ -40,14 +35,14 @@ pub fn second_key_served(catalog: &subc_client_rs::CatalogList) -> Served {
     }
 }
 
-/// Something shown only while [`offered`], or as a sample.
+/// A permission view can show sample content, but only live content can sign.
 #[derive(Clone, Debug)]
-pub struct Switched<T> {
+pub struct Presented<T> {
     held: Option<T>,
     sample: bool,
 }
 
-impl<T> Default for Switched<T> {
+impl<T> Default for Presented<T> {
     fn default() -> Self {
         Self {
             held: None,
@@ -56,8 +51,8 @@ impl<T> Default for Switched<T> {
     }
 }
 
-impl<T> Switched<T> {
-    /// Made-up content, shown whether or not the app offers the real one.
+impl<T> Presented<T> {
+    /// Made-up content for a picture.
     pub fn sample(held: T) -> Self {
         Self {
             held: Some(held),
@@ -65,7 +60,7 @@ impl<T> Switched<T> {
         }
     }
 
-    /// What the app itself holds, shown only while it offers it.
+    /// What the app holds from a live reply.
     pub fn real(held: T) -> Self {
         Self {
             held: Some(held),
@@ -78,11 +73,11 @@ impl<T> Switched<T> {
     }
 
     pub fn get(&self) -> Option<&T> {
-        self.held.as_ref().filter(|_| offered() || self.sample)
+        self.held.as_ref()
     }
 
     pub fn get_mut(&mut self) -> Option<&mut T> {
-        self.held.as_mut().filter(|_| offered() || self.sample)
+        self.held.as_mut()
     }
 }
 
@@ -352,8 +347,9 @@ pub fn unsigned(why: Refusal, on: &At<'_>) -> String {
 }
 
 /// The end of the line under the first everyday permission: the check that
-/// gives it also lets later ones be given by the press alone.
-pub const PRESS_ENOUGH: &str = "From then on, a press is enough for everyday permissions.";
+/// gives it lets later everyday permissions use the second key, which signs
+/// without asking.
+pub const PRESS_ENOUGH: &str = "From then on, everyday permissions don’t need this check.";
 
 /// On the card, once a press alone turned out not to be enough. Its row shows
 /// the mark for the check from then on.

@@ -112,7 +112,7 @@ fn words(card: &Card) -> Vec<String> {
     words.extend(card.notes.iter().cloned());
     for line in &card.computers {
         words.push(line.word.into());
-        words.extend(line.reason.map(str::to_owned));
+        words.extend(line.reason.iter().cloned());
     }
     words
 }

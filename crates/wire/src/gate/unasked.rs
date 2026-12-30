@@ -31,11 +31,10 @@ const fn every(kind: &'static str, why: &'static str) -> Unasked {
 const SIGNS: &str = "Nothing is sent without a signature, and this app's signer has the system \
                      verify it's the person before each one.";
 
-/// Operations whose press opens "Verify it's you" itself, always, before
-/// anything is sent. Asking first would ask the person twice for one press.
-/// Only checks this app opens are here. Where a module asks, whether it does
-/// depends on its version and on what the computer can check, which the app
-/// doesn't know at the press; those are asked about like any other.
+/// Operations whose press always opens "Verify it's you" before changing
+/// anything. Asking first would ask the person twice for one press.
+/// A module's check only qualifies if its operation cannot change anything
+/// without the check, on every version that serves it and at every safety level.
 pub const VERIFIES: &[Unasked] = &[
     every(
         super::REVIEW_APPROVE,
@@ -43,10 +42,26 @@ pub const VERIFIES: &[Unasked] = &[
     ),
     every("presence.approve", SIGNS),
     every("vault_card.allow", SIGNS),
+    every(
+        "recovery_transfer.allow",
+        "The giving vault must advertise this method on the current connection. It asks the person \
+         itself, naming what is given to whom, so a press by another program gives nothing away.",
+    ),
     every("fleet_secret_card.allow", SIGNS),
     every("settings_card.approve", SIGNS),
     every("lasting_card.allow", SIGNS),
     every("lasting_review.apply", SIGNS),
+    every(
+        crate::wire::start_anew::KIND,
+        "The vault verifies it's the person before anything changes, at every safety level, \
+         even when it has no identity item. An assistive press on its own changes nothing.",
+    ),
+    Unasked {
+        kind: crate::wire::shared_permissions_use::KIND,
+        choice: Some("allow"),
+        why: "Allow them here lets the vault verify it's the person before restoring access. \
+              If there's nothing to verify, the request changes nothing.",
+    },
     Unasked {
         kind: "fleet.setting_publish",
         choice: Some("publish"),
@@ -121,10 +136,16 @@ pub const THIS_APP: &[Unasked] = &[
     ),
 ];
 
+/// A pending removal can be abandoned, but never confirmed, by this exception.
+pub const CANCELS_REMOVAL: &[Unasked] = &[every(
+    "callosum.device_removal_other_cancel",
+    "It stops a removal that hasn't been confirmed. It can't remove a device.",
+)];
+
 /// Why an assistive press may do `operation` unasked, if it may.
 /// `connected`: whether the app has its connection now, at the press.
 pub fn why(operation: &Operation, connected: bool) -> Option<&'static str> {
-    let always = VERIFIES.iter().chain(THIS_APP);
+    let always = VERIFIES.iter().chain(THIS_APP).chain(CANCELS_REMOVAL);
     let unconnected = WITHOUT_CONNECTION.iter().filter(|_| !connected);
     always
         .chain(unconnected)
@@ -171,12 +192,39 @@ mod tests {
 
     #[test]
     fn no_kind_has_two_reasons() {
-        let mut kinds: Vec<_> = [VERIFIES, WITHOUT_CONNECTION, THIS_APP]
+        let mut kinds: Vec<_> = [VERIFIES, WITHOUT_CONNECTION, THIS_APP, CANCELS_REMOVAL]
             .into_iter()
             .flatten()
             .map(|row| row.kind)
             .collect();
         kinds.sort_unstable();
         assert!(kinds.windows(2).all(|pair| pair[0] != pair[1]), "{kinds:?}");
+    }
+
+    #[test]
+    fn device_removal_only_lets_cancel_pass_without_assistive_confirmation() {
+        for connected in [true, false] {
+            assert!(
+                why(
+                    &operation("callosum.device_removal_other_cancel", ""),
+                    connected
+                )
+                .is_some()
+            );
+            assert!(
+                why(
+                    &operation("callosum.device_removal_other_start", ""),
+                    connected
+                )
+                .is_none()
+            );
+            assert!(
+                why(
+                    &operation("callosum.device_removal_other_confirm", ""),
+                    connected
+                )
+                .is_none()
+            );
+        }
     }
 }

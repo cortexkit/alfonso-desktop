@@ -161,7 +161,7 @@ fn hold(rt: &mut Runtime<App>) {
 fn type_code(rt: &mut Runtime<App>) {
     let pane = pane_id(rt);
     let field = format!("desktop-{pane}-field-Code");
-    // Without it the digits would be the keys of the switches in the list.
+    // Without it, what is typed would be the keys of the list.
     assert!(
         super::account::has_keyboard(rt, &field),
         "the code goes to its field"

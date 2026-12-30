@@ -71,6 +71,40 @@ fn open_again_decodes_both_closed_reads_and_the_open_reads_and_lists() {
 }
 
 #[test]
+fn parked_recording_reads_as_open_in_get_and_pending_list() {
+    let open = asks::open_reply(&body(&recording!("get-parked")))
+        .unwrap()
+        .unwrap();
+    let (listed, errors) = asks::pending(&body(&recording!("list-after-parking"))).unwrap();
+    assert!(errors.is_empty());
+    let row = listed
+        .iter()
+        .find(|row| row.ask.id == "ask-open-again-park")
+        .unwrap();
+    assert_eq!(open.ask.id, row.ask.id);
+    assert_eq!(open.revision, 2);
+    assert_eq!(row.revision, 2);
+    assert_eq!(
+        open.ask.kept.as_ref().and_then(|mark| mark.note.as_deref()),
+        Some("After review")
+    );
+    assert_eq!(
+        row.ask.kept.as_ref().and_then(|mark| mark.note.as_deref()),
+        Some("After review")
+    );
+    assert_eq!(
+        open.ask
+            .reopening
+            .previous
+            .as_ref()
+            .unwrap()
+            .answer
+            .as_deref(),
+        Some("Settings")
+    );
+}
+
+#[test]
 fn open_again_reads_every_success_and_refusal() {
     for (recording, previous, answer) in [
         (

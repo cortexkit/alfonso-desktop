@@ -1138,11 +1138,7 @@ pub async fn send_share(
 /// How long a change to a share waits: turning one on asks the person at
 /// this computer first, turning one off doesn't.
 fn sharing_options(enabled: bool) -> CallOptions {
-    if enabled {
-        super::confirmation_options()
-    } else {
-        call_options()
-    }
+    super::operation_options(Op::CallosumSharingSet, call_options(), Some(enabled))
 }
 
 /// Runs the same sharing request and decoder with a supplied sender.
@@ -1843,6 +1839,23 @@ mod tests {
         assert!(rows > 0, "the samples list devices");
     }
 
+    #[test]
+    fn own_app_key_devices_read_keeps_the_device() {
+        let sample: Value =
+            serde_json::from_str(fixture!("own-app-key-v1-pretag/devices-read.json")).unwrap();
+        let reply = &sample["reply"];
+        assert!(reply["devices"][0]["own_app"].is_object());
+        for body in [reply.clone(), serde_json::json!({"result": reply})] {
+            let (inventory, unreadable) = inventory(&serde_json::to_vec(&body).unwrap()).unwrap();
+            assert!(unreadable.is_empty(), "{unreadable:?}");
+            assert_eq!(inventory.devices.len(), 1);
+            assert_eq!(
+                inventory.devices[0].fingerprint,
+                "648aa5c579fb30f38af744d97d6ec840"
+            );
+        }
+    }
+
     fn recorded_device_reply(name: &str) -> Value {
         let vectors: Value =
             serde_json::from_str(fixture!("app-version-v1/devices-read.json")).unwrap();
@@ -2532,7 +2545,7 @@ mod tests {
     #[test]
     fn an_unpaired_hub_says_why_it_is_not_paired() {
         let cases: Value =
-            serde_json::from_str(fixture!("hub-conflicts-v1.3-pretag/cases-v1.3.json")).unwrap();
+            serde_json::from_str(fixture!("hub-conflicts-v1.3/cases-v1.3.json")).unwrap();
         for reason in ["never_paired", "unpaired", "removed"] {
             let held = read(&cases[reason]);
             assert_eq!(held.hub, None);
@@ -2551,7 +2564,7 @@ mod tests {
     #[test]
     fn this_computer_says_when_another_one_uses_its_identity() {
         let cases: Value =
-            serde_json::from_str(fixture!("devices-identity-in-use-v1-pretag/cases.json")).unwrap();
+            serde_json::from_str(fixture!("devices-identity-in-use-v1/cases.json")).unwrap();
         let mut reply = cases["cases"][0]["reply"].clone();
         assert!(read(&reply).identity_in_use_elsewhere);
         for other in [Value::Null, false.into(), "true".into(), 1.into()] {
@@ -2564,7 +2577,7 @@ mod tests {
     #[test]
     fn a_computer_says_why_pairing_with_all_leaves_it_out() {
         let cases: Value =
-            serde_json::from_str(fixture!("devices-batch-left-out-v1-pretag/cases.json")).unwrap();
+            serde_json::from_str(fixture!("devices-batch-left-out-v1/cases.json")).unwrap();
         let held = read(&cases["cases"][0]["reply"]);
         assert_eq!(
             held.devices[0].batch_left_out.as_deref(),

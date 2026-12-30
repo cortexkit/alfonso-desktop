@@ -117,6 +117,9 @@ pub struct Entry {
     pub refused: Vec<Fact>,
     /// What was answered, in the words every app of the person uses.
     pub answer: String,
+    /// The lasting permission's label, when the generic `answer` (such as
+    /// "Always allowed") and the facts do not already say what it covers.
+    pub answer_label: Option<String>,
     /// Whether the answer left a permission behind that outlasts the one
     /// call.
     pub standing: bool,
@@ -164,6 +167,8 @@ pub struct Fact {
     pub value: String,
     /// The value is a command.
     pub code: bool,
+    /// Arguments are already quoted by Approvals, one per line.
+    pub argument_lines: bool,
 }
 
 /// Who answered, and from where.
@@ -241,17 +246,64 @@ fn texts(value: &Value, member: &str) -> Vec<String> {
 
 fn facts(value: &Value, member: &str) -> Vec<Fact> {
     let list = value.get(member).and_then(Value::as_array);
+    let words = value["words"][member].as_array();
     list.into_iter()
         .flatten()
-        .filter_map(|pair| {
+        .enumerate()
+        .filter_map(|(index, pair)| {
             let (label, value) = (text(pair, "label"), text(pair, "value"));
+            // The label in `words` tells us how to lay out the served English
+            // text, even when the app has no translation for that label.
+            let argument_lines = words.and_then(|rows| rows.get(index)).is_some_and(|row| {
+                row["label"]["module"] == "cingulate" && row["label"]["code"] == "arguments"
+            });
             (label.is_some() || value.is_some()).then(|| Fact {
                 label: label.unwrap_or_default(),
                 value: value.unwrap_or_else(|| "—".into()),
                 code: yes(pair, "code"),
+                argument_lines,
             })
         })
         .collect()
+}
+
+/// A lasting file or tool answer can name the permission more precisely than
+/// the short result on the row. Keep the label unless the facts already say
+/// what it covers or the label only repeats that result.
+fn tool_permission_answer(
+    value: &Value,
+    choice: &Value,
+    facts: &[Fact],
+    details: &[Fact],
+    answer: &str,
+) -> Option<String> {
+    if value["kind"] != "tool_permission"
+        || choice["effect"] != "grant"
+        || !yes(choice, "standing")
+        || facts
+            .iter()
+            .chain(details.iter())
+            .any(|fact| fact.label == "Covers")
+    {
+        return None;
+    }
+    let label = text(choice, "label")?;
+    let normalized = label.trim_end_matches('.');
+    let answer = answer.trim_end_matches('.');
+    if normalized.eq_ignore_ascii_case(answer)
+        || [("Allow", "Allowed"), ("Always allow", "Always allowed")]
+            .into_iter()
+            .any(|(press, result)| {
+                normalized.strip_prefix(press).is_some_and(|rest| {
+                    (rest.is_empty() || rest.starts_with(' '))
+                        && answer.strip_prefix(result) == Some(rest)
+                })
+            })
+    {
+        None
+    } else {
+        Some(label)
+    }
 }
 
 /// Reads one entry, or says what it lacks.
@@ -264,6 +316,10 @@ fn entry(value: &Value) -> Result<Entry, &'static str> {
     let agent = text(subject, "agentId");
     let mut about = texts(value, "about");
     about.retain(|id| Some(id) != agent.as_ref());
+    let subject_facts = facts(value, "facts");
+    let details = facts(value, "details");
+    let answer = text(choice, "answer").ok_or("no answer")?;
+    let answer_label = tool_permission_answer(value, choice, &subject_facts, &details, &answer);
     Ok(Entry {
         id: text(value, "id").ok_or("no id")?,
         answered_at_ms: answered_at_ms.ok_or("no time")?,
@@ -282,10 +338,11 @@ fn entry(value: &Value) -> Result<Entry, &'static str> {
             .ok_or("nothing that says what was asked")?,
         prompt: text(value, "prompt").unwrap_or_default(),
         service: text(target, "id").or_else(|| text(target, "service")),
-        facts: facts(value, "facts"),
-        details: facts(value, "details"),
+        facts: subject_facts,
+        details,
         refused: facts(value, "refused"),
-        answer: text(choice, "answer").ok_or("no answer")?,
+        answer,
+        answer_label,
         standing: yes(choice, "standing"),
         picked: texts(value, "picked"),
         answered_by: AnsweredBy {
@@ -386,8 +443,14 @@ pub fn read_outcome(reply: Result<Vec<u8>, CallError>) -> Result<Page, Failure> 
 }
 
 /// Reads one page from the computer `conn` reaches.
-pub async fn read(conn: &Conn, query: &Query, before: Option<&str>) -> Result<Page, Failure> {
-    let params = query.params(before);
+pub async fn read(
+    conn: &Conn,
+    query: &Query,
+    before: Option<&str>,
+    declarations: super::consent::Features,
+) -> Result<Page, Failure> {
+    let mut params = query.params(before);
+    declarations.add_recovery(conn, &mut params);
     read_outcome(
         conn.call(Op::ConsentHistory, &params, super::call_options())
             .await,
@@ -415,7 +478,7 @@ pub fn delete_params() -> Value {
 
 /// Approvals waits for the person's check before it answers.
 pub fn delete_options() -> CallOptions {
-    super::confirmation_options()
+    super::operation_options(Op::ConsentHistoryDelete, super::call_options(), None)
 }
 
 /// What the answer to a deletion means.
@@ -443,5 +506,8 @@ pub fn deletion(reply: Result<Vec<u8>, CallError>) -> Deletion {
     outcome
 }
 
+#[cfg(test)]
+#[path = "consent/folder_choice/history_tests.rs"]
+mod folder_choice_history_tests;
 #[cfg(test)]
 mod tests;

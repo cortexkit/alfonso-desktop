@@ -17,13 +17,14 @@ use alfonso_core::panes::cache::{
 use alfonso_core::panes::context as context_rules;
 use alfonso_core::panes::empty::Empty;
 use alfonso_core::wire::quick_chat::QuickChatKey;
-use alfonso_core::wire::steps::history::Loaded;
+use alfonso_core::wire::steps::{Bar, history::Edge};
 use rune::{
     Color, Cursor, El, Key, KeyEvent, Mods, Shape, TextStyle, Tx, canvas_with, col, el, row, text,
 };
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use super::{About, Drawn, room};
 use crate::dialog::line_width;
@@ -550,12 +551,12 @@ fn line(words: impl Into<String>, size: f32, height: f32, weight: f32, colour: C
 
 /// The parts of a cache drawing that differ between the design sample, a
 /// live Alfonso and a quick session.
-struct Source<'a> {
+struct Source {
     key: String,
     /// The newest steps, in time order.
     recent: Vec<Step>,
     /// What was read of the stored steps, for those before them.
-    stored: Option<&'a Loaded>,
+    stored: Option<(Arc<Vec<Bar>>, Edge)>,
     /// Whose stored steps those are.
     whose: Whose,
     subject: Subject,
@@ -783,7 +784,16 @@ pub fn pane(s: &InWindow, pane: u64, agent: &Agent) -> Option<Drawn> {
     // Rune measures the sheet before the first frame is shown. Guessing a
     // size here builds a whole turn table even for the short Focus strip.
     let size = room(pane)?;
-    let turns = s.agent_model(&agent.id).turns();
+    let full = CacheRep::for_size(size[0], size[1], CARD_AROUND, GRID_GAP) == CacheRep::Full;
+    let details = full || s.window().panes.cache.picked.contains_key(&agent.id);
+    let subject_model = s.agent_model(&agent.id);
+    let form = s.data.cache_form(&agent.id);
+    let waiting_for_details = full && !s.sample() && form.only_compact;
+    let turns = if waiting_for_details {
+        &[][..]
+    } else {
+        subject_model.turns()
+    };
     let subject = if s.sample() {
         Subject::Sample
     } else {
@@ -806,18 +816,25 @@ pub fn pane(s: &InWindow, pane: u64, agent: &Agent) -> Option<Drawn> {
         rules::turn_views(turns).collect()
     };
     let recent = rules::agent_steps(turns, &s.data.cache_reasons(&views));
-    let stored = if s.sample() {
+    let stored = if s.sample() || waiting_for_details {
         None
+    } else if form.bars {
+        Some(s.data.compact_cache(&agent.id).map_or_else(
+            || (Arc::default(), Edge::More),
+            |stored| (stored.older().clone(), stored.edge()),
+        ))
     } else {
-        s.data.loaded_steps(&agent.id)
+        s.data
+            .loaded_steps(&agent.id)
+            .map(|stored| (stored.older().clone(), stored.edge()))
     };
     // Why a live Alfonso has no step yet is read only while it has none.
     if recent.is_empty()
-        && stored.is_none_or(|stored| stored.older().is_empty())
+        && stored.as_ref().is_none_or(|(older, _)| older.is_empty())
         && subject == Subject::Alfonso
         && let Some(notice) = s.data.cache_notice(&agent.id)
     {
-        drew(s, pane, &agent.id, views);
+        drew(s, pane, &agent.id, views, full, details);
         return Some(super::notice(s, pane, Component::Cache, notice));
     }
     let drawn = draw(
@@ -838,7 +855,7 @@ pub fn pane(s: &InWindow, pane: u64, agent: &Agent) -> Option<Drawn> {
         },
     );
     views.extend(older_views(s, pane));
-    drew(s, pane, &agent.id, views);
+    drew(s, pane, &agent.id, views, full, details);
     Some(drawn)
 }
 
@@ -894,7 +911,7 @@ pub(super) fn quick(s: &InWindow, pane: u64, about: &About, headed: bool) -> Opt
         Source {
             key: quick_subject(pane),
             recent: rules::stored_steps(stored.newest()),
-            stored: Some(stored),
+            stored: Some((stored.older().clone(), stored.edge())),
             whose: Whose::Quick(chat.clone()),
             subject,
             tint: accent(None, &s.palette).color(),
@@ -916,22 +933,26 @@ pub(super) fn scroll_key(pane: u64) -> String {
     table::list_key(pane, &quick_subject(pane))
 }
 
-fn drew(s: &InWindow, pane: u64, key: &str, views: Vec<ViewRef>) {
+fn drew(s: &InWindow, pane: u64, key: &str, views: Vec<ViewRef>, full: bool, details: bool) {
     let mut demands = s.window().panes.cache.demands.borrow_mut();
     if views.is_empty() && s.sample() {
         demands.remove(&pane);
         return;
     }
     let measured = rules::ReadDemand { views };
-    if !demands
-        .get(&pane)
-        .is_some_and(|demand| demand.key == key && *demand.measured == measured)
-    {
+    if !demands.get(&pane).is_some_and(|demand| {
+        demand.key == key
+            && demand.full == full
+            && demand.details == details
+            && *demand.measured == measured
+    }) {
         demands.insert(
             pane,
             Demand {
                 key: key.to_owned(),
                 measured: Rc::new(measured),
+                details,
+                full,
             },
         );
         s.wake_for_poll();
@@ -959,10 +980,11 @@ fn draw(s: &InWindow, pane: u64, [w, h]: [f32; 2], source: Source) -> Drawn {
         (_, stored) => Ledger::live(
             cache.ledger.as_deref(),
             stored
-                .map(|stored| stored.older().clone())
+                .as_ref()
+                .map(|(older, _)| older.clone())
                 .unwrap_or_default(),
             recent,
-            stored.map(Loaded::edge),
+            stored.map(|(_, edge)| edge),
         ),
     });
     if ledger.is_empty() {

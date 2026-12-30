@@ -50,6 +50,7 @@ pub(crate) const CLOSE: &str = "removal-review-close";
 pub(crate) const LIST_ONLY: &str = "removal-review-list-only";
 pub(crate) const TRY_REVIEW: &str = "removal-review-try-again";
 pub(crate) const STOP_CLOSE: &str = "removal-review-stop-close";
+pub(crate) const DETAILS: &str = "removal-review-details";
 /// The count of checked groups beside the buttons.
 pub(crate) const COUNT: &str = "removal-review-count";
 
@@ -257,7 +258,21 @@ impl Hosted {
             Shown::Stopped {
                 text,
                 offers_new_review: true,
+                ..
             } => stopped_frame(s, &draw.title, text, draw.opening, Some(draw.revision)),
+            Shown::Stopped {
+                text,
+                blocked_id: Some(id),
+                ..
+            } => {
+                let words = blocker_words(s, id).unwrap_or_else(|| text.clone());
+                let mut frame = stop(s, &draw, &words, false, None);
+                if let Some(action) = details_button(s, id, draw.opening, Some(draw.revision)) {
+                    frame.foot.actions.push(action);
+                    frame.focus_surface = false;
+                }
+                frame
+            }
             Shown::Refused { text, cannot_ask }
                 if *cannot_ask && crate::ui::setup_offer::can_offer(s) =>
             {
@@ -319,8 +334,13 @@ impl Hosted {
         match review.confirmation {
             Confirmation::Counting => {}
             Confirmation::Checking(words) => body = body.child(plain(words, TEXT, p.ink_2)),
-            Confirmation::Ready { summary } => {
-                body = body.child(plain(summary, TEXT, p.ink_2).key("removal-review-summary"));
+            // Keeps the line's place, so that nothing moves with each box.
+            Confirmation::Ready { .. } => {
+                body = body.child(
+                    plain("\u{a0}", TEXT, p.ink_2)
+                        .key("removal-review-ready")
+                        .a11y_hidden(),
+                );
             }
         }
         let mut foot = Foot::new([]);
@@ -362,6 +382,91 @@ fn top(s: &mut App, window: WindowId) -> Option<&mut Hosted> {
         Dialog::RemovalReview(hosted) => Some(&mut **hosted),
         _ => None,
     }
+}
+
+fn blocker<'a>(s: &'a App, id: &str) -> Option<(&'a str, bool)> {
+    let agent = s.agent(id)?;
+    let name = s
+        .data
+        .fleet
+        .agents
+        .get(id)
+        .map(|agent| agent.display_name.as_str())
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or(agent.name.as_str());
+    (!name.trim().is_empty()).then_some((
+        name,
+        agent
+            .place
+            .as_ref()
+            .is_some_and(|place| place.is_archived()),
+    ))
+}
+
+pub(super) fn blocker_words(s: &App, id: &str) -> Option<String> {
+    let (name, archived) = blocker(s, id)?;
+    Some(if archived {
+        format!(
+            "{name} is archived, but still belongs to this project. Bring {name} back to move it, or retire it. Nothing was removed."
+        )
+    } else {
+        format!(
+            "{name} still works on this project. Move or retire {name} before removing the project. Nothing was removed."
+        )
+    })
+}
+
+/// A navigation action for a Fonso whose details or archived card can open.
+pub(super) fn details_button(
+    s: &App,
+    id: &str,
+    opening: u64,
+    revision: Option<u64>,
+) -> Option<FootAction> {
+    let (name, archived) = blocker(s, id)?;
+    if !archived && !dialog::details::can_open(s, id) {
+        return None;
+    }
+    let words = if archived {
+        format!("Show {name} in Fleet")
+    } else {
+        format!("Open {name}’s details")
+    };
+    let id = id.to_owned();
+    Some(foot_action(s, DETAILS, &words, Weight::Primary).bind(|button| {
+        // The refusal arrives after the dialog already gave Close the keyboard.
+        button.help(words).cursor(Cursor::Pointer).focusable(true).tab_index(BODY_TAB)
+            .press_on_return().autofocus()
+            .on_mount(|_: &mut App, tx: &mut Tx| crate::ui::focus_when_shown(tx, DETAILS))
+            .on_press(move |s: &mut App, tx: &mut Tx| {
+                if tx.key_repeat() || blocker(s, &id).is_none_or(|(_, now)| now != archived)
+                    || (!archived && !dialog::details::can_open(s, &id)) {
+                    return;
+                }
+                let window = s.windows.id_of(tx.window_key());
+                let current = match s.windows.get(window).dialog.as_ref() {
+                    Some(Dialog::RemoveRegistration(opened)) if opened.number == opening && revision.is_none() => {
+                        matches!(&opened.stage,
+                            super::Stage::Blocked { id: current, .. }
+                            | super::Stage::ReviewStopped(alfonso_core::panes::projects::removal::editor::Stop::Blocked { id: Some(current), .. }) if current == &id)
+                    }
+                    Some(Dialog::RemovalReview(hosted)) => {
+                        let draw = hosted.picture();
+                        draw.opening == opening && Some(draw.revision) == revision
+                            && matches!(draw.shown, Shown::Stopped { blocked_id: Some(current), .. } if current == id)
+                    }
+                    _ => false,
+                };
+                if current {
+                    if archived {
+                        dialog::close(s, tx);
+                        crate::panes::fleet::archived::open_fonso(s, &id, tx);
+                    } else {
+                        dialog::details::open(s, &id, tx);
+                    }
+                }
+            })
+    }).for_review(opening, revision.unwrap_or(0), None, None, true))
 }
 
 pub(super) fn stopped_at(

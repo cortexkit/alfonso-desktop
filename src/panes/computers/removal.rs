@@ -1,159 +1,172 @@
-//! Removing a computer or a phone from the account: the button on its open
-//! row, the dialog that asks, follows and names the keys to change, and the
-//! line in Sign-ins & keys that leads back to those keys. What each says and
-//! offers is core's (`alfonso_core::panes::computers::removal`).
-//!
-//! The pages aren't connected yet, so people don't get them ([`offered`]).
-//! Each press that would send something passes the input gate and ends in
-//! [`wire::send`], which does nothing.
+//! Opens and controls the account-removal dialog. Its state can outlive any
+//! one window; only a press in the window drawing it can change the account.
 
-use std::mem::{Discriminant, discriminant};
-
+use alfonso_core::gate::Operation;
 use alfonso_core::panes::computers::desktop::Way;
-use alfonso_core::panes::computers::removal::{
-    self as rules, Act, Button, Device, KeyRow, Keys, Kind, Part, Removal, State,
+use alfonso_core::panes::computers::removal::flow::{
+    Cancel, Confirm, Flow, Saved, Step,
+    words::{self, Action},
 };
-use alfonso_core::panes::device_approvals as approvals;
-use alfonso_core::wire::device_approvals::{Card, Decision, Kind as CardKind};
+use alfonso_core::panes::computers::removal::{self as rules, Device, Kind};
+use alfonso_core::wire::device_removal::{self, Phase};
 use rune::text::Span;
-use rune::{El, TextStyle, Tx, col, row, text};
+use rune::{El, Tx, col, row, text};
 
-use super::{Control, control, pane_key, unpair, visible_open};
+use super::{Control, control, unpair, visible_open};
 use crate::dialog::one_holder::{By, Handed, Held};
-use crate::dialog::{self, BODY_TAB, Dialog, Foot, FootAction, Frame, Ground, Head, SURFACE};
-use crate::icons::CHEVRON_DOWN;
+use crate::dialog::{self, Dialog};
 use crate::palette::Palette;
 use crate::shown::Shown;
-use crate::source::computer_removal::{self as wire, Request};
+use crate::source::computer_removal as source;
 use crate::state::{App, InWindow, WindowId};
-use crate::ui::action::{self, Size, Weight};
-use crate::ui::scale::{
-    CODE_SMALL, CONTROL_REGULAR, CONTROL_SMALL, QUESTION, RADIUS_CARD, RADIUS_CONTROL, S2, S4, S6,
-    S8, S10, S12, S16, TITLE,
-};
-use crate::ui::{icon, key_cap, pressable};
-use crate::views::Component;
+use crate::ui::action::Size;
+use crate::ui::scale::{QUESTION, S4, S6};
+use crate::ui::{key_cap, pressable};
 
+mod checklist;
+mod drawing;
+pub(crate) use checklist::keys_lines;
+pub(crate) use drawing::draw;
 pub(crate) mod scenes;
 #[cfg(test)]
 tests_in! { computers: mod tests; }
 
-/// Wide enough for the sentence about signing in on one line with a service's
-/// name in its menu.
-const WIDTH: f32 = 512.;
-/// The dialog's buttons. The gate counts the clicks on whatever starts a
-/// removal under one name, so a double click on one can't press the next.
 const CANCEL: &str = "account-removal-cancel";
 const CLOSE: &str = "account-removal-close";
 const START: &str = "account-removal-start";
+const CONFIRM: &str = "account-removal-confirm";
 const WAY: &str = "account-removal-way";
 
-/// The dialog in one window. The removal itself is the app's
-/// ([`super::State`]), so it goes on when this closes.
 pub struct Opened {
     device: Device,
     way: Way,
-    /// It still asks, and nothing was asked for yet.
     asks: bool,
-    /// Every key to change shows, not only the first.
-    all_keys: bool,
-    /// The step the keyboard was last moved for.
-    step: Option<Discriminant<State>>,
+    return_to: Option<String>,
+    restart_when_cancelled: bool,
+    save_failed: bool,
+    pressed: Option<(String, Move)>,
+    sample_messages: Vec<words::Notice>,
+    checklist: Option<String>,
+    unpair_phone: bool,
 }
 
 impl Opened {
-    fn asking(device: Device, way: Way) -> Self {
+    fn new(device: Device, way: Way, asks: bool, return_to: Option<String>) -> Self {
         Self {
             device,
             way,
-            asks: true,
-            all_keys: false,
-            step: None,
+            asks,
+            return_to,
+            restart_when_cancelled: false,
+            save_failed: false,
+            pressed: None,
+            sample_messages: Vec::new(),
+            checklist: None,
+            unpair_phone: false,
         }
     }
 
-    fn following(removal: &Removal) -> Self {
-        Self {
-            device: removal.device.clone(),
-            way: removal.way,
-            asks: false,
-            all_keys: false,
-            step: Some(discriminant(&removal.state)),
-        }
-    }
-
-    /// The fingerprint of the device it is about.
     pub(crate) fn device(&self) -> &str {
         &self.device.fingerprint
     }
+
+    pub(crate) fn return_focus(&self, s: &App, window: WindowId) -> Option<String> {
+        let key = self.return_to.as_ref()?;
+        if key.starts_with("computers-") && eligible(s, self.device()).is_none() {
+            return s
+                .shown_panes(window)
+                .into_iter()
+                .find(|(_, component)| *component == crate::views::Component::Computers)
+                .map(|(pane, _)| super::pane_key(pane));
+        }
+        Some(key.clone())
+    }
 }
 
-/// A removal the app follows.
-pub(super) struct Followed {
-    removal: Removal,
-    /// The dialog showed how it ended.
-    seen: bool,
-}
-
-/// Whether the app shows any of this: not to people, while the pages aren't
-/// connected ([`rules::OFFERED`]), but in tests and in pictures.
 pub(super) fn offered(s: &App) -> bool {
-    rules::OFFERED || cfg!(any(test, feature = "test-support")) || s.run().uses_sample_data()
+    s.data.device_removal.offered_on.is_some()
 }
 
-fn followed<'a>(s: &'a App, id: &str) -> Option<&'a Removal> {
-    s.panes
-        .computers
-        .removals
-        .iter()
-        .map(|followed| &followed.removal)
-        .find(|removal| removal.device.fingerprint == id)
+fn eligible(s: &App, id: &str) -> Option<Device> {
+    if s.panes.computers.account.pairings_ended.contains(id) || !device_removal::canonical_id(id) {
+        return None;
+    }
+    rules::device(&s.data.computers, id)
 }
 
-/// How the removal of the device `id` stands, if one is followed.
-pub(super) fn state<'a>(s: &'a App, id: &str) -> Option<&'a State> {
-    followed(s, id).map(|removal| &removal.state)
+fn followed<'a>(s: &'a App, id: &str) -> Option<&'a Flow> {
+    s.data.device_removal.flows.get(id)
 }
 
-/// Whether the device `id` is being removed, which turns its row's other
-/// buttons off.
+fn show_followed(flow: &Flow) -> bool {
+    !matches!(
+        flow.step,
+        Step::StartRefused { .. }
+            | Step::State {
+                phase: Phase::Cancelled,
+                ..
+            }
+    )
+}
+
+fn has_row_control(s: &App, id: &str) -> bool {
+    followed(s, id).is_some_and(show_followed) || offered(s) && eligible(s, id).is_some()
+}
+
 pub(super) fn on_way(s: &App, id: &str) -> bool {
-    offered(s) && state(s, id).is_some_and(State::on_way)
+    followed(s, id).is_some_and(Flow::unfinished)
 }
 
-/// What the row of the phone `id` says while it is being removed.
+pub(super) fn status(s: &App, id: &str) -> Option<&'static str> {
+    followed(s, id).and_then(words::row_words)
+}
+
 pub(super) fn phone_summary(s: &App, id: &str) -> Option<String> {
-    offered(s)
-        .then(|| rules::phone_summary(&s.data.computers, id, state(s, id)))
-        .flatten()
+    let device = super::rules::details(s.data.computers.inventory.as_ref(), id)?;
+    Some(format!(
+        "{} · {}",
+        super::rules::platform(device.platform.as_deref().unwrap_or("phone")),
+        status(s, id)?
+    ))
 }
 
-/// The button on the open row of the device `id`, without its key.
 pub(super) fn row_button(s: &InWindow, pane: u64, id: &str) -> El {
     let device = id.to_owned();
+    let key = format!("computers-{pane}-remove-{id}");
+    let focus = key.clone();
+    let following = followed(s, id).is_some_and(show_followed);
     control(
-        rules::button_label(state(s, id)),
+        if following {
+            rules::SHOW
+        } else {
+            rules::REMOVE
+        },
         &Control::Plain,
         Size::Compact,
         &s.palette,
     )
-    .key(format!("computers-{pane}-remove-{id}"))
-    .on_press(move |s: &mut App, tx: &mut Tx| open(s, &device, tx))
+    .key(key)
+    .on_press(move |s: &mut App, tx: &mut Tx| open(s, &device, Some(focus.clone()), tx))
 }
 
-/// The same button with its key, on a row that shows no other: a phone's,
-/// and under the strip that pairs a computer.
 pub(super) fn row_button_alone(s: &InWindow, pane: u64, id: &str) -> Option<El> {
-    (offered(s) && rules::device(&s.data.computers, id).is_some()).then(|| {
-        row().min_w(0.).child(with_cap(
-            row_button(s, pane, id),
-            Some(rules::KEY),
-            &s.palette,
-        ))
+    has_row_control(s, id).then(|| {
+        col()
+            .min_w(0.)
+            .shrink()
+            .gap(S4)
+            .children(
+                (!followed(s, id).is_some_and(show_followed))
+                    .then(|| drawing::paragraph(words::ROW_NOTE, s.palette.ink_3)),
+            )
+            .child(with_cap(
+                row_button(s, pane, id),
+                Some(rules::KEY),
+                &s.palette,
+            ))
     })
 }
 
-/// A row's button with the key that presses it beside it, where it names one.
 pub(super) fn with_cap(button: El, cap: Option<&'static str>, p: &Palette) -> El {
     match cap {
         None => button,
@@ -167,16 +180,14 @@ pub(super) fn with_cap(button: El, cap: Option<&'static str>, p: &Palette) -> El
     }
 }
 
-/// The line in Unpair's question, and under a readied Unpair, whose end
-/// opens the question about the account instead.
 pub(super) fn from_unpair(s: &InWindow, pane: u64, id: &str) -> Option<El> {
-    if !offered(s) {
+    if !offers_instead(s, id) {
         return None;
     }
     let p = &s.palette;
     let (words, way) = rules::FROM_UNPAIR;
     let device = id.to_owned();
-    let way = pressable(
+    let link = pressable(
         text(way)
             .font(QUESTION)
             .color(p.link_ink)
@@ -192,7 +203,12 @@ pub(super) fn from_unpair(s: &InWindow, pane: u64, id: &str) -> Option<El> {
             .wrap(),
         move |s, tx| {
             unpair::put_away(s, pane, tx);
-            open(s, &device, tx);
+            open(
+                s,
+                &device,
+                Some(format!("computers-{pane}-remove-{device}")),
+                tx,
+            );
         },
     );
     Some(
@@ -200,47 +216,37 @@ pub(super) fn from_unpair(s: &InWindow, pane: u64, id: &str) -> Option<El> {
             .min_w(0.)
             .flex_wrap()
             .gap(S4)
-            .child(
-                text(words)
-                    .font(QUESTION)
-                    .color(p.ink_2)
-                    .min_w(0.)
-                    .shrink()
-                    .wrap(),
-            )
-            .child(way),
+            .child(drawing::paragraph(words, p.ink_2))
+            .child(link),
     )
+}
+
+pub(super) fn offers_instead(s: &App, id: &str) -> bool {
+    offered(s) && eligible(s, id).is_some() && !on_way(s, id)
 }
 
 pub(super) fn from_unpair_key(pane: u64) -> String {
     format!("computers-{pane}-unpair-remove-instead")
 }
 
-/// The key of the row's button, and while the open row's device is being
-/// removed the keys of its other buttons, which do nothing then.
 pub(super) fn key(s: &mut App, pane: u64, key: &str, tx: &mut Tx) -> bool {
-    if !offered(s) {
-        return false;
-    }
-    let Some(device) =
-        visible_open(s, tx.window_key(), pane).and_then(|id| rules::device(&s.data.computers, id))
-    else {
+    let Some(id) = visible_open(s, tx.window_key(), pane).map(str::to_owned) else {
         return false;
     };
-    if key == rules::KEY {
-        open(s, &device.fingerprint, tx);
+    if key == rules::KEY && has_row_control(s, &id) {
+        open(s, &id, Some(format!("computers-{pane}-remove-{id}")), tx);
         return true;
     }
-    let of_the_row = match device.kind {
-        Kind::Computer => {
-            matches!(key, "a" | "p" | "m" | "n" | "c" | "r" | "o") || key.parse::<u8>().is_ok()
+    let of_the_row = match followed(s, &id).map(|flow| flow.saved.kind) {
+        Some(device_removal::Kind::Computer) => {
+            matches!(key, "a" | "p" | "m" | "n" | "c" | "r" | "o")
         }
-        Kind::Phone => matches!(key, " " | "v" | "r"),
+        Some(device_removal::Kind::Phone) => matches!(key, " " | "v" | "r"),
+        None => false,
     };
-    of_the_row && on_way(s, &device.fingerprint)
+    of_the_row && on_way(s, &id)
 }
 
-/// The Fonsos whose home is the computer `id`, by name.
 fn fonsos(s: &App, id: &str) -> Vec<String> {
     s.model
         .agents
@@ -250,10 +256,8 @@ fn fonsos(s: &App, id: &str) -> Vec<String> {
         .collect()
 }
 
-/// Opens the dialog about the device `id`: the question, or how its removal
-/// stands. Opening it changes nothing.
-fn open(s: &mut App, id: &str, tx: &mut Tx) {
-    if tx.key_repeat() || crate::gate::strays(s, tx) {
+fn open(s: &mut App, id: &str, return_to: Option<String>, tx: &mut Tx) {
+    if tx.key_repeat() || crate::gate::strays(s, tx) || !has_row_control(s, id) {
         return;
     }
     let here = match s.hand_over(&Held::AccountRemoval(id.to_owned()), By::Press(tx)) {
@@ -265,30 +269,44 @@ fn open(s: &mut App, id: &str, tx: &mut Tx) {
         }
         Handed::There(_) => return,
     };
-    let opened = if let Some(removal) = followed(s, id) {
-        Opened::following(removal)
-    } else {
-        let Some(mut device) = rules::device(&s.data.computers, id) else {
-            return;
-        };
-        if device.kind == Kind::Computer {
-            device.fonsos = fonsos(s, id);
+    let followed = followed(s, id).filter(|flow| show_followed(flow));
+    let asks = followed.is_none();
+    let device = match followed {
+        Some(flow) => Device {
+            fingerprint: id.into(),
+            name: flow.saved.name.clone(),
+            fonsos: Vec::new(),
+            kind: match flow.saved.kind {
+                device_removal::Kind::Computer => Kind::Computer,
+                device_removal::Kind::Phone => Kind::Phone,
+            },
+        },
+        None => {
+            let Some(mut device) = eligible(s, id) else {
+                return;
+            };
+            if device.kind == Kind::Computer {
+                device.fonsos = fonsos(s, id);
+            }
+            device
         }
-        Opened::asking(device, ways(s)[0])
     };
-    let first = if opened.asks { CANCEL } else { SURFACE };
-    s.place_dialog(here, Dialog::AccountRemoval(Box::new(opened)));
-    crate::ui::focus_when_shown(tx, first);
+    s.place_dialog(
+        here,
+        Dialog::AccountRemoval(Box::new(Opened::new(device, ways(s)[0], asks, return_to))),
+    );
+    if asks {
+        source::check_on_open(s, here, id);
+        crate::ui::focus_when_shown(tx, CANCEL);
+    }
     tx.instant();
 }
 
-/// The ways to sign in that the question offers. The app doesn't read which
-/// ones the account has, so it offers all of them.
 fn ways(s: &App) -> Vec<Way> {
     rules::ways(None, s.panes.computers.account.signed_in_by())
 }
 
-fn opened(s: &App, window: WindowId) -> Option<&Opened> {
+pub(crate) fn opened(s: &App, window: WindowId) -> Option<&Opened> {
     match Shown::peek(&s.windows.get(window).dialog) {
         Some(Dialog::AccountRemoval(opened)) => Some(opened),
         _ => None,
@@ -302,606 +320,469 @@ fn opened_mut(s: &mut App, window: WindowId) -> Option<&mut Opened> {
     }
 }
 
-/// The buttons the dialog shows now.
-fn buttons(s: &App, opened: &Opened) -> Vec<Button> {
-    if opened.asks {
-        return rules::ASK.to_vec();
-    }
-    followed(s, opened.device()).map_or_else(Vec::new, |removal| {
-        rules::page(removal, false, s.zone()).buttons
-    })
+#[derive(Clone, Debug, Eq, PartialEq)]
+enum Move {
+    Start {
+        epoch: u64,
+        way: Way,
+    },
+    Retry {
+        epoch: u64,
+        id: String,
+        method: device_removal::Method,
+    },
+    Confirm(Confirm),
+    Cancel(Cancel),
+    NewQuestion,
+    NewBrowser(Cancel),
+    Close,
 }
 
-/// A press on one of the dialog's buttons, which acts only while the dialog
-/// still offers it.
-fn act(s: &mut App, act: Act, tx: &mut Tx) {
+fn begin_press(s: &mut App, key: &str, drawn: Move, tx: &mut Tx) {
     let window = s.windows.id_of(tx.window_key());
-    let Some(shown) = opened(s, window)
-        .filter(|opened| buttons(s, opened).iter().any(|button| button.act == act))
-    else {
+    if let Some(Dialog::AccountRemoval(opened)) =
+        Shown::quiet(&mut s.windows.get_mut(window).dialog).as_mut()
+    {
+        opened.pressed = Some((key.into(), drawn));
+    }
+}
+
+fn movement(s: &App, opened: &Opened, action: Action) -> Option<Move> {
+    let flow = followed(s, opened.device());
+    let offer = s.data.device_removal.offered_on;
+    match action {
+        Action::Close | Action::Done => Some(Move::Close),
+        Action::Cancel if opened.asks => Some(Move::Close),
+        Action::Cancel | Action::Keep => flow?.cancel_drawn().map(Move::Cancel),
+        Action::Confirm => flow?
+            .confirm_drawn(offer.is_some(), s.model.now)
+            .map(Move::Confirm),
+        Action::RetryStart => Some(Move::Retry {
+            epoch: offer?,
+            id: flow?.saved.id.clone(),
+            method: flow?.start_method()?,
+        }),
+        Action::StartAgain => Some(Move::NewQuestion),
+        Action::RetryBrowser => flow?.cancel_drawn().map(Move::NewBrowser),
+    }
+}
+
+fn press(s: &mut App, control: &'static str, action: Option<Action>, drawn: &Move, tx: &mut Tx) {
+    let window = s.windows.id_of(tx.window_key());
+    let Some(shown) = opened(s, window) else {
         return;
     };
-    let (asks, device, way) = (shown.asks, shown.device.clone(), shown.way);
-    match act {
-        Act::Close => dialog::close_pressed(s, tx),
-        Act::Cancel if asks => dialog::close_pressed(s, tx),
-        Act::Cancel => cancel(s, &device.fingerprint, tx),
-        Act::Start => start(s, window, device, way, tx),
-    }
-}
-
-/// Asks for the removal, the first time or once more: each is a press of
-/// its own, and the app never asks again by itself.
-fn start(s: &mut App, window: WindowId, device: Device, way: Way, tx: &mut Tx) {
-    let operation = rules::start(&device.fingerprint, way);
-    if !s.allows(START, &operation, tx) {
+    let current = if let Some(action) = action {
+        movement(s, shown, action)
+    } else {
+        s.data
+            .device_removal
+            .offered_on
+            .filter(|_| shown.asks)
+            .map(|epoch| Move::Start {
+                epoch,
+                way: shown.way,
+            })
+    };
+    if current.as_ref() != Some(drawn) {
         return;
     }
-    let fingerprint = device.fingerprint.clone();
-    follow(s, Removal::asked(device, way));
-    if let Some(opened) = opened_mut(s, window) {
-        opened.asks = false;
-        opened.step = Some(discriminant(&State::Asking));
+    // The pointer can go down before a newer review is drawn. A release must
+    // not use a freshly installed handler for that new review.
+    if tx.press_point().is_some()
+        && !tx.assistive_press()
+        && shown
+            .pressed
+            .as_ref()
+            .is_none_or(|(key, began)| key != control || began != drawn)
+        && matches!(
+            drawn,
+            Move::Confirm(_)
+                | Move::Start { .. }
+                | Move::Retry { .. }
+                | Move::Cancel(_)
+                | Move::NewBrowser(_)
+        )
+    {
+        return;
     }
-    wire::send(s, Request::Start { fingerprint, way });
-    // The button that was pressed is gone.
-    crate::ui::focus(tx, SURFACE);
+    let target = shown.device().to_owned();
+    let device = shown.device.clone();
+    match drawn {
+        Move::Close => {
+            dialog::close_pressed(s, tx);
+        }
+        Move::NewQuestion => {
+            if !offered(s) || eligible(s, &target).is_none() {
+                return;
+            }
+            source::forget(s, &target);
+            source::check_on_open(s, window, &target);
+            if let Some(shown) = opened_mut(s, window) {
+                shown.asks = true;
+            }
+            crate::ui::focus_when_shown(tx, CANCEL);
+        }
+        Move::Start { epoch, way } => {
+            let kind = wire_kind(device.kind);
+            if !eligible(s, &target).is_some_and(|still| still.kind == device.kind)
+                || !source::can_start(s, window, *epoch)
+            {
+                return;
+            }
+            if !s.allows(
+                control,
+                &start_operation(&target, kind, *epoch, method(*way), None),
+                tx,
+            ) {
+                return;
+            }
+            let initial = Saved {
+                id: alfonso_fed::batch::request_id(),
+                target_fingerprint: target.clone(),
+                kind,
+                name: device.name,
+                check_id: source::check_id(s, &target),
+                ended: false,
+            };
+            let sent = source::send_start(s, window, initial, method(*way), *epoch);
+            if sent {
+                source::associate(s, &target);
+            }
+            if let Some(shown) = opened_mut(s, window) {
+                shown.asks = !sent;
+                shown.save_failed = !sent;
+            }
+            if sent {
+                crate::ui::focus_when_shown(tx, CANCEL);
+            }
+        }
+        Move::Retry { epoch, id, method } => {
+            if !source::can_start(s, window, *epoch) {
+                return;
+            }
+            if s.allows(
+                control,
+                &start_operation(&target, wire_kind(device.kind), *epoch, *method, Some(id)),
+                tx,
+            ) {
+                source::retry(s, &target, window, *epoch);
+            }
+        }
+        Move::Confirm(yes) => {
+            if !source::can_start(s, window, yes.epoch) {
+                return;
+            }
+            if followed(s, &target)
+                .and_then(|flow| flow.confirm_drawn(true, crate::state::now_ms()))
+                .as_ref()
+                != Some(yes)
+            {
+                return;
+            }
+            if s.allows(
+                control,
+                &Operation {
+                    kind: "callosum.device_removal_other_confirm",
+                    target: format!("{}:{}", yes.epoch, yes.id),
+                    choice: yes.review.value.clone(),
+                },
+                tx,
+            ) {
+                source::send_confirm(s, &target, window, yes);
+            }
+        }
+        Move::Cancel(cancel) | Move::NewBrowser(cancel) => {
+            if s.allows(
+                control,
+                &Operation {
+                    kind: "callosum.device_removal_other_cancel",
+                    target: format!("{}:{}", cancel.epoch, cancel.id),
+                    choice: String::new(),
+                },
+                tx,
+            ) {
+                source::send_cancel(s, &target, window, cancel);
+                if matches!(drawn, Move::NewBrowser(_))
+                    && let Some(shown) = opened_mut(s, window)
+                {
+                    shown.restart_when_cancelled = true;
+                }
+            }
+        }
+    }
     tx.instant();
 }
 
-/// Follows `removal` in place of an earlier one of the same device.
-fn follow(s: &mut App, removal: Removal) {
-    let removals = &mut s.panes.computers.removals;
-    removals.retain(|held| held.removal.device.fingerprint != removal.device.fingerprint);
-    removals.push(Followed {
-        removal,
-        seen: false,
-    });
-}
-
-/// Cancels the removal before the sign-in. Until Connected Devices has said
-/// which it is there is nothing to cancel there: nothing has begun at the
-/// account service, and an answer that still comes finds no removal here,
-/// so its page never opens. After that the dialog waits for the answer.
-fn cancel(s: &mut App, id: &str, tx: &mut Tx) {
-    let Some(removal) = followed(s, id).map(|removal| removal.id.clone()) else {
-        return;
-    };
-    match removal {
-        None => {
-            if crate::gate::strays(s, tx) {
-                return;
-            }
-            let removals = &mut s.panes.computers.removals;
-            removals.retain(|held| held.removal.device.fingerprint != id);
-            dialog::close(s, tx);
-        }
-        Some(removal) => {
-            if s.allows(CANCEL, &rules::cancel(&removal), tx) {
-                wire::send(s, Request::Cancel { removal });
-            }
-        }
-    }
-}
-
-/// Moves the keyboard to the step that came, closes the dialog whose removal
-/// ended without words, and lets go of removals that ended and were seen.
-pub(super) fn poll(s: &mut App, tx: &mut Tx) -> bool {
-    let window = s.windows.id_of(tx.window_key());
-    let shown = opened(s, window)
-        .filter(|opened| !opened.asks)
-        .map(|opened| (opened.device().to_owned(), opened.step));
-    if shown.is_none() && s.panes.computers.removals.is_empty() {
-        return false;
-    }
-    let mut changed = false;
-    if let Some((id, was)) = shown {
-        let step = state(s, &id)
-            .filter(|state| !state.closes())
-            .map(discriminant);
-        if step.is_none() {
-            dialog::close(s, tx);
-            changed = true;
-        } else if step != was {
-            if let Some(opened) = opened_mut(s, window) {
-                opened.step = step;
-            }
-            crate::ui::focus_when_shown(tx, SURFACE);
-            changed = true;
-        }
-        let ended_unseen = |held: &Followed| {
-            !held.seen && held.removal.device.fingerprint == id && !held.removal.state.on_way()
-        };
-        if let Some(at) = s.panes.computers.removals.iter().position(ended_unseen) {
-            s.panes.computers.removals[at].seen = true;
-        }
-    }
-    let now = s.model.now;
-    let windows = s.windows.ids();
-    let over: Vec<_> = s
-        .panes
-        .computers
-        .removals
+fn lost_messages(s: &App, target: &str) -> Vec<words::Notice> {
+    use alfonso_core::wire::outbox::SendState;
+    s.data
+        .outbox
+        .sent
         .iter()
-        .filter(|held| {
-            let removal = &held.removal;
-            let dialog = Held::AccountRemoval(removal.device.fingerprint.clone());
-            // One started again somewhere else goes on there: nobody needs to
-            // hear that whose dialog is closed.
-            let elsewhere = removal.state == State::Refused(rules::Reason::Replaced);
-            removal.state.closes()
-                || (held.seen || elsewhere)
-                    && !stays(removal, now)
-                    && !windows.iter().any(|at| s.window_holds(&dialog, *at))
+        .filter(|sent| {
+            sent.computer.as_deref() == Some(target)
+                && matches!(
+                    sent.state,
+                    SendState::Sending
+                        | SendState::TryLater(_)
+                        | SendState::Unknown(_)
+                        | SendState::DeferredByMove
+                )
         })
-        .map(|held| held.removal.device.fingerprint.clone())
+        .filter_map(|sent| {
+            let name = &s
+                .model
+                .agents
+                .iter()
+                .find(|agent| agent.id == sent.agent)?
+                .name;
+            let line = sent.text.lines().next().unwrap_or("");
+            let head: String = line.chars().take(105).collect();
+            let shortened = sent.text.len() > head.len();
+            Some(words::Notice {
+                to: name.clone(),
+                words: if shortened {
+                    format!("{head}…")
+                } else {
+                    head
+                },
+            })
+        })
+        .collect()
+}
+
+pub(super) fn poll(s: &mut App, tx: &mut Tx) -> bool {
+    let mut changed = source::poll(s, tx);
+    let window = s.windows.id_of(tx.window_key());
+    if let Some(shown) = opened(s, window) {
+        let target = shown.device().to_owned();
+        let restart = shown.restart_when_cancelled;
+        let asks = shown.asks;
+        if let Some(flow) = followed(s, &target) {
+            match flow.step {
+                Step::StartRefused { .. } if !asks => {
+                    if let Some(shown) = opened_mut(s, window) {
+                        shown.asks = true;
+                    }
+                    crate::ui::focus_when_shown(tx, CANCEL);
+                    changed = true;
+                }
+                Step::State {
+                    phase: Phase::Cancelled,
+                    ..
+                } => {
+                    source::forget(s, &target);
+                    if restart && offered(s) {
+                        if let Some(shown) = opened_mut(s, window) {
+                            shown.asks = true;
+                            shown.restart_when_cancelled = false;
+                        }
+                        crate::ui::focus_when_shown(tx, CANCEL);
+                    } else {
+                        dialog::close(s, tx);
+                    }
+                    changed = true;
+                }
+                _ if !flow.unfinished() && !asks => {
+                    Shown::quiet(&mut s.data.device_removal)
+                        .seen_ends
+                        .insert(target);
+                }
+                _ => {}
+            }
+        }
+    }
+    let ids = s.windows.ids();
+    let closed = |target: &str| {
+        !ids.iter()
+            .any(|&window| s.window_holds(&Held::AccountRemoval(target.into()), window))
+    };
+    let remove: Vec<_> = Shown::peek(&s.data.device_removal)
+        .flows
+        .iter()
+        .filter(|(target, flow)| {
+            closed(target)
+                && (Shown::peek(&s.data.device_removal)
+                    .seen_ends
+                    .contains(*target)
+                    || matches!(
+                        flow.step,
+                        Step::StartRefused { .. }
+                            | Step::State {
+                                phase: Phase::Cancelled,
+                                ..
+                            }
+                    ))
+        })
+        .map(|(target, _)| target.clone())
         .collect();
-    if !over.is_empty() {
-        let removals = &mut s.panes.computers.removals;
-        removals.retain(|held| !over.contains(&held.removal.device.fingerprint));
+    for target in remove {
+        if !s.windows.get(window).gate.looks_only() {
+            source::forget(s, &target);
+        }
         changed = true;
     }
     changed
 }
 
-/// Whether a removal that ended still has something for the person: keys to
-/// change, or the vault's answer about them.
-fn stays(removal: &Removal, now: i64) -> bool {
-    let gone = matches!(
-        removal.state,
-        State::Removed {
-            both_gone: true,
-            ..
-        }
-    );
-    gone && (removal.keys == Keys::Reading || removal.has_keys_to_change(now))
-}
-
-/// The account's request for the removal `id` that this app can answer.
-fn request<'a>(s: &'a App, id: Option<&str>) -> Option<&'a Card> {
-    let held = &s.data.device_approvals;
-    held.pending_cards().iter().find(|card| {
-        card.kind == CardKind::Removal
-            && Some(card.id.as_str()) == id
-            && approvals::offers(card, Decision::Approve, held)
-    })
-}
-
-/// Goes to the requests on the Computers page, where the person answers.
-fn show_request(s: &mut App, tx: &mut Tx) {
-    dialog::close(s, tx);
-    s.open_view_keyed(crate::views::COMPUTERS_PLACE, tx);
-    if let Some((pane, _)) = s
-        .shown_panes(tx.window_key())
-        .into_iter()
-        .find(|(_, component)| *component == Component::DeviceApprovals)
-    {
-        crate::ui::focus_when_shown(tx, pane_key(pane));
-    }
-}
-
-pub(crate) fn draw(s: &InWindow, opened: &Opened) -> Frame {
-    let p = &s.palette;
-    let body = col().w_full().min_w(0.).padding(S16).gap(S12);
-    let (title, body, buttons) = if opened.asks {
-        let question = rules::question(&s.data.computers, &opened.device);
-        let sign_ins = (opened.device.kind == rules::Kind::Computer)
-            .then(|| unpair::sign_ins(s, &opened.device.fingerprint, &opened.device.name))
-            .flatten();
-        let body = body
-            .child(paragraph(question.lead, p.ink_2))
-            .children(sign_ins.map(|words| paragraph(words, p.ink_2)))
-            .children(question.blocks.map(|(words, points)| {
-                col()
-                    .w_full()
-                    .min_w(0.)
-                    .gap(S2)
-                    .child(heading(words, p))
-                    .children(points.into_iter().map(|words| point(words, p)))
-            }))
-            .children(question.main.map(|words| paragraph(words, p.ink_2)))
-            .child(sign_in(s, opened.way));
-        (question.title, body, rules::ASK.to_vec())
-    } else if let Some(removal) = followed(s, opened.device()) {
-        let can_answer = request(s, removal.id.as_deref()).is_some();
-        let page = rules::page(removal, can_answer, s.zone());
-        let still = rules::still_paired(&s.data.computers, removal).map(Part::Quiet);
-        // The keys to change are the longest part, so this stands above them.
-        let (keys, lines): (Vec<_>, Vec<_>) =
-            page.parts.into_iter().partition(|part| *part == Part::Keys);
-        let parts = lines
-            .into_iter()
-            .chain(still)
-            .chain(keys)
-            .filter_map(|part| draw_part(s, opened, removal, part));
-        (page.title, body.children(parts), page.buttons)
-    } else {
-        // Its removal has gone, and the next poll closes it.
-        (opened.device.name.clone(), body, Vec::new())
-    };
-    let mut foot = Foot::new([]);
-    foot.escape_action(if opened.asks { rules::CANCEL } else { "Close" });
-    foot.actions.extend(
-        buttons
-            .into_iter()
-            .map(|button| foot_button(s, &button, opened.asks)),
-    );
-    // The title's room: the dialog less the head's insets, its gap and its
-    // close button.
-    let two =
-        rune::text::measure(&title, &[], TITLE, None).0 > WIDTH - S16 - S10 - S12 - CONTROL_REGULAR;
-    Frame {
-        width: WIDTH,
-        label: title.clone(),
-        ground: Ground::Flat(p.sheet),
-        focus_surface: !opened.asks,
-        scroll: true,
-        head: Head::new(s, title).wrap_title().title_on_two_lines(two),
-        body,
-        foot,
-    }
-}
-
-/// One button of the dialog's foot. In the question the keyboard starts on
-/// Cancel, so that a key pressed too soon removes nothing.
-fn foot_button(s: &App, shown: &Button, asks: bool) -> FootAction {
-    let (press, label) = (shown.act, shown.label);
-    let weight = if shown.strong {
-        Weight::Primary
-    } else {
-        Weight::Plain
-    };
-    let key = match press {
-        Act::Start => START,
-        Act::Cancel => CANCEL,
-        Act::Close => CLOSE,
-    };
-    let (_, width) = action::draw(&s.palette, label, weight, Size::Form, None, 240.);
-    let mut control = action::button(&s.palette, label, weight, Size::Form, true)
-        .key(key)
-        .tab_index(BODY_TAB);
-    if asks && press == Act::Cancel {
-        control = control.autofocus();
-    }
-    FootAction::fixed(pressable(control, move |s, tx| act(s, press, tx)), width)
-}
-
-fn styled(words: impl Into<String>, style: TextStyle, ink: rune::Color) -> El {
-    text(words.into())
-        .font(style)
-        .color(ink)
-        .min_w(0.)
-        .wrap()
-        .wrap_anywhere()
-}
-
-fn paragraph(words: impl Into<String>, ink: rune::Color) -> El {
-    styled(words, QUESTION, ink)
-}
-
-fn heading(words: &str, p: &Palette) -> El {
-    styled(words, TITLE, p.ink).role("heading")
-}
-
-fn point(words: String, p: &Palette) -> El {
-    row()
-        .w_full()
-        .min_w(0.)
-        .items_start()
-        .gap(S8)
-        .child(
-            text("\u{b7}")
-                .font(QUESTION)
-                .color(p.ink_3)
-                .nowrap()
-                .a11y_hidden(),
-        )
-        .child(paragraph(words, p.ink_2).shrink())
-}
-
-/// The sentence that says how the person shows that it's them, with the
-/// menu of ways to sign in inside it, or the only way's name.
-fn sign_in(s: &InWindow, way: Way) -> El {
-    let p = &s.palette;
-    let (before, after) = rules::SIGN_IN;
-    let name = rules::way_words(way);
-    if ways(s).len() == 1 {
-        return paragraph(format!("{before} {name} {after}"), p.ink_2);
-    }
-    let open = s
-        .window()
-        .menu
-        .as_ref()
-        .is_some_and(|menu| menu.anchored_to(WAY));
-    let menu = row()
-        .key(WAY)
-        .role("button")
-        .label(format!("{}, {name}", rules::WAY_MENU))
-        .h(CONTROL_SMALL)
-        .px(S8)
-        .gap(S4)
-        .center_y()
-        .radius(RADIUS_CONTROL)
-        .fill(p.sheet)
-        .hover_fill(p.sheet_2)
-        .border(1., p.control_rule)
-        .border_layout()
-        .focusable(true)
-        .keyboard_focus_only()
-        .tab_index(BODY_TAB)
-        .cursor(rune::Cursor::Pointer)
-        .child(
-            text(name)
-                .font(QUESTION)
-                .color(p.ink)
-                .nowrap()
-                .a11y_hidden(),
-        )
-        .child(icon(&CHEVRON_DOWN, S12, p.ink_3).a11y_hidden());
-    // Word by word, so that the sentence breaks where its line is full and
-    // not around the menu. A screen reader gets it whole.
-    let words = |part: &'static str| {
-        part.split(' ')
-            .map(|word| paragraph(word, p.ink_2).nowrap().a11y_hidden())
-    };
-    row()
-        .role("group")
-        .label(format!("{before} {name} {after}"))
-        .w_full()
-        .min_w(0.)
-        .flex_wrap()
-        .center_y()
-        .gap(S4)
-        .children(words(before))
-        .child(crate::menu::trigger(pressable(menu, open_ways), open))
-        .children(words(after))
-}
-
-fn open_ways(s: &mut App, tx: &mut Tx) {
-    let window = s.windows.id_of(tx.window_key());
-    let Some(picked) = opened(s, window).filter(|o| o.asks).map(|o| o.way) else {
-        return;
-    };
-    let ways = ways(s);
-    let at = ways.iter().position(|way| *way == picked);
-    let items = ways
-        .into_iter()
-        .map(|way| {
-            crate::menu::Item::action(rules::way_words(way), move |s: &mut App, tx: &mut Tx| {
-                let window = s.windows.id_of(tx.window_key());
-                if let Some(opened) = opened_mut(s, window).filter(|opened| opened.asks) {
-                    opened.way = way;
-                }
-            })
-        })
-        .collect();
-    crate::menu::Opened::new(WAY.into(), rules::WAY_MENU, items)
-        .align_start()
-        .checked(at)
-        .highlight_checked()
-        .show(s, tx);
-}
-
-/// A small button in the dialog's body.
-fn small(
-    p: &Palette,
-    label: &str,
-    key: &str,
-    press: impl Fn(&mut App, &mut Tx) + Clone + 'static,
-) -> El {
-    pressable(
-        action::button(p, label, Weight::Plain, Size::Compact, true)
-            .key(key.to_owned())
-            .tab_index(BODY_TAB),
-        press,
-    )
-}
-
-fn draw_part(s: &InWindow, opened: &Opened, removal: &Removal, part: Part) -> Option<El> {
-    let p = &s.palette;
-    Some(match part {
-        Part::Line(words) => paragraph(words, p.ink_2),
-        Part::Compare(words) => super::desktop::large(words.expose(), p),
-        Part::Quiet(words) => paragraph(words, p.ink_3),
-        Part::AnswerHere(words) => row()
-            .w_full()
-            .min_w(0.)
-            .center_y()
-            .flex_wrap()
-            .gap(S8)
-            .child(paragraph(words, p.ink_2))
-            .child(small(
-                p,
-                rules::SHOW_REQUEST,
-                "account-removal-show-request",
-                show_request,
-            )),
-        Part::Code(code) => styled(code, CODE_SMALL, p.ink_3),
-        Part::Keys => return keys(s, opened, removal),
-    })
-}
-
-/// The keys to change under a removal that is done. Nothing before the vault
-/// has answered, and nothing for a device that had none.
-fn keys(s: &InWindow, opened: &Opened, removal: &Removal) -> Option<El> {
-    let p = &s.palette;
-    let part = col().w_full().min_w(0.).gap(S8).pt(S4);
-    let rows = match &removal.keys {
-        Keys::Reading => return None,
-        Keys::Rows(rows) if rows.is_empty() => return None,
-        Keys::Unanswered => {
-            return Some(
-                part.child(paragraph(rules::KEYS_UNANSWERED, p.ink_2))
-                    .child(row().child(small(
-                        p,
-                        rules::OPEN_SIGN_INS,
-                        "account-removal-open-sign-ins",
-                        |s, tx| {
-                            dialog::close(s, tx);
-                            crate::panes::sign_ins::open_key(s, None, tx);
-                        },
-                    ))),
-            );
-        }
-        Keys::Rows(rows) => rows,
-    };
-    let (shown, more) = rules::rows_shown(rows.len(), opened.all_keys);
-    let more = more.map(|words| {
-        row().child(small(p, &words, "account-removal-more-keys", |s, tx| {
-            let window = s.windows.id_of(tx.window_key());
-            if let Some(opened) = opened_mut(s, window) {
-                opened.all_keys = true;
-            }
-            crate::ui::focus(tx, SURFACE);
-        }))
-    });
-    Some(
-        part.child(heading(rules::KEYS_HEADING, p))
-            .child(
-                col().w_full().min_w(0.).gap(S8).role("list").children(
-                    rows[..shown]
-                        .iter()
-                        .map(|row| key_row(s, opened.device(), row)),
-                ),
-            )
-            .children(more)
-            .child(paragraph(rules::only_there(&removal.device.name), p.ink_3)),
-    )
-}
-
-/// One key: its logo and name as Sign-ins & keys shows them, what to do
-/// about it, and the ways there and to say that it's done. A done one is
-/// crossed out.
-fn key_row(s: &InWindow, device: &str, shown: &KeyRow) -> El {
-    let p = &s.palette;
-    let provider = shown.provider.as_ref().map(|provider| provider.id.as_str());
-    let (tile, name) = crate::panes::sign_ins::key_face(s, &shown.id, provider, &shown.name);
-    let words = shown.words();
-    let line = |words: &str, style: TextStyle, ink| {
-        if shown.done {
-            styled(words, style, p.ink_3).strike(0, words.len(), None)
-        } else {
-            styled(words, style, ink)
-        }
-    };
-    let drawn = row()
-        .role("listitem")
-        .label(if shown.done {
-            format!("{name}, done")
-        } else {
-            format!("{name}, {words}")
-        })
-        .w_full()
-        .min_w(0.)
-        .center_y()
-        .gap(S8)
-        .child(if shown.done { tile.opacity(0.55) } else { tile })
-        .child(
-            col()
-                .grow(1.)
-                .min_w(0.)
-                .shrink()
-                .child(line(&name, TITLE, p.ink))
-                .child(line(&words, QUESTION, p.ink_2)),
-        );
-    if shown.done {
-        return drawn;
-    }
-    let (id, device, key) = (shown.id.clone(), device.to_owned(), shown.id.clone());
-    drawn
-        .child(
-            small(
-                p,
-                rules::OPEN_KEY,
-                &format!("account-removal-open-{id}"),
-                move |s, tx| {
-                    dialog::close(s, tx);
-                    crate::panes::sign_ins::open_key(s, Some(&id), tx);
-                },
-            )
-            .label(format!("{} {name}", rules::OPEN_KEY)),
-        )
-        .child(
-            small(
-                p,
-                rules::KEY_DONE,
-                &format!("account-removal-done-{key}"),
-                move |s, tx| key_done(s, &device, &key, tx),
-            )
-            .label(format!("{name}: {}", rules::KEY_DONE)),
-        )
-}
-
-/// The person says that they changed the key `id`, which the removed
-/// `device` had. Only a press that counts crosses the row out.
-fn key_done(s: &mut App, device: &str, id: &str, tx: &mut Tx) {
-    let press = super::actions::press_kind(s, &format!("account-removal-done-{id}"), tx);
-    let now = crate::gate::now(s);
-    let gate = &s.windows.get(tx.window_key()).gate;
-    if gate.check_press(press, now).is_err() {
-        return;
-    }
-    let rows = s
-        .panes
-        .computers
-        .removals
-        .iter_mut()
-        .filter(|held| held.removal.device.fingerprint == device)
-        .filter_map(|held| match &mut held.removal.keys {
-            Keys::Rows(rows) => rows.iter_mut().find(|row| row.id == id),
-            _ => None,
-        });
-    for row in rows {
-        row.done = true;
-    }
-    wire::send(
-        s,
-        Request::KeyDone {
-            fingerprint: device.to_owned(),
-            key: id.to_owned(),
-        },
-    );
-    crate::ui::focus(tx, SURFACE);
-}
-
-/// The lines at the top of Sign-ins & keys that lead back to the keys to
-/// change, one for each removed device that still has some.
-pub(crate) fn keys_lines(s: &InWindow) -> Vec<El> {
-    if !offered(s) || s.panes.computers.removals.is_empty() {
-        return Vec::new();
-    }
-    let p = &s.palette;
-    let now = s.fleet_model().now;
-    let line = |removal: &Removal| {
-        let words = removal.keys_line(now)?;
-        let id = removal.device.fingerprint.clone();
-        let show = pressable(
-            action::button(p, rules::SHOW_KEYS, Weight::Plain, Size::Compact, true)
-                .label(format!("{}: {words}", rules::SHOW_KEYS))
-                .key(format!("keys-to-change-{id}")),
-            move |s, tx| open(s, &id, tx),
-        );
-        Some(
-            row()
-                .role("group")
-                .label(words.clone())
-                .w_full()
-                .min_w(0.)
-                .center_y()
-                .gap(S12)
-                .padding(S12)
-                .radius(RADIUS_CARD)
-                .fill(p.ask_wash_quiet)
-                .border(1., p.ask_rule_quiet)
-                .border_layout()
-                .child(styled(words, TITLE, p.ink).grow(1.).shrink())
-                .child(show),
-        )
-    };
-    s.panes
-        .computers
-        .removals
+pub(super) fn missing_ends(s: &InWindow, pane: u64) -> Option<El> {
+    let rows: Vec<_> = s
+        .data
+        .device_removal
+        .flows
         .iter()
-        .filter_map(|held| line(&held.removal))
-        .collect()
+        .filter(|(target, flow)| {
+            !flow.unfinished()
+                && !s.data.device_removal.seen_ends.contains(*target)
+                && eligible(s, target).is_none()
+        })
+        .filter_map(|(target, flow)| Some((target.clone(), words::page(flow, s.zone())?.title)))
+        .collect();
+    if rows.is_empty() {
+        return None;
+    }
+    let window = s.id();
+    let rows = std::rc::Rc::new(rows);
+    let keys = rows.clone();
+    Some(
+        super::sheet(false, &s.palette)
+            .growth(rune::GrowthSpec::default())
+            .virtual_rows(
+                rows.len(),
+                crate::ui::scale::CONTROL_REGULAR + crate::ui::scale::S16,
+                move |_: &App, at| keys[at].0.clone().into(),
+                move |app: &App, at| {
+                    show_end(&InWindow::new(app, window), pane, &rows[at].0, &rows[at].1)
+                },
+            ),
+    )
+}
+
+fn show_end(s: &InWindow, pane: u64, target: &str, title: &str) -> El {
+    let target = target.to_owned();
+    let key = format!("computers-{pane}-removal-end-{target}");
+    let name = format!("Show… {title}");
+    row()
+        .w_full()
+        .min_w(0.)
+        .center_y()
+        .gap(S6)
+        .padding(crate::ui::scale::S8)
+        .child(drawing::paragraph(title, s.palette.ink_3).grow(1.).shrink())
+        .child(
+            control("Show…", &Control::Plain, Size::Compact, &s.palette)
+                .label(name)
+                .key(key)
+                .on_press(move |s: &mut App, tx: &mut Tx| {
+                    open(s, &target, Some(super::pane_key(pane)), tx)
+                }),
+        )
+}
+
+fn wire_kind(kind: Kind) -> device_removal::Kind {
+    match kind {
+        Kind::Phone => device_removal::Kind::Phone,
+        Kind::Computer => device_removal::Kind::Computer,
+    }
+}
+
+fn refused(
+    s: &App,
+    target: &str,
+    reason: &alfonso_core::panes::computers::removal::flow::StartFailure,
+) -> bool {
+    followed(s, target).is_some_and(
+        |flow| matches!(&flow.step, Step::StartRefused { failure, .. } if failure == reason),
+    )
+}
+
+fn can_offer_unpair(s: &App, target: &str) -> bool {
+    use alfonso_core::panes::computers::removal::flow::StartFailure;
+    eligible(s, target).is_some_and(|device| device.kind == Kind::Phone)
+        && refused(
+            s,
+            target,
+            &StartFailure::Refused(device_removal::Reason::NotInAccount, false),
+        )
+}
+
+fn unpair_question(s: &mut App, tx: &mut Tx) {
+    let window = s.windows.id_of(tx.window_key());
+    if crate::gate::strays(s, tx)
+        || !opened(s, window).is_some_and(|o| o.asks && can_offer_unpair(s, o.device()))
+    {
+        return;
+    }
+    if let Some(o) = opened_mut(s, window) {
+        o.unpair_phone = true;
+    }
+    crate::ui::focus_when_shown(tx, "device-removal-unpair-cancel");
+    tx.instant();
+}
+
+pub(crate) fn back_from_unpair(s: &mut App, tx: &mut Tx) -> bool {
+    let window = s.windows.id_of(tx.window_key());
+    if !opened(s, window).is_some_and(|o| o.unpair_phone) {
+        return false;
+    }
+    if let Some(o) = opened_mut(s, window) {
+        o.unpair_phone = false;
+    }
+    crate::ui::focus_when_shown(tx, "device-removal-unpair");
+    tx.instant();
+    true
+}
+
+fn send_unpair_phone(s: &mut App, target: &str, epoch: Option<u64>, tx: &mut Tx) {
+    let window = s.windows.id_of(tx.window_key());
+    if !opened(s, window).is_some_and(|o| o.unpair_phone && o.device() == target)
+        || !can_offer_unpair(s, target)
+        || s.data.computers.unpair_under_way()
+        || epoch.is_none()
+        || s.data.sign_ins_transport_epoch != epoch
+    {
+        return;
+    }
+    let operation = alfonso_core::panes::computers::unpair::device_operation(target);
+    if s.allows("device-removal-unpair-confirm", &operation, tx) {
+        crate::source::computer_actions::unpair_together(s, None, vec![target.into()]);
+        dialog::close_now(s, tx);
+    }
+}
+
+fn method(way: Way) -> device_removal::Method {
+    use device_removal::Method;
+    match way {
+        Way::GitHub => Method::GitHub,
+        Way::Google => Method::Google,
+        Way::Apple => Method::Apple,
+        Way::Passkey => Method::Passkey,
+        Way::Email => Method::Email,
+    }
+}
+
+fn start_operation(
+    id: &str,
+    kind: device_removal::Kind,
+    epoch: u64,
+    method: device_removal::Method,
+    retry: Option<&str>,
+) -> Operation {
+    let kind = match kind {
+        device_removal::Kind::Computer => "computer",
+        device_removal::Kind::Phone => "phone",
+    };
+    let way = match method {
+        device_removal::Method::GitHub => "github",
+        device_removal::Method::Google => "google",
+        device_removal::Method::Apple => "apple",
+        device_removal::Method::Passkey => "passkey",
+        device_removal::Method::Email => "email",
+    };
+    Operation {
+        kind: "callosum.device_removal_other_start",
+        target: id.to_owned(),
+        choice: format!("{epoch}:{kind}:{way}:{}", retry.unwrap_or("new")),
+    }
 }

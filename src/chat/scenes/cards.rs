@@ -17,6 +17,7 @@ pub(crate) enum Card {
     Ask,
     Flow,
     Notice,
+    Mail,
     Module,
     Command,
     Running,
@@ -42,6 +43,7 @@ impl Card {
             Self::Ask => "ask",
             Self::Flow => "flow",
             Self::Notice => "notice",
+            Self::Mail => "mail",
             Self::Module => "module",
             Self::Command => "command",
             Self::Running => "running",
@@ -122,6 +124,17 @@ fn notice(family: &str, title: &str, at: i64, excerpt: &str) -> Value {
 fn record(card: Card, at: i64) -> (Vec<Value>, String, Option<NoticeRecord>) {
     use Card::*;
     let (one, delivered) = match card {
+        Mail => (
+            item(
+                "notice",
+                json!({"family":"other", "title":"Not the subject", "about":{
+                    "kind":"mail", "address":"billing@example.com", "count":1
+                }}),
+                at,
+                "Private delivery instruction",
+            ),
+            "Private delivery instruction".into(),
+        ),
         Peer => {
             let mut one = item(
                 "peer_message",
@@ -368,4 +381,12 @@ pub(crate) fn picture(s: &mut App, card: Card) {
 
 pub(crate) fn all(s: &mut App) {
     let _ = setup(s, CARDS, Level::Work);
+}
+
+pub(crate) fn mail(s: &mut App) {
+    let _ = setup(
+        s,
+        &[Card::Room, Card::Mail, Card::Notice],
+        Level::Everything,
+    );
 }

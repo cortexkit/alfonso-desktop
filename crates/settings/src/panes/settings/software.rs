@@ -4,10 +4,11 @@
 use subc_control::UpdatesStatus;
 
 use super::updates::{
-    ALFONSO, ALFONSO_NAME, Computer, Finish, Notes, Pending, Ready, Section, Skipped,
+    ALFONSO, ALFONSO_NAME, Changelog, Changes, Computer, Finish, Notes, Own, Pending, Ready,
+    Section, Skipped, Updates,
 };
 use crate::{
-    app_update::{APP_NEEDS_NEWER_SYSTEM, Placement, needs_newer_system_sentence},
+    app_update::{APP_NEEDS_NEWER_SYSTEM, Placement, needs_newer_system_sentence, waiting},
     module_names,
     wire::updates::Reading,
 };
@@ -66,114 +67,151 @@ fn failure(code: &str) -> Option<&'static str> {
     })
 }
 
-impl From<Reading<'_>> for Section<Computer> {
-    fn from(reading: Reading<'_>) -> Self {
-        let report = match reading {
-            Reading::Checking => return Self::Checking,
-            Reading::Unavailable => return Self::Unavailable,
-            Reading::Failed(reason) => {
-                return failure(&reason.code).map_or(Self::Unavailable, Self::Failed);
-            }
-            Reading::CutOff(helps) => return Self::CutOff(helps.into()),
-            Reading::Checked(report) => report,
-        };
-        // The two members say the same thing. A report where they disagree
-        // must not read as a current installation, nor offer a restart into
-        // a version it doesn't plainly say waits.
-        let restart = match report
-            .app
+/// What the check found, independently of any downloaded version of Alfonso.
+fn section(status: &UpdatesStatus) -> Section<Computer> {
+    match Reading::from(status) {
+        Reading::CutOff(helps) => Section::CutOff(helps.into()),
+        // A report that contradicts itself about Alfonso cannot establish that
+        // the installation is current. A failed check can omit Alfonso entirely.
+        _ if status
+            .report
             .as_ref()
-            .map(|app| (app.restart_needed, &app.staged))
+            .is_some_and(|report| report.app.is_some())
+            && waiting(status).is_none() =>
         {
-            Some((false, None)) => None,
-            Some((true, Some(staged))) => Some(Ready {
-                name: ALFONSO_NAME.into(),
-                version: staged.version.clone(),
-            }),
-            _ => return Self::Unavailable,
-        };
-        let pending = report
-            .updates
-            .iter()
-            .map(|row| Pending {
-                id: row.id.clone(),
-                name: name(&row.id, &row.name),
-                from: row.from.clone(),
-                to: row.to.clone(),
-                finish: match row.finish.as_str() {
-                    "service_restart" => Finish::ServiceRestarts,
-                    "app_restart" => Finish::RestartAlfonso,
-                    "module_restart" => Finish::ModuleRestarts,
-                    _ => Finish::Unknown,
-                },
-                // A version pair alone doesn't tell us release notes exist.
-                notes: row.notes_url.as_deref().and_then(Notes::from_url),
-            })
-            .collect();
-        let held = report.held.iter().map(|row| {
-            let fallback = reason(
-                &row.code,
-                report.updates.iter().any(|update| update.id == row.id),
-            );
-            let text = if row.code == APP_NEEDS_NEWER_SYSTEM {
-                // The held row itself has no sentence; the placement result on
-                // the same report carries the service's sentence for the person.
-                report
-                    .extra
-                    .get("app_placement")
-                    .and_then(needs_newer_system_sentence)
-                    .unwrap_or_else(|| fallback.into())
-            } else {
-                fallback.into()
-            };
-            Skipped {
-                name: name(&row.id, &row.name),
-                reason: text,
-            }
-        });
-        let unmanaged = report.unmanaged.iter().map(|row| Skipped {
-            name: name(&row.id, &row.name),
-            reason: "CortexKit setup does not manage this copy.".into(),
-        });
-        Self::Known(Computer {
-            failed: None,
-            by_hand: false,
-            restart,
-            pending,
-            skipped: held.chain(unmanaged).collect(),
-        })
+            Section::Unavailable
+        }
+        Reading::Checking => Section::Checking,
+        Reading::Unavailable => Section::Unavailable,
+        Reading::Failed(reason) => {
+            failure(&reason.code).map_or(Section::Unavailable, Section::Failed)
+        }
+        Reading::Checked(report) => Section::Known(checked(report)),
     }
 }
 
-/// This computer's section from the service's whole status: its report,
-/// and how the last installation of Alfonso's own version ended.
-pub fn section(status: &UpdatesStatus) -> Section<Computer> {
-    let reading = Reading::from(status);
-    let installed = match &reading {
-        Reading::Checked(report) => report.app.as_ref().and_then(|app| app.installed.as_deref()),
+fn checked(report: &subc_control::UpgradeCheckReport) -> Computer {
+    let pending = report
+        .updates
+        .iter()
+        .map(|row| Pending {
+            id: row.id.clone(),
+            name: name(&row.id, &row.name),
+            from: row.from.clone(),
+            to: row.to.clone(),
+            finish: match row.finish.as_str() {
+                "service_restart" => Finish::ServiceRestarts,
+                "app_restart" => Finish::RestartAlfonso,
+                "module_restart" => Finish::ModuleRestarts,
+                _ => Finish::Unknown,
+            },
+            // A version pair alone doesn't tell us release notes exist.
+            notes: row.notes_url.as_deref().and_then(Notes::from_url),
+            // A bad changelog doesn't make the update itself unreadable.
+            changes: match (row.extra.get("changelog"), row.extra.get("changelog_in")) {
+                (Some(value), None) => {
+                    Changelog::read(value, row.from.as_deref(), &row.to).map(Changes::Listed)
+                }
+                (None, Some(value)) if value.as_str() == Some("core") => {
+                    Some(Changes::WithCortexKit)
+                }
+                _ => None,
+            },
+        })
+        .collect();
+    let held = report.held.iter().map(|row| {
+        let fallback = reason(
+            &row.code,
+            report.updates.iter().any(|update| update.id == row.id),
+        );
+        let text = if row.code == APP_NEEDS_NEWER_SYSTEM {
+            // The held row itself has no sentence; the placement result on
+            // the same report carries the service's sentence for the person.
+            report
+                .extra
+                .get("app_placement")
+                .and_then(needs_newer_system_sentence)
+                .unwrap_or_else(|| fallback.into())
+        } else {
+            fallback.into()
+        };
+        Skipped {
+            name: name(&row.id, &row.name),
+            reason: text,
+        }
+    });
+    let unmanaged = report.unmanaged.iter().map(|row| Skipped {
+        name: name(&row.id, &row.name),
+        reason: "CortexKit setup does not manage this copy.".into(),
+    });
+    Computer {
+        pending,
+        skipped: held.chain(unmanaged).collect(),
+    }
+}
+
+/// Take what the service says about the check and the downloaded version.
+pub fn take_status(facts: &mut Updates, status: &UpdatesStatus) -> bool {
+    let checked = facts.computer.take(section(status));
+    take_own(facts, status) || checked
+}
+
+/// Even when a check cannot replace the last known list, the service can
+/// tell us what happened to the new version of Alfonso on this computer.
+pub fn take_own(facts: &mut Updates, status: &UpdatesStatus) -> bool {
+    let Some(waiting) = waiting(status) else {
+        return false;
+    };
+    let installed = status
+        .report
+        .as_ref()
+        .and_then(|report| report.app.as_ref())
+        .and_then(|app| app.installed.as_ref())
+        .or(facts.own.installed.as_ref());
+    let listed = match &facts.computer {
+        Section::Known(found) => found.pending.iter().find(|update| update.id == ALFONSO),
         _ => None,
     };
-    match Section::from(reading) {
-        Section::Known(computer) => {
-            Section::Known(computer.with_placement(Placement::of(status), installed))
-        }
-        other => other,
+    let own = Own {
+        installed: installed.cloned(),
+        restart: waiting.map(|version| Ready {
+            name: ALFONSO_NAME.into(),
+            version: version.into(),
+        }),
+        ..Own::default()
     }
+    .with_placement(Placement::of(status), listed);
+    if facts.own == own {
+        return false;
+    }
+    facts.own = own;
+    true
 }
 
 #[cfg(test)]
 mod tests {
-    use super::super::updates::{Action, CUT_OFF, FINISH_UPDATE, Updates};
+    use super::super::updates::{Action, CUT_OFF, FINISH_UPDATE};
     use super::*;
     use serde_json::json;
     use subc_control::{UpgradeCheckReport, UpgradeCheckStagedApp};
 
     fn read(report: UpgradeCheckReport) -> Computer {
         let status = UpdatesStatus::new(Some(report), false);
-        let Section::Known(computer) = Section::<Computer>::from(Reading::from(&status)) else {
+        let Section::Known(computer) = section(&status) else {
             panic!("a verified report must reach the software section");
         };
         computer
+    }
+
+    fn projected(status: &UpdatesStatus) -> Updates {
+        let mut page = Updates {
+            checked_at: None,
+            own: Own::default(),
+            computer: Section::Checking,
+            catalog: Section::Unavailable,
+        };
+        take_status(&mut page, status);
+        page
     }
 
     #[test]
@@ -246,6 +284,7 @@ mod tests {
             copy.updates[0].notes_url = candidate.map(str::to_owned);
             Updates {
                 checked_at: None,
+                own: Own::default(),
                 computer: Section::Known(read(copy)),
                 catalog: Section::Unavailable,
             }
@@ -291,16 +330,141 @@ mod tests {
         report.updates[0].notes_url = Some(link.into());
         let page = Updates {
             checked_at: None,
+            own: Own::default(),
             computer: Section::Known(read(report)),
             catalog: Section::Unavailable,
         };
         let section = page.computer();
         assert_eq!(section.rows.len(), 1);
         let row = &section.rows[0];
-        assert_eq!(row.detail, "2.0.0 · This module will restart.");
+        assert_eq!(row.detail, "2.0.0");
         assert!(
             matches!(&row.action, Some((_, Action::ReleaseNotes { id, from: None, to, notes })) if id == "claustrum" && to == "2.0.0" && notes.url() == link)
         );
+    }
+
+    /// The service's own recording of a report that names what's new.
+    #[test]
+    fn a_recorded_report_shows_each_parts_changes() {
+        let status = fixture_bytes!("updates-v1-68-pretag/daemon-changelogs.json");
+        let shown = projected(&serde_json::from_slice(status).unwrap()).computer();
+        let of = |id: &str| {
+            let part = shown.pending.iter().find(|part| part.id == id);
+            part.unwrap_or_else(|| panic!("{id} has an update"))
+                .changes
+                .as_ref()
+        };
+        let versions = |id: &str| match of(id) {
+            Some(Changes::Listed(log)) => (
+                log.entries
+                    .iter()
+                    .map(|entry| (entry.version.as_str(), entry.truncated))
+                    .collect::<Vec<_>>(),
+                log.earlier_missing,
+            ),
+            other => panic!("{id} lists its changes: {other:?}"),
+        };
+        assert_eq!(
+            versions("core"),
+            (vec![("2.0.0", false), ("1.5.0", true)], false)
+        );
+        assert_eq!(versions("claustrum"), (vec![("2.0.0", false)], true));
+        assert_eq!(of("mcp-stdio-adapter"), Some(&Changes::WithCortexKit));
+        assert_eq!(of("plexus"), None);
+    }
+
+    #[test]
+    fn updates_status_carries_only_well_formed_changes_into_the_page() {
+        use super::super::updates::{RELEASE_NOTES, ReleaseNote};
+        let report: serde_json::Value =
+            serde_json::from_slice(fixture_bytes!("updates-v1/ck-held.json")).unwrap();
+        let project = |member: &str, value: serde_json::Value| {
+            let mut report = report.clone();
+            report["updates"][0]["notes_url"] =
+                json!("https://github.com/cortexkit/claustrum/releases/tag/v2.0.0");
+            report["updates"][0][member] = value;
+            let body = serde_json::to_string(&UpdatesStatus::new(
+                Some(serde_json::from_value(report).unwrap()),
+                false,
+            ))
+            .unwrap();
+            projected(&serde_json::from_str(&body).unwrap()).computer()
+        };
+        let good = json!({"entries": [{"version": "2.0.0", "published_at": "2026-12-30T06:08:00Z",
+            "notes": "## New\n\n- **Open the vault offline.**", "truncated": true}],
+            "earlier_missing": true});
+        let shown = project("changelog", good.clone());
+        assert_eq!(shown.rows.len(), 1);
+        assert!(
+            shown.rows[0].action.is_none(),
+            "in-app changes replace the link"
+        );
+        let Some(Changes::Listed(log)) = shown.pending[0].changes.as_ref() else {
+            panic!("the update shows its changes")
+        };
+        assert!(log.earlier_missing);
+        assert_eq!(
+            log.entries,
+            [ReleaseNote {
+                version: "2.0.0".into(),
+                published_at: Some("2026-12-30T06:08:00Z".into()),
+                notes: "## New\n\n- **Open the vault offline.**".into(),
+                truncated: true,
+            }]
+        );
+
+        let without_gap = project("changelog", json!({"entries": good["entries"]}));
+        let Some(Changes::Listed(log)) = without_gap.pending[0].changes.as_ref() else {
+            panic!("earlier_missing can be omitted")
+        };
+        assert!(!log.earlier_missing);
+
+        let mut metadata = json!({"entries": good["entries"], "source": "publisher"});
+        metadata["entries"][0]["language"] = json!("en");
+        let with_metadata = project("changelog", metadata);
+        assert_eq!(
+            with_metadata.pending[0].changes,
+            without_gap.pending[0].changes
+        );
+        assert!(with_metadata.rows[0].action.is_none());
+
+        for date in [json!(null), json!(false), json!("not a date")] {
+            let shown = project(
+                "changelog",
+                json!({"entries": [{"version": "2.0.0", "notes": "Now works offline.", "published_at": date}]}),
+            );
+            assert!(matches!(shown.pending[0].changes, Some(Changes::Listed(_))));
+        }
+
+        for bad in [
+            json!(null),
+            json!({"entries": good["entries"], "earlier_missing": null}),
+            json!({"entries": [], "earlier_missing": false}),
+            json!({"entries": [{"version": "1.0.0", "notes": "Not the offered version."}]}),
+            json!({"entries": [{"version": "2.0.0", "changes": []}], "earlier_missing": false}),
+            json!({"entries": [{"version": "2.0.0", "notes": "Hidden\0char"}]}),
+            json!({"entries": [{"version": "2.0.0", "notes": "x".repeat(16 * 1024 + 1)}]}),
+            json!({"entries": [{"version": "2.0.0", "notes": "Now works offline.", "truncated": "yes"}]}),
+            json!({"entries": [{"version": "2.0.0", "notes": "Now works offline."}, {"version": "2.1.0", "notes": "Wrong order."}]}),
+            json!({"entries": (0..11).map(|i| json!({"version": format!("{}.0.0", 2 + i), "notes": "More."})).collect::<Vec<_>>()}),
+        ] {
+            let shown = project("changelog", bad.clone());
+            assert_eq!(shown.rows.len(), 1, "{bad}");
+            assert!(shown.pending[0].changes.is_none(), "{bad}");
+            assert_eq!(
+                shown.rows[0].action.as_ref().unwrap().0,
+                RELEASE_NOTES,
+                "{bad}"
+            );
+        }
+        let shared = project("changelog_in", json!("core"));
+        assert_eq!(shared.pending[0].changes, Some(Changes::WithCortexKit));
+        assert!(shared.rows[0].action.is_none());
+        for bad in [json!("another-part"), json!(null), json!({"id": "core"})] {
+            let shown = project("changelog_in", bad);
+            assert!(shown.pending[0].changes.is_none());
+            assert_eq!(shown.rows[0].action.as_ref().unwrap().0, RELEASE_NOTES);
+        }
     }
 
     /// The recorded failures: the page says why, and a later failure for
@@ -317,6 +481,7 @@ mod tests {
         let words = |computer: &Section<Computer>| {
             Updates {
                 checked_at: None,
+                own: Own::default(),
                 computer: computer.clone(),
                 catalog: Section::Unavailable,
             }
@@ -349,9 +514,253 @@ mod tests {
         })
     }
 
+    fn status_from(bytes: &[u8]) -> UpdatesStatus {
+        UpdatesStatus::new(Some(serde_json::from_slice(bytes).unwrap()), false)
+    }
+
+    fn failed_check(code: &str) -> UpdatesStatus {
+        let mut status = status_from(fixture_bytes!("updates-v1/ck-index-stale.json"));
+        let report = status.report.as_mut().unwrap();
+        report.index.reason.as_mut().unwrap().code = code.into();
+        let app = report.app.as_mut().unwrap();
+        app.restart_needed = true;
+        app.staged = staged("1.2.4");
+        status
+    }
+
+    fn assert_ready(page: &Updates, below: Option<&str>) {
+        use super::super::updates::{RESTART, RESTART_LATER, Row, TITLE};
+        let shown = page.computer();
+        assert_eq!(shown.rows.len(), 1 + usize::from(below.is_some()));
+        assert_eq!(
+            shown.rows[0],
+            Row {
+                title: Some("Alfonso 1.2.4 is ready".into()),
+                detail: RESTART_LATER.into(),
+                action: Some((RESTART, Action::RestartAlfonso)),
+            }
+        );
+        if let Some(detail) = below {
+            assert_eq!(shown.rows[1].title, None);
+            assert_eq!(shown.rows[1].detail, detail);
+            assert_eq!(shown.rows[1].action, None);
+        }
+        assert_eq!(shown.all, None);
+        assert!(page.title_entry());
+        assert_eq!(page.title_words(), TITLE);
+        assert_eq!(page.restarts_into(), Some("1.2.4"));
+    }
+
+    #[test]
+    fn a_failed_check_can_add_alfonso_above_a_held_good_check() {
+        use super::super::updates::UP_TO_DATE;
+        let mut page = projected(&status_from(fixture_bytes!("updates-v1/ck-current.json")));
+        assert_eq!(page.computer().rows[0].title.as_deref(), Some(UP_TO_DATE));
+        assert!(!page.title_entry());
+
+        let mut status = failed_check("index_stale");
+        assert!(take_status(&mut page, &status));
+        assert_eq!(page.computer, Section::Known(Computer::default()));
+        assert_ready(&page, None);
+        assert!(
+            !take_status(&mut page, &status),
+            "the same report is not news"
+        );
+
+        let app = status.report.as_mut().unwrap().app.as_mut().unwrap();
+        app.restart_needed = false;
+        app.staged = None;
+        assert!(take_status(&mut page, &status));
+        assert_eq!(page.computer().rows[0].title.as_deref(), Some(UP_TO_DATE));
+        assert_eq!(page.restarts_into(), None);
+        assert!(!page.title_entry());
+    }
+
+    #[test]
+    fn a_failed_first_check_says_why_below_the_waiting_version() {
+        let page = projected(&failed_check("index_stale"));
+        assert_ready(
+            &page,
+            Some("The list of updates is out of date. Check again later."),
+        );
+    }
+
+    #[test]
+    fn a_waiting_version_is_shown_from_the_start_offline_and_can_go_away_offline() {
+        let offline = "The list of updates couldn’t be downloaded. Check the network connection, then check again.";
+        let mut status = failed_check("offline");
+        let mut page = projected(&status);
+        assert_ready(&page, Some(offline));
+
+        let app = status.report.as_mut().unwrap().app.as_mut().unwrap();
+        app.staged = None;
+        app.restart_needed = false;
+        assert!(take_status(&mut page, &status));
+        let shown = page.computer();
+        assert_eq!(shown.rows.len(), 1);
+        assert_eq!(shown.rows[0].detail, offline);
+        assert_eq!(page.restarts_into(), None);
+        assert!(!page.title_entry());
+    }
+
+    #[test]
+    fn only_a_clear_answer_about_alfonso_can_replace_its_row() {
+        use super::super::updates::UNAVAILABLE;
+        let valid = failed_check("index_stale");
+        for (needed, staged) in [(true, None), (false, staged("1.2.4"))] {
+            let mut status = valid.clone();
+            let app = status.report.as_mut().unwrap().app.as_mut().unwrap();
+            app.restart_needed = needed;
+            app.staged = staged;
+            assert_eq!(waiting(&status), None);
+            let page = projected(&status);
+            assert_eq!(page.computer, Section::Unavailable);
+            assert!(!page.title_entry());
+
+            let mut page = projected(&failed_check("unrecognized"));
+            assert_ready(&page, Some(UNAVAILABLE));
+            assert!(!take_status(&mut page, &status));
+            assert_ready(&page, Some(UNAVAILABLE));
+
+            status.report.as_mut().unwrap().app = None;
+            take_status(&mut page, &status);
+            assert_ready(
+                &page,
+                Some("The list of updates is out of date. Check again later."),
+            );
+        }
+    }
+
+    #[test]
+    fn a_failed_installation_is_listed_even_when_the_check_fails() {
+        use super::super::updates::{RESTART, TITLE};
+        let mut status = failed_check("index_stale");
+        status.app_placement = Some(json!({
+            "version": "1.2.4", "state": "failed",
+            "error": {"code": "place_failed", "message": "The disk is full."}
+        }));
+        let mut page = projected(&status);
+        let shown = page.computer();
+        assert_eq!(shown.rows.len(), 2);
+        assert_eq!(
+            shown.rows[0].title.as_deref(),
+            Some("Alfonso 1.2.4 couldn’t be installed")
+        );
+        assert_eq!(shown.rows[0].detail, "The version you have wasn’t changed.");
+        assert_eq!(
+            shown.rows[0].action,
+            Some((RESTART, Action::RestartAlfonso))
+        );
+        assert_eq!(
+            shown.rows[1].detail,
+            "The list of updates is out of date. Check again later."
+        );
+        assert!(page.title_entry());
+        assert_eq!(page.title_words(), TITLE);
+        assert_eq!(page.restarts_into(), Some("1.2.4"));
+
+        let app = status.report.as_mut().unwrap().app.as_mut().unwrap();
+        app.restart_needed = false;
+        app.staged = None;
+        take_status(&mut page, &status);
+        assert!(
+            page.title_entry(),
+            "the failed installation alone keeps the entry"
+        );
+        assert_eq!(page.computer().rows[0].title, shown.rows[0].title);
+        assert_eq!(page.computer().rows[0].action, None);
+        assert_eq!(page.restarts_into(), None);
+
+        status
+            .report
+            .as_mut()
+            .unwrap()
+            .app
+            .as_mut()
+            .unwrap()
+            .installed = Some("1.2.4".into());
+        take_status(&mut page, &status);
+        assert!(!page.title_entry(), "the version is now installed");
+        assert_eq!(page.computer().rows, shown.rows[1..]);
+    }
+
+    #[test]
+    fn a_placement_failure_uses_the_installed_version_and_listing_from_previous_reports() {
+        let mut status = failed_check("index_stale");
+        let app = status.report.as_mut().unwrap().app.as_mut().unwrap();
+        app.installed = None;
+        app.restart_needed = false;
+        app.staged = None;
+        status.app_placement = Some(json!({"version": "1.2.2", "state": "failed"}));
+        for (fixture, title, entry) in [
+            (
+                fixture_bytes!("updates-v1/ck-current.json").as_slice(),
+                "Up to date",
+                false,
+            ),
+            (
+                fixture_bytes!("updates-v1/ck-app-update.json").as_slice(),
+                ALFONSO_NAME,
+                true,
+            ),
+        ] {
+            let mut page = projected(&status_from(fixture));
+            let before = page.computer();
+            assert!(!take_status(&mut page, &status));
+            assert_eq!(page.computer(), before);
+            assert_eq!(before.rows[0].title.as_deref(), Some(title));
+            assert_eq!(page.title_entry(), entry);
+        }
+    }
+
+    #[test]
+    fn a_version_listed_and_waiting_only_offers_the_restart() {
+        let mut status = status_from(fixture_bytes!("updates-v1/ck-app-update.json"));
+        let report = status.report.as_mut().unwrap();
+        report.updates[0].to = "1.2.4".into();
+        let app = report.app.as_mut().unwrap();
+        app.restart_needed = true;
+        app.staged = staged("1.2.4");
+        assert_ready(&projected(&status), None);
+    }
+
+    #[test]
+    fn an_interrupted_update_takes_precedence_over_the_waiting_version() {
+        use super::super::updates::{NOT_FINISHED, TITLE};
+        let mut status = status_from(fixture_bytes!(
+            "ck-upgrade-run-v1/check-recovery-needed.json"
+        ));
+        let valid = failed_check("index_stale");
+        status.report.as_mut().unwrap().app = valid.report.as_ref().unwrap().app.clone();
+        let mut page = projected(&status);
+        let shown = page.computer();
+        assert_eq!(shown.rows.len(), 1);
+        assert_eq!(shown.rows[0].title.as_deref(), Some(CUT_OFF));
+        assert_eq!(shown.all, Some((FINISH_UPDATE, Action::UpdateThisComputer)));
+        assert!(page.title_entry());
+        assert_eq!(page.title_words(), NOT_FINISHED);
+        assert_eq!(page.restarts_into(), None);
+        assert_eq!(
+            page.own
+                .restart
+                .as_ref()
+                .map(|ready| ready.version.as_str()),
+            Some("1.2.4"),
+            "the interruption hides the waiting version without forgetting it"
+        );
+
+        // A later check can resolve the interruption without saying that
+        // the download has gone away.
+        let mut current = status_from(fixture_bytes!("updates-v1/ck-current.json"));
+        current.report.as_mut().unwrap().app = status.report.take().unwrap().app;
+        assert!(take_status(&mut page, &current));
+        assert_ready(&page, None);
+        assert_eq!(page.title_words(), TITLE);
+    }
+
     #[test]
     fn a_waiting_version_offers_the_restart_only_when_the_report_says_it_twice() {
-        use super::super::updates::{Action, RESTART, Updates};
+        use super::super::updates::{Action, RESTART};
         let current: UpgradeCheckReport =
             serde_json::from_slice(fixture_bytes!("updates-v1/ck-current.json")).unwrap();
         for (needed, waits) in [(true, false), (false, true)] {
@@ -368,11 +777,7 @@ mod tests {
         let app = report.app.as_mut().unwrap();
         app.restart_needed = true;
         app.staged = staged("1.2.4");
-        let page = Updates {
-            checked_at: None,
-            computer: section(&UpdatesStatus::new(Some(report), false)),
-            catalog: Section::Unavailable,
-        };
+        let page = projected(&UpdatesStatus::new(Some(report), false));
         assert_eq!(page.restarts_into(), Some("1.2.4"));
         let shown = page.computer_report(false);
         assert_eq!(shown.rows.len(), 1);
@@ -397,11 +802,7 @@ mod tests {
             let placement = report.extra.get("app_placement").cloned();
             let mut status = UpdatesStatus::new(Some(report), false);
             status.app_placement = placement;
-            Updates {
-                checked_at: None,
-                computer: section(&status),
-                catalog: Section::Unavailable,
-            }
+            projected(&status)
         };
         let title = |page: &Updates| page.computer_report(false).rows[0].title.clone().unwrap();
 
@@ -427,7 +828,7 @@ mod tests {
     /// report of a waiting version, because no recording has one yet.
     #[test]
     fn a_version_a_restart_would_not_place_offers_none() {
-        use super::super::updates::{BY_HAND, RESTART_LATER, Updates};
+        use super::super::updates::{BY_HAND, RESTART_LATER};
         use crate::app_update::{placed_at_quit, waiting};
         for (reason, held) in [
             (json!(null), false),
@@ -441,11 +842,7 @@ mod tests {
                 serde_json::from_slice(fixture_bytes!("updates-v1/daemon-app-waiting.json"))
                     .unwrap();
             status.app_placement.as_mut().unwrap()["reason"] = reason.clone();
-            let page = Updates {
-                checked_at: None,
-                computer: section(&status),
-                catalog: Section::Unavailable,
-            };
+            let page = projected(&status);
             let rows = page.computer_report(false).rows;
             assert_eq!(rows.len(), 1);
             assert_eq!(rows[0].title.as_deref(), Some("Alfonso 1.2.3 is ready"));
@@ -485,11 +882,7 @@ mod tests {
                 "version": failed, "sha256": "ab", "state": state, "at_ms": 1,
                 "error": {"code": "place_failed", "message": "The disk is full."}
             }));
-            Updates {
-                checked_at: None,
-                computer: section(&status),
-                catalog: Section::Unavailable,
-            }
+            projected(&status)
         };
         let titles = |page: &Updates| -> Vec<_> {
             page.computer_report(false)
@@ -546,7 +939,7 @@ mod tests {
 
     #[test]
     fn an_app_needing_a_newer_system_is_listed_with_the_services_sentence_and_nothing_to_press() {
-        use super::super::updates::{SKIPPED, Updates};
+        use super::super::updates::SKIPPED;
         let placement_sample: serde_json::Value = serde_json::from_str(fixture!(
             "ck-app-place-v1/failed-app_needs_newer_system.json"
         ))
@@ -581,11 +974,7 @@ mod tests {
                 .report
                 .as_ref()
                 .and_then(|r| r.extra.get("app_placement").cloned());
-            Updates {
-                checked_at: None,
-                computer: section(&status),
-                catalog: Section::Unavailable,
-            }
+            projected(&status)
         };
 
         // Only Alfonso's version is left as it is.
@@ -640,15 +1029,9 @@ mod tests {
             fixture_bytes!("updates-v1/ck-ownership-refused.json").as_slice(),
         ] {
             let status = UpdatesStatus::new(Some(serde_json::from_slice(bytes).unwrap()), false);
-            assert!(matches!(
-                Section::<Computer>::from(Reading::from(&status)),
-                Section::Failed(_)
-            ));
+            assert!(matches!(section(&status), Section::Failed(_)));
         }
-        assert_eq!(
-            Section::<Computer>::from(Reading::Checking),
-            Section::Checking
-        );
+        assert_eq!(section(&UpdatesStatus::new(None, true)), Section::Checking);
         let report = serde_json::from_slice(fixture_bytes!("updates-v1/ck-current.json")).unwrap();
         assert_eq!(read(report), Computer::default());
     }
@@ -667,10 +1050,11 @@ mod tests {
             false,
         );
         let mut computer = Section::Known(Computer::default());
-        assert!(computer.take(Section::from(Reading::from(&status))));
+        assert!(computer.take(section(&status)));
         assert!(!computer.take(Section::Unavailable));
         let mut page = Updates {
             checked_at: None,
+            own: Own::default(),
             computer,
             catalog: Section::Known(Vec::new()),
         };

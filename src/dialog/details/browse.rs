@@ -13,8 +13,6 @@
 //! still shown. Add names the open folder, listed whole by the holder, and
 //! a press counts only for the folder and page it was drawn for.
 
-use std::time::Duration;
-
 use alfonso_core::panes::details_dialog::Page;
 use alfonso_core::panes::details_dialog::elsewhere::{
     self as away_rules, ANOTHER_COMPUTER, Control,
@@ -582,10 +580,7 @@ pub(super) fn add_control(s: &App, opened: &Opened, drawn: Option<(&str, u64)>) 
 /// How long the Add may take: the holder may ask the person here to
 /// confirm it first, which can take up to 270 seconds.
 fn paired_options() -> CallOptions {
-    CallOptions {
-        timeout: Duration::from_secs(300),
-        ..call_options()
-    }
+    alfonso_core::wire::operation_options(Op::ProjectAddRoot, call_options(), None)
 }
 
 /// Whether the Add on its way from the dialog `review` was made on still

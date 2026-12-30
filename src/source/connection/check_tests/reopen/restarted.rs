@@ -276,7 +276,8 @@ fn it_happens_once_in_this_process() {
 fn only_a_confirmed_replacement_ends_the_local_approval_watches() {
     let daemon = Daemon::start(knows_it());
     let (mut desk, asked) = Desk::working(&daemon, None, MINUTE);
-    let (sender, receiver) = tokio::sync::watch::channel(false);
+    let (sender, receiver) =
+        tokio::sync::watch::channel(alfonso_core::wire::consent::Features::default());
     desk.rt.update(|s, _| s.data.settings_cards_follow(sender));
     daemon.end_connections();
     desk.follows(2);

@@ -4,11 +4,12 @@ pub(super) mod access;
 mod confirmation;
 #[cfg(test)]
 pub(crate) mod flow_key_study;
-pub(super) mod media;
+pub(super) mod folder;
 pub(super) mod permission;
 #[cfg(test)]
 pub(crate) mod permission_scenes;
 pub(in crate::panes) mod picks;
+pub(super) mod recovery_transfer;
 pub(super) mod rows;
 pub(super) use confirmation::{allows_vault, must_retry};
 pub(in crate::panes) mod preview;
@@ -17,6 +18,7 @@ mod secret;
 pub(in crate::panes) mod sections;
 pub(in crate::panes) mod signs;
 mod spend;
+pub(in crate::panes) mod spoken;
 #[cfg(test)]
 tests_in! { ask_dialog: mod spend_card_tests; }
 
@@ -406,20 +408,29 @@ impl Target {
 }
 
 /// Whether the card keeps its dangerous answers under the others, in a part
-/// that folds. A grant, a media request, a request for the vault and one to
-/// leave the sandbox draw their own answers, in the order of their numbers.
+/// that folds. A grant, a request for the vault and one to leave the
+/// sandbox draw their own answers, in the order of their numbers.
 fn folds_choices(s: &App, opened: &Opened) -> bool {
     approval::has_danger(&opened.taken)
         && !send::grant_held(s, opened)
         && opened.approval_card.borrow().as_ref().is_none_or(|card| {
             card.kind != alfonso_core::vault_access_view::KIND
+                && card.kind != alfonso_core::recovery_transfer_card::KIND
                 && card.sandbox_escape.is_none()
-                && media::terms(s, card).is_none()
         })
 }
 
-pub(super) fn draw(s: &InWindow, opened: &Opened, window: [f32; 2]) -> crate::dialog::Surface {
+pub(super) fn draw(s: &InWindow, opened: &Opened, window: [f32; 2]) -> crate::dialog::Drawing {
     let which = s.id();
+    let settings = &s.data.approval_keys.settings;
+    if s.data.approvals.computer_of(&opened.id).is_none() && settings.current_list() {
+        let revision = settings.features().revision;
+        if opened.approval_features_drawn.replace(revision) != revision {
+            opened
+                .approval_revision
+                .set(opened.approval_revision.get() + 1);
+        }
+    }
     let (q, _, note, gone) = shown(s, opened);
     // A permission review keeps the exact card it opened on: a replacement
     // closes the dialog instead (`permission::replaced`), so only an
@@ -429,6 +440,7 @@ pub(super) fn draw(s: &InWindow, opened: &Opened, window: [f32; 2]) -> crate::di
     {
         let mut held = opened.approval_card.borrow_mut();
         if held.as_ref() != Some(now) {
+            opened.folders.follow(now);
             opened
                 .approval_revision
                 .set(opened.approval_revision.get() + 1);
@@ -439,6 +451,12 @@ pub(super) fn draw(s: &InWindow, opened: &Opened, window: [f32; 2]) -> crate::di
     sight::follow(s, opened, held.as_ref());
     if let Some(card) = held.as_ref().filter(|card| card.is_grant()) {
         return permission::draw(s, opened, window, card);
+    }
+    if let Some(card) = held
+        .as_ref()
+        .filter(|card| card.kind == alfonso_core::recovery_transfer_card::KIND)
+    {
+        return recovery_transfer::draw(s, opened, window, card, gone);
     }
     let access = held
         .as_ref()
@@ -465,12 +483,20 @@ pub(super) fn draw(s: &InWindow, opened: &Opened, window: [f32; 2]) -> crate::di
     if let Some(card) = held.as_ref().filter(|card| card.sandbox_escape.is_some()) {
         return sandbox::draw(s, opened, window, card, gone);
     }
-    let agent = s.model.agent(&q.agent);
+    let quote = held.as_ref().and_then(|card| spend::media_quote(s, card));
+    let agent = held
+        .as_ref()
+        .and_then(|card| spend::media_agent(s, card))
+        .or_else(|| s.model.agent(&q.agent));
     let exchange = &opened.exchange;
+    let vault_status = gone.then(|| send::vault_status::line(s, opened)).flatten();
+    let vault_line = vault_status.as_ref().and_then(|line| line.as_deref());
     // Where the card can be allowed, while Allow stays off here: guidance,
     // drawn as such also when it came back as the reply to a press.
     let elsewhere = approve_elsewhere(s, &opened.id);
-    let notice = if opened
+    let notice = if vault_status.is_some() {
+        vault_line.map(sheet::Notice::Guidance)
+    } else if opened
         .approval_recheck
         .as_ref()
         .is_some_and(|check| check.stale)
@@ -501,7 +527,9 @@ pub(super) fn draw(s: &InWindow, opened: &Opened, window: [f32; 2]) -> crate::di
             })
     };
     let said = notice.is_some();
-    let stop = opened.vault_stop(&s.panes.ask_dialog);
+    let stop = (!gone)
+        .then(|| opened.vault_stop(&s.panes.ask_dialog))
+        .flatten();
     let computer = shown_computer(s, opened);
     let readiness_line = fleet_readiness_line(s, which, opened);
     let kept = still.then(|| opened.change.foot.borrow().clone());
@@ -515,32 +543,74 @@ pub(super) fn draw(s: &InWindow, opened: &Opened, window: [f32; 2]) -> crate::di
         notice,
         computer.as_deref(),
     );
+    let quote_warnings = if let Some(quote) = &quote {
+        let warnings = sheet.question.warnings;
+        sheet.question = sheet::Question {
+            prompt: &quote.headline,
+            title: None,
+            body: None,
+            target: None,
+            module: None,
+            explanation: None,
+            extra: None,
+            quiet: None,
+            warnings: &[],
+        };
+        // The quote already presents the filed facts, but not the source
+        // or anything else the requester attached to the review.
+        sheet.details = sheet
+            .details
+            .filter(|details| {
+                details.preview.is_some() || details.dry_run.is_some() || details.source.is_some()
+            })
+            .map(|mut details| {
+                details.in_sight.clear();
+                details.facts.clear();
+                details.target = None;
+                details.module = None;
+                details
+            });
+        warnings
+    } else {
+        &[]
+    };
     let p = &s.palette;
     let top = agent.map_or(p.paper, |agent| p.ask_dialog_wash(agent));
     // A fleet card is never shown waiting on a legacy grant's check kept
     // under its id and round.
     if !opened.drawn_fleet() && confirmation::waiting(s, opened) {
+        let recording = spoken::Scope::begin(s, opened, sheet.question.prompt);
+        let body = col()
+            .w_full()
+            .min_w(0.)
+            .px(INSET)
+            .pb(INSET)
+            .child(question(s, &sheet.question));
+        let description = recording.finish(
+            s,
+            opened,
+            sheet.deadline.as_ref(),
+            sheet.foot.no_answer.as_deref(),
+        );
         return surface(
             s,
             opened,
             window,
-            [
-                heading(
-                    s,
-                    &sheet.asker,
-                    sheet.deadline.as_ref(),
-                    agent,
-                    &icons::WORKFLOW,
-                    false,
-                ),
-                col()
-                    .w_full()
-                    .min_w(0.)
-                    .px(INSET)
-                    .pb(INSET)
-                    .child(question(s, &sheet.question)),
-                confirmation::waiting_foot(s),
-            ],
+            (
+                [
+                    heading(
+                        s,
+                        &sheet.asker,
+                        sheet.deadline.as_ref(),
+                        agent,
+                        &icons::WORKFLOW,
+                        false,
+                    ),
+                    body,
+                    confirmation::waiting_foot(s),
+                ],
+                description,
+            ),
             WIDTH,
             sheet.question.prompt,
             top,
@@ -627,6 +697,13 @@ pub(super) fn draw(s: &InWindow, opened: &Opened, window: [f32; 2]) -> crate::di
         });
     }
     match &kept {
+        _ if vault_status.is_some() => {
+            // Once the card has left its list, no choice or default is still due.
+            sheet.foot = sheet::Foot {
+                notice: vault_line.map(sheet::Notice::Guidance),
+                ..Default::default()
+            };
+        }
         Some(kept) => {
             let sending = exchange
                 .sending
@@ -657,44 +734,11 @@ pub(super) fn draw(s: &InWindow, opened: &Opened, window: [f32; 2]) -> crate::di
             alfonso_core::wire::vault_answer::Stopped::ConfirmationRefused(_)
         )
     });
-    // A generated media request Spending Tracker filed, whose terms this app
-    // reads, is drawn as its own compact card in this same dialog.
-    if let Some(card) = held.as_ref()
-        && let Some(terms) = media::terms(s, card)
+    let recording = spoken::Scope::begin(s, opened, sheet.question.prompt);
+    if quote.is_none()
+        && let Some(path) = only_request(s, &sheet)
     {
-        let height = media::head_height(window[0]);
-        let head = media::header(
-            s,
-            card,
-            computer.as_deref(),
-            sheet.deadline.as_ref(),
-            height,
-        );
-        let body = media::body(
-            s,
-            opened,
-            card,
-            &terms,
-            sheet.question.warnings,
-            sheet.sections,
-            sheet.details,
-        );
-        let foot = match media::foot(s, card, &sheet.foot, stop.is_none() && !connect_hint) {
-            Some(foot) => foot,
-            None => sections::foot(s, opened, sheet.foot, stop, connect_hint),
-        };
-        return fitted_surface(
-            s,
-            opened,
-            window,
-            [head, body, foot],
-            SheetSize::standard(crate::ui::scale::BUDGETS_DIALOG, height),
-            &terms.headline,
-            Ground::Flat(p.sheet),
-        );
-    }
-    if let Some(path) = only_request(s, &sheet) {
-        let kind = computer.as_deref().map_or_else(
+        let kind = computer.as_deref().filter(|_| path.is_some()).map_or_else(
             || VAULT_ACCESS.to_owned(),
             |computer| format!("{VAULT_ACCESS} on {computer}"),
         );
@@ -708,7 +752,7 @@ pub(super) fn draw(s: &InWindow, opened: &Opened, window: [f32; 2]) -> crate::di
             .pt(S8)
             .pb(INSET)
             .gap(INSET)
-            .child(path)
+            .children(path)
             .child(
                 words(s, prompt, headline_style(), p.ink)
                     .align(rune::Align::Center)
@@ -734,6 +778,12 @@ pub(super) fn draw(s: &InWindow, opened: &Opened, window: [f32; 2]) -> crate::di
             )
             .children(sheet.question.explanation.map(|line| secret::kept(s, line)))
             .children(sheet.details.map(|details| sections::details(s, details)));
+        let description = recording.finish(
+            s,
+            opened,
+            sheet.deadline.as_ref(),
+            sheet.foot.no_answer.as_deref(),
+        );
         let foot = if by_record && !sheet.foot.durations.is_empty() {
             held.as_ref().map_or_else(col, |card| {
                 permission::record_foot(s, opened, card, &q, sheet.foot, window[1])
@@ -745,12 +795,13 @@ pub(super) fn draw(s: &InWindow, opened: &Opened, window: [f32; 2]) -> crate::di
             s,
             opened,
             window,
-            [head, body, foot],
+            ([head, body, foot], description),
             WIDTH,
             prompt,
             agent.map_or(p.info_wash, |agent| p.ask_dialog_wash(agent)),
         );
     }
+    drop(recording);
     let head = header(
         s,
         &sheet.asker,
@@ -771,6 +822,33 @@ pub(super) fn draw(s: &InWindow, opened: &Opened, window: [f32; 2]) -> crate::di
         sections::CONNECT_TAB,
         &mut connect_hint,
     );
+    let recording = spoken::Scope::begin(s, opened, sheet.question.prompt);
+    // A Spending Tracker card first says whose spend it is.
+    let spend = quote
+        .is_none()
+        .then(|| spend::lines(s, held.as_ref()))
+        .flatten();
+    let question = question_with(
+        s,
+        &sheet.question,
+        held.as_ref()
+            .and_then(|card| card.target_id.as_deref())
+            .and_then(|package| crate::panes::catalog::mark::package(s, package, 16.))
+            .or_else(|| crate::panes::sign_ins::more_access_logo(s, opened)),
+    );
+    let steps = held
+        .as_ref()
+        .filter(|card| card.kind == approval::SETTINGS_STEP_KIND)
+        .map(|card| settings_steps(s, card));
+    let quoted = quote.as_ref().map(|quote| sections::media_facts(s, quote));
+    let crossings = quote
+        .as_ref()
+        .and_then(|quote| quote.crossings.as_ref())
+        .map(|crossings| sections::media_crossings(s, crossings));
+    let warnings = quote_warnings
+        .iter()
+        .enumerate()
+        .map(|(i, line)| warning(s, i, line));
     let parts: Vec<El> = sheet
         .sections
         .into_iter()
@@ -787,21 +865,12 @@ pub(super) fn draw(s: &InWindow, opened: &Opened, window: [f32; 2]) -> crate::di
         .pt(S4)
         .pb(INSET)
         .gap(INSET)
-        // A Spending Tracker card first says whose spend it is.
-        .children(spend::lines(s, held.as_ref()))
-        .child(question_with(
-            s,
-            &sheet.question,
-            held.as_ref()
-                .and_then(|card| card.target_id.as_deref())
-                .and_then(|package| crate::panes::catalog::mark::package(s, package, 16.))
-                .or_else(|| crate::panes::sign_ins::more_access_logo(s, opened)),
-        ))
-        .children(
-            held.as_ref()
-                .filter(|card| card.kind == approval::SETTINGS_STEP_KIND)
-                .map(|card| settings_steps(s, card)),
-        )
+        .children(spend)
+        .child(question)
+        .children(quoted)
+        .children(crossings)
+        .children(warnings)
+        .children(steps)
         .children(parts)
         .children(sheet.details.map(|details| sections::details(s, details)))
         // A text Approvals holds for the card in memory only comes after
@@ -814,6 +883,12 @@ pub(super) fn draw(s: &InWindow, opened: &Opened, window: [f32; 2]) -> crate::di
                 .filter(|_| !gone)
                 .and_then(|card| preview::section(s, opened, card, preview_room(window[1]))),
         );
+    let description = recording.finish(
+        s,
+        opened,
+        sheet.deadline.as_ref(),
+        sheet.foot.no_answer.as_deref(),
+    );
     // An automation that this computer signs for has the answers and the
     // status line of a permission, under the card's own words.
     let signed = held
@@ -833,7 +908,7 @@ pub(super) fn draw(s: &InWindow, opened: &Opened, window: [f32; 2]) -> crate::di
         s,
         opened,
         window,
-        [head, body, foot],
+        ([head, body, foot], description),
         WIDTH,
         sheet.question.prompt,
         top,
@@ -845,7 +920,7 @@ const VAULT_ACCESS: &str = "Vault access";
 
 /// The picture of a card's one request for a secret, which then leads the
 /// card. A flow's card and one of several requests keep their own layout.
-fn only_request(s: &App, sheet: &sheet::Sheet<'_>) -> Option<El> {
+fn only_request(s: &App, sheet: &sheet::Sheet<'_>) -> Option<Option<El>> {
     let [
         sheet::Section::Request {
             caption: None,
@@ -857,18 +932,23 @@ fn only_request(s: &App, sheet: &sheet::Sheet<'_>) -> Option<El> {
     else {
         return None;
     };
-    secret::path(s, *index, item)
+    if item.program_input.is_some() {
+        // The title already names the Fonso, program and password.
+        Some(None)
+    } else {
+        secret::path(s, *index, item).map(Some)
+    }
 }
 
 fn surface(
     s: &InWindow,
     opened: &Opened,
     window: [f32; 2],
-    parts: [El; 3],
+    parts: ([El; 3], String),
     width: f32,
     title: &str,
     top: Color,
-) -> crate::dialog::Surface {
+) -> crate::dialog::Drawing {
     let end = rune::memo::layout_size(SURFACE).map_or(rules::WASH_BEFORE_DRAWN, |[_, height]| {
         rules::approval_wash_end(HEADER_HEIGHT, height)
     });
@@ -905,17 +985,17 @@ impl SheetSize {
     }
 }
 
-/// Keep the same resize, scroll and pinned answers for every approval,
-/// including a budget sheet with a taller heading.
+/// Keep the same resize, scroll and pinned answers for the ordinary sheet
+/// and for permission reviews with headings that grow to fit their words.
 fn fitted_surface(
     s: &InWindow,
     opened: &Opened,
     [wide, high]: [f32; 2],
-    [head, body, foot]: [El; 3],
+    ([head, body, foot], description): ([El; 3], String),
     size: SheetSize,
     title: &str,
     ground: Ground,
-) -> crate::dialog::Surface {
+) -> crate::dialog::Drawing {
     let (viewport_height, pinned) = viewport(high, &size);
     let SheetSize {
         width,
@@ -985,17 +1065,20 @@ fn fitted_surface(
         .approval_width_in(width, wide)
         .min((wide - 48.).max(0.));
     s.window().boxes.ask_width.set(width);
-    crate::dialog::Surface {
-        width,
-        label: title.into(),
-        ground,
-        chrome: Chrome {
-            padding: 0.,
-            scroll: false,
-            focus_surface: opened.secret.is_none(),
+    crate::dialog::Drawing::described(
+        crate::dialog::Surface {
+            width,
+            label: title.into(),
+            ground,
+            chrome: Chrome {
+                padding: 0.,
+                scroll: false,
+                focus_surface: opened.secret.is_none(),
+            },
+            body: selection_menu(content),
         },
-        body: selection_menu(content),
-    }
+        description,
+    )
 }
 
 /// The height the card's scrolling middle may take in a window `high`
@@ -1166,6 +1249,7 @@ fn question_with(s: &App, q: &sheet::Question<'_>, logo: Option<El>) -> El {
 }
 
 pub(in crate::panes) fn warning(s: &App, i: usize, line: &str) -> El {
+    spoken::warning(line);
     let p = &s.palette;
     row()
         .key(format!("approval-warning-{i}"))
@@ -1182,7 +1266,7 @@ pub(in crate::panes) fn warning(s: &App, i: usize, line: &str) -> El {
         .role("label")
         .label(approval::warning_label(line))
         .child(icon(&icons::TRIANGLE_ALERT, 14., p.warn))
-        .child(words(s, line, SMALL, p.ink))
+        .child(spoken::without(|| words(s, line, SMALL, p.ink)))
 }
 
 fn about(
@@ -1227,6 +1311,7 @@ fn about(
 }
 
 pub(in crate::panes) fn words(s: &App, value: &str, style: TextStyle, ink: Color) -> El {
+    spoken::line(value);
     text(value.to_owned())
         .font(style)
         .color(ink)
@@ -1268,12 +1353,15 @@ fn breaks_at_address(value: &str) -> String {
 pub(in crate::panes) fn caption(s: &App, value: &str) -> El {
     // The captions stand on the dialog's paper, where the page's own note
     // ink reads at 4.5:1 and the quieter ink_3 doesn't in the light theme.
-    words(
-        s,
-        &value.to_uppercase(),
-        TextStyle::new(10.5, SEMIBOLD).lh(14.),
-        s.palette.page_note,
-    )
+    spoken::line(value);
+    spoken::without(|| {
+        words(
+            s,
+            &value.to_uppercase(),
+            TextStyle::new(10.5, SEMIBOLD).lh(14.),
+            s.palette.page_note,
+        )
+    })
     .px(S4)
     .role("heading")
     .label(value.to_owned())
@@ -1360,13 +1448,23 @@ pub(super) fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if ev.mods != Mods::default() {
         return false;
     }
+    let field = tx.focused() == Some(SECRET_FIELD);
+    if !field
+        && matches!(ev.key, Key::Left | Key::Right)
+        && folder::step(s, ev.key == Key::Left, tx)
+    {
+        return true;
+    }
+    if ev.key == Key::Enter && tx.focused() == Some(SURFACE) && folder::return_key(s, tx) {
+        return true;
+    }
     let Some(Dialog::Ask(opened)) = &mut *s.windows.get_mut(tx.window_key()).dialog else {
         return false;
     };
     if ev.key == Key::Escape && opened.armed.take().is_some() {
         return true;
     }
-    if tx.focused() == Some(SECRET_FIELD) {
+    if field {
         return false;
     }
     match &ev.key {
@@ -1394,6 +1492,9 @@ pub(super) fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
             // The number of an answer that waits for the rest of the card
             // scrolls the card on.
             if sight::key(s, index, tx) {
+                return true;
+            }
+            if folder::number_key(s, index, tx) {
                 return true;
             }
             let press = send::key_press(s, &send::option_key(index), tx);

@@ -107,8 +107,8 @@ fn an_answer_says_what_gets_signed_where_and_whether_it_checks() {
         &rt,
         &[
             "Cedar may open example.com and everything below it",
-            "On studio and laptop \u{b7} Until you revoke it. From then on, a press is enough for \
-             everyday permissions.",
+            "On studio and laptop \u{b7} Until you revoke it. From then on, everyday permissions \
+             don\u{2019}t need this check.",
             computer_check::badge(),
         ],
     );

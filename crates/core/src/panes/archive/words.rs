@@ -1,3 +1,6 @@
+use chrono::Datelike;
+
+use crate::clock::Zone;
 use crate::phrases::{and_list, or_list};
 use crate::wire::agent_details::WorkKind;
 pub use crate::wire::archive::SAVE_COPY;
@@ -6,6 +9,7 @@ use crate::wire::archive::{Error, LockReason, Protection, Refusal};
 use super::Suitability;
 
 pub const ARCHIVED: &str = "Archived";
+pub const SHOW_IN_FLEET: &str = "Show in Fleet";
 /// In Fleet, while the archive files on this computer were never read
 /// because reading them fails. The app goes on trying quietly.
 pub const ARCHIVE_UNREAD: &str = "The archive on this computer couldn’t be read.";
@@ -185,6 +189,42 @@ pub fn archive_age(when: Option<&str>, computer: Option<&str>) -> String {
         (None, None) => ARCHIVED.into(),
     }
 }
+
+pub fn archived_title(name: &str) -> String {
+    format!("{name} is archived")
+}
+
+pub fn archived_notice(name: &str) -> String {
+    format!("{}.", archived_title(name))
+}
+
+/// When the archive was made, and on which computer, without implying the
+/// file is still there. A place can name the computer without giving a date.
+pub fn archived_since(
+    created_at: Option<i64>,
+    computer: Option<&str>,
+    now: i64,
+    zone: Zone,
+) -> Option<String> {
+    let when = created_at.and_then(|ms| {
+        let at = zone.at(ms)?;
+        let now = zone.at(now)?;
+        let format = if at.date_naive() == now.date_naive() {
+            "%H:%M today"
+        } else if at.year() == now.year() {
+            "%-d %B"
+        } else {
+            "%-d %B %Y"
+        };
+        Some(at.format(format).to_string())
+    });
+    match (when, computer) {
+        (Some(when), computer) => Some(archived_fact(&format!("Since {when}"), computer)),
+        (None, Some(computer)) => Some(archive_age(None, Some(computer))),
+        (None, None) => None,
+    }
+}
+
 pub fn archived_fact(when: &str, computer: Option<&str>) -> String {
     match computer {
         Some(computer) => format!("{when}, on {computer}"),
@@ -255,13 +295,8 @@ impl Facts<'_> {
     }
 }
 
-pub fn compatible_computers(computers: &[&str], runner: &str) -> Option<String> {
-    let names = and_list(computers);
-    match computers.len() {
-        0 => None,
-        1 => Some(names),
-        _ => Some(format!("{names}, which run {runner}")),
-    }
+pub fn compatible_computers(computers: &[&str]) -> Option<String> {
+    (!computers.is_empty()).then(|| and_list(computers))
 }
 
 pub fn target_title(name: &str, suitability: Suitability) -> Option<String> {

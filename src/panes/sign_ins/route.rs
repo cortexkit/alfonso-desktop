@@ -331,6 +331,8 @@ fn shut(s: &mut App, what: Close, press: Press, gone: Option<WindowId>, stays: S
     let stays = if last { Stays::default() } else { stays };
     if !stays.secrets {
         super::secrets::leave(s);
+    } else if let Some(window) = gone {
+        super::secrets::leave_edit(s, window);
     }
     let before = Shown::peek(&s.panes.sign_ins);
     if !before.route.open
@@ -664,6 +666,7 @@ fn poll_route(s: &mut App, tx: &mut Tx) -> bool {
     changed |= cost::edit::poll(s, tx);
     changed |= super::connect::poll(s, &needs);
     changed |= super::more_access::poll(s, tx);
+    changed |= super::mail::poll(s, tx);
     changed |= flow_key::poll(s, tx);
     changed |= super::away::settle(s, tx);
     actions::poll(s, tx) || changed || secret_changed || recovery_changed
@@ -737,6 +740,7 @@ fn apply_in_poll(s: &mut App, answer: Arrival, tx: &mut Tx, cost: Option<&mut co
     let mut effects = Vec::new();
     let mut changed = true;
     let mut list_answer = None;
+    let mut mail_answer = None;
     Shown::apply(&mut s.panes.sign_ins, |state| {
         use Arrival::*;
 
@@ -775,6 +779,9 @@ fn apply_in_poll(s: &mut App, answer: Arrival, tx: &mut Tx, cost: Option<&mut co
                 WriteKind::Resolve => effects.extend(vault.resolve_reply(id, reply.as_deref())),
             },
             Session(watch, reply) => {
+                if let Ok(bytes) = &reply {
+                    mail_answer = vault.mail_sign_in_reply(&watch, bytes);
+                }
                 effects.extend(vault.session_reply(&watch, reply.as_deref()));
                 changed = false;
             }
@@ -801,6 +808,9 @@ fn apply_in_poll(s: &mut App, answer: Arrival, tx: &mut Tx, cost: Option<&mut co
         changed |= flow_key::Face::of(&state.vault, &[]) != form;
         changed
     });
+    if let Some((start, answer)) = mail_answer {
+        super::mail::answered(s, start, answer);
+    }
     if let Some(good) = list_answer {
         s.data
             .first_reads
@@ -891,11 +901,15 @@ pub(super) fn dispatch(s: &mut App, effect: Effect, _: &mut Tx) {
             report(Arrival::Read(read, reply));
         }),
         Effect::Write { id, kind, body } => live.launch(async move {
-            report(Arrival::Write(
-                id,
-                kind,
-                request_with_reply_options(&consumer, epoch, body, write_reply_options(kind)).await,
-            ));
+            report(Arrival::Write(id, kind, {
+                let options = match (&body, kind) {
+                    (WriteBody::Plain((_, _, body)), WriteKind::Operator) => {
+                        wire::connectors::operator_action_options(body)
+                    }
+                    _ => write_reply_options(kind),
+                };
+                request_with_reply_options(&consumer, epoch, body, options).await
+            }));
         }),
         Effect::WatchInventory(watch) => {
             let (stop, closed) = oneshot::channel();
@@ -1065,10 +1079,14 @@ pub(super) fn send_cost_edit(s: &mut App, epoch: u64, ticket: Arc<DispatchTicket
 /// answers a cost setting's save; waiting less could report a lost answer
 /// while the check was still open.
 fn cost_save_options() -> CallOptions {
-    CallOptions {
-        timeout: std::time::Duration::from_secs(330),
-        ..wire::call_options()
-    }
+    wire::operation_options(
+        wire::Op::VaultOperator,
+        CallOptions {
+            timeout: std::time::Duration::from_secs(330),
+            ..wire::call_options()
+        },
+        Some(true),
+    )
 }
 
 #[test]
@@ -1135,7 +1153,7 @@ fn write_reply_options(kind: WriteKind) -> CallOptions {
     // The vault waits while the person confirms these with Touch ID, Windows
     // Hello or their password.
     if matches!(kind, WriteKind::Remove | WriteKind::Mark | WriteKind::Move) {
-        wire::confirmation_options()
+        wire::operation_options(wire::Op::VaultOperator, wire::call_options(), Some(true))
     } else {
         wire::call_options()
     }

@@ -208,13 +208,13 @@ fn an_app_without_the_feature_only_declines() {
     assert!(!list_features().contains(&FEATURE));
 }
 
-/// A read of the list names the feature last, and only beside those of the
-/// cards that can carry such a yes.
+/// A read of the list names the feature only while it can answer the fleet
+/// cards that carry such a yes.
 #[test]
 fn a_read_names_the_feature_while_the_app_answers_such_cards() {
     for cards in [true, false] {
         let _fleet = switched_for_tests(cards);
-        let named = list_features().last() == Some(&FEATURE);
+        let named = list_features().contains(&FEATURE);
         assert_eq!(named, cards);
     }
 }

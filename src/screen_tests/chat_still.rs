@@ -17,6 +17,9 @@ mod harness;
 pub(super) mod listed;
 mod moved;
 mod nothing_new;
+mod refused_effort;
+mod refused_reset;
+mod restore_unknown;
 mod stopped;
 
 const FRAME: f64 = 1. / 60.;

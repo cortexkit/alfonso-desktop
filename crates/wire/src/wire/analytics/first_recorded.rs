@@ -66,8 +66,7 @@ mod tests {
 
     #[test]
     fn public_reads_preserve_signed_dates_and_excluded_computers() {
-        let cases: Value =
-            serde_json::from_str(fixture!("first-recorded-v1-pretag/cases.json")).unwrap();
+        let cases: Value = serde_json::from_str(fixture!("first-recorded-v1/cases.json")).unwrap();
         for (case, computers, origin, at_ms) in [
             (
                 "public_undated_only",

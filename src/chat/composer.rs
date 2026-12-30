@@ -7,6 +7,7 @@
 
 use alfonso_core::input::{self, SendKey};
 use alfonso_core::panes::chat_files::ChatFiles;
+use alfonso_core::panes::chat_files::removals::Item;
 use alfonso_core::panes::room::quote_box::{Remove, chat_source};
 use rune::{El, Key, KeyEvent, Mods, TextEdit, Tx};
 use rune_kit::TextArea;
@@ -209,13 +210,47 @@ fn files_held(s: &App, which: impl Which, chat: ChatRef) -> Option<usize> {
 
 pub(crate) fn quote_key(s: &mut App, pane: u64, chat: ChatRef, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let which = s.windows.id_of(tx.window_key());
+    let layout = matches!(chat, ChatRef::Agent(_)) && s.windows.get(which).layout.on;
     let Some(files) = files_held(s, which, chat) else {
         return false;
     };
     let Some(draft) = draft_mut(s, which, chat) else {
         return false;
     };
-    match draft.key(&keys(pane, chat), ev, tx, files) {
+    let keys = keys(pane, chat);
+    if let Some((step, can_type)) = draft.history_key(&keys, ev, tx) {
+        if layout {
+            return false;
+        }
+        let words = draft.saved();
+        let next = super::files::history(s, which, chat)
+            .and_then(|history| history.next(step, &words, can_type))
+            .map(|(id, item)| (id, item.clone()));
+        let Some((id, item)) = next else {
+            return false;
+        };
+        let changed = match item {
+            Item::Quote(quote) => {
+                let draft = draft_mut(s, which, chat).expect("message box has editors");
+                let changed = draft.quote_history(step, quote, &keys, tx);
+                if changed.is_some() {
+                    keep_draft(s, which, chat);
+                }
+                changed
+            }
+            item => super::files::file_history(s, chat, step, item, tx),
+        };
+        if let Some(item) = changed {
+            let draft = draft_mut(s, which, chat).expect("message box has editors");
+            draft.break_typing();
+            let words = draft.saved();
+            if let Some(history) = super::files::history_mut(s, which, chat) {
+                history.did(step, id, words, item);
+            }
+        }
+        return true;
+    }
+    match draft.key(&keys, ev, tx, files) {
         KeyUse::Pass => false,
         KeyUse::Moved => true,
         KeyUse::Remove(Remove::Quote(index)) => {
@@ -223,7 +258,7 @@ pub(crate) fn quote_key(s: &mut App, pane: u64, chat: ChatRef, ev: &KeyEvent, tx
             true
         }
         KeyUse::Remove(Remove::File(index)) => {
-            super::files::unstage(s, which, chat, index);
+            super::files::unstage(s, pane, chat, index, tx);
             true
         }
     }
@@ -231,9 +266,32 @@ pub(crate) fn quote_key(s: &mut App, pane: u64, chat: ChatRef, ev: &KeyEvent, tx
 
 fn unquote(s: &mut App, pane: u64, chat: ChatRef, index: usize, tx: &mut Tx) {
     let which = s.windows.id_of(tx.window_key());
-    if draft_mut(s, which, chat).is_some_and(|draft| draft.remove(index, &keys(pane, chat), tx)) {
+    let Some(draft) = draft_mut(s, which, chat) else {
+        return;
+    };
+    draft.break_typing();
+    if let Some(quote) = draft.remove(index, &keys(pane, chat), tx) {
+        let words = draft.saved();
+        if let Some(history) = super::files::history_mut(s, which, chat) {
+            history.record(words, Item::Quote(quote));
+        }
         keep_draft(s, which, chat);
     }
+}
+
+pub(super) fn file_removed(
+    s: &mut App,
+    pane: u64,
+    chat: ChatRef,
+    tx: &mut Tx,
+) -> Option<alfonso_core::drafts::Draft> {
+    let keys = keys(pane, chat);
+    let draft = draft_mut(s, tx.window_key(), chat)?;
+    draft.break_typing();
+    if !draft.has_keyboard(&keys, tx) {
+        draft.focus(&keys, draft.quotes.len(), tx);
+    }
+    Some(draft.saved())
 }
 
 /// The quotes over the message box, from this window's editors `draft`.
@@ -325,9 +383,16 @@ pub(crate) fn bind(
             if attachment_key(s, keys.as_ref(), ev, tx) {
                 return true;
             }
-            // Tab stays in the message box when the mention list is closed.
             if ev.key == Key::Tab && !ev.mods.cmd && !ev.mods.alt && !ev.mods.ctrl && !ev.mods.logo
             {
+                // The approval band is above the editor, not in the pane's
+                // usual Tab cycle. When absent, keep Tab inside the editor.
+                if ev.mods.shift
+                    && let ChatRef::Agent(agent) = keys.as_ref()
+                    && let Some(header) = s.agent_model(agent).approval_header()
+                {
+                    crate::ui::focus(tx, super::approval::key(pane, &header.review));
+                }
                 return true;
             }
             if ev.key == Key::Escape && ev.mods == Mods::default() {

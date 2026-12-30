@@ -72,6 +72,38 @@ fn waiting_after_restart_is_read_again_only_in_sight() {
 }
 
 #[test]
+fn the_approved_card_drops_a_refusal_on_the_next_status_read() {
+    let refused = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/fixtures/status-joining-refused-v1/approved-refused.json"
+    ));
+    let approved = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/fixtures/status-joining-refused-v1/approved.json"
+    ));
+    let mut rt = page(None, &[(Some(0), refused), (Some(0), approved)]);
+    rt.update(|s, _| {
+        s.panes.computers.account = Account::for_test(RuntimeState::NotJoined { reason: None });
+    });
+    let reason = "This computer couldn’t check that the answer really came from CortexKit. \
+                  If you’re in a company network, try again from another one.";
+    let ordinary = "This computer is being added. That can take some minutes.";
+    until(&mut rt, "why the approved request is still waiting", |rt| {
+        shows(rt, reason)
+    });
+    assert!(shows(&rt, "Approved"));
+    assert!(!shows(&rt, ordinary));
+
+    rt.frame(31.);
+    until(&mut rt, "the ordinary approved card", |rt| {
+        shows(rt, ordinary)
+    });
+    assert!(shows(&rt, "Approved"));
+    assert!(!shows(&rt, reason));
+    assert_eq!(script(&rt).status_reads, 2);
+}
+
+#[test]
 fn waiting_show_code_is_one_gated_resume_even_without_a_known_way() {
     let mut rt = page(None, &[SAVED, IN]);
     until(&mut rt, SHOW_CODE, |rt| labelled(rt, SHOW_CODE).is_some());

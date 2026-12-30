@@ -134,6 +134,15 @@ pub(super) fn emit(s: &mut App, effect: Option<Effect>, tx: &mut Tx) {
             ..
         } if !can_act => {}
         effect => {
+            if can_act
+                && let Effect::Write {
+                    id,
+                    kind: alfonso_core::sign_ins::state::WriteKind::Start,
+                    ..
+                } = &effect
+            {
+                super::mail::started(s, s.windows.id_of(tx.window_key()), *id);
+            }
             let change = matches!(
                 &effect,
                 Effect::AtHome {
@@ -236,6 +245,17 @@ fn open_listing(s: &mut App, pane: u64, at: &Listing, tx: &mut Tx) -> bool {
         format!("{}-disclose", row_key(pane, at)),
     );
     true
+}
+
+pub(super) fn show_mail_row(s: &mut App, id: &str, tx: &mut Tx) -> bool {
+    let Some((pane, listing)) = pane_in(s, tx).zip(first_listing(&s.panes.sign_ins, id)) else {
+        return false;
+    };
+    if !super::search::listings(&s.panes.sign_ins).contains(&listing) {
+        s.panes.sign_ins.search = TextEdit::default();
+    }
+    select(s, &listing);
+    open_listing(s, pane, &listing, tx)
 }
 
 /// A press on a section's name in the sentence on an open listing of a

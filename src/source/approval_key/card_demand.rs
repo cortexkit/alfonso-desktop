@@ -333,6 +333,7 @@ pub(crate) fn poll(s: &mut App, _before_drain: i64) -> bool {
     // Each paired fleet card a review shows waiting on readiness is asked
     // about once, after this frame's arrivals.
     super::fleet_ready::poll(s, now);
+    super::lasting_ready::poll(s, now);
     let Some(live) = Shown::peek(&s.live).as_ref() else {
         return redraw;
     };

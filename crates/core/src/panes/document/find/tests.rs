@@ -152,7 +152,7 @@ fn shortcuts_respect_the_body_and_the_find_fields_focus() {
 #[test]
 fn footer_keeps_find_ahead_of_resize_but_not_file_actions() {
     let labels = |find| {
-        reader_hints_with_find(ReaderBody::Plain, false, true, find)
+        reader_hints_with_find(ReaderBody::Plain, None, true, find)
             .into_iter()
             .map(|(_, label)| label)
             .collect::<Vec<_>>()

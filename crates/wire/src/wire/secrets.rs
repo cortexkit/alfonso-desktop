@@ -1,8 +1,10 @@
 //! The trusted desktop's agent-secret inventory and changes.
 
 pub mod delete;
+pub mod edit;
 mod fleet;
 pub mod put;
+mod reported;
 pub mod there;
 
 use serde::Deserialize;
@@ -16,6 +18,7 @@ pub use fleet::{
     Computer, Copied, Fleet, FleetGrant, GrantState, Holder, Listing, LocalTarget, LocalUse, SshKey,
 };
 pub use put::{HostRule, Put, PutBody, PutRequest, PutScope, PutValues};
+pub use reported::{Report, ReportRemoval, decode_report_revoke};
 pub use there::There;
 
 pub fn home_request() -> Request {
@@ -117,6 +120,8 @@ pub struct Entry {
     /// [`SecretState::Corrupt`]; absent when it can't be read at all.
     #[serde(default)]
     pub unusable_reason: Option<Unusable>,
+    #[serde(flatten)]
+    pub edit: edit::Details,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
@@ -156,6 +161,7 @@ pub struct Grant {
     pub agent_id: Option<String>,
     pub expires_at_ms: Option<i64>,
     pub last_use_ms: Option<i64>,
+    pub covers: Option<edit::Coverage>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
@@ -169,6 +175,7 @@ pub struct FlowGrant {
     #[serde(default)]
     pub methods: Vec<String>,
     pub last_use_ms: Option<i64>,
+    pub covers: Option<edit::Coverage>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq)]

@@ -1,181 +1,102 @@
-//! Pictures of removing a computer or a phone from the account: the rows'
-//! button, the question, each step after it, the keys to change and the way
-//! back to them. The names and the words to compare are made up, and the
-//! windows only look: no press in them does anything.
-
-use alfonso_core::account_login::Secret;
-use alfonso_core::wire::computers::introductions::IntroducedBy;
-use alfonso_core::wire::computers::{
-    Candidate, Device as Paired, DeviceEvent, RemotePairing, Share,
-};
-use alfonso_core::wire::device_approvals::{Card, Kind as CardKind};
+//! Invented devices and replies drawn without a connection or a writable gate.
 
 use super::super::{Storyboard, storyboard};
 use super::*;
-use crate::state::SCENE;
+use alfonso_core::wire::computers::{Candidate, Device as Paired, DeviceEvent};
+use serde_json::{Value, json};
 
-const LAPTOP: &str = "51c309aa7e42d1b86f03c4d72a90e6f5";
+pub(super) const LAPTOP: &str = "8a83665f3798727f14f92ad0e6c99fda";
 const OFFICE: &str = "9d4177b0e2c51a0844f6b3d9c07e5a12";
 const PHONE: &str = "80b46baa117fd1cda07a7a0f1e07e5a5";
-const REQUEST: &str = "removal-7f3a";
-const MINUTE: i64 = 60_000;
-const TAIL: &str =
-    " in the northern communications headquarters interoperability laboratory, second floor";
+const ID: &str = "00000000000000000000000000000001";
+const NAME: &str = "Anna’s laptop";
+const LONG: &str =
+    "Anna’s laboratory computer in the northern communications headquarters interoperability room";
 
 pub(crate) const SCENES: &[crate::Scene] = &[
     ("remove-computer-row", |s| {
-        page(s, "");
+        page(s, NAME);
         open_row(s, LAPTOP);
     }),
-    ("remove-computer-question", |s| ask(s, LAPTOP, "")),
-    ("remove-computer-main-question", |s| {
-        ask(s, LAPTOP, "");
-        is_main(s, LAPTOP);
-    }),
+    ("remove-computer-question", |s| question(s, NAME)),
     ("remove-computer-sign-in", |s| {
-        let until_ms = s.model.now + 15 * MINUTE;
-        let phrase = Secret::new("K7QF-2MXD-R9TW");
-        step(s, State::SignIn { phrase, until_ms });
+        step(s, "browser_waiting_without_url", false, NAME)
     }),
     ("remove-computer-approval", |s| {
-        let removes_at_ms = Some(s.model.now + 48 * 60 * MINUTE);
-        step(s, State::Approval { removes_at_ms });
-        s.data.device_approvals.read = Some(Ok(vec![request_card(s.model.now)].into()));
+        step(s, "review_paired_with_links", false, NAME)
     }),
-    ("remove-computer-removed", |s| removed(s, "", keys(""))),
-    ("remove-computer-still-paired", |s| {
-        removed(s, "", keys(""));
-        came_through_laptop(s);
-    }),
-    ("remove-computer-half", |s| {
-        page(s, "");
-        gone(s);
-        show(
-            s,
-            State::Removed {
-                both_gone: false,
-                delivered: true,
-            },
-            Keys::Reading,
-            "",
-        );
-    }),
-    ("remove-computer-unpaired-row", |s| {
-        page(s, "");
-        unpaired(s);
-        open_row(s, LAPTOP);
-    }),
-    ("remove-computer-refused", |s| {
-        step(s, State::Refused(rules::Reason::Expired));
-    }),
-    ("remove-computer-phone", |s| ask(s, PHONE, "")),
-    ("remove-computer-phone-row", |s| {
-        page(s, "");
-        open_row(s, PHONE);
-    }),
-    ("remove-computer-on-way-row", |s| {
-        page(s, "");
-        open_row(s, LAPTOP);
-        let removes_at_ms = Some(s.model.now + 48 * 60 * MINUTE);
-        hold(s, State::Approval { removes_at_ms }, Keys::Reading, "");
-    }),
-    ("remove-computer-from-unpair", |s| {
-        page(s, "");
-        open_row(s, LAPTOP);
-        let pane = computers_pane(s);
-        let own = &mut s.windows.scene_mut().panes.computers;
-        own.panes.entry(pane).or_default().unpair = Some(unpair::Asking::resting(LAPTOP));
-    }),
-    ("remove-computer-question-long", |s| ask(s, LAPTOP, TAIL)),
-    ("remove-computer-removed-long", |s| {
-        let Keys::Rows(mut rows) = keys(TAIL) else {
-            unreachable!("the scene's keys are listed")
-        };
-        rows.extend(rows.clone());
-        removed(s, TAIL, Keys::Rows(rows));
+    ("remove-computer-removed", |s| {
+        step(s, "removed", true, NAME);
+        sample_checklist(s, NAME);
     }),
     ("remove-computer-keys-to-change", |s| {
-        crate::panes::sign_ins::scenes::rest(s);
-        let Keys::Rows(mut rows) = keys("") else {
-            unreachable!("the scene's keys are listed")
+        step(s, "removed", true, NAME);
+        sample_checklist(s, NAME);
+        let window = s.windows.first_id();
+        opened_mut(s, window).unwrap().checklist = Some(ID.into());
+    }),
+    ("remove-computer-unconfirmed", |s| {
+        step(s, "unconfirmed", false, NAME)
+    }),
+    ("remove-computer-half", |s| {
+        step(s, "removed_connection", true, NAME)
+    }),
+    ("remove-phone-unpair-question", |s| {
+        page(s, NAME);
+        open_row(s, PHONE);
+        let phone = Device {
+            fingerprint: PHONE.into(),
+            name: "Ada’s phone".into(),
+            kind: Kind::Phone,
+            fonsos: Vec::new(),
         };
-        rows.extend(rows.clone());
-        hold(s, REMOVED, Keys::Rows(rows), "");
+        let mut opened = Opened::new(phone, Way::GitHub, true, None);
+        opened.unpair_phone = true;
+        s.open_dialog(
+            s.windows.first_id(),
+            Dialog::AccountRemoval(Box::new(opened)),
+        );
+    }),
+    ("remove-computer-closed-result", |s| {
+        page(s, NAME);
+        gone(s);
+        hold(s, "removed", NAME);
+    }),
+    ("remove-computer-question-long", |s| question(s, LONG)),
+    ("remove-computer-approval-long", |s| {
+        step(s, "review_paired_with_links", false, LONG)
     }),
 ];
 
-const REMOVED: State = State::Removed {
-    both_gone: true,
-    delivered: true,
-};
-
-fn paired(id: &str, name: String, class: &str, platform: &str) -> Paired {
-    Paired {
-        fingerprint: id.into(),
-        name: Some(name),
-        platform: Some(platform.into()),
-        class: class.into(),
-        trust: Some("verified".into()),
-        tunnel: "established".into(),
-        carrier: None,
-        last_seen: None,
-        shares: None,
-        remote_pairing: None,
-        vault_held: None,
-        pairing_release_build: None,
-        proof: None,
-        hub_conflict: None,
-        introduced_by: None,
-        app_version: None,
-        batch_left_out: None,
-    }
-}
-
-fn laptop(tail: &str) -> String {
-    format!("Anna\u{2019}s laptop{tail}")
-}
-
-fn phone(tail: &str) -> String {
-    format!("Ada\u{2019}s phone{tail}")
-}
-
-/// Computers with Anna's laptop, which added Ada's phone here, and Office.
-/// `tail` makes the names long.
-fn page(s: &mut App, tail: &str) {
+pub(super) fn page(s: &mut App, name: &str) {
     storyboard(s, Storyboard::Joined);
-    s.windows.scene_mut().gate.look_only();
-    let row = |id: &str, name: String, platform: &str| Candidate {
+    source::offer(&mut s.data, Some(1));
+    let row = |id: &str, name: &str, platform: &str| Candidate {
         fingerprint: id.into(),
-        name,
+        name: name.into(),
         platform: platform.into(),
         state: "paired".into(),
         online: None,
         last_seen_ms: None,
     };
     if let Some(Ok(list)) = &mut s.data.computers.read {
-        list.devices = vec![
-            row(LAPTOP, laptop(tail), "macos"),
-            row(OFFICE, "Office".into(), "linux"),
-        ];
+        list.devices = vec![row(LAPTOP, name, "macos"), row(OFFICE, "Office", "linux")];
     }
     if let Some(mut inventory) = s.data.computers.inventory.clone() {
+        let paired = |id: &str, name: &str, class: &str, platform: &str| Paired {
+            fingerprint: id.into(),
+            name: Some(name.into()),
+            class: class.into(),
+            platform: Some(platform.into()),
+            trust: Some("verified".into()),
+            tunnel: "established".into(),
+            ..Paired::default()
+        };
         inventory.name = Some("Studio".into());
-        let mut computer = paired(LAPTOP, laptop(tail), "computer", "macos");
-        computer.shares = Some(vec![Share {
-            module: "claustrum".into(),
-            share: "vault".into(),
-            label: "Use sign-ins and secrets saved here".into(),
-            enabled: true,
-            needs_review: false,
-        }]);
-        computer.remote_pairing = Some(RemotePairing {
-            confirm_classes: vec!["phone".into()],
-            confirmed_devices: vec![PHONE.into()],
-        });
         inventory.devices = vec![
-            computer,
-            paired(OFFICE, "Office".into(), "computer", "linux"),
-            paired(PHONE, phone(tail), "phone", "ios"),
+            paired(LAPTOP, name, "computer", "macos"),
+            paired(OFFICE, "Office", "computer", "linux"),
+            paired(PHONE, "Ada’s phone", "phone", "ios"),
         ];
         s.data
             .computers
@@ -183,36 +104,23 @@ fn page(s: &mut App, tail: &str) {
     }
 }
 
-/// `id` is the person's main computer.
-fn is_main(s: &mut App, id: &str) {
-    if let Some(mut inventory) = s.data.computers.inventory.clone() {
-        inventory.hub = Some(id.into());
-        s.data
-            .computers
-            .apply_devices(DeviceEvent::Snapshot(inventory));
-    }
-}
-
-fn computers_pane(s: &App) -> u64 {
-    s.shown_panes(SCENE)
+pub(super) fn open_row(s: &mut App, id: &str) {
+    let window = s.windows.first_id();
+    let pane = s
+        .shown_panes(window)
         .into_iter()
-        .find(|(_, component)| *component == Component::Computers)
-        .expect("a Computers pane")
-        .0
-}
-
-fn open_row(s: &mut App, id: &str) {
-    let pane = computers_pane(s);
-    let own = &mut s.windows.scene_mut().panes.computers;
+        .find(|(_, component)| *component == crate::views::Component::Computers)
+        .unwrap()
+        .0;
+    let own = &mut s.windows.get_mut(window).panes.computers;
     let pick = own.panes.entry(pane).or_default();
     pick.id = Some(id.into());
     pick.open = Some(id.into());
 }
 
-/// The laptop is in the account, and not paired with this computer.
-fn unpaired(s: &mut App) {
+fn gone(s: &mut App) {
     if let Some(Ok(list)) = &mut s.data.computers.read {
-        list.devices[0].state = "available".into();
+        list.devices.retain(|device| device.fingerprint != LAPTOP);
     }
     if let Some(mut inventory) = s.data.computers.inventory.clone() {
         inventory
@@ -224,146 +132,149 @@ fn unpaired(s: &mut App) {
     }
 }
 
-/// The account has removed the laptop, so its row is gone.
-fn gone(s: &mut App) {
-    unpaired(s);
-    if let Some(Ok(list)) = &mut s.data.computers.read {
-        list.devices.remove(0);
-    }
-}
-
-/// Office was paired here through the laptop that is gone.
-fn came_through_laptop(s: &mut App) {
-    let held = &mut s.data.computers;
-    held.introduction_epoch = Some(1);
-    let Some(mut inventory) = held.inventory.clone() else {
-        return;
-    };
-    for device in &mut inventory.devices {
-        if device.fingerprint == OFFICE {
-            device.trust = Some("verified".into());
-            device.introduced_by = Some(IntroducedBy {
-                fingerprint: LAPTOP.into(),
-                name: None,
-            });
-        }
-    }
-    held.apply_devices(DeviceEvent::Snapshot(inventory));
-}
-
-fn device(tail: &str) -> Device {
+fn device(name: &str) -> Device {
     Device {
         fingerprint: LAPTOP.into(),
-        name: laptop(tail),
         kind: Kind::Computer,
+        name: name.into(),
         fonsos: vec!["Cedar".into(), "Mae".into()],
     }
 }
 
-fn ask(s: &mut App, id: &str, tail: &str) {
-    page(s, tail);
-    open_row(s, id);
-    let device = if id == PHONE {
-        rules::device(&s.data.computers, id).expect("the scene's phone is paired")
-    } else {
-        device(tail)
-    };
-    let window = s.windows.first_id();
+fn question(s: &mut App, name: &str) {
+    page(s, name);
+    open_row(s, LAPTOP);
+    let mut opened = Opened::new(device(name), Way::GitHub, true, None);
+    opened.sample_messages = vec![words::Notice {
+        to: "Cedar".into(),
+        words: "The bridge is closed until Friday, so …".into(),
+    }];
     s.open_dialog(
-        window,
-        Dialog::AccountRemoval(Box::new(Opened::asking(device, Way::GitHub))),
+        s.windows.first_id(),
+        Dialog::AccountRemoval(Box::new(opened)),
     );
 }
 
-/// Has the app follow the laptop's removal, with no dialog.
-fn hold(s: &mut App, state: State, keys: Keys, tail: &str) {
-    let now = s.fleet_model().now;
-    let mut removal = Removal::asked(device(tail), Way::GitHub);
-    removal.id = Some(REQUEST.into());
-    removal.state = state;
-    removal.keys = keys;
-    removal.removed_at_ms = Some(now);
-    follow(s, removal);
-}
-
-fn show(s: &mut App, state: State, keys: Keys, tail: &str) {
-    hold(s, state, keys, tail);
-    let removal = followed(s, LAPTOP).expect("the scene's removal is held");
-    let opened = Opened::following(removal);
-    let window = s.windows.first_id();
-    s.open_dialog(window, Dialog::AccountRemoval(Box::new(opened)));
-}
-
-/// The dialog at `state`, over the open row of the laptop.
-fn step(s: &mut App, state: State) {
-    page(s, "");
-    open_row(s, LAPTOP);
-    show(s, state, Keys::Reading, "");
-}
-
-fn removed(s: &mut App, tail: &str, keys: Keys) {
-    page(s, tail);
-    gone(s);
-    show(s, REMOVED, keys, tail);
-}
-
-/// Three keys to change and one that was changed.
-fn keys(tail: &str) -> Keys {
-    let row = |id: &str, name: &str, provider: Option<(&str, &str)>, action: &str| KeyRow {
-        id: id.into(),
-        name: format!("{name}{tail}"),
-        provider: provider.map(|(id, name)| rules::Provider {
-            id: id.into(),
-            name: name.into(),
-        }),
-        action: rules::KeyAction::named(action),
-        done: false,
-    };
-    Keys::Rows(vec![
-        row(
-            "apikey:anthropic",
-            "Anthropic API key",
-            Some(("anthropic", "Anthropic")),
-            "change_key",
+fn sample_checklist(s: &mut App, name: &str) {
+    use alfonso_core::panes::computers::removal::flow::checklist::Checklist;
+    let rows = [
+        (
+            "credential",
+            "Claude",
+            "account",
+            Some("oauth:anthropic"),
+            Some("anthropic"),
         ),
-        KeyRow {
-            done: true,
-            ..row(
-                "apikey:openai",
-                "OpenAI API key",
-                Some(("openai", "OpenAI")),
-                "change_key",
-            )
+        (
+            "credential",
+            "OpenAI",
+            "api_key",
+            Some("apikey:openai:build"),
+            Some("openai"),
+        ),
+        ("secret", "Studio backup", "local_program", None, None),
+        ("secret", "Build key", "agent_api_key", None, None),
+        ("secret", "Work login", "site_login", None, None),
+        ("secret", "Status checks", "agent_api_key", None, None),
+        ("secret", "Test account", "site_login", None, None),
+    ];
+    let mut list = Checklist::received(
+        ID.into(),
+        LAPTOP.into(),
+        name.into(),
+        device_removal::copies::List {
+            items: rows
+                .into_iter()
+                .map(
+                    |(domain, name, kind, id, provider)| device_removal::copies::Item {
+                        domain: if domain == "credential" {
+                            device_removal::copies::Domain::Credential
+                        } else {
+                            device_removal::copies::Domain::Secret
+                        },
+                        name: name.into(),
+                        kind: kind.into(),
+                        id: id.map(str::to_owned),
+                        provider: provider.map(str::to_owned),
+                        computer: None,
+                    },
+                )
+                .collect(),
+            more: false,
         },
-        row(
-            "oauth:github",
-            "GitHub",
-            Some(("github", "GitHub")),
-            "sign_in_again",
-        ),
-        row(
-            "bot:cedar",
-            "Cedar\u{2019}s GitHub bot",
-            Some(("github", "GitHub")),
-            "make_new_key",
-        ),
-    ])
+    )
+    .unwrap();
+    list.rows[1].done = true;
+    list.rows[3].done = true;
+    s.data.device_removal.keys.lists.push(list);
 }
 
-/// The account's request that the laptop's removal waits on.
-fn request_card(now: i64) -> Card {
-    Card {
-        kind: CardKind::Removal,
-        id: REQUEST.into(),
-        revision: Some("1".into()),
-        device_name: laptop(""),
-        platform: "macos".into(),
-        fingerprint: LAPTOP.into(),
-        code: Some("482916037554".into()),
-        created_at: Some(now),
-        due_at: Some(now + 48 * 60 * MINUTE),
-        hold: None,
-        replaces: false,
-        computer_pair: false,
+pub(super) fn hold(s: &mut App, case: &str, name: &str) {
+    let suite: Value = serde_json::from_str(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/fixtures/desktop-device-removal-v1/desktop-device-removal-v1.json"
+    )))
+    .unwrap();
+    let sample = if case == "removed_connection" {
+        "review_single_entry"
+    } else {
+        case
+    };
+    let mut reply = suite["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["name"] == sample)
+        .unwrap()["reply"]
+        .clone();
+    if case.starts_with("review") {
+        reply["entries"].as_array_mut().unwrap().truncate(4);
+        reply["entries"][2]["name"] = json!(format!("Alfonso on {name}"));
+        reply["last_approver_warning"] = true.into();
     }
+    if case == "removed_connection" {
+        reply["state"] = "removed".into();
+        reply["removal_id"] = "01ARZ3NDEKTSV4RRFFQ69G5FAV".into();
+    }
+    if reply.get("expires_at_ms").is_some() {
+        reply["expires_at_ms"] = json!(s.model.now + 15 * 60_000);
+    }
+    let mut flow = Flow::restore(Saved {
+        id: ID.into(),
+        target_fingerprint: LAPTOP.into(),
+        kind: device_removal::Kind::Computer,
+        name: name.into(),
+        check_id: None,
+        ended: false,
+    })
+    .unwrap();
+    flow.connection(Some(1));
+    let now = crate::gate::now(s);
+    let read = flow.read(true, true, now).unwrap();
+    flow.apply(
+        read.ticket,
+        device_removal::decode(&serde_json::to_vec(&reply).unwrap()),
+        now,
+        s.model.now,
+    );
+    s.data.device_removal.flows.insert(LAPTOP.into(), flow);
+}
+
+pub(super) fn step(s: &mut App, case: &str, removed: bool, name: &str) {
+    page(s, name);
+    if removed {
+        gone(s);
+    } else {
+        open_row(s, LAPTOP);
+    }
+    hold(s, case, name);
+    s.open_dialog(
+        s.windows.first_id(),
+        Dialog::AccountRemoval(Box::new(Opened::new(
+            device(name),
+            Way::GitHub,
+            false,
+            None,
+        ))),
+    );
 }

@@ -213,7 +213,82 @@ fn target(status: &Status) -> Target {
     offered(status).expect("the strip offers the other computers' key")
 }
 
+pub(super) fn transfer_recording(case: &str) -> Vec<u8> {
+    let rows: Vec<Value> = serde_json::from_str(sample!(
+        "recovery-transfer-v1-pretag",
+        "desktop-replies.json"
+    ))
+    .expect("pinned transfer recordings");
+    let row = rows.iter().find(|row| row["case"] == case).expect(case);
+    serde_json::to_vec(&row["reply"]).expect("the reply encodes")
+}
+
+fn transfer_scene(s: &mut App, case: &str, dialog_open: bool) {
+    use alfonso_core::sign_ins::key_import::transfer as rules;
+    use alfonso_core::wire::recovery::transfer as wire;
+
+    let missing_sender = case == "unreachable";
+    let sample = if missing_sender {
+        "status-one-offer"
+    } else {
+        case
+    };
+    let transfer = wire::decode_status(Ok(&transfer_recording(sample))).expect("recorded status");
+    let mut status = differs();
+    status.fleet_recovery_key_id = transfer
+        .offers
+        .first()
+        .map(|offer| offer.recovery_key_id.clone())
+        .or_else(|| {
+            transfer
+                .transfer
+                .as_ref()
+                .map(|attempt| attempt.recovery_key_id.clone())
+        });
+    let target = target(&status);
+    page(s, status);
+    if let Some(attempt) = &transfer.transfer {
+        s.model.now = attempt.expires_at_ms - 4 * 60_000;
+        if !rules::active(attempt) {
+            s.panes.sign_ins.recovery.transfer.result = Some(rules::attempt_face(attempt, false));
+        }
+    }
+    if missing_sender {
+        let refusal = wire::Refusal {
+            code: wire::Code::TransferSenderUnavailable,
+            class: wire::Class::Transient,
+            origin: Some(wire::Origin::Sender),
+            prompt_shown: Some(false),
+            retry_at_ms: None,
+        };
+        s.panes.sign_ins.recovery.transfer.result =
+            Some(rules::refusal_face(&refusal, "Studio", false));
+    }
+    s.panes.sign_ins.recovery.transfer.preview_status(transfer);
+    if dialog_open {
+        dialog::open_on(s, SCENE, target, Step::choose());
+    }
+}
+
 pub(crate) const SCENES: &[crate::Scene] = &[
+    ("import-transfer-one", |s| {
+        transfer_scene(s, "status-one-offer", true)
+    }),
+    ("import-transfer-several", |s| {
+        transfer_scene(s, "status-two-offers-same-key", true)
+    }),
+    ("import-transfer-waiting", |s| {
+        transfer_scene(s, "status-attempt-waiting", true)
+    }),
+    ("import-transfer-strip", |s| {
+        transfer_scene(s, "status-attempt-waiting", false)
+    }),
+    ("import-transfer-declined", |s| {
+        transfer_scene(s, "status-attempt-declined", true)
+    }),
+    ("import-transfer-unreachable", |s| {
+        transfer_scene(s, "unreachable", true)
+    }),
     // On a computer with no system passkey, as in the reference pictures,
     // so no Passkey file strip stands under the recovery key's.
     ("import-strip", |s| {

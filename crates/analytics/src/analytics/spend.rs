@@ -21,6 +21,8 @@ use super::{
     Analytics, Notice, Page, PendingRead, Place, REREAD, RETRY_AFTER, ReadSession, ReadTicket,
     Span, Tab, Target, failure_words, read_or_notice,
 };
+
+mod retention;
 use crate::wire::analytics::Failure;
 use crate::wire::analytics::computers::{Computers, Coverage};
 use crate::wire::analytics::first_recorded::Origin;
@@ -2240,10 +2242,11 @@ pub enum RowUse {
     Totals,
 }
 
-/// Which report a tab needs: its span, groups, whether it is the previous
-/// period, the drill filters (`None` is an unnamed group), and how it is read.
+/// A report's exact scope, origin, span, groups, filters, and kind of rows.
+/// A filter value of `None` selects the unnamed group.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ReportKey {
+    pub computers: Computers,
     pub origin: Option<Origin>,
     pub span: Span,
     pub groups: Vec<Grouping>,
@@ -2258,14 +2261,14 @@ pub struct ReportAsk {
     pub key: ReportKey,
     pub request: Request,
     ticket: ReadTicket,
+    tab: Tab,
 }
 
 /// Together with ReportKey, these identify a retained query. The rolling
 /// end of an unfinished day and the connection epoch do not change it.
 struct Calendar {
-    scope_visit: u64,
-    computers: Computers,
     start_day: NaiveDate,
+    asked_day: NaiveDate,
     grain: Grain,
     zone: String,
     long: bool,
@@ -2275,6 +2278,10 @@ struct Calendar {
 impl Calendar {
     fn matches(&self, start_day: NaiveDate, grain: Grain, zone: &str) -> bool {
         self.start_day == start_day && self.grain == grain && self.zone == zone
+    }
+
+    fn open_day_changed(&self, today: NaiveDate) -> bool {
+        self.ends_today && self.asked_day != today
     }
 }
 
@@ -2338,6 +2345,7 @@ struct Answer {
     /// All computers were asked for, but only this one could be read: the
     /// list of the others couldn't be.
     alone: bool,
+    bytes: usize,
 }
 
 struct ReportError {
@@ -2357,6 +2365,8 @@ struct Entry {
     retry: Option<Request>,
     asked: Option<Instant>,
     answered: Option<Instant>,
+    last_used: u64,
+    revisited: bool,
 }
 
 /// The reports read, by what they were read for.
@@ -2365,6 +2375,8 @@ pub struct Reports {
     by: HashMap<ReportKey, Entry>,
     epoch: Option<u64>,
     visible_tab: Option<Tab>,
+    wanted: Vec<ReportKey>,
+    visit: u64,
     // Issued numbers outlive evicted entries: returning to the same groups
     // and filters must not let an older read match a new one.
     issue: u64,
@@ -2506,66 +2518,15 @@ impl Reports {
         for entry in self.by.values_mut() {
             entry.restart();
         }
-    }
-
-    pub(super) fn hide(&mut self) {
-        self.visible_tab = None;
-    }
-
-    pub(super) fn show(&mut self, tab: Tab, wanted: &[ReportKey], clock: Instant) {
-        if self.visible_tab.replace(tab) == Some(tab) {
-            return;
-        }
-        // Check the age only on return, not on later polls of the same view.
-        for key in wanted {
-            if let Some(entry) = self.by.get_mut(key)
-                && entry
-                    .calendar
-                    .as_ref()
-                    .is_some_and(|calendar| calendar.long)
-                && entry.error.is_none()
-                && !entry.too_large
-                && matches!(entry.pending, PendingRead::Idle)
-                && entry
-                    .answered
-                    .is_some_and(|at| clock.saturating_duration_since(at) >= REREAD)
-            {
-                entry.asked = None;
-            }
-        }
+        self.trim();
     }
 
     pub(super) fn clear(&mut self) {
         self.by.clear();
     }
 
-    /// Retire the previous filter's live tickets and replies. A scene has
-    /// no service to ask when a filter opens: it loaded all its answers
-    /// up front through `apply`, each under that filter's exact key.
-    pub(super) fn change_filter(&mut self) {
-        self.by.retain(|_, entry| entry.calendar.is_none());
-    }
-
-    pub(super) fn keep_wanted(&mut self, wanted: &[ReportKey]) -> bool {
-        if wanted.is_empty() {
-            // A tab with no reports can leave the matching answers in place.
-            for entry in self
-                .by
-                .values_mut()
-                .filter(|entry| entry.pending.ticket().is_some())
-            {
-                entry.pending = PendingRead::Idle;
-                entry.asked = None;
-            }
-            return false;
-        }
-        let mut cleared = false;
-        self.by.retain(|key, entry| {
-            let keep = entry.calendar.is_none() || wanted.contains(key);
-            cleared |= !keep && entry.answer.is_some();
-            keep
-        });
-        cleared
+    pub(super) fn clear_scope(&mut self, computers: Computers) {
+        self.by.retain(|key, _| key.computers != computers);
     }
 
     /// Whether `key` should be read now: never read, failed more than
@@ -2612,15 +2573,7 @@ impl Reports {
         zone: &str,
         clock: Instant,
     ) -> Option<ReportAsk> {
-        self.begin_on(
-            key,
-            now,
-            zone,
-            clock,
-            Computers::This,
-            ReadSession::default(),
-        )
-        .0
+        self.begin_on(key, now, zone, clock, None).0
     }
 
     pub(super) fn begin_on<Tz: TimeZone>(
@@ -2629,25 +2582,24 @@ impl Reports {
         now: DateTime<Tz>,
         zone: &str,
         clock: Instant,
-        computers: Computers,
-        session: ReadSession,
+        epoch: Option<u64>,
     ) -> (Option<ReportAsk>, bool) {
         let period = period(key, now);
         let mut cleared = false;
         if let Some(entry) = self.by.get_mut(key)
             && let Some(old) = &entry.calendar
         {
-            if old.computers != computers
-                || old.scope_visit != session.scope_visit
-                || !old.matches(period.start_day, period.grain, zone)
-            {
+            if !old.matches(period.start_day, period.grain, zone) {
                 cleared = entry.answer.is_some();
                 *entry = Entry::default();
-            } else if old.long && old.ends_today && period.complete {
-                // Midnight completes the range. Keep the part-day figures
-                // visible until the new bounds have been read.
+            } else if (old.long && old.ends_today && period.complete)
+                || (old.open_day_changed(period.today) && entry.pending.ticket().is_some())
+            {
+                // Take a fresh read when midnight completes a long range or
+                // overtakes an outstanding read. Keep any part-day figures meanwhile.
                 entry.restart();
             }
+            entry.refresh_on_return(clock);
         }
         let discarded = self
             .by
@@ -2657,10 +2609,10 @@ impl Reports {
             return (None, cleared);
         }
         let entry = self.by.entry(key.clone()).or_default();
+        entry.last_used = self.visit;
         entry.calendar = Some(Calendar {
-            scope_visit: session.scope_visit,
-            computers,
             start_day: period.start_day,
+            asked_day: period.today,
             grain: period.grain,
             zone: zone.into(),
             long: period.long,
@@ -2668,13 +2620,16 @@ impl Reports {
         });
         self.issue = self.issue.checked_add(1).expect("report issues exhausted");
         let ticket = ReadTicket {
-            session,
+            session: ReadSession {
+                epoch,
+                ..ReadSession::default()
+            },
             issue: self.issue,
         };
         entry.pending = PendingRead::InFlight(ticket);
         entry.asked = Some(clock);
         let request = entry.retry.take().unwrap_or_else(|| {
-            let planned = request_in(key, period.range, period.grain, zone).computers(computers);
+            let planned = request_in(key, period.range, period.grain, zone);
             if entry.by_day.is_some() {
                 planned.by_day()
             } else {
@@ -2685,6 +2640,7 @@ impl Reports {
             key: key.clone(),
             request,
             ticket,
+            tab: self.visible_tab.unwrap_or(Tab::Overview),
         };
         (Some(ask), cleared)
     }
@@ -2693,28 +2649,37 @@ impl Reports {
         &mut self,
         ask: &ReportAsk,
         result: Result<ScopedReport, Failure>,
-        session: ReadSession,
+        epoch: u64,
         now: DateTime<Tz>,
         zone: &str,
         received: Instant,
     ) -> Option<bool> {
+        let visible = self.is_visible(&ask.key);
         let entry = self.by.get_mut(&ask.key)?;
-        if ask.ticket.session != session || entry.pending.ticket() != Some(ask.ticket) {
+        if ask.ticket.session.epoch != Some(epoch) || entry.pending.ticket() != Some(ask.ticket) {
             return None;
         }
         let period = period(&ask.key, now);
-        if !entry
-            .calendar
-            .as_ref()?
-            .matches(period.start_day, period.grain, zone)
+        let calendar = entry.calendar.as_ref()?;
+        // A visible long range can use its part-day answer until the poll
+        // reads the completed range. Don't cache a late part-day answer for a return.
+        let completing_visible_range = visible && calendar.long && period.complete;
+        if !calendar.matches(period.start_day, period.grain, zone)
+            || (calendar.open_day_changed(period.today) && !completing_visible_range)
         {
             entry.pending = PendingRead::Discarded;
+            self.trim();
             return None;
+        }
+        if let Some(asked) = entry.asked {
+            retention::log_slow(ask, received.saturating_duration_since(asked));
         }
         if result.is_ok() {
             entry.answered = Some(received);
         }
-        Some(entry.apply(ask, result.map(ScopedReport::into_parts), true))
+        let changed = entry.apply(ask, result.map(ScopedReport::into_parts), true);
+        self.trim();
+        Some(changed)
     }
 
     #[cfg(test)]
@@ -2793,11 +2758,8 @@ impl Entry {
         match result {
             Ok((report, coverage)) => {
                 let by_day = self.by_day.filter(|_| ask.request.grain() == Grain::Day);
-                let alone = ask.request.scope() == Computers::This
-                    && self
-                        .calendar
-                        .as_ref()
-                        .is_some_and(|calendar| calendar.computers == Computers::All);
+                let alone =
+                    ask.request.scope() == Computers::This && ask.key.computers == Computers::All;
                 let changed = self.error.is_some()
                     || !self.answer.as_ref().is_some_and(|prior| {
                         prior.by_day == by_day
@@ -2806,6 +2768,7 @@ impl Entry {
                             && prior.coverage == coverage
                     });
                 self.answer = Some(Answer {
+                    bytes: retention::report_bytes(&report),
                     result: Ok(report),
                     coverage,
                     by_day,
@@ -2828,6 +2791,7 @@ impl Entry {
                     .is_none_or(|answer| answer.result.is_err())
                 {
                     self.answer = Some(Answer {
+                        bytes: words.len(),
                         result: Err(words.clone()),
                         coverage: None,
                         by_day: None,
@@ -2860,6 +2824,7 @@ pub(super) const TIMER_MAX_DAYS: u64 = 90;
 
 struct Period {
     range: Range,
+    today: NaiveDate,
     grain: Grain,
     start_day: NaiveDate,
     long: bool,
@@ -2891,6 +2856,7 @@ fn period<Tz: TimeZone>(key: &ReportKey, now: DateTime<Tz>) -> Period {
     };
     Period {
         range: Range { from_ms, to_ms },
+        today,
         grain,
         start_day: report_dates.first,
         long: report_dates.day_count() > TIMER_MAX_DAYS,
@@ -2900,7 +2866,9 @@ fn period<Tz: TimeZone>(key: &ReportKey, now: DateTime<Tz>) -> Period {
 }
 
 fn request_in(key: &ReportKey, range: Range, grain: Grain, zone: &str) -> Request {
-    let mut request = Request::new(grain, zone).range(range);
+    let mut request = Request::new(grain, zone)
+        .range(range)
+        .computers(key.computers);
     if let Some(origin) = key.origin {
         request = request.origin(origin);
     }
@@ -3336,6 +3304,7 @@ mod tests {
                 ] {
                     for row_use in [RowUse::Totals, RowUse::Buckets] {
                         let key = ReportKey {
+                            computers: Computers::This,
                             span,
                             previous,
                             groups: groups.clone(),
@@ -3383,6 +3352,7 @@ mod tests {
             .unwrap();
         let clock = Instant::now();
         let key = ReportKey {
+            computers: Computers::This,
             span: Span::Today,
             previous: false,
             groups: vec![Grouping::Model],
@@ -3415,6 +3385,7 @@ mod tests {
         use chrono::{TimeZone as _, Utc};
         let at = Utc.with_ymd_and_hms(2026, 11, 20, 12, 0, 0).unwrap();
         let key = ReportKey {
+            computers: Computers::This,
             span: Span::Week,
             groups: vec![Grouping::Workload],
             previous: true,
@@ -3445,6 +3416,7 @@ mod tests {
             .unwrap();
         for (span, bucket_grain) in [(Span::Today, "hour"), (Span::Quarter, "day")] {
             let buckets = ReportKey {
+                computers: Computers::This,
                 span,
                 groups: vec![Grouping::Model],
                 previous: false,
@@ -3746,6 +3718,7 @@ mod tests {
         // The period before's line, which compares with the span to the
         // same time of day.
         let key = ReportKey {
+            computers: Computers::This,
             span: Span::Week,
             groups: Vec::new(),
             previous: true,
@@ -3781,6 +3754,7 @@ mod tests {
         let words = "This is too much to read at once. Choose a shorter period.";
         for (span, last_good) in [(Span::Week, false), (Span::Quarter, true)] {
             let key = ReportKey {
+                computers: Computers::This,
                 span,
                 groups: vec![Grouping::Model, Grouping::Alfonso],
                 previous: false,
@@ -3818,6 +3792,7 @@ mod tests {
         }
 
         let key = ReportKey {
+            computers: Computers::This,
             span: Span::Today,
             groups: vec![Grouping::Model],
             previous: false,
@@ -3958,6 +3933,7 @@ mod pane_tests {
             })
             .unwrap();
             held.reports.by.entry(key.clone()).or_default().answer = Some(Answer {
+                bytes: 0,
                 result: Ok(served.clone()),
                 coverage,
                 by_day: None,

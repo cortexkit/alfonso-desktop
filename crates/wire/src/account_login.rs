@@ -144,6 +144,8 @@ pub fn email_offered(exit: Option<i32>, stdout: &[u8]) -> Option<bool> {
 
 /// The exit code of a `ck` that doesn't know the arguments it was given.
 pub const UNKNOWN_ARGUMENTS: i32 = 2;
+
+pub mod devices_list;
 /// The exit code of `ck account status` when the account was deleted.
 const ACCOUNT_DELETED: i32 = 5;
 
@@ -405,11 +407,18 @@ impl Standing {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct JoinRequest {
     pub state: JoinState,
     pub account_id: String,
     pub by_itself_at_ms: Option<i64>,
+    pub reason: Option<JoinReason>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct JoinReason {
+    pub code: String,
+    pub message: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -441,13 +450,50 @@ fn joining_field<'de, D: serde::Deserializer<'de>>(
 }
 
 fn joining(raw: &serde_json::value::RawValue) -> Standing {
-    match serde_json::from_str::<JoinRequest>(raw.get()) {
-        Ok(request) if !request.account_id.is_empty() => Standing::Joining(request),
+    #[derive(Deserialize)]
+    struct Request {
+        state: JoinState,
+        account_id: String,
+        by_itself_at_ms: Option<i64>,
+    }
+
+    match serde_json::from_str::<Request>(raw.get()) {
+        Ok(request) if !request.account_id.is_empty() => Standing::Joining(JoinRequest {
+            state: request.state,
+            account_id: request.account_id,
+            by_itself_at_ms: request.by_itself_at_ms,
+            reason: join_reason(raw.get()),
+        }),
         _ => {
             crate::log_line!("account status: skipped an unreadable joining request");
             Standing::NotIn
         }
     }
+}
+
+fn join_reason(raw: &str) -> Option<JoinReason> {
+    #[derive(Deserialize)]
+    struct Cause {
+        code: String,
+        group: String,
+    }
+
+    #[derive(Deserialize)]
+    struct Reason {
+        causes: [Cause; 1],
+        message: String,
+    }
+
+    // Older versions omit the reason. A malformed reason must not hide the request.
+    let Reason {
+        causes: [cause],
+        message,
+    } = serde_json::from_str(raw).ok()?;
+    (!cause.code.trim().is_empty() && !cause.group.trim().is_empty() && !message.trim().is_empty())
+        .then_some(JoinReason {
+            code: cause.code,
+            message,
+        })
 }
 
 #[derive(Deserialize)]

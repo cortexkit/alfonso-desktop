@@ -517,16 +517,6 @@ fn only_the_chats_group_lists_its_counted_chats() {
         mc_with("sharing-on", |r| group(r, "notes")["chats"] = json!([])),
         Err(Error::Invalid)
     );
-    // A chats group with no chats has nothing to delete, so the service
-    // leaves it out; one sent anyway is not a review to trust.
-    assert_eq!(
-        mc_with("sharing-on", |r| {
-            let g = group(r, "chats");
-            g["chats"] = json!([]);
-            g["counts"]["chats"] = json!(0);
-        }),
-        Err(Error::Invalid)
-    );
     // Summaries and notes may be zero while chats are listed.
     let review = mc_with("sharing-on", |r| {
         let g = group(r, "chats");
@@ -547,9 +537,12 @@ fn only_the_chats_group_lists_its_counted_chats() {
 /// A recorded reply, one of its groups, and a change made to that group.
 type GroupChange = (&'static str, &'static str, fn(&mut Value));
 
+/// Magic Context lists a local group exactly when it has rows to delete. It
+/// counts only what a person would recognise, so all the counts may be zero:
+/// a project whose nightly tasks never ran has nothing but their schedules.
 #[test]
-fn a_local_group_with_nothing_to_delete_is_left_out() {
-    let empty: [GroupChange; 5] = [
+fn a_local_group_counts_as_listed_even_when_every_count_is_zero() {
+    let uncounted: [GroupChange; 6] = [
         ("sharing-on", "notes", |g| g["counts"]["notes"] = json!(0)),
         ("sharing-on", "records", |g| {
             g["counts"]["task_runs"] = json!(0)
@@ -561,44 +554,22 @@ fn a_local_group_with_nothing_to_delete_is_left_out() {
             g["counts"]["memories"] = json!(0);
             g["counts"]["observations"] = json!(0);
         }),
-        ("sharing-off", "memories_local", |g| {
-            g["counts"]["memories"] = json!(0);
-            g["counts"]["observations"] = json!(0);
-            g["counts"].as_object_mut().unwrap().remove("not_synced");
-        }),
-    ];
-    for (name, id, change) in empty {
-        assert_eq!(
-            mc_with(name, |r| change(group(r, id))),
-            Err(Error::Invalid),
-            "{name} {id}"
-        );
-    }
-
-    // Any one item, or items still waiting to be sent, keeps a local group.
-    let kept: [GroupChange; 5] = [
-        ("sharing-on", "records", |g| {
-            g["counts"]["task_runs"] = json!(0);
-            g["counts"]["keeper_rows"] = json!(1);
-        }),
-        ("sharing-on", "memories_local", |g| {
-            g["counts"]["memories"] = json!(0)
-        }),
-        ("sharing-on", "memories_local", |g| {
-            g["counts"]["observations"] = json!(0)
-        }),
-        ("sharing-off", "memories_local", |g| {
-            g["counts"]["memories"] = json!(0);
-            g["counts"]["observations"] = json!(0);
-        }),
         ("sharing-off", "answers_local", |g| {
             g["counts"]["answers"] = json!(0);
             g["counts"]["not_synced"] = json!(2);
         }),
+        ("sharing-on", "chats", |g| {
+            g["chats"] = json!([]);
+            g["counts"]["chats"] = json!(0);
+        }),
     ];
-    for (name, id, change) in kept {
+    for (name, id, change) in uncounted {
+        let review = mc_with(name, |r| change(group(r, id))).unwrap();
         assert!(
-            mc_with(name, |r| change(group(r, id))).is_ok(),
+            review
+                .groups()
+                .iter()
+                .any(|g| Some(g.id) == GroupId::parse(id)),
             "{name} {id}"
         );
     }

@@ -143,7 +143,7 @@ pub struct NumberedLines {
 }
 
 /// A group of matches: a file, a memory, a message, a commit or a note.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct MatchGroup {
     pub title: String,
     pub subtitle: Option<String>,
@@ -153,11 +153,12 @@ pub struct MatchGroup {
 
 /// One line a search found, with what matched as UTF-8 byte ranges. A line
 /// found by meaning alone has no range.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct FoundLine {
     pub number: Option<u64>,
     pub text: String,
     pub spans: Vec<Range<usize>>,
+    pub cut: bool,
 }
 
 /// A list row and what it opens, when the app can open it.
@@ -165,6 +166,7 @@ pub struct FoundLine {
 pub struct PageRow {
     pub row: Row,
     pub open: Option<Destination>,
+    pub line: Option<u64>,
 }
 
 /// Something on the page a key or a pointer can act on.

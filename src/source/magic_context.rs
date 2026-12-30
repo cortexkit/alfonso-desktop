@@ -2826,7 +2826,7 @@ fn envelope(body: &str) -> Vec<u8> {
 macro_rules! leftovers_sample {
     ($name:literal) => {
         include_str!(concat!(
-            "../../fixtures/mc-user-commands-leftovers-delete-v1-pretag/",
+            "../../fixtures/mc-user-commands-leftovers-delete-v1/",
             $name,
             ".json"
         ))

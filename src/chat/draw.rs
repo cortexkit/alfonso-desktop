@@ -1256,6 +1256,7 @@ fn party_sign(party: &Party) -> &'static Icon {
 pub(crate) fn mark_icon(mark: Mark) -> &'static Icon {
     match mark {
         Mark::Message => &icons::MESSAGE_SQUARE,
+        Mark::Mail => &icons::MAIL,
         Mark::Rooms => &icons::HASH,
         Mark::Worker => &icons::PACKAGE_CHECK,
         Mark::WorkerAsks => &icons::MESSAGE_CIRCLE_QUESTION_MARK,
@@ -2776,6 +2777,7 @@ fn user_message(user: &User, a: &Around, show_standing: bool) -> El {
                     .min_w(0.)
                     .wrap_anywhere()
                     .align(rune::Align::End)
+                    .selectable(true)
                     .px(S8),
             );
         }

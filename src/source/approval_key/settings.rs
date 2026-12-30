@@ -13,7 +13,7 @@ use alfonso_core::settings_card_approval::{
 };
 use alfonso_core::wire::conn::Conn;
 use alfonso_core::wire::consent::{
-    AnswerDelivery, AnswerRequest, answer_delivery, read_card_again,
+    AnswerDelivery, AnswerRequest, Features, answer_delivery, read_card_again,
 };
 use alfonso_core::wire::{call_options, health::ModuleNames, withheld};
 use subc_client_rs::{CallError, SubcConsumer};
@@ -28,9 +28,13 @@ use crate::state::WindowId;
 #[derive(Default)]
 pub(crate) struct Settings {
     rules: Rules,
-    /// Tells this computer's approvals watch whether to ask for settings
-    /// cards; none before that watch starts.
-    asks: Option<watch::Sender<bool>>,
+    /// What this computer's approvals watch should declare. It can change
+    /// without reopening the daemon connection.
+    asks: Option<watch::Sender<Features>>,
+    shared_choices: Shown<Features>,
+    listed_revision: Shown<u64>,
+    #[cfg(test)]
+    test_account: bool,
     /// What came back, for the ask dialog's next poll.
     returned: Vec<Returned>,
     /// A card opened and this computer's registration is to be read again.
@@ -59,13 +63,81 @@ impl Settings {
         // While the declaration isn't known the list stays as it is asked
         // for, so a service restarting beside Approvals takes no card away.
         if let (Some(asks), Some(on)) = (&self.asks, names.settings_approval()) {
-            asks.send_if_modified(|asked| std::mem::replace(asked, on) != on);
+            asks.send_if_modified(|asked| std::mem::replace(&mut asked.settings, on) != on);
         }
     }
 
-    /// Whether this computer's list is being read with its settings cards.
-    pub(crate) fn asked(&self) -> bool {
-        self.asks.as_ref().is_some_and(|asks| *asks.borrow())
+    /// What the local watch and any other read of its list declare.
+    pub(crate) fn features(&self) -> Features {
+        Features {
+            settings: self
+                .asks
+                .as_ref()
+                .is_some_and(|asks| asks.borrow().settings),
+            ..*self.shared_choices
+        }
+    }
+
+    pub(crate) fn observe_shared_choices(&mut self, option_grants: bool) {
+        if self.shared_choices.option_grants == option_grants {
+            return;
+        }
+        self.publish_features(Features {
+            option_grants,
+            ..*self.shared_choices
+        });
+    }
+
+    fn observe_recovery(&mut self, recovery_epoch: Option<u64>) {
+        if self.shared_choices.recovery_epoch == recovery_epoch {
+            return;
+        }
+        self.publish_features(Features {
+            recovery_epoch,
+            ..*self.shared_choices
+        });
+    }
+
+    fn publish_features(&mut self, features: Features) {
+        let revision = self.shared_choices.revision + 1;
+        *self.shared_choices = Features {
+            revision,
+            ..features
+        };
+        if let Some(asks) = &self.asks {
+            asks.send_modify(|asked| {
+                *asked = Features {
+                    settings: asked.settings,
+                    ..*self.shared_choices
+                };
+            });
+        }
+    }
+
+    pub(in crate::source) fn accepts_list(&mut self, requested: Features, full: bool) -> bool {
+        if requested.revision != self.shared_choices.revision {
+            return false;
+        }
+        if full && *self.listed_revision != requested.revision {
+            *self.listed_revision = requested.revision;
+        }
+        *self.listed_revision == requested.revision
+    }
+
+    pub(crate) fn current_list(&self) -> bool {
+        *self.listed_revision == self.shared_choices.revision
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_account(&mut self, in_account: bool) {
+        self.test_account = true;
+        self.observe_shared_choices(in_account);
+        *self.listed_revision = self.shared_choices.revision;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_account_held(&self) -> bool {
+        self.test_account
     }
 }
 
@@ -96,9 +168,15 @@ pub(crate) fn workspace_name(data: &Data, card: &str, workspace: &str) -> Option
 
 impl Data {
     /// The approvals watch started, and follows `asks`.
-    pub(in crate::source) fn settings_cards_follow(&mut self, asks: watch::Sender<bool>) {
+    pub(in crate::source) fn settings_cards_follow(&mut self, asks: watch::Sender<Features>) {
+        asks.send_replace(self.approval_keys.settings.features());
         self.approval_keys.settings.asks = Some(asks);
         self.settings_cards_declared();
+    }
+
+    /// Whether this app can offer permissions that count across computers.
+    pub(crate) fn signs_shared_permissions(&self) -> bool {
+        self.approval_keys.settings.features().option_grants
     }
 
     /// Closing the channel ends `consent::watch_here` even during a retry
@@ -109,10 +187,16 @@ impl Data {
     }
 
     /// The modules' declarations were read again.
-    pub(in crate::source) fn settings_cards_declared(&self) {
-        self.approval_keys
-            .settings
-            .ask_for_cards(Shown::peek(&self.module_names));
+    pub(in crate::source) fn settings_cards_declared(&mut self) {
+        let epoch = self.sign_ins_transport_epoch.filter(|epoch| *epoch != 0);
+        let recovery = epoch.filter(|_| self.local_vault.asks_to_give_recovery_key(epoch));
+        let settings = &mut self.approval_keys.settings;
+        settings.observe_recovery(recovery);
+        settings.ask_for_cards(Shown::peek(&self.module_names));
+    }
+
+    pub(crate) fn approval_declarations(&self) -> Features {
+        self.approval_keys.settings.features()
     }
 
     /// Reads what an approval of card `id` rests on at `now_ms`, for a draw.
@@ -286,13 +370,21 @@ impl Live {
             return false;
         };
         let (out, id) = (self.out.clone(), id.to_owned());
+        let features = data.approval_keys.settings.features();
         self.runtime.spawn(async move {
             let conn = Conn::Here(consumer.clone());
-            let mut read = read_card_again(&conn, &id).await;
+            let mut read = read_card_again(&conn, &id, features).await;
             if consumer.current_epoch() != epoch {
                 read = Err("this computer's connection changed".into());
             }
-            out.change(move |data| data.approval_keys.first_reread(run, read));
+            out.change(move |data| {
+                let read = if data.approval_keys.settings.features().revision == features.revision {
+                    read
+                } else {
+                    Err("this computer's connection changed".into())
+                };
+                data.approval_keys.first_reread(run, read);
+            });
         });
         true
     }
@@ -326,12 +418,16 @@ impl Live {
             return false;
         };
         let out = self.out.clone();
+        let features = data.approval_declarations();
         self.runtime.spawn(async move {
             let sent = request.clone();
-            let sent =
-                tokio::spawn(async move { send_once(&consumer, epoch, sent.route_parts()).await })
-                    .await
-                    .unwrap_or_else(|error| Ok(Err(CallError::OutcomeUnknown(error.into()))));
+            let sent = tokio::spawn(async move {
+                let (target, identity, body) = sent.route_parts();
+                let body = features.answer_body(&Conn::Here(consumer.clone()), &body);
+                send_once(&consumer, epoch, (target, identity, body)).await
+            })
+            .await
+            .unwrap_or_else(|error| Ok(Err(CallError::OutcomeUnknown(error.into()))));
             out.change(move |data| match sent {
                 Err(error) => {
                     alfonso_core::log_line!("settings approval: it didn't leave: {error}");

@@ -267,7 +267,7 @@ fn a_revoke_on_its_way_never_touches_the_row_that_replaced_it() {
             (
                 Op::PermissionsList,
                 json!({"method": "permissions.list_all", "params": {
-                    "clientFeatures": ["email-scope", "email-scope-replies", "last-read-permissions", "incomplete-permissions", "permissions-went-back"], "since_version": version,
+                    "clientFeatures": ["email-scope", "email-scope-replies", "last-read-permissions", "incomplete-permissions", "permissions-went-back", "permissions-sign"], "since_version": version,
                 }}),
             ),
         ],

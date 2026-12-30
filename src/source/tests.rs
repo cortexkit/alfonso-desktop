@@ -5,6 +5,8 @@ use alfonso_core::wire::{board, consent, decode, details, steps};
 use cortexkit_agent_identity::{AgentFleetIdentityReply, Presence};
 use serde_json::{Value, json};
 
+mod compact_steps;
+
 const SAM: &str = "agent_0000000000000003";
 const UNRESIDENT: &str = "agent_0000000000000001";
 const OTHER: &str = "agent_0000000000000004";

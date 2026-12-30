@@ -35,6 +35,8 @@ use crate::state::{App, InWindow};
 use crate::ui::action::{Size, Weight};
 use crate::ui::scale::{self, S4, S6, S8};
 
+mod rules_button;
+
 /// The connection of the plugin `package`, if Service Connections names one
 /// in a state a page shows.
 fn matched<'a>(s: &'a App, package: &Package) -> Option<Matched<'a>> {
@@ -287,20 +289,34 @@ pub(super) fn permission_key(pane: u64) -> String {
 /// The side's Connection section for the plugin `package`.
 pub(super) fn section(s: &InWindow, pane: u64, package: &Package) -> Option<El> {
     let matched = matched(s, package)?;
+    let mut targets = rules_button::Target::for_package(s, package);
+    let primary = targets
+        .iter()
+        .position(|target| target.id() == matched.connection.connection_id)
+        .map(|index| targets.remove(index).button(s, pane, package));
     Some(
-        connection_section(
-            s,
-            pane,
-            matched,
-            Drawn::of(s, &package.name, matched),
-            service_name(package),
-        )
-        .children(super::side::ask_for_access::row_for(
-            s,
-            pane,
-            &package.name,
-            matched.connection,
-        )),
+        connection_heading(s, pane)
+            .child(rules_button::line(
+                pane,
+                connection_detail(
+                    s,
+                    pane,
+                    matched,
+                    Drawn::of(s, &package.name, matched),
+                    service_name(package),
+                ),
+                primary,
+            ))
+            .children(targets.into_iter().map(|target| {
+                let account = super::manage::quiet(target.account_line(), &s.palette);
+                rules_button::line(pane, account, Some(target.button(s, pane, package)))
+            }))
+            .children(super::side::ask_for_access::row_for(
+                s,
+                pane,
+                &package.name,
+                matched.connection,
+            )),
     )
 }
 
@@ -317,18 +333,28 @@ fn service_name(package: &Package) -> &str {
 
 pub(super) fn server_section(s: &InWindow, pane: u64, server: super::Server<'_>) -> Option<El> {
     let matched = server.connection()?;
-    Some(connection_section(
+    Some(connection_heading(s, pane).child(connection_detail(
         s,
         pane,
         matched,
         Drawn::added(s, server, matched),
         server.name,
-    ))
+    )))
 }
 
-/// The Connection section for `matched`, its Sign in again drawn for
+fn connection_heading(s: &InWindow, pane: u64) -> El {
+    connection_lines()
+        .key(format!("catalog-{pane}-connection"))
+        .child(caption(rules::CONNECTION, &s.palette))
+}
+
+fn connection_lines() -> El {
+    col().w_full().min_w(0.).gap(S8)
+}
+
+/// The state and sign-in controls for `matched`, its Sign in again drawn for
 /// `drawn`; a sign-in it starts for a server's address goes under `name`.
-fn connection_section(
+fn connection_detail(
     s: &InWindow,
     pane: u64,
     matched: Matched<'_>,
@@ -369,12 +395,7 @@ fn connection_section(
             },
             move |s: &App, _| drawn.ask_now(s),
         );
-        return col()
-            .key(format!("catalog-{pane}-connection"))
-            .w_full()
-            .min_w(0.)
-            .gap(S8)
-            .child(caption(rules::CONNECTION, p))
+        return connection_lines()
             .child(
                 styled(section.headline, style, ink)
                     .role("status")
@@ -433,12 +454,7 @@ fn connection_section(
                 }),
         )
     });
-    col()
-        .key(format!("catalog-{pane}-connection"))
-        .w_full()
-        .min_w(0.)
-        .gap(S8)
-        .child(caption(rules::CONNECTION, p))
+    connection_lines()
         .child(
             styled(section.headline, style, ink)
                 .role("status")

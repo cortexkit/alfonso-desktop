@@ -10,7 +10,6 @@ use alfonso_core::panes::catalog::review::{
 use alfonso_core::wire::{Op, projects::Request, projects::review as wire};
 use subc_client_rs::{CallError, RetryBackoff, SubcConsumer};
 use tokio::sync::oneshot;
-use tokio::time::Instant;
 
 use super::{CatalogEvent, Event, HERE};
 use crate::shown::Shown;
@@ -422,7 +421,6 @@ async fn route(out: &Out, call: &Call, consumer: &SubcConsumer, request: Request
         max_attempts: 1,
         ..open.route_retry
     };
-    let deadline = Instant::now() + options.timeout;
     run(
         out,
         call,
@@ -441,8 +439,8 @@ async fn route(out: &Out, call: &Call, consumer: &SubcConsumer, request: Request
             )
         },
         async move |handle| {
-            let mut options = options;
-            options.timeout = deadline.saturating_duration_since(Instant::now());
+            // Opening the route and rechecking the review must not use up
+            // the time the service gives the person to answer its check.
             let (_, reply) = consumer.request_cancellable_with_reply(&handle, body, false, options);
             Some(reply.await.map(|reply| reply.into_body()))
         },

@@ -15,8 +15,9 @@ use crate::setup::upgrade::{
 use crate::setup::{Event, Line, MACOS_TOO_OLD, PartState, Phase, PlanPart, Protection};
 
 use super::doctor::{CANT_START, NOT_FOUND, StartFailure};
-use super::setup::{Standing, part_in_progress, part_line, protection_words, size};
+use super::setup::{Standing, downloaded, part_in_progress, part_line, protection_words, size};
 
+pub mod drain;
 #[cfg(test)]
 mod tests;
 
@@ -44,7 +45,7 @@ pub const STOPPING: &str = "Stopping…";
 pub const STOPPED: &str = "Update stopped";
 pub const STOPPED_NOTE: &str = "Nothing was changed. Finished downloads are kept for the next try.";
 const STOP_TOO_LATE: &str =
-    "The new parts are being installed now, so it can’t be stopped any more.";
+    "This update can’t be stopped any more, because it has begun to make changes.";
 const STOP_FAILED: &str = "Alfonso couldn’t stop the update. It goes on.";
 pub const LOST_SIGHT: &str =
     "Alfonso can\u{2019}t see how far the update is. It goes on by itself.";
@@ -188,6 +189,7 @@ pub struct Run {
     cant_start: Option<&'static str>,
     can_stop_from_last: Option<bool>,
     stop: Stop,
+    drains: Vec<drain::Wait>,
 }
 
 impl Run {
@@ -258,14 +260,64 @@ impl Run {
 
     /// Applies one line. Returns whether anything shown changed.
     pub fn apply(&mut self, line: Line) -> bool {
-        let seen = self.again
-            && line
-                .as_ref()
-                .is_ok_and(|line| line.seq <= self.state.last_seq());
+        self.apply_at(line, 0)
+    }
+
+    pub fn apply_at(&mut self, line: Line, now_ms: u64) -> bool {
+        let last_seq = self.state.last_seq();
+        let seen = self.again && line.as_ref().is_ok_and(|line| line.seq <= last_seq);
         let another = line.as_ref().is_ok_and(|line| {
             matches!(&line.event, Event::Start(start) if self.id().is_some() && start.run_id.as_deref() != self.id())
         });
-        if seen || !self.state.apply(line) {
+        if seen {
+            return false;
+        }
+        let drain_changed = line.as_ref().is_ok_and(|line| {
+            if matches!(
+                line.event,
+                Event::Start(_) | Event::Plan(_) | Event::End { .. }
+            ) {
+                let had_wait = !self.drains.is_empty();
+                self.drains.clear();
+                return had_wait;
+            }
+            if line.seq <= last_seq || self.over() {
+                return false;
+            }
+            match &line.event {
+                Event::Waiting(report) => {
+                    if let Some(wait) = self
+                        .drains
+                        .iter_mut()
+                        .find(|wait| wait.report().part == report.part)
+                    {
+                        if wait.report().module_id == report.module_id {
+                            wait.refresh(report.clone(), now_ms);
+                        } else {
+                            *wait = drain::Wait::new(line.seq, report.clone(), now_ms);
+                        }
+                    } else {
+                        self.drains
+                            .push(drain::Wait::new(line.seq, report.clone(), now_ms));
+                    }
+                    true
+                }
+                Event::WaitingOver { module_id } => {
+                    let before = self.drains.len();
+                    self.drains
+                        .retain(|wait| &wait.report().module_id != module_id);
+                    self.drains.len() != before
+                }
+                Event::Part(part) => {
+                    let before = self.drains.len();
+                    self.drains
+                        .retain(|wait| wait.report().part != part.component);
+                    self.drains.len() != before
+                }
+                _ => false,
+            }
+        });
+        if !self.state.apply(line) && !drain_changed {
             return false;
         }
         if another {
@@ -346,6 +398,7 @@ impl Run {
     /// The `ck` that printed the run's lines has ended, after its last line.
     /// Without an end that says nothing of the run itself.
     pub fn process_ended(&mut self, exit_code: Option<i32>) -> Next {
+        self.drains.clear();
         self.state.process_ended(exit_code);
         if matches!(self.state.run.completion, Completion::Unknown { .. })
             && self.lost == Lost::No
@@ -469,14 +522,27 @@ impl Run {
             .map_or(&[], |ended| ended.needs_approval.as_slice())
     }
 
-    /// The Updates page's line for the run: what it does, and which part of
-    /// how many it is at. None once the run is over or out of sight.
+    /// The Updates page's line for the run: what it does, and how far all the
+    /// downloads are or which part it installs. None once the run is over or
+    /// out of sight.
     pub fn outside_line(&self) -> Option<String> {
+        self.outside_line_at(0)
+    }
+
+    pub fn outside_line_at(&self, now_ms: u64) -> Option<String> {
         if self.over() || self.out_of_sight() {
             return None;
         }
         if self.state.prompt.is_some() {
             return Some("Waiting for you to verify it\u{2019}s you".into());
+        }
+        if let Some((part, wait)) = self
+            .state
+            .parts
+            .iter()
+            .find_map(|part| self.drain_for(part).map(|wait| (part, wait)))
+        {
+            return Some(wait.outside_line(&part.plan.name, now_ms));
         }
         let counted = |doing: &str| {
             part_in_progress(&self.state).map_or_else(
@@ -486,7 +552,12 @@ impl Run {
         };
         Some(match self.state.phase.as_ref().map(|(phase, _)| phase) {
             None => STARTING.into(),
-            Some(Phase::Download) => counted("Downloading"),
+            // Parts download at the same time, so the line adds them up:
+            // naming one would jump between them many times a second.
+            Some(Phase::Download) => downloaded(&self.state).map_or_else(
+                || "Downloading".into(),
+                |(done, total)| format!("Downloading, {} of {}", size(done), size(total)),
+            ),
             Some(Phase::Install) => counted("Installing"),
             Some(Phase::Backup) => "Backing up".into(),
             Some(Phase::Restart) => "Restarting".into(),

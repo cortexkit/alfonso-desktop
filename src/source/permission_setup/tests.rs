@@ -13,6 +13,8 @@ use crate::screen_tests::{settle, window_of};
 #[cfg(unix)]
 use crate::state::FIRST;
 
+mod request;
+
 /// A window on a Mac with a connection whose calls are kept.
 pub(crate) fn window(size: (f32, f32)) -> Runtime<App> {
     let mut rt = window_of(size);
@@ -34,6 +36,8 @@ pub(crate) fn on_mac(rt: &mut Runtime<App>) {
         *s.windows.first_mut().window_active = true;
     });
     settle(rt, 2);
+    // The existing navigation and guide tests use the old module's behavior.
+    rt.update(|s, _| s.data.permission_setup.presses.may_request = false);
     take_opened();
 }
 
@@ -59,6 +63,7 @@ pub(crate) fn only(rt: &mut Runtime<App>) -> (Call, u64) {
         Call::List(serial)
         | Call::Check(serial)
         | Call::Resolve(serial, _)
+        | Call::Request(serial, _)
         | Call::Reveal(serial, _)
         | Call::Watch(serial) => *serial,
     };

@@ -28,7 +28,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use subc_client_rs::{CallError, CallOptions, SubcConsumer};
 
-use super::{Op, call_options, confirmation_options, harness_switch, maybe_sent, out_of_reach};
+use super::{Op, call_options, harness_switch, maybe_sent, operation_options, out_of_reach};
 use crate::gate::Operation;
 
 #[cfg(test)]
@@ -393,6 +393,30 @@ pub async fn read(consumer: &SubcConsumer) -> Result<Vec<Program>, Unread> {
     status_reply(super::call(consumer, target, identity, body, call_options()).await)
 }
 
+/// A paired computer can refuse this read if it needs an update. Other failures
+/// tell us nothing about the programs that computer has.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PairedUnread {
+    UpdateComputer,
+    Unavailable,
+}
+
+/// Reads the programs over the selected computer's link, never on this computer.
+pub async fn read_paired(conn: &super::conn::Conn) -> Result<Vec<Program>, PairedUnread> {
+    if conn.paired_fingerprint().is_none() {
+        return Err(PairedUnread::Unavailable);
+    }
+    match conn
+        .call(Op::HarnessStatus, &json!({}), call_options())
+        .await
+    {
+        Err(CallError::Module(error)) if error.code == "caller_forbidden" => {
+            Err(PairedUnread::UpdateComputer)
+        }
+        reply => status_reply(reply).map_err(|Unread| PairedUnread::Unavailable),
+    }
+}
+
 /// What a status call came to. Why one failed goes to the log.
 pub fn status_reply(reply: Result<Vec<u8>, CallError>) -> Result<Vec<Program>, Unread> {
     match reply {
@@ -412,12 +436,12 @@ pub fn status_reply(reply: Result<Vec<u8>, CallError>) -> Result<Vec<Program>, U
 /// verify it's them first, so the call waits as long as that may take.
 pub async fn send(consumer: &SubcConsumer, write: Write, harness: &str) -> Answer {
     let (target, identity, body) = super::request(write.op(), &json!({ "harness": harness }));
-    let reply = super::call(consumer, target, identity, body, options()).await;
+    let reply = super::call(consumer, target, identity, body, options(write.op())).await;
     answer(write, harness, reply)
 }
 
-fn options() -> CallOptions {
-    confirmation_options()
+fn options(op: Op) -> CallOptions {
+    operation_options(op, call_options(), None)
 }
 
 /// Why a press didn't lead to what it asked for, until the next press or

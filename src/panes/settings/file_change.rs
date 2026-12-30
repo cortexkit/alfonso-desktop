@@ -20,13 +20,16 @@ use crate::dialog::{
 };
 use crate::icons;
 use crate::palette::Palette;
+use crate::panes::ask_dialog::approval_view::spoken;
 use crate::shown::Shown;
 use crate::source::settings_waiting;
 use crate::state::{App, InWindow, Which};
 use crate::ui::scale::{self, RADIUS_CARD, S2, S4, S6, S8, S10, S12, S16};
 use crate::ui::{MEDIUM, REGULAR, SEMIBOLD, icon};
 
+mod programs;
 mod writers;
+pub(crate) use programs::{ProgramSight, frame_drawn, review_read, viewport};
 
 /// The dialog's Approve button.
 pub(crate) const APPROVE: &str = "settings-change-approve";
@@ -83,17 +86,25 @@ fn show(s: &mut App, opener: Option<String>, tx: &mut Tx) {
     {
         return;
     }
-    if let Some(rules::Decision::Card(id)) = settings_waiting::decision(s) {
+    if let Some(rules::Decision::Card(id)) = settings_waiting::decision(s)
+        && !s
+            .data
+            .settings_waiting
+            .waiting
+            .change()
+            .is_some_and(rules::Change::reviews_programs)
+    {
         let id = id.to_owned();
         settings_waiting::recheck(s);
         crate::panes::ask_dialog::open(s, crate::dialog::one_holder::By::Press(tx), &id);
         return;
     }
+    let has_service = settings_waiting::wanted(s);
     Shown::apply(&mut s.data.settings_waiting, |inbox| {
         inbox.waiting.open_review();
         // A command may have finished since the list was read. The service
         // adds its note to the existing plan without notifying the watch.
-        if inbox.waiting.change().is_some() && !inbox.waiting.reading() {
+        if has_service && inbox.waiting.change().is_some() && !inbox.waiting.reading() {
             inbox.waiting.recheck();
         }
         true
@@ -105,6 +116,8 @@ fn show_dialog(s: &mut App, opener: Option<String>, tx: &mut Tx) {
     let own = &mut s.windows.get_mut(tx.window_key()).panes.settings;
     own.change_opener = opener;
     own.whole_reasons.clear();
+    own.shown_program_values.clear();
+    own.program_review = ProgramSight::default();
     s.open_dialog(tx.window_key(), Dialog::SettingsChange);
     crate::ui::focus(tx, crate::dialog::SURFACE);
     tx.instant();
@@ -135,17 +148,25 @@ pub(super) fn project_review_button(p: &Palette, key: &'static str) -> El {
 /// Opens Settings on the first module the waiting change touches, with the
 /// review over it, as the title bar's Approvals list's row does.
 pub(crate) fn open_in_settings(s: &mut App, tx: &mut Tx) {
-    let Some(module) = s
+    let waiting = &s.data.settings_waiting.waiting;
+    let page = if waiting
+        .change()
+        .is_some_and(rules::Change::reviews_programs)
+    {
+        Page::Approval
+    } else if let Some(module) = s
         .data
         .settings_waiting
         .waiting
         .modules_in_order()
         .into_iter()
         .next()
-    else {
+    {
+        Page::Module(module)
+    } else {
         return;
     };
-    super::open(s, Page::Module(module), tx);
+    super::open(s, page, tx);
     open(s, tx);
 }
 
@@ -172,6 +193,7 @@ fn review_again(s: &mut App, tx: &mut Tx) {
             settings_waiting::recheck(s);
         }
         crate::ui::focus(tx, crate::dialog::SURFACE);
+        tx.scroll_to_instant("dialog-content", 0., 0.);
         tx.instant();
     }
 }
@@ -183,10 +205,17 @@ pub(crate) fn before_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if !matches!(
         s.windows.get(tx.window_key()).dialog.as_ref(),
         Some(Dialog::SettingsChange)
-    ) || ev.key != Key::Enter
-        || ev.mods.alt
-        || ev.mods.shift
+    ) {
+        return false;
+    }
+    if ev.mods == Mods::default()
+        && s.data.settings_waiting.waiting.applies_programs()
+        && programs::scroll(&ev.key, tx)
     {
+        tx.live_only();
+        return true;
+    }
+    if ev.key != Key::Enter || ev.mods.alt || ev.mods.shift {
         return false;
     }
     if ev.mods.cmd {
@@ -211,12 +240,20 @@ pub(crate) fn before_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
 }
 
 fn view(s: &App) -> Option<ReviewView> {
-    s.data
-        .settings_waiting
-        .waiting
-        .review(&s.data.settings, &s.data.module_names, &|project| {
-            super::project_name(s, project)
-        })
+    let mut review = s.data.settings_waiting.waiting.review(
+        &s.data.settings,
+        &s.data.module_names,
+        &|project| super::project_name(s, project),
+    )?;
+    if review.program_review && settings_waiting::program_card_busy(s) {
+        for button in [&mut review.approve, &mut review.undo]
+            .into_iter()
+            .flatten()
+        {
+            button.operation = None;
+        }
+    }
+    Some(review)
 }
 
 fn words(value: impl Into<String>, size: f32, ink: Color) -> El {
@@ -265,6 +302,14 @@ pub(crate) fn draw(s: &InWindow) -> Frame {
         .pt(S16)
         .pb(S16)
         .gap(S16)
+        .children(view.no_card.map(|sentence| {
+            text(sentence)
+                .font(scale::PROGRAM_NOTE)
+                .color(p.ink_3)
+                .min_w(0.)
+                .wrap_anywhere()
+                .key("settings-change-no-card")
+        }))
         .children(
             view.reasons
                 .iter()
@@ -281,6 +326,12 @@ pub(crate) fn draw(s: &InWindow) -> Frame {
                 .as_deref()
                 .map(|notice| words(notice, 12.5, p.ink_3).key("settings-change-notice")),
         )
+        .children(
+            view.program_writers
+                .as_ref()
+                .map(|notes| writers::draw(s, notes).0),
+        )
+        .children((!view.program_blocks.is_empty()).then(|| programs::blocks(s, &view)))
         .children(view.groups.iter().map(|group| group_card(s, group)))
         .children((!view.waiting_parts.is_empty()).then(|| {
             // Parts whose settings wait because they don't run stand below
@@ -301,8 +352,10 @@ pub(crate) fn draw(s: &InWindow) -> Frame {
                 }))
         }))
         .children(view.untold.map(|why| words(why, 12., p.ink_3)))
-        .children(view.failures.iter().map(|why| failure(why, p)));
-    let foot = foot(s, &view);
+        .children(view.failures.iter().map(|why| failure(why, p)))
+        .children(view.read_to_end.then(|| programs::end(s, view.list)));
+    let scroll_hint = programs::needs_scroll(s, view.list);
+    let foot = foot(s, &view, scroll_hint);
     frame(p, &title, head, body, foot)
 }
 
@@ -580,6 +633,9 @@ fn changes_card(s: &App, group: &Group, whole: bool, behind: Option<Behind<'_>>)
             .gap(S4)
             .child(match worded {
                 Some((words, behind)) => {
+                    spoken::line(&change.label);
+                    spoken::fact("Before", &words.from);
+                    spoken::fact("After", &words.to);
                     let open = behind.open.contains(&words.at);
                     worded_title(s, &change.label, open, words.at, behind)
                 }
@@ -589,6 +645,7 @@ fn changes_card(s: &App, group: &Group, whole: bool, behind: Option<Behind<'_>>)
                     .gap(S8)
                     .items_start()
                     .children(change.title().map(|title| {
+                        spoken::line(title);
                         text(title.to_owned())
                             .font(scale::BODY)
                             .color(p.ink)
@@ -600,6 +657,7 @@ fn changes_card(s: &App, group: &Group, whole: bool, behind: Option<Behind<'_>>)
                         // A setting without a title goes by its path, which
                         // then stands alone in the title's color.
                         let ink = change.title().map_or(p.ink, |_| p.ink_3);
+                        spoken::line(&change.path);
                         let path = path_line(&change.path, ink);
                         if whole {
                             path.wrap_anywhere()
@@ -608,6 +666,7 @@ fn changes_card(s: &App, group: &Group, whole: bool, behind: Option<Behind<'_>>)
                         }
                     })
                     .children(change.by.as_ref().map(|by| {
+                        spoken::line(by);
                         row().grow(1.).min_w(0.).shrink().justify_end().child(
                             frame_text(
                                 by.clone(),
@@ -622,8 +681,15 @@ fn changes_card(s: &App, group: &Group, whole: bool, behind: Option<Behind<'_>>)
                         )
                     })),
             })
-            .child(values)
+            .child({
+                if worded.is_none() {
+                    spoken::fact("Before", &change.old);
+                    spoken::fact("After", &change.new);
+                }
+                values
+            })
             .children(change.loosens.then(|| {
+                spoken::warning(rules::LOOSENS);
                 row()
                     .min_w(0.)
                     .gap(S4)
@@ -639,6 +705,7 @@ fn changes_card(s: &App, group: &Group, whole: bool, behind: Option<Behind<'_>>)
                     )
             }))
             .children(change.tightens.then(|| {
+                spoken::line(rules::TIGHTENS);
                 text(rules::TIGHTENS)
                     .font(scale::TEXT)
                     .color(p.ink_3)
@@ -648,21 +715,36 @@ fn changes_card(s: &App, group: &Group, whole: bool, behind: Option<Behind<'_>>)
             }))
             .children(match (&change.place, &change.takes_effect) {
                 (Some(place), Some(when)) => {
-                    Some(fields::applies_note(&format!("{place} \u{b7} {when}"), p))
+                    let line = format!("{place} \u{b7} {when}");
+                    spoken::line(&line);
+                    Some(fields::applies_note(&line, p))
                 }
-                (None, Some(when)) => Some(fields::applies_note(when, p)),
-                (Some(place), None) => Some(
-                    text(place.clone())
-                        .font(scale::TEXT)
-                        .color(p.ink_3)
-                        .min_w(0.)
-                        .shrink()
-                        .wrap_anywhere(),
-                ),
+                (None, Some(when)) => {
+                    spoken::line(when);
+                    Some(fields::applies_note(when, p))
+                }
+                (Some(place), None) => {
+                    spoken::line(place);
+                    Some(
+                        text(place.clone())
+                            .font(scale::TEXT)
+                            .color(p.ink_3)
+                            .min_w(0.)
+                            .shrink()
+                            .wrap_anywhere(),
+                    )
+                }
                 (None, None) => None,
             })
-            .children(exact)
-            .children(authors.map(|(lines, _)| lines));
+            .children(exact.inspect(|_| {
+                spoken::line(&change.path);
+                spoken::fact("Before", &change.old);
+                spoken::fact("After", &change.new);
+            }))
+            .children(authors.map(|(lines, words)| {
+                spoken::line(&words);
+                lines
+            }));
         if at == 0 {
             item
         } else {
@@ -689,6 +771,7 @@ fn changes_card(s: &App, group: &Group, whole: bool, behind: Option<Behind<'_>>)
                     .a11y_hidden(),
                 )
                 .child({
+                    spoken::line(&group.name);
                     let name = if quiet {
                         text(group.name.clone())
                             .font(scale::PLAN_SAYS)
@@ -708,6 +791,7 @@ fn changes_card(s: &App, group: &Group, whole: bool, behind: Option<Behind<'_>>)
                 })
                 .children(
                     (group.file_lines.is_empty() || !group.files.is_empty()).then(|| {
+                        spoken::line(&group.files);
                         frame_text(group.files.clone(), 12., 16., REGULAR, p.ink_3)
                             .min_w(0.)
                             .shrink()
@@ -716,6 +800,7 @@ fn changes_card(s: &App, group: &Group, whole: bool, behind: Option<Behind<'_>>)
                 ),
         )
         .children(group.file_lines.iter().enumerate().map(|(at, file)| {
+            spoken::line(file);
             words(file, scale::TEXT.size, p.ink_3)
                 .key(format!("settings-change-file-{}-{at}", group.module_id))
         }))
@@ -762,7 +847,7 @@ pub(super) fn with_check(label: &str) -> String {
     )
 }
 
-fn foot(s: &App, view: &ReviewView) -> Foot {
+fn foot(s: &App, view: &ReviewView, scroll_hint: bool) -> Foot {
     const RETURN: &[&str] = &["Return"];
     let p = &s.palette;
     let hints: Vec<Hint> = if view.review_again {
@@ -779,6 +864,34 @@ fn foot(s: &App, view: &ReviewView) -> Foot {
     let mut foot = Foot::new(hints);
     foot.fill = Some(p.raised);
     foot.under = view.told.clone();
+    if view.program_review {
+        foot.escape_action("Close");
+        if view.read_to_end && scroll_hint {
+            foot.hide_escape_hint();
+            foot.note = Some(rules::program_review::READ_TO_END.into());
+            foot.note_wraps = true;
+        }
+        if let Some(note) = view.undo_note {
+            foot.under = Some(
+                view.told
+                    .as_ref()
+                    .map_or_else(|| note.to_owned(), |told| format!("{note}\n{told}")),
+            );
+        }
+        if view.undo.is_none() {
+            foot.hide_escape_hint();
+            foot.actions.push(button(
+                s,
+                "settings-program-close",
+                "Close",
+                Weight::Plain,
+                true,
+                |s, tx| {
+                    s.close_dialog(tx.window_key());
+                },
+            ));
+        }
+    }
     if let Some(waiting) = view.waiting {
         let width = (line_width(waiting, 12., 16., REGULAR) + 20.).min(240.);
         foot.actions.push(FootAction::fixed(
@@ -838,7 +951,11 @@ fn foot(s: &App, view: &ReviewView) -> Foot {
             enabled,
             press(Act::Approve, APPROVE),
         )
-        .bind(|control| control.label(with_check(approve.label)));
+        .bind(|control| {
+            control.label(with_check(
+                view.approve_name.as_deref().unwrap_or(approve.label),
+            ))
+        });
         foot.actions.push(for_list(button, view, "review-approve"));
     }
     foot

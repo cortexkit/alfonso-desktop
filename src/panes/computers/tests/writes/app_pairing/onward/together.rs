@@ -47,7 +47,7 @@ struct Answers {
 /// for the window of these tests.
 fn opened_for_both() -> Vec<u8> {
     let cases: Value = serde_json::from_str(include_str!(
-        "../../../../../../../fixtures/computer-pairing-ops-v14-pretag/cases.json"
+        "../../../../../../../fixtures/computer-pairing-ops-v14/cases.json"
     ))
     .unwrap();
     let cases = cases["cases"].as_array().unwrap();

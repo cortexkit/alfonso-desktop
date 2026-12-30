@@ -29,6 +29,9 @@ pub(crate) mod manage_scenes;
 tests_in! { sign_ins: mod manage_tests; }
 mod passkey;
 pub(crate) mod passkey_scenes;
+pub(crate) mod transfer;
+#[cfg(test)]
+tests_in! { sign_ins: mod transfer_tests; }
 #[cfg(test)]
 tests_in! { sign_ins: mod passkey_tests; }
 pub(crate) mod scenes;
@@ -64,6 +67,7 @@ pub(crate) const STRIP_ACTION: &str = "recovery-strip-action";
 pub(crate) struct Page {
     pub(crate) known: Known,
     pub(crate) driver: driver::Driver,
+    pub(crate) transfer: Shown<transfer::Receiving>,
     /// The other computers' key beside which the person chose to make a
     /// second one, by its id, so that the vault's answers don't ask again.
     /// It holds from that press until they ask for a key anew.
@@ -80,6 +84,34 @@ pub(crate) struct Page {
 /// what needs the person, with its fix.
 pub(super) fn strip(s: &InWindow) -> Option<El> {
     let known = &s.panes.sign_ins.recovery.known;
+    if let Some(state) = transfer::visible(s) {
+        use alfonso_core::sign_ins::key_import::transfer as transfer_words;
+        let conflict = state.status.as_ref().is_some_and(|status| status.conflict);
+        let dialog_shows_attempt = matches!(
+            s.window().dialog.as_ref(),
+            Some(crate::dialog::Dialog::RecoveryImport(_))
+        );
+        if let Some(attempt) = state.attempt().filter(|_| !dialog_shows_attempt) {
+            let line = transfer_words::waiting(&attempt.sender.name);
+            let button = (!conflict)
+                .then(|| strip_button(s, transfer_words::SHOW, show_transfer).key(STRIP_ACTION));
+            return Some(strip_frame(s, words::TITLE, None, &line, true, None, button).key(STRIP));
+        }
+        if conflict {
+            return Some(
+                strip_frame(
+                    s,
+                    words::TITLE,
+                    Some(words::FLEET_CONFLICT_STATUS),
+                    words::FLEET_CONFLICT_LINE,
+                    true,
+                    None,
+                    None,
+                )
+                .key(STRIP),
+            );
+        }
+    }
     if let Some(row) = manage::row(known, s.zone()) {
         return Some(kept_row(s, &row));
     }
@@ -251,6 +283,34 @@ fn strip_frame(
 /// The strip's button: the dialog opens on the step for what the strip
 /// offers, unless another window shows a dialog for the recovery key, which
 /// is brought forward instead. Opening it changes nothing yet.
+fn show_transfer(s: &mut App, tx: &mut Tx) {
+    if tx.key_repeat() || s.forward_to_holder(&Held::RecoveryKey, tx) {
+        return;
+    }
+    let Some(state) = transfer::visible(s)
+        .filter(|state| state.status.as_ref().is_some_and(|status| !status.conflict))
+    else {
+        return;
+    };
+    let Some(attempt) = state.attempt() else {
+        return;
+    };
+    let joining = s
+        .panes
+        .sign_ins
+        .recovery
+        .known
+        .status
+        .as_ref()
+        .is_some_and(|status| status.recovery_key_id.is_none());
+    let target = alfonso_core::sign_ins::key_import::Target {
+        expect_id: attempt.recovery_key_id.clone(),
+        joining,
+    };
+    crate::dialog::recovery_import::open(s, tx.window_key(), target);
+    tx.instant();
+}
+
 fn open(s: &mut App, action: Action, tx: &mut Tx) {
     if tx.key_repeat() || s.forward_to_holder(&Held::RecoveryKey, tx) {
         return;
@@ -261,6 +321,11 @@ fn open(s: &mut App, action: Action, tx: &mut Tx) {
         Action::Finish => rules::Step::finish(),
         Action::Create | Action::Replace => rules::opening(status),
         Action::Import => {
+            if transfer::visible(s)
+                .is_some_and(|held| held.status.as_ref().is_some_and(|status| status.conflict))
+            {
+                return;
+            }
             if let Some(target) = status.and_then(alfonso_core::sign_ins::key_import::offered) {
                 crate::dialog::recovery_import::open(s, tx.window_key(), target);
                 tx.instant();
@@ -305,10 +370,20 @@ pub(crate) fn open_strip(s: &mut App, tx: &mut Tx) {
 /// opened over it, as the strip's own button does. A window that already shows
 /// a dialog for the recovery key comes forward instead.
 pub(crate) fn open_new_key(s: &mut App, tx: &mut Tx) {
+    start_new_key(s, tx, true);
+}
+
+pub(crate) fn open_new_key_here(s: &mut App, tx: &mut Tx) {
+    start_new_key(s, tx, false);
+}
+
+fn start_new_key(s: &mut App, tx: &mut Tx, show_strip: bool) {
     if s.forward_to_holder(&Held::RecoveryKey, tx) {
         return;
     }
-    open_strip(s, tx);
+    if show_strip {
+        open_strip(s, tx);
+    }
     asks_anew(s);
     let step = rules::opening(s.panes.sign_ins.recovery.known.status.as_ref());
     recovery_key::open(s, tx.window_key(), step);

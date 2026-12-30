@@ -11,6 +11,7 @@ use super::{Again, AttemptKey, Attempts, Facts, Review, Serving, UNPROVEN, revie
 use crate::approvals_under_way::disk::Disk;
 use crate::fleet_secret_card::allow_for_tests;
 use crate::fleet_secret_card::samples::{card as card_of, changed, record};
+use crate::wire::Op;
 use crate::wire::consent::{Approvals, Card, Update};
 use crate::wire::vault_answer::Stopped;
 use crate::wire::vault_approval::Duration::{Once, Session};
@@ -72,6 +73,27 @@ fn cancelled(retry_at_ms: Option<i64>) -> Committed {
         },
         retry_at_ms,
     }
+}
+
+/// The service gives the person 290 seconds to confirm, and the vault answers
+/// only after that. A commit given up sooner would show an approval that
+/// counts as lost.
+#[tokio::test]
+async fn a_commit_waits_as_long_as_the_person_may_take_to_confirm() {
+    let _on = allow_for_tests();
+    let (held, _, drawn) = committing();
+    let commit = held.commit(&drawn.key()).unwrap();
+    let mut given = None;
+    let reply = commit
+        .send(|op, _, options| {
+            given = Some((op, options.timeout));
+            async { Ok(b"{}".to_vec()) }
+        })
+        .await;
+    assert!(reply.is_ok());
+    let (op, timeout) = given.unwrap();
+    assert_eq!(op, Op::VaultSecretApprove);
+    assert!(timeout > Wait::from_secs(290), "{timeout:?}");
 }
 
 /// While a commit is on its way nothing else starts for the filing in any

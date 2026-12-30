@@ -5,7 +5,7 @@
 use alfonso_core::panes::backup::delete::{self as deleting, Deletable, Span};
 use alfonso_core::panes::backup::{self as rules, export as exports, limit as limits};
 use alfonso_core::wire::backup::{Place, Selector};
-use rune::{El, Key, Tx, col, row, text_input};
+use rune::{El, Key, Tx, col, row, text, text_input};
 
 use super::super::draw::{command, words};
 use super::super::{cannot_ask, own_mut, point_of};
@@ -565,6 +565,13 @@ pub(crate) fn limit_part(s: &InWindow, pane: u64) -> El {
                 )
                 .child(words(limits::UNIT, 12.5, 16., REGULAR, p.ink_2).a11y_hidden()),
         )
+        .children(super::super::account_maximum(s).map(|maximum| {
+            text(limits::account_ceiling(maximum))
+                .font(scale::TEXT)
+                .color(p.ink_3)
+                .min_w(0.)
+                .wrap()
+        }))
         .child(match refused {
             Some(refused) => refused,
             None => words(

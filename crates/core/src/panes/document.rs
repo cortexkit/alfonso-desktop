@@ -2,6 +2,7 @@
 
 pub mod find;
 pub mod front_matter;
+pub mod line_anchor;
 pub mod line_offsets;
 mod local_file;
 /// Positions and source ranges for links to lines in Markdown.
@@ -10,6 +11,8 @@ pub mod markdown_line;
 pub mod notes;
 pub mod source_rows;
 pub use local_file::{LocalFile, cache_copy, local_copy_source, prepare_local_file};
+
+use sha2::{Digest, Sha256};
 
 use crate::history::Document;
 use crate::model::{Ask, Attached};
@@ -331,6 +334,16 @@ pub fn reader_shape(
 /// How bytes named `name`, of type `mime` when known, can be read. For Markdown,
 /// [`markdown_line`] decides whether a linked line can be shown formatted.
 pub fn shape(name: &str, mime: Option<&str>, bytes: &[u8]) -> Shape {
+    shape_of(name, mime, bytes, false)
+}
+
+/// A grep line can prove that the file was read as text with replacement
+/// characters. Keep that representation without treating a binary as text.
+pub fn call_file_shape(name: &str, bytes: &[u8], expects_replacement: bool) -> Shape {
+    shape_of(name, None, bytes, expects_replacement)
+}
+
+fn shape_of(name: &str, mime: Option<&str>, bytes: &[u8], lossy: bool) -> Shape {
     let extension = name
         .rsplit_once('.')
         .map(|(_, e)| e.to_ascii_lowercase())
@@ -350,14 +363,12 @@ pub fn shape(name: &str, mime: Option<&str>, bytes: &[u8]) -> Shape {
     if extension == "pdf" || mime == "application/pdf" {
         return Shape::Pdf;
     }
-    let size = sizes::size(bytes.len() as u64);
     if let Some(video) = crate::wire::page::video_type(name, Some(&mime)) {
         return Shape::Video(video);
     }
-    if bytes[..bytes.len().min(SNIFF)].contains(&0) || std::str::from_utf8(bytes).is_err() {
-        return Shape::Unknown(format!(
-            "This file, {size}, isn\u{2019}t text this app can show."
-        ));
+    if bytes[..bytes.len().min(SNIFF)].contains(&0) || !lossy && std::str::from_utf8(bytes).is_err()
+    {
+        return Shape::Unknown(not_text(bytes.len() as u64));
     }
     let markdown = matches!(extension.as_str(), "md" | "markdown")
         || matches!(mime.as_str(), "text/markdown" | "text/x-markdown");
@@ -366,6 +377,11 @@ pub fn shape(name: &str, mime: Option<&str>, bytes: &[u8]) -> Shape {
     } else {
         Shape::Source
     }
+}
+
+pub fn not_text(bytes: u64) -> String {
+    let size = sizes::size(bytes);
+    format!("This file, {size}, isn\u{2019}t text this app can show.")
 }
 
 /// The highlighting a code editor gives a file named `name`.
@@ -526,17 +542,19 @@ pub enum ReaderBody {
 /// The reader's footer shows whole shortcuts, least important first, so they
 /// can give way on a narrow surface without hiding the body-specific keys first.
 /// Escape is added by the dialog frame.
-pub fn reader_hints(body: ReaderBody, has_versions: bool, file_actions: bool) -> Vec<Hint> {
-    reader_hints_with_find(body, has_versions, file_actions, find::Hints::Unavailable)
+pub fn reader_hints(body: ReaderBody, versions: Option<bool>, file_actions: bool) -> Vec<Hint> {
+    reader_hints_with_find(body, versions, file_actions, find::Hints::Unavailable)
 }
 
 /// The key chips that invoke a reader action and the action label.
 pub type Hint = (&'static [&'static str], &'static str);
 
 /// Reader shortcuts, accounting for the body and whether the find field has focus.
+/// `versions` is there for a file with earlier versions, and says whether the
+/// reader can show what changed since one of them.
 pub fn reader_hints_with_find(
     body: ReaderBody,
-    has_versions: bool,
+    versions: Option<bool>,
     file_actions: bool,
     find: find::Hints,
 ) -> Vec<Hint> {
@@ -554,16 +572,16 @@ pub fn reader_hints_with_find(
             hints.push((action.keys(), label));
         }
     }
-    if has_versions
+    if let Some(compares) = versions
         && !matches!(
             body,
             ReaderBody::Notes { writing: true, .. } | ReaderBody::Notes { selected: true, .. }
         )
     {
-        hints.extend([
-            (&["v"][..], "Older version"),
-            (&["c"][..], "Toggle comparison"),
-        ]);
+        hints.push((&["v"], "Older version"));
+        if compares {
+            hints.push((&["c"], "Toggle comparison"));
+        }
     }
     match body {
         ReaderBody::Plain => {}
@@ -611,7 +629,7 @@ pub fn reader_hints_with_find(
             loaded: true,
             formatted,
             marked,
-        } if has_versions => {
+        } if versions.is_some() => {
             hints.push((&["s"], "Switch source/formatted"));
             if formatted {
                 hints.push((&["u"], "Changed lines only"));
@@ -640,7 +658,7 @@ mod reader_hint_tests {
     use super::*;
 
     fn body_keys(body: ReaderBody, versions: bool) -> Vec<&'static str> {
-        reader_hints(body, versions, false)
+        reader_hints(body, versions.then_some(true), false)
             .into_iter()
             .skip(2) // Width and the in-window file menu also work during a read.
             .flat_map(|(keys, _)| keys.iter().copied())
@@ -651,7 +669,7 @@ mod reader_hint_tests {
     fn a_plain_body_only_offers_dialog_and_available_file_commands() {
         assert!(body_keys(ReaderBody::Plain, false).is_empty());
         assert_eq!(
-            reader_hints(ReaderBody::Plain, false, true)
+            reader_hints(ReaderBody::Plain, None, true)
                 .into_iter()
                 .skip(1)
                 .flat_map(|(keys, _)| keys.iter().copied())
@@ -1000,6 +1018,46 @@ pub fn compares_as_text(document: &Document) -> bool {
         shape(name, mime.as_deref(), &[]),
         Shape::Markdown | Shape::Source
     )
+}
+
+/// A page's source with the data of its embedded files left out. A picture of
+/// 80 KB is one word of 110,000 letters that nobody can read. Its size stands
+/// there in place of it, with the last letters of a digest, so a picture that was
+/// replaced by one of the same size still shows as a change.
+pub fn without_embedded_data(source: &str) -> std::borrow::Cow<'_, str> {
+    const MARK: &str = ";base64,";
+    /// Shorter data, such as a small icon's, stays as it is.
+    const LONG: usize = 200;
+    let mut short = String::new();
+    let mut kept = 0;
+    let mut from = 0;
+    while let Some(at) = source[from..].find(MARK) {
+        let start = from + at + MARK.len();
+        let data = &source.as_bytes()[start..];
+        let len = data
+            .iter()
+            .position(|b| !(b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'=')))
+            .unwrap_or(data.len());
+        from = start + len;
+        if len < LONG {
+            continue;
+        }
+        short.push_str(&source[kept..start]);
+        let digest = Sha256::digest(&data[..len]);
+        short.push_str(&format!(
+            "\u{2026}({}, {:02x}{:02x}{:02x})",
+            sizes::size(len as u64 / 4 * 3),
+            digest[0],
+            digest[1],
+            digest[2]
+        ));
+        kept = from;
+    }
+    if kept == 0 {
+        return source.into();
+    }
+    short.push_str(&source[kept..]);
+    short.into()
 }
 
 /// The text read for `address`: `None` while it is still being read, and
@@ -1567,6 +1625,27 @@ mod tests {
         }
         // Only an ask's attachment has versions; anything else is left alone.
         assert!(compares_as_text(&Document::Artifact { id: "art".into() }));
+    }
+
+    #[test]
+    fn a_pages_embedded_pictures_are_named_by_size_and_a_digest() {
+        let page = |picture: &str| {
+            format!("<img src=\"data:image/png;base64,{picture}\" alt=\"Today\"><p>Ünder it</p>")
+        };
+        let short = page("iVBORw0KGgo=");
+        assert_eq!(without_embedded_data(&short), short);
+        let (one, other) = ("A".repeat(4096), "B".repeat(4096));
+        let old = page(&one);
+        let old = without_embedded_data(&old);
+        assert!(old.starts_with("<img src=\"data:image/png;base64,\u{2026}(3 KB, "));
+        assert!(old.ends_with(")\" alt=\"Today\"><p>Ünder it</p>"));
+        let new = page(&other);
+        assert_ne!(old, without_embedded_data(&new));
+        let both = format!("{}{}", page(&one), page(&other));
+        assert_eq!(
+            without_embedded_data(&both),
+            format!("{old}{}", without_embedded_data(&new))
+        );
     }
 
     #[test]

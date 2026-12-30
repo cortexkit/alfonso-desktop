@@ -148,6 +148,15 @@ fn grant(rt: &mut Runtime<App>) -> offline::Watch {
     watch.unwrap()
 }
 
+fn deny(rt: &mut Runtime<App>, watch: &offline::Watch) {
+    rt.update(|s, _| {
+        watch.end(&mut s.data);
+        watch.relist(&mut s.data);
+    });
+    let now = clock(rt).get();
+    answer(rt, reply(false, ACCOUNT, now));
+}
+
 fn proof(rt: &Runtime<App>) -> Option<u64> {
     rt.state.data.remote_builds.proof_revision()
 }
@@ -288,7 +297,7 @@ fn an_aft_schema_of_only_the_group_shows_appearance_until_the_answer() {
 /// where it was, and the draft stays exactly as it was. The answer given
 /// again brings the page back with its draft, and its Discard works.
 #[test]
-fn a_lost_answer_shows_appearance_and_keeps_the_page_the_draft_and_other_windows() {
+fn a_denial_shows_appearance_and_keeps_the_page_the_draft_and_other_windows() {
     let mut rt = fleet(Page::Module(MOTOR.into()));
     wait_for(&mut rt, shows_appearance);
     let watch = grant(&mut rt);
@@ -305,7 +314,7 @@ fn a_lost_answer_shows_appearance_and_keeps_the_page_the_draft_and_other_windows
     wait_for(&mut rt, |rt| rect_of(rt, review::DISCARD).is_some());
     let held = draft(&rt, &draft_key(MOTOR));
 
-    rt.update(|s, _| watch.end(&mut s.data));
+    deny(&mut rt, &watch);
     wait_for(&mut rt, shows_appearance);
     assert!(rect_of(&rt, review::DISCARD).is_none() && rect_of(&rt, review::REVIEW).is_none());
     assert!(!control(&rt, POOL) && !in_list(&rt, MOTOR));
@@ -329,7 +338,7 @@ fn a_lost_answer_shows_appearance_and_keeps_the_page_the_draft_and_other_windows
 /// and given again does nothing either: the answer it was drawn with no
 /// longer stands. Discard drawn with the answer held now works.
 #[test]
-fn a_queued_discard_does_nothing_on_appearance_or_after_the_answer_returns() {
+fn a_queued_discard_does_nothing_on_appearance_or_in_another_account() {
     let mut rt = fleet(Page::Module(MOTOR.into()));
     let pane = pane_id(&rt.state);
     let watch = grant(&mut rt);
@@ -348,17 +357,17 @@ fn a_queued_discard_does_nothing_on_appearance_or_after_the_answer_returns() {
         settle(rt, 3);
     };
 
-    let drawn = proof(&rt);
-    rt.update(|s, _| watch.end(&mut s.data));
+    let drawn = drawn_account(&rt.state, MOTOR);
+    deny(&mut rt, &watch);
     settle(&mut rt, 3);
     assert!(shows_appearance(&rt));
     press(&mut rt, drawn);
     assert_eq!(draft(&rt, &draft_key(MOTOR)), held);
 
     rt.update(|s, _| watch.relist(&mut s.data));
-    answer(&mut rt, reply(true, ACCOUNT, START));
+    answer(&mut rt, reply(true, REPLACEMENT, START));
     wait_for(&mut rt, |rt| rect_of(rt, review::DISCARD).is_some());
-    let returned = proof(&rt);
+    let returned = drawn_account(&rt.state, MOTOR);
     assert!(returned.is_some() && returned != drawn);
     press(&mut rt, drawn);
     assert_eq!(
@@ -405,7 +414,7 @@ fn a_draft_with_a_hidden_change_keeps_its_count_and_discard_but_cannot_be_review
         let held = draft(&rt, &draft_key(AFT)).unwrap();
         let beside = draft(&rt, &draft_key(sample::READER));
 
-        rt.update(|s, _| watch.end(&mut s.data));
+        deny(&mut rt, &watch);
         wait_for(&mut rt, |rt| !control(rt, REMOTE));
         assert!(control(&rt, LOCAL), "{case}");
         let target = review::target(&rt.state, FIRST, &draft_key(AFT));
@@ -499,8 +508,8 @@ fn losing_the_answer_closes_an_unsent_review_and_its_apply() {
 }
 
 /// A press that comes after the answer's deadline on the wall clock, before
-/// any poll saw it, finds the answer gone: a hidden row takes no edit and a
-/// card's Apply sends nothing. A row that always shows still takes one.
+/// any poll saw it, sends no Apply. A draft can still be edited because
+/// the same account's rows remain in view.
 #[test]
 fn a_press_after_the_deadline_finds_the_answer_gone_before_any_poll() {
     let mut rt = fleet(Page::Module(AFT.into()));
@@ -553,11 +562,10 @@ fn a_press_after_the_deadline_finds_the_answer_gone_before_any_poll() {
     let mut rt = fleet(Page::Module(AFT.into()));
     grant(&mut rt);
     wait_for(&mut rt, |rt| control(rt, REMOTE));
-    let held = draft(&rt, &draft_key(AFT));
     clock(&rt).set(START + VALID);
-    assert!(!set(&mut rt, AFT, REMOTE, json!(true)));
+    settle(&mut rt, 3);
     assert_eq!(proof(&rt), None);
-    assert_eq!(draft(&rt, &draft_key(AFT)), held);
+    assert!(set(&mut rt, AFT, REMOTE, json!(true)));
     assert!(set(&mut rt, AFT, LOCAL, json!(5)));
 }
 
@@ -628,8 +636,8 @@ fn search_and_keys_never_reach_a_hidden_setting() {
     let watch = grant(&mut rt);
     let found = goals(&mut rt, "Allow remote runs");
     assert!(found.contains(&remote), "{found:?}");
+    deny(&mut rt, &watch);
     rt.update(|s, tx| {
-        watch.end(&mut s.data);
         views_mut(s, FIRST).anchor = Some(remote.anchor());
         search_page::enter(s, pane, tx);
     });
@@ -688,7 +696,7 @@ fn links_and_history_cannot_open_a_withheld_page() {
     rt.update(|s, _| kept = places::place(s, FIRST));
     let kept = kept.unwrap();
     page(&mut rt, AFT);
-    rt.update(|s, _| watch.end(&mut s.data));
+    deny(&mut rt, &watch);
     rt.update(|s, tx| places::arrive(s, &kept, true, tx));
     wait_for(&mut rt, shows_appearance);
     assert!(!control(&rt, POOL));
@@ -744,8 +752,8 @@ fn hold_across(rt: &mut Runtime<App>, key: &str, account: &str) {
 /// module it touches, while another account's answer replaces the one it
 /// was drawn with, does nothing when it comes up: no edit, no discard and
 /// no plan. Across a renewal of the same answer the same press acts, a
-/// fresh press after the replacement acts, and a press held on a setting
-/// the rule never hides acts across either.
+/// fresh edit or discard after replacement acts, and a press held on a
+/// setting the rule never hides acts across either.
 #[test]
 fn a_press_held_across_a_replaced_answer_does_nothing() {
     for account in [REPLACEMENT, ACCOUNT] {
@@ -787,7 +795,10 @@ fn a_press_held_across_a_replaced_answer_does_nothing() {
             let at = rect_of(&rt, review::REVIEW).expect("Review");
             click(&mut rt, at);
             settle(&mut rt, 3);
-            assert_eq!(plans(&rt).len(), 1, "a fresh press acts");
+            assert!(
+                plans(&rt).is_empty(),
+                "the draft belongs to the old account"
+            );
         }
 
         let mut rt = granted(&[]);
@@ -842,21 +853,20 @@ fn a_menu_or_an_edit_begun_with_a_replaced_answer_does_nothing() {
 /// look at the deadline finds the answer gone and stages nothing there. A
 /// setting on the same page that always shows takes its edit either way.
 #[test]
-fn a_press_on_a_mixed_page_acts_with_the_answer_its_one_look_found() {
+fn editing_on_a_mixed_page_is_independent_of_proof_expiry() {
     for (look, held) in [(START + VALID - 1, true), (START + VALID, false)] {
         let mut rt = granted(&[]);
         assert!(
             control(&rt, LOCAL),
             "the page shows settings beside the group"
         );
-        clock(&rt).set(look - 1);
-        let step = press_clock::step(1);
+        clock(&rt).set(look);
+        settle(&mut rt, 3);
         let hidden = set(&mut rt, AFT, REMOTE, json!(true));
         let kept = proof(&rt).is_some();
         let beside = set(&mut rt, AFT, LOCAL, json!(5));
-        drop(step);
-        assert_eq!(hidden, held, "{look}: the hidden setting");
-        assert_eq!(kept, held, "{look}: the answer when the hidden edit landed");
+        assert!(hidden, "{look}: the account's setting");
+        assert_eq!(kept, held, "{look}: the live proof when the edit landed");
         assert!(beside, "{look}: a setting that always shows");
     }
 }
@@ -1015,17 +1025,15 @@ fn press_drawn(rt: &mut Runtime<App>, id: &str, drawn: Option<u64>) {
 }
 
 /// The switch of a feature that turns on a setting the rule can hide, drawn
-/// with one answer, turns nothing on once another account's answer has
-/// replaced it, or once the same account's answer was lost and given
-/// again; the switch drawn with the answer held now does. Across a renewal
-/// of the same answer the switch drawn before acts. A feature on a group
+/// for one account turns nothing on in another account. Across a reread
+/// or renewal of the same account its switch still acts. A feature on a group
 /// the rule never hides acts across any of these.
 #[test]
-fn a_feature_switch_drawn_with_an_earlier_answer_turns_on_nothing_hidden() {
+fn a_feature_switch_drawn_for_another_account_turns_on_nothing_hidden() {
     let on = Some(EditAction::Set(json!(true)));
     for case in ["replaced", "lost and given again", "renewed"] {
         let (mut rt, watch) = featured_page_watched();
-        let drawn = proof(&rt);
+        let drawn = drawn_account(&rt.state, AFT);
         match case {
             "replaced" => answer_again(&mut rt, REPLACEMENT),
             "renewed" => answer_again(&mut rt, ACCOUNT),
@@ -1036,9 +1044,9 @@ fn a_feature_switch_drawn_with_an_earlier_answer_turns_on_nothing_hidden() {
                 answer(&mut rt, reply(true, ACCOUNT, START));
             }
         }
-        let renewed = case == "renewed";
+        let same_account = case != "replaced";
         assert!(
-            proof(&rt).is_some() && (proof(&rt) == drawn) == renewed,
+            proof(&rt).is_some() && (drawn_account(&rt.state, AFT) == drawn) == same_account,
             "{case}"
         );
         wait_for(&mut rt, |rt| rect_of(rt, REMOTE_FEATURE).is_some());
@@ -1046,7 +1054,7 @@ fn a_feature_switch_drawn_with_an_earlier_answer_turns_on_nothing_hidden() {
         press_drawn(&mut rt, "/remote_exec", drawn);
         assert_eq!(
             change_at(&rt, REMOTE),
-            on.clone().filter(|_| renewed),
+            on.clone().filter(|_| same_account),
             "{case}: the hidden group's feature"
         );
         press_drawn(&mut rt, "/local", drawn);
@@ -1055,8 +1063,8 @@ fn a_feature_switch_drawn_with_an_earlier_answer_turns_on_nothing_hidden() {
             on,
             "{case}: a feature the rule never hides is not held back"
         );
-        if !renewed {
-            let now = proof(&rt);
+        if !same_account {
+            let now = drawn_account(&rt.state, AFT);
             press_drawn(&mut rt, "/remote_exec", now);
             assert_eq!(
                 change_at(&rt, REMOTE),

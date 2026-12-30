@@ -1018,6 +1018,10 @@ pub(crate) fn closed(s: &mut App, held: &(String, String)) {
     let Some(identity) = keys.full_reviews.identity_of(held) else {
         return;
     };
+    if matches!(identity.origin(), ReviewOrigin::Local) {
+        crate::source::approvers::refresh(&mut s.data);
+    }
+    let keys = &mut s.data.approval_keys;
     if let Some(known) = keys.full_reviews.reviews.get_mut(&identity)
         && known.not_counted.take().is_some()
     {

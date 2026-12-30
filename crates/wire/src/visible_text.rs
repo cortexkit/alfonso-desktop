@@ -21,10 +21,10 @@ pub fn shows(c: char) -> bool {
 /// Distinguish a real control character from the literal text of its code.
 /// Ordinary backslashes (in particular Windows paths) stay single.
 pub fn confirmation(value: &str) -> String {
-    render(value, false)
+    render(value, control)
 }
 
-fn render(value: &str, folder: bool) -> String {
+fn render(value: &str, escape: impl Fn(char) -> bool) -> String {
     let mut result = String::with_capacity(value.len());
     let mut slashes = 0;
     for (offset, c) in value.char_indices() {
@@ -33,7 +33,7 @@ fn render(value: &str, folder: bool) -> String {
             result.push(c);
             continue;
         }
-        let code = control(c) || (folder && c == '␠');
+        let code = escape(c);
         if slashes > 0 && (code || value[offset..].starts_with("u{")) {
             result.extend(std::iter::repeat_n('\\', slashes));
         }
@@ -50,9 +50,20 @@ fn render(value: &str, folder: bool) -> String {
 /// A folder may be on another operating system. Only a drive or network
 /// path uses backslashes as separators; a Unix name can contain one.
 pub fn folder(path: &str) -> String {
+    folder_with(path, |c| control(c) || c == '␠')
+}
+
+/// Folder browsers and project pages keep the non-joiner in Persian names
+/// and the joiners and variation selectors in emoji. A permission must
+/// distinguish names that would otherwise look alike, so it shows their codes.
+pub fn folder_exact(path: &str) -> String {
+    folder_with(path, |c| !shows(c) || c == '␠')
+}
+
+fn folder_with(path: &str, escape: impl Fn(char) -> bool) -> String {
     let windows = path.starts_with(r"\\")
         || matches!(path.as_bytes(), [drive, b':', b'\\', ..] if drive.is_ascii_alphabetic());
-    let escaped = render(path, true);
+    let escaped = render(path, escape);
     let mut shown = String::with_capacity(escaped.len());
     for segment in escaped.split_inclusive(|c| c == '/' || (windows && c == '\\')) {
         let name = segment
@@ -103,5 +114,12 @@ mod tests {
         );
         assert_eq!(folder(r"/a\ b/c"), r"/a\ b/c");
         assert_eq!(spoken(&folder(" A  ")).matches("space").count(), 3);
+    }
+
+    #[test]
+    fn a_permission_shows_the_non_joiner_that_a_folder_browser_leaves_alone() {
+        let persian = "/خانه/نرم\u{200c}افزار";
+        assert_eq!(folder(persian), persian);
+        assert_eq!(folder_exact(persian), r"/خانه/نرم\u{200C}افزار");
     }
 }

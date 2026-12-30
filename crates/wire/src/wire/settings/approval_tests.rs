@@ -1,6 +1,7 @@
 use serde_json::json;
 
 use super::*;
+use crate::wire::settings::file_change::{decode_status, status_of};
 use crate::wire::settings::{decode_plan, decode_show};
 
 fn read(set: &str, name: &str) -> Value {
@@ -13,6 +14,87 @@ fn read(set: &str, name: &str) -> Value {
 
 fn bytes(value: &Value) -> Vec<u8> {
     serde_json::to_vec(value).unwrap()
+}
+
+#[test]
+fn settings_card_code_survives_the_typed_status_and_raw_decoders() {
+    let rows = read(
+        "config-plan-programs-v1-pretag",
+        "settings-card-not-sent.json",
+    );
+    let rows = rows.as_array().unwrap();
+    let expected = [
+        NoCardCode::NoApprovingDevice,
+        NoCardCode::OnlyThisComputer,
+        NoCardCode::TooManyChanges,
+    ];
+    assert_eq!(rows.len(), expected.len());
+    let mut reply = read("config-stamp-v1", "status-stamped.json")["reply"].clone();
+    for (row, code) in rows.iter().zip(expected) {
+        reply["status"]
+            .as_object_mut()
+            .unwrap()
+            .extend(row.as_object().unwrap().clone());
+        let body = bytes(&reply);
+        let typed: ConfigStatus = serde_json::from_value(reply["status"].clone()).unwrap();
+        assert_eq!(
+            typed.pending_settings_card_code.as_deref(),
+            row["pending_settings_card_code"].as_str()
+        );
+        for card in [
+            decode_status(&body).unwrap(),
+            status_of(typed.clone()).unwrap(),
+        ] {
+            assert_eq!(card.no_card_code, Some(code));
+            assert_eq!(
+                card.no_card.as_deref(),
+                row["pending_settings_card_reason"].as_str()
+            );
+        }
+        for approval in [decode_approval(&body).unwrap(), approval_of(typed).unwrap()] {
+            assert_eq!(approval.no_card_code, Some(code));
+            assert_eq!(approval.waiting_without_card, Some(1));
+        }
+    }
+}
+
+#[test]
+fn settings_card_code_is_evidence_only_when_known_and_no_card_was_sent() {
+    let mut reply = json!({"op": "config.status", "status": {
+        "state": "stamped", "pending_settings_card_code": "only_this_computer"
+    }});
+    assert!(decode_status(&bytes(&reply)).unwrap().reports_no_card());
+    reply["status"]["pending_settings_card"] = json!("sha256:sent-card");
+    assert!(!decode_status(&bytes(&reply)).unwrap().reports_no_card());
+    assert_eq!(decode_approval(&bytes(&reply)).unwrap().no_card_code, None);
+
+    reply["status"]
+        .as_object_mut()
+        .unwrap()
+        .remove("pending_settings_card");
+    for code in [Some("a_new_code"), None] {
+        if let Some(code) = code {
+            reply["status"]["pending_settings_card_code"] = json!(code);
+        } else {
+            reply["status"]
+                .as_object_mut()
+                .unwrap()
+                .remove("pending_settings_card_code");
+        }
+        assert!(!decode_status(&bytes(&reply)).unwrap().reports_no_card());
+        reply["status"]["pending_settings_card_reason"] = json!("A reason from the service");
+        reply["status"]["pending_proposals"] = json!(1);
+        let card = decode_status(&bytes(&reply)).unwrap();
+        assert!(card.reports_no_card());
+        assert_eq!(card.no_card_code, None);
+        let approval = decode_approval(&bytes(&reply)).unwrap();
+        assert_eq!(approval.no_card_code, None);
+        assert_eq!(approval.waiting_without_card, Some(1));
+        reply["status"]
+            .as_object_mut()
+            .unwrap()
+            .remove("pending_settings_card_reason");
+    }
 }
 
 fn shown(name: &str) -> Vec<Note> {
@@ -250,8 +332,6 @@ fn a_change_only_a_person_may_make_is_refused_in_the_services_words() {
 
 #[test]
 fn left_out_and_program_plan_samples_read_through_their_decoders() {
-    use crate::wire::settings::file_change::decode_status;
-
     let shown = read("config-settings-v1", "project-show-left-out.json");
     let show = decode_show(&bytes(&shown["reply"])).unwrap();
     assert_eq!(show.notes.len(), 2);

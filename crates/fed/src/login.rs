@@ -7,7 +7,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use reqwest::{Client, Method, RequestBuilder, Response, StatusCode, Url, header::RETRY_AFTER};
+use reqwest::{
+    Client, Method, RequestBuilder, Response, StatusCode, Url,
+    header::{ACCEPT_LANGUAGE, HeaderValue, RETRY_AFTER},
+};
 use serde::{Deserialize, Deserializer, Serialize, de::DeserializeOwned};
 use zeroize::Zeroizing;
 
@@ -22,6 +25,7 @@ pub struct LoginClient {
     origin: Url,
     /// Sent as `intent` with every start; `None` for an ordinary sign-in.
     intent: Option<&'static str>,
+    start_language: fn() -> Option<HeaderValue>,
 }
 
 #[derive(Clone, Copy, Debug, Serialize)]
@@ -262,6 +266,7 @@ impl LoginClient {
             http,
             origin,
             intent: None,
+            start_language: || accept_language(sys_locale::get_locales()),
         })
     }
 
@@ -275,7 +280,7 @@ impl LoginClient {
 
     pub async fn start_device(&self, method: DeviceProvider) -> Result<DeviceStart, LoginError> {
         self.read_json(
-            self.post("/v1/login/start")
+            self.post_start("/v1/login/start")
                 .json(&self.start_body(serde_json::json!({ "method": method }))),
         )
         .await
@@ -314,14 +319,14 @@ impl LoginClient {
 
     pub async fn start_email(&self, email: &str) -> Result<EmailStart, LoginError> {
         self.read_json(
-            self.post("/v1/login/email/start")
+            self.post_start("/v1/login/email/start")
                 .json(&self.start_body(serde_json::json!({ "email": email }))),
         )
         .await
     }
 
     pub async fn start_apple(&self) -> Result<AppleStart, LoginError> {
-        let request = self.post("/v1/login/apple/start");
+        let request = self.post_start("/v1/login/apple/start");
         // An ordinary Apple start has no body; only an intent needs one.
         let request = match self.intent {
             Some(_) => request.json(&self.start_body(serde_json::json!({}))),
@@ -334,7 +339,7 @@ impl LoginClient {
     /// not in the desktop app. Keep the returned handle to verify the code the browser shows.
     pub async fn start_passkey_authentication(&self) -> Result<PasskeyStart, LoginError> {
         self.read_json(
-            self.post("/v1/login/passkey/prepare")
+            self.post_start("/v1/login/passkey/prepare")
                 .json(&self.start_body(serde_json::json!({ "mode": PasskeyMode::Authenticate }))),
         )
         .await
@@ -373,6 +378,15 @@ impl LoginClient {
             second_account: self.second_account_flag(second_account),
         }))
         .await
+    }
+
+    fn post_start(&self, path: &str) -> RequestBuilder {
+        let request = self.post(path);
+        // The account site only needs the languages when choosing how to show this sign-in.
+        match (self.start_language)() {
+            Some(value) => request.header(ACCEPT_LANGUAGE, value),
+            None => request,
+        }
     }
 
     fn post(&self, path: &str) -> RequestBuilder {
@@ -471,6 +485,50 @@ impl LoginClient {
             retry_after: reply.retry_after.map(Duration::from_secs),
         })
     }
+}
+
+fn accept_language<S: AsRef<str>>(languages: impl IntoIterator<Item = S>) -> Option<HeaderValue> {
+    const WEIGHTS: [&str; 5] = ["", ";q=0.9", ";q=0.8", ";q=0.7", ";q=0.6"];
+    let mut tags: Vec<S> = Vec::new();
+    for language in languages {
+        let tag = language.as_ref();
+        let mut subtags = tag.split('-');
+        let primary = subtags.next().unwrap_or_default();
+        // sys-locale can return raw environment values on Linux. C and POSIX
+        // are process locales, not language preferences.
+        if !(2..=8).contains(&primary.len())
+            || !primary.bytes().all(|byte| byte.is_ascii_alphabetic())
+            || tag.eq_ignore_ascii_case("POSIX")
+            || !subtags.all(|part| {
+                (1..=8).contains(&part.len())
+                    && part.bytes().all(|byte| byte.is_ascii_alphanumeric())
+            })
+            || tags
+                .iter()
+                .any(|kept| kept.as_ref().eq_ignore_ascii_case(tag))
+        {
+            continue;
+        }
+        tags.push(language);
+        if tags.len() == WEIGHTS.len() {
+            break;
+        }
+    }
+    if tags.is_empty() {
+        return None;
+    }
+
+    let mut header = String::new();
+    for (tag, weight) in tags.iter().zip(WEIGHTS) {
+        if !header.is_empty() {
+            header.push(',');
+        }
+        header.push_str(tag.as_ref());
+        header.push_str(weight);
+    }
+    let mut value = HeaderValue::from_str(&header).ok()?;
+    value.set_sensitive(true);
+    Some(value)
 }
 
 fn seconds<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Duration, D::Error> {

@@ -116,6 +116,29 @@ fn assert_reader(rt: &Runtime<App>, card: Card) {
 }
 
 #[test]
+fn chat_mail_shows_one_plain_arrival_even_when_opened() {
+    const WORDS: &str = "1 new mail to \u{2066}billing@example.com\u{2069}";
+    let mut rt = setup(
+        &[Card::Room, Card::Mail, Card::Notice],
+        (1280., 880.),
+        false,
+    );
+    assert_eq!(
+        rt.elements()
+            .iter()
+            .filter(|e| !e.exiting && e.text.as_deref() == Some(WORDS))
+            .count(),
+        1
+    );
+    press(&mut rt, Card::Mail);
+    let page = words_page(&rt);
+    assert_eq!(page.mark, crate::chat::items::Mark::Mail);
+    assert_eq!(page.title, "New mail");
+    assert!(matches!(&page.body, words::Body::Text(words) if words.text.as_ref() == WORDS));
+    assert!(page.woke.is_none());
+}
+
+#[test]
 fn compact_arrival_hides_its_heading_and_shows_both_times_only_on_hover() {
     for size in [(980., 640.), (1728., 1080.)] {
         let mut rt = setup(&[Card::Question], size, false);

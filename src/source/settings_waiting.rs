@@ -10,11 +10,13 @@
 //! for the plan Subconscious filed a card for, then `config.plan_get` for
 //! that plan. Settings keeps its own watch for its pages.
 
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 use alfonso_core::panes::settings::file_change::{self as rules, Act, Answer, Read, Waiting};
 use alfonso_core::wire::consent::Approvals;
-use alfonso_core::wire::settings::file_change::{StatusCard, status_of};
+use alfonso_core::wire::settings::file_change::{
+    CaptureStatus, NoCardCode, StatusCard, capture_status_of, programs, status_of,
+};
 use alfonso_core::wire::settings::{
     Modules, Status, WatchEvent, digest, lifecycle, plan_of, said, watch_of,
 };
@@ -50,6 +52,20 @@ pub(crate) fn file_request(s: &App) -> Option<&rules::ApprovalRow> {
         rules::Decision::Card(_) => None,
         rules::Decision::File(row) => Some(row),
     }
+}
+
+pub(crate) fn has_program_review(s: &App, id: &str) -> bool {
+    s.data
+        .settings_waiting
+        .waiting
+        .change()
+        .is_some_and(rules::Change::reviews_programs)
+        && matches!(decision(s), Some(rules::Decision::Card(card)) if card == id)
+}
+
+pub(crate) fn program_card_busy(s: &App) -> bool {
+    matches!(decision(s), Some(rules::Decision::Card(id))
+        if has_program_review(s, id) && crate::panes::ask_dialog::settings_card_busy(s, id))
 }
 
 /// Declining in the terminal can withdraw a card but leave the same edits
@@ -104,12 +120,17 @@ pub(crate) enum Request {
     },
     Capture(u64),
     Write(rules::Request),
+    ProgramWrite(rules::Request),
 }
+
+type CaptureKey = (CaptureStatus, Option<String>, Option<NoCardCode>);
+type Captures = Arc<tokio::sync::Mutex<Vec<(CaptureKey, Read)>>>;
 
 #[derive(Default)]
 pub(crate) struct Driver {
     watch: Option<AbortHandle>,
     following: bool,
+    captures: Captures,
     #[cfg(test)]
     pub calls: Option<Vec<Request>>,
 }
@@ -173,6 +194,7 @@ impl Driver {
             if let Some(watch) = self.watch.take() {
                 watch.abort();
             }
+            self.captures = Captures::default();
             return;
         }
         let Some(live) = live else { return };
@@ -197,20 +219,25 @@ impl Driver {
                 }
             }
             Request::Status { serial, rows } => {
+                let captures = self.captures.clone();
                 live.runtime.spawn(async move {
-                    let read = match status(&consumer).await {
-                        Ok(mut card) => {
+                    let (read, no_card_code) = match status(&consumer).await {
+                        Ok((mut card, evidence)) => {
                             let files = std::mem::take(&mut card.waiting_project_files);
+                            let no_card_code = card.no_card_code;
                             out.change(move |data| {
                                 Shown::apply(&mut data.settings_waiting, |inbox| {
                                     inbox.waiting.take_project_files(serial, files)
                                 });
                             });
-                            read(&consumer, card, rows).await
+                            (
+                                read(&consumer, card, rows, evidence, &captures).await,
+                                no_card_code,
+                            )
                         }
-                        Err(why) => Read::Failed(why),
+                        Err(why) => (Read::Failed(why), None),
                     };
-                    out.change(move |data| take_read(data, serial, read));
+                    out.change(move |data| take_status_read(data, serial, read, no_card_code));
                 });
             }
             Request::Capture(list) => {
@@ -219,21 +246,36 @@ impl Driver {
                     out.change(move |data| take_capture(data, list, read));
                 });
             }
-            Request::Write(request) => {
+            Request::Write(_) | Request::ProgramWrite(_) => {
+                let program = matches!(request, Request::ProgramWrite(_));
+                let (Request::Write(request) | Request::ProgramWrite(request)) = request else {
+                    unreachable!()
+                };
                 let Ok(plan) = digest(&request.digest) else {
                     return;
                 };
+                let captures = self.captures.clone();
                 live.runtime.spawn(async move {
                     let answer = match request.act {
                         Act::Approve => {
                             let result = consumer.config_apply(plan).await.map(|_| ());
-                            rules::apply_answer(logged(&result))
+                            if program {
+                                rules::program_apply_answer(result.as_ref().map(|_| ()))
+                            } else {
+                                rules::apply_answer(logged(&result))
+                            }
                         }
                         Act::Undo => {
                             let result = consumer.config_revert(plan).await;
                             rules::revert_answer(logged(&result))
                         }
                     };
+                    if program && matches!(answer, Answer::Changed | Answer::Done | Answer::Gone) {
+                        // The service found that the held plan no longer
+                        // applies. A status with the same count is not evidence
+                        // that the settings or executable bytes stayed put.
+                        captures.lock().await.clear();
+                    }
                     out.change(move |data| take_answer(data, &request, answer));
                 });
             }
@@ -277,29 +319,54 @@ fn row_digest(rows: &Modules) -> Option<String> {
         .then(|| first.to_owned())
 }
 
-async fn status(consumer: &SubcConsumer) -> Result<StatusCard, String> {
+async fn status(consumer: &SubcConsumer) -> Result<(StatusCard, CaptureStatus), String> {
     let status = consumer
         .config_status()
         .await
         .map_err(|error| said(&error))?;
-    status_of(status).map_err(|error| {
-        alfonso_core::log_line!("settings: an unreadable status: {error}");
-        lifecycle::UNREADABLE.into()
-    })
+    let evidence = capture_status_of(&status);
+    status_of(status)
+        .map(|card| (card, evidence))
+        .map_err(|error: serde_json::Error| {
+            alfonso_core::log_line!("settings: an unreadable status: {error}");
+            lifecycle::UNREADABLE.into()
+        })
 }
 
-/// `config.plan_get` of the plan `config.status` names. A change
-/// too big for the phone's card has no card: then the plan the module rows
-/// name is read, and only a plan whose view says it was made in the files
-/// shows as one.
-async fn read(consumer: &SubcConsumer, card: StatusCard, rows: Option<String>) -> Read {
-    if card.card.is_none()
-        && let Some(why) = &card.no_card
-    {
-        alfonso_core::log_line!("settings: no card for the waiting change: {why}");
-    }
+/// Reads the plan the card or module rows name. If neither names one,
+/// read a plan from the current configuration only when status says a change
+/// waits, and verify the resulting plan before showing it.
+async fn read(
+    consumer: &SubcConsumer,
+    card: StatusCard,
+    rows: Option<String>,
+    evidence: CaptureStatus,
+    captures: &Captures,
+) -> Read {
+    let reports_no_card = card.reports_no_card();
     let Some(named) = card.card.or(rows) else {
-        return Read::Nothing;
+        if evidence.proposals == 0 && evidence.programs.is_empty() && !reports_no_card {
+            captures.lock().await.clear();
+            return Read::Nothing;
+        }
+        let mut captures = captures.lock().await;
+        captures.retain(|(key, _)| key.0.base_revision == evidence.base_revision);
+        let key = (evidence, card.no_card, card.no_card_code);
+        if let Some((_, read)) = captures.iter().find(|(status, _)| *status == key) {
+            return read.clone();
+        }
+        let read = match plan_read(consumer.config_plan(None, None).await) {
+            Read::Plan(plan)
+                if programs::is_waiting_change(&plan)
+                    && plan.base_revision == key.0.base_revision =>
+            {
+                Read::Plan(plan)
+            }
+            Read::Plan(_) | Read::Nothing => Read::Nothing,
+            failed => failed,
+        };
+        captures.push((key, read.clone()));
+        return read;
     };
     let Ok(plan) = digest(&named) else {
         return Read::Failed(lifecycle::UNREADABLE.into());
@@ -311,8 +378,8 @@ fn plan_read(result: Result<subc_client_rs::ConfigPlanView, CallError>) -> Read 
     match result {
         Ok(view) => match plan_of(view) {
             Ok(plan) => Read::Plan(Box::new(plan)),
-            Err(error) => {
-                alfonso_core::log_line!("settings: an unreadable waiting plan: {error}");
+            Err(_) => {
+                alfonso_core::log_line!("settings: an unreadable waiting plan");
                 Read::Failed(lifecycle::UNREADABLE.into())
             }
         },
@@ -373,10 +440,24 @@ pub(crate) fn take_watch(data: &mut Data, event: WatchEvent) {
     super::connections::add_server::stdio::side::settings_changed(data, changed.as_deref());
 }
 
-pub(crate) fn take_read(data: &mut Data, serial: u64, read: Read) {
+pub(crate) fn take_status_read(
+    data: &mut Data,
+    serial: u64,
+    read: Read,
+    no_card_code: Option<NoCardCode>,
+) {
     Shown::apply(&mut data.settings_waiting, |inbox| {
-        inbox.waiting.read_answered(serial, read)
+        inbox
+            .waiting
+            .read_with_card_code(serial, read, no_card_code)
     });
+}
+
+#[cfg(test)]
+tests_in! { settings:
+    pub(crate) fn take_read(data: &mut Data, serial: u64, read: Read) {
+        take_status_read(data, serial, read, None);
+    }
 }
 
 pub(crate) fn take_capture(data: &mut Data, list: u64, read: Read) {
@@ -466,18 +547,24 @@ pub(crate) fn press(s: &mut App, act: Act, control: &str, tx: &rune::Tx) {
     let Some(operation) = s.data.settings_waiting.waiting.operation(act) else {
         return;
     };
-    if tx.key_repeat() || !s.settings_waiting.linked(s.live.as_ref()) {
+    if tx.key_repeat() || !s.settings_waiting.linked(s.live.as_ref()) || program_card_busy(s) {
         return;
     }
     if !s.allows(control, &operation, tx) {
         return;
     }
     let mut sent = None;
+    let programs = s.data.settings_waiting.waiting.applies_programs();
     Shown::apply(&mut s.data.settings_waiting, |inbox| {
         sent = inbox.waiting.send(act, &operation);
         sent.is_some()
     });
     if let Some(request) = sent {
-        Shown::quiet(&mut s.settings_waiting).send(s.live.as_ref(), Request::Write(request));
+        let request = if programs {
+            Request::ProgramWrite(request)
+        } else {
+            Request::Write(request)
+        };
+        Shown::quiet(&mut s.settings_waiting).send(s.live.as_ref(), request);
     }
 }

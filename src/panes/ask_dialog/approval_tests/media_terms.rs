@@ -2,28 +2,45 @@
 //! readied by the first press, even if the option labels did not change.
 
 use super::*;
-use alfonso_core::wire::consent::{self, Spending};
-use serde_json::json;
+use crate::panes::ask_dialog::media_scenes::{self, Case};
+use alfonso_core::wire::consent::Spending;
 
 fn media() -> (Runtime<App>, Wire) {
     let (mut rt, _, wire) = window(ApprovalScene::Ordinary, true);
-    rt.update(|s,_| {
-        let mut reply:Value=serde_json::from_slice(include_bytes!("../../../../fixtures/consent-requester-astrocyte-media-v1.2/default-ask-desktop-get-reply.json")).unwrap();
-        let result=&mut reply["result"];
-        result["createdAtMs"]=json!(s.model.now - 1000);
-        result["expiresAtMs"]=json!(s.model.now + 600_000);
-        result["scope"]["agent_id"]=json!(s.model.agents[0].id);
-        let card=consent::card(&reply).unwrap();
+    rt.update(|s, _| {
+        let mut reply = Case::DefaultAsk.reply();
+        media_scenes::bind(s, &mut reply);
+        let card = media_scenes::card(s, reply);
         assert!(card.can_grant());
         s.data.approvals.cards.clear();
-        s.data.approvals.cards.insert(card.id.clone(),card);
-        s.model.asks=crate::source::model(&s.data,s.model.now).asks;
+        s.data.approvals.cards.insert(card.id.clone(), card);
+        s.model.asks = crate::source::model(&s.data, s.model.now).asks;
     });
     open_in_dialog(&mut rt, "el_1");
     number(&mut rt, "1");
     assert!(opened(&rt).armed.is_some());
     assert!(wire.borrow().is_empty());
     (rt, wire)
+}
+
+#[test]
+fn a_redrawn_model_needs_two_fresh_presses_at_the_same_price() {
+    let (mut rt, wire) = media();
+    rt.update(|s, _| {
+        let card = s.data.approvals.cards.get_mut("el_1").unwrap();
+        let Spending::Media(request) = &mut card.spend_scope.as_mut().unwrap().kind else {
+            panic!("a media card")
+        };
+        request.media.model = "replacement-model".into();
+        s.model.asks = crate::source::model(&s.data, s.model.now).asks;
+    });
+    settle(&mut rt, 3);
+    assert!(top_of(&rt, "replacement-model · example-provider").is_some());
+    assert!(opened(&rt).armed.is_none());
+    number(&mut rt, "1");
+    assert!(wire.borrow().is_empty());
+    number(&mut rt, "1");
+    assert_eq!(sent(&wire)["params"]["choiceId"], "allow_once");
 }
 
 fn change_price(rt: &mut Runtime<App>) {

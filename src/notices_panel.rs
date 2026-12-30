@@ -15,6 +15,7 @@ use rune_kit::Markdown;
 use crate::chat::draw::reply;
 use crate::icons;
 use crate::palette::Palette;
+use crate::shown::Shown;
 use crate::state::{App, InWindow, Which, WindowId};
 use crate::title_panel::{self, Focus};
 use crate::ui::action::{self, Size, Weight};
@@ -210,6 +211,9 @@ fn apply(s: &mut App, input: Input, control: &str, tx: &mut Tx) -> bool {
     if response.older {
         s.older_notices();
     }
+    if let Some(through) = response.read_all {
+        s.read_all_notices(through, control, tx);
+    }
     let mut actions = response.actions;
     if let Some((_, read)) = &response.attachment {
         actions.extend(read.clone());
@@ -322,6 +326,15 @@ pub fn draw(s: &InWindow, cx: &Cx<App>, layer: &mut Vec<El>) {
     }
     let p = &s.palette;
     let shown = held.panel.shown(&s.data.notices);
+    let quiet = if shown.is_empty() && held.panel.unread_only && service_counts_unread(s) {
+        rules::unread_search_words(s.data.notices.searching_older())
+    } else {
+        rules::empty_words(
+            s.data.notices.read(),
+            shown.is_empty(),
+            held.panel.unread_only,
+        )
+    };
     let today = day(s.model.now, s.zone());
     let max_height = rules::max_height(high);
     // The panel grows with its list up to its tallest, so an empty list's
@@ -341,20 +354,13 @@ pub fn draw(s: &InWindow, cx: &Cx<App>, layer: &mut Vec<El>) {
         .px(S6)
         .pb(S6)
         .scroll(ScrollSpec::default())
-        .children(
-            rules::empty_words(
-                s.data.notices.read(),
-                shown.is_empty(),
-                held.panel.unread_only,
-            )
-            .map(|quiet| {
-                let line = |words: &str| label(words, 12.5, REGULAR, p.ink_3).px(S10).py(14.);
-                match quiet {
-                    Quiet::Empty(empty) => crate::panes::empty(p, &icons::BELL, &empty, room, line),
-                    Quiet::Line(words) => line(words),
-                }
-            }),
-        )
+        .children(quiet.map(|quiet| {
+            let line = |words: &str| label(words, 12.5, REGULAR, p.ink_3).px(S10).py(14.);
+            match quiet {
+                Quiet::Empty(empty) => crate::panes::empty(p, &icons::BELL, &empty, room, line),
+                Quiet::Line(words) => line(words),
+            }
+        }))
         .children(notice_rows(s, held, shown, today))
         .children(s.data.notices.has_more().then(|| {
             row()
@@ -531,6 +537,36 @@ fn in_panel(button: El, key: String, input: impl Fn() -> Input + 'static) -> El 
         .preserve_focus_on_press(true)
 }
 
+fn service_counts_unread(s: &App) -> bool {
+    s.data
+        .residences
+        .unread_notices
+        .is_some_and(|count| count > 0)
+}
+
+pub(crate) fn mark_all_shown(s: &App) -> bool {
+    rules::mark_all_shown(service_counts_unread(s), &s.data.notices)
+}
+
+/// A filtered list can be empty even while the service counts more unread
+/// notices. Ask for the next page only while a window is looking for them.
+pub(crate) fn poll_older(s: &mut App) {
+    if Shown::peek(&s.data.notices).searching_older()
+        && Shown::peek(&s.data.notices).has_more()
+        && service_counts_unread(s)
+        && !Shown::peek(&s.data.notices).has_unread(false)
+        && s.windows.numbered().any(|(_, window)| {
+            window.dialog.is_none()
+                && Shown::peek(&window.notices_panel)
+                    .open
+                    .as_ref()
+                    .is_some_and(|held| held.panel.unread_only)
+        })
+    {
+        s.older_notices();
+    }
+}
+
 fn header(s: &App, held: &Opened) -> El {
     let p = &s.palette;
     let segment = |words, unread_only| {
@@ -571,10 +607,22 @@ fn header(s: &App, held: &Opened) -> El {
                 .child(segment(rules::UNREAD, true)),
         )
         .child(el().grow(1.))
-        .children((!s.data.notices.unread().is_empty()).then(|| {
-            command(p, "notices-read-all".into(), rules::MARK_ALL, || {
-                Input::ReadAll
-            })
+        .children(mark_all_shown(s).then(|| {
+            if let Some(through) = s
+                .data
+                .notices
+                .newest_update()
+                .filter(|_| !*s.data.notices_reading_all)
+            {
+                command(p, "notices-read-all".into(), rules::MARK_ALL, move || {
+                    Input::ReadAll(through)
+                })
+                .label(rules::MARK_ALL_SPOKEN)
+            } else {
+                action::button(p, rules::MARK_ALL, Weight::Plain, Size::Compact, false)
+                    .key("notices-read-all")
+                    .label(rules::MARK_ALL_SPOKEN)
+            }
         }))
 }
 
@@ -745,17 +793,19 @@ fn notice_row(s: &InWindow, held: &Opened, notice: &Notice, today: &str) -> El {
                 .gap(S6)
                 .flex_wrap()
                 .children(tags.into_iter().map(|tag| {
-                    let (words, ink, rule) = match tag {
-                        Tag::Urgent(words) => (words.into(), p.danger, p.danger.alpha(0.35)),
-                        Tag::Resolved(words) => (words, p.ok, p.ok.alpha(0.35)),
-                        Tag::Quiet(words) => (words.into(), p.ink_3, p.rule),
+                    let (words, ink, rule, spoken) = match tag {
+                        Tag::Urgent(words) => (words.into(), p.danger, p.danger.alpha(0.35), None),
+                        Tag::Resolved(words) => {
+                            (words.clone(), p.ok, p.ok.alpha(0.35), Some(words))
+                        }
+                        Tag::Quiet(words) => (words.into(), p.ink_3, p.rule, None),
                     };
                     // In a row, text that wraps keeps the width of its
                     // whole line unless it may shrink, and so ran past the
                     // row's edge. The tag shrinks to the column of the
                     // row's words instead, and its words wrap there, a word
                     // longer than the column breaking inside itself.
-                    label(words, 11., REGULAR, ink)
+                    let pill = label(words, 11., REGULAR, ink)
                         .wrap_anywhere()
                         .min_w(0.)
                         .shrink()
@@ -763,7 +813,11 @@ fn notice_row(s: &InWindow, held: &Opened, notice: &Notice, today: &str) -> El {
                         .py(1.)
                         .radius(5.)
                         .border(1., rule)
-                        .border_layout()
+                        .border_layout();
+                    match spoken {
+                        Some(words) => pill.role("text").label(words),
+                        None => pill,
+                    }
                 })),
         );
     }

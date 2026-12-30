@@ -15,16 +15,17 @@ use alfonso_core::{
     },
     unified_diff::DiffLine,
 };
-use rune::{El, Span, TextStyle, col, el, rich, row};
+use rune::{El, Span, TextStyle, col, el, rich, row, text};
 
 use super::Props;
 use crate::state::InWindow;
-use crate::ui::scale::{S4, S6, S8, S12};
+use crate::ui::scale::{FILE_CHANGE_NOTE, S4, S6, S8, S12};
 use crate::{
     changes::HunkSyntax,
     dialog::call::{
         Opened, active_mut,
         draw::{card, code, expand_bar, words},
+        file_open::RowHead,
     },
     icons,
     palette::Palette,
@@ -89,15 +90,28 @@ pub(super) fn draw(
     path: &[usize],
     wide: bool,
     several: bool,
+    row_head: Option<RowHead<'_>>,
 ) -> El {
     let window = s.id();
+    let scope = super::super::file_open::Scope::new(s, opened);
+    let path_given = string(props, "path");
+    let open = scope.as_ref().and_then(|scope| {
+        let raw = if path_given.is_empty() {
+            scope.single_path()?
+        } else {
+            &path_given
+        };
+        Some((scope, raw))
+    });
     let Some(TreeValue::List(hunks)) = prop(props, "hunks") else {
         return el();
     };
     let hunks: Vec<_> = hunks.iter().filter_map(read_hunk).collect();
     let syntax = opened.provider_syntax.for_file(path, &hunks);
-    let name = if several {
-        crate::chat::tools::home(&string(props, "path"))
+    let name = if let Some((_, raw)) = open {
+        crate::chat::tools::home(raw)
+    } else if several {
+        crate::chat::tools::home(&path_given)
     } else {
         String::new()
     };
@@ -118,11 +132,13 @@ pub(super) fn draw(
                 }
             },
             page: None,
+            open,
+            row_head,
         },
     )
 }
 
-pub(in crate::dialog::call) struct FileDraw<F> {
+pub(in crate::dialog::call) struct FileDraw<'a, F> {
     pub key: String,
     pub wide: bool,
     pub several: bool,
@@ -131,6 +147,8 @@ pub(in crate::dialog::call) struct FileDraw<F> {
     pub expand: F,
     /// Set for a file in a page's group of changed files.
     pub page: Option<PageFile>,
+    pub open: Option<(&'a super::super::file_open::Scope<'a>, &'a str)>,
+    pub row_head: Option<RowHead<'a>>,
 }
 
 /// What a page says of one of its changed files that a change card alone
@@ -164,7 +182,9 @@ pub(in crate::dialog::call) fn file(
         expand_key,
         expand,
         page,
-    }: FileDraw<impl Fn(&mut App, &mut rune::Tx) + Clone + 'static>,
+        open,
+        row_head,
+    }: FileDraw<'_, impl Fn(&mut App, &mut rune::Tx) + Clone + 'static>,
 ) -> El {
     let p = &s.palette;
     let selectable = !s.windows.get(s.id()).gate.looks_only();
@@ -180,7 +200,44 @@ pub(in crate::dialog::call) fn file(
     let mut ground = card(p, 8.).key(format!("call-changes-{key}"));
     let (folder, name) = alfonso_core::paths::split(name);
     let folder = folder.unwrap_or_default();
-    let named_head = (several || page.is_some()) && !name.is_empty();
+    let limit = if new_file && !expanded {
+        26
+    } else {
+        page.as_ref().map_or(MAX_LINES, |page| page.limit)
+    };
+    let sides_at = |index: usize, entry: &PartHunk| {
+        page.as_ref()
+            .and_then(|page| page.sides.get(index).copied())
+            .unwrap_or([entry.numbered; 2])
+    };
+    let open = open.and_then(|(scope, raw)| {
+        scope.group(
+            s,
+            &format!("call-diff-{key}"),
+            raw,
+            hunks
+                .iter()
+                .enumerate()
+                .flat_map(|(index, entry)| {
+                    let sides = sides_at(index, entry);
+                    entry.hunk.lines.iter().map(move |line| {
+                        let (old, new) = lines::line_numbers(line);
+                        let n = new
+                            .filter(|_| sides[1])
+                            .or_else(|| old.filter(|_| sides[0]));
+                        let source = match line {
+                            DiffLine::Same { text, .. }
+                            | DiffLine::Added { text, .. }
+                            | DiffLine::Removed { text, .. } => text.as_str(),
+                        };
+                        (n.map(u64::from), Some(source))
+                    })
+                })
+                .take(limit),
+        )
+    });
+    let open = open.map(|open| open.head_at(row_head.and_then(|head| head.line)));
+    let named_head = (several || page.is_some() || open.is_some()) && !name.is_empty();
     // A page names how each file changed; a card alone says only that a
     // file is new, when its lines show it.
     let badge = match &page {
@@ -244,11 +301,31 @@ pub(in crate::dialog::call) fn file(
                     ),
             );
         }
-        if named_head && (page.is_none() || any_lines) {
+        let count = named_head && (page.is_none() || any_lines);
+        if count || open.is_some() {
+            bar = bar.child(el().grow(1.));
+        }
+        if let Some(open) = &open {
+            bar = bar.child(open.button(p));
+        }
+        if let Some(about) = row_head.and_then(|head| head.about) {
+            bar = bar.child(
+                text(about.to_owned())
+                    .font(FILE_CHANGE_NOTE)
+                    .color(p.ink_3)
+                    .selectable(true)
+                    .min_w(0.)
+                    .shrink()
+                    .truncate(),
+            );
+        }
+        if count {
             bar = bar
-                .child(el().grow(1.))
                 .child(code(format!("+{added}"), 11., 16., REGULAR, p.ok))
                 .child(code(format!("−{removed}"), 11., 16., REGULAR, p.danger));
+        }
+        if let Some(open) = &open {
+            bar = open.head(bar, p);
         }
         ground = ground.child(bar);
     }
@@ -259,12 +336,8 @@ pub(in crate::dialog::call) fn file(
         .iter()
         .map(|h| h.hunk.lines.len() + h.plain.len())
         .sum::<usize>();
-    let limit = if new_file && !expanded {
-        26
-    } else {
-        page.as_ref().map_or(MAX_LINES, |page| page.limit)
-    };
     let theme = crate::palette::syntax_theme(&s.kit);
+    let mut row_base = 0;
     'hunks: for (hunk_index, (entry, syntax)) in hunks.iter().zip(syntax).enumerate() {
         let hunk = &entry.hunk;
         if kept >= limit {
@@ -272,10 +345,7 @@ pub(in crate::dialog::call) fn file(
         }
         // Only a side whose start was given is numbered. A card's own Diff
         // numbers both sides or neither.
-        let sides = page
-            .as_ref()
-            .and_then(|page| page.sides.get(hunk_index).copied())
-            .unwrap_or([entry.numbered; 2]);
+        let sides = sides_at(hunk_index, entry);
         let numbered = sides == [true, true];
         let skipped = previous.map_or(0, |end| hunk.old_start.saturating_sub(end));
         if numbered && skipped > 0 {
@@ -352,7 +422,18 @@ pub(in crate::dialog::call) fn file(
                                     Side::Old => sides[0],
                                     Side::New => sides[1],
                                 };
-                                diff_cell(index, side, if given { &number } else { &[] })
+                                let cell =
+                                    diff_cell(index, side, if given { &number } else { &[] });
+                                if side == Side::Old && old == new {
+                                    cell
+                                } else {
+                                    super::super::view::file_line(
+                                        cell,
+                                        open.as_ref(),
+                                        row_base + index,
+                                        p,
+                                    )
+                                }
                             },
                         );
                         cell.w(0.).grow(1.).shrink().min_w(0.)
@@ -389,7 +470,13 @@ pub(in crate::dialog::call) fn file(
                             [false, false] => &[],
                         }
                     };
-                    body = body.child(diff_cell(start + offset, lines::whole_side(line), numbers));
+                    let cell = diff_cell(start + offset, lines::whole_side(line), numbers);
+                    body = body.child(super::super::view::file_line(
+                        cell,
+                        open.as_ref(),
+                        row_base + start + offset,
+                        p,
+                    ));
                     kept += 1;
                 }
             }
@@ -402,6 +489,7 @@ pub(in crate::dialog::call) fn file(
             }
             start = end;
         }
+        row_base += hunk.lines.len();
     }
     if page.is_none() || any_lines {
         ground = ground.child(body);

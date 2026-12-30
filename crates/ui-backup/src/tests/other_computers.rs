@@ -205,6 +205,7 @@ fn backup_other_computer_gets_its_own_call_and_no_other_does() {
     window.open_laptop();
     assert_shows(&window.rt, &["Back up Laptop"]);
     window.rt.update(|s, _| {
+        s.data.backup.points = Some(Vec::new());
         let off = json!({"state": "off", "setup": {"state": "off", "invitation": "invited"}});
         notice(s, off);
     });

@@ -4,14 +4,24 @@
 //! The review is the recorded one of the long list of Fonsos; the sentence
 //! and the computers' names are made up, and nothing is signed or sent.
 
+use alfonso_core::approval_registration::LocalState;
 use alfonso_core::panes::catalog::review::picks;
-use alfonso_core::panes::lasting::{Computers, Said, Sentence, Signs, Switched, Who};
+use alfonso_core::panes::lasting::{Computers, Presented, Said, Sentence, Signs, Who};
 
 use super::linear_list;
 use crate::dialog::Dialog;
 use crate::panes::catalog::sample_logos;
 use crate::shown::Shown;
 use crate::state::App;
+
+pub(super) fn setup(s: &mut App, state: Option<LocalState>) {
+    show(s);
+    if let Some(state) = state {
+        crate::source::approval_key::local_setup::scene(s, state);
+    } else if let Some(Dialog::CatalogReview(opened)) = s.windows.scene_mut().dialog.as_mut() {
+        opened.scene_without_setup();
+    }
+}
 
 /// The review with the list's first two Fonsos ticked.
 pub(crate) fn show(s: &mut App) {
@@ -43,7 +53,7 @@ pub(crate) fn show(s: &mut App) {
             if let Some(asked) = asked {
                 signs.answered(asked, Some(vec![said(&names, ids)]));
             }
-            opened.signs = Switched::sample(signs);
+            opened.signs = Presented::sample(signs);
         }
     }
     Shown::quiet(&mut s.data.cloud_catalog).reviews.attempts = attempts;

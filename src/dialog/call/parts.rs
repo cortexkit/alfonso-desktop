@@ -65,6 +65,13 @@ pub(super) fn draw(
             at += 1;
             continue;
         }
+        if !painter.attachments_in(at..at + 2)
+            && let Some(file) = painter.file_pair(node, tree.blocks.get(at + 1), &[at], &[at + 1])
+        {
+            content = content.child(file);
+            at += 2;
+            continue;
+        }
         // A provider may give a refusal before a run of label/value rows.
         // Keep the rows together, without asking the template for nested cards.
         let facts_at = at + usize::from(refusal(node));
@@ -116,6 +123,86 @@ struct Painter<'a> {
 }
 
 impl Painter<'_> {
+    /// A file row and its next card name the same file. Give them one head
+    /// so Tab reaches the group once and the arrows reach the card's lines.
+    fn file_pair(
+        &self,
+        first: &TreeNode,
+        second: Option<&TreeNode>,
+        at: &[usize],
+        next: &[usize],
+    ) -> Option<El> {
+        use alfonso_core::panes::call_view::{
+            file_open::numbered_read,
+            page::{Destination, PagePart},
+        };
+
+        if !component(first, "Rows") {
+            return None;
+        }
+        let [PagePart::Rows(rows)] = self.page.as_ref()?.lowered.block(at)? else {
+            return None;
+        };
+        let [row] = rows.as_slice() else { return None };
+        let Some(Destination::File(path)) = &row.open else {
+            return None;
+        };
+        let scope = super::file_open::Scope::new(self.s, self.opened)?;
+        scope.path(path)?;
+        let TreeNode::Component { name, props, .. } = second? else {
+            return None;
+        };
+        let head = Some(super::file_open::RowHead {
+            line: row.line,
+            about: row
+                .row
+                .detail
+                .as_deref()
+                .or_else(|| row.row.state.as_ref().map(|(_, words)| words.as_str())),
+        });
+        let same = |other: &str| other == path;
+        match name.as_str() {
+            "FileContent" if same(&string(props, "path")) => {
+                Some(file::draw(self.s, self.opened, props, next, head))
+            }
+            "Diff" => {
+                let named = string(props, "path");
+                if !(same(&named) || named.is_empty() && scope.single_path().is_some_and(same)) {
+                    return None;
+                }
+                let TreeValue::List(hunks) = page::prop(props, "hunks")? else {
+                    return None;
+                };
+                if !hunks.iter().any(|hunk| diff::read_hunk(hunk).is_some()) {
+                    return None;
+                }
+                Some(diff::draw(
+                    self.s,
+                    self.opened,
+                    props,
+                    next,
+                    self.wide,
+                    self.several_diffs,
+                    head,
+                ))
+            }
+            "CodeBlock" if scope.reading() && scope.single_path().is_some_and(same) => {
+                let code = string(props, "codeString");
+                let source = numbered_read(&code, false)?;
+                super::view::shown_file(
+                    self.s,
+                    &format!("call-read-{next:?}"),
+                    path,
+                    source.rows,
+                    &scope,
+                    head,
+                    source.note.as_deref(),
+                )
+            }
+            _ => None,
+        }
+    }
+
     fn attachments_at(&self, before: Option<&[usize]>) -> impl Iterator<Item = El> {
         self.page
             .iter()
@@ -281,15 +368,31 @@ impl Painter<'_> {
     fn part(&self, node: &TreeNode, path: &[usize]) -> El {
         let p = &self.s.palette;
         let kids = |children: &[TreeNode]| {
-            children
-                .iter()
-                .enumerate()
-                .filter_map(|(index, child)| {
-                    let mut at = path.to_vec();
-                    at.push(index);
-                    (!self.left_out(child, &at)).then(|| self.node(child, &at))
-                })
-                .collect::<Vec<_>>()
+            let mut shown = Vec::new();
+            let mut index = 0;
+            while let Some(child) = children.get(index) {
+                let mut at = path.to_vec();
+                at.push(index);
+                let mut next = path.to_vec();
+                next.push(index + 1);
+                let pictured = self
+                    .page
+                    .as_ref()
+                    .and_then(|page| page.lowered.attachments_before.as_deref());
+                if pictured != Some(at.as_slice())
+                    && pictured != Some(next.as_slice())
+                    && let Some(file) = self.file_pair(child, children.get(index + 1), &at, &next)
+                {
+                    shown.push(file);
+                    index += 2;
+                } else {
+                    if !self.left_out(child, &at) {
+                        shown.push(self.node(child, &at));
+                    }
+                    index += 1;
+                }
+            }
+            shown
         };
         let TreeNode::Component {
             name,
@@ -539,6 +642,35 @@ impl Painter<'_> {
                 let window = self.s.id();
                 let value = get("codeString");
                 let copied = value.clone();
+                // Older Write pages publish the saved file as a code block
+                // when the detail has no separate copy of the saved text.
+                if let Some(written) =
+                    super::file_open::Scope::new(self.s, self.opened).and_then(|scope| {
+                        let file = scope.written_path()?;
+                        super::view::written_file(
+                            self.s,
+                            &format!("call-written-{path:?}"),
+                            file,
+                            &value,
+                            &scope,
+                            None,
+                        )
+                    })
+                {
+                    return col()
+                        .w_full()
+                        .min_w(0.)
+                        .gap(S6)
+                        .child(row().w_full().justify_end().child(icon_button(
+                            format!("call-code-copy-{path:?}"),
+                            &icons::COPY,
+                            "Copy",
+                            self.s.window().gate.looks_only(),
+                            p,
+                            move |s, tx| copy(s, copied.clone(), tx),
+                        )))
+                        .child(written);
+                }
                 let expanded = file::Face::expanded(self.opened, path);
                 let pieces = Fold::OUTPUT.pieces(&value, expanded);
                 card(p, 8.)
@@ -572,7 +704,7 @@ impl Painter<'_> {
                         }
                     }))
             }
-            "FileContent" => file::draw(self.s, self.opened, props, path),
+            "FileContent" => file::draw(self.s, self.opened, props, path, None),
             "Diff" => diff::draw(
                 self.s,
                 self.opened,
@@ -580,6 +712,7 @@ impl Painter<'_> {
                 path,
                 self.wide,
                 self.several_diffs,
+                None,
             ),
             "Callout" => {
                 let danger = matches!(get("tone").as_str(), "danger" | "error");

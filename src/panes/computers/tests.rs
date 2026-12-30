@@ -7,6 +7,7 @@ use crate::screen_tests::{
 };
 
 mod account;
+mod account_only;
 mod commands;
 mod deletion;
 mod hub;
@@ -16,6 +17,7 @@ mod introductions;
 mod local_network;
 mod main_computer;
 mod online;
+mod paired_programs;
 mod pairing;
 mod renaming;
 mod writes;
@@ -127,14 +129,25 @@ fn opening_a_second_computer_row_closes_the_first() {
     settle(&mut rt, 3);
     press(&mut rt, Key::Down);
     press(&mut rt, Key::Enter);
-    assert!(top_of(&rt, "Add phones to This Mac").is_some());
+    let open = rt
+        .state
+        .windows
+        .first()
+        .panes
+        .computers
+        .open(pane)
+        .unwrap()
+        .to_owned();
+    assert_ne!(open, rules::LOCAL_ROW);
+    let button = format!("computers-{pane}-unpair-{open}");
+    assert!(rect_of(&rt, &button).is_some());
     press(&mut rt, Key::Up);
     assert!(
-        top_of(&rt, "Add phones to This Mac").is_some(),
+        rect_of(&rt, &button).is_some(),
         "moving the cursor does not close the open row"
     );
     press(&mut rt, Key::Right);
-    assert!(top_of(&rt, "Add phones to This Mac").is_none());
+    assert!(rect_of(&rt, &button).is_none());
     assert_eq!(
         rt.state.windows.first().panes.computers.open(pane),
         Some(rules::LOCAL_ROW)
@@ -224,7 +237,7 @@ fn the_computers_account_area_does_not_hide_unread_failed_and_empty_notices() {
         assert!(top_of(rt, "THIS COMPUTER").is_none());
     };
     check(&rt, "Reading…");
-    assert!(top_of(&rt, "No other computers on this account.").is_none());
+    assert!(top_of(&rt, "No other computer is connected yet.").is_none());
     rt.update(|s, _| s.model.source = Source::Live);
     settle(&mut rt, 2);
     check(&rt, "Reading…");
@@ -248,7 +261,7 @@ fn the_computers_account_area_does_not_hide_unread_failed_and_empty_notices() {
             ))));
     });
     settle(&mut rt, 2);
-    check(&rt, "No other computers on this account.");
+    check(&rt, "No other computer is connected yet.");
 }
 
 /// Keys that pair, or answer a pairing, do nothing while no row is open;
@@ -283,11 +296,10 @@ fn the_unpaired_computer_row_offers_pairing_only_once_opened() {
     assert_eq!(pick_label(&rt).as_deref(), Some("Build box"));
 }
 
-/// A pairing id can be selected, and its Copy control, by pointer or by its
-/// key, puts the bare id on the clipboard: the 32 characters a `ck` command
-/// takes, without the spaces that group it for reading.
+/// A paired computer puts Copy in its menu instead of showing the id. Both
+/// rows still copy the bare id, without the spaces used for reading it.
 #[test]
-fn a_pairing_id_can_be_selected_and_copied_bare_by_pointer_or_key() {
+fn computers_copy_the_bare_pairing_id_from_the_menu_or_key() {
     let mut rt = window_of((1200., 1100.));
     rt.update(|s, _| crate::live_computers_scene(s));
     let pane = pane_id(&rt);
@@ -328,33 +340,37 @@ fn a_pairing_id_can_be_selected_and_copied_bare_by_pointer_or_key() {
             .map(|group| std::str::from_utf8(group).unwrap())
             .collect::<Vec<_>>()
             .join(" ");
-        let [x, y, w, h] = rt
-            .elements()
-            .into_iter()
-            .find(|node| node.text.as_deref() == Some(shown.as_str()) && !node.exiting)
-            .unwrap_or_else(|| panic!("{row}: the pairing id isn't shown"))
-            .rect;
-        let y = y + h / 2.;
-        rt.pointer_move(x + 0.5, y);
-        rt.pointer_down(x + 0.5, y);
-        rt.frame(0.);
-        rt.pointer_move(x + w - 0.5, y);
-        rt.frame(0.);
-        rt.pointer_up(x + w - 0.5, y);
-        settle(&mut rt, 2);
-        assert_eq!(
-            rt.selected_text().as_deref(),
-            Some(shown.as_str()),
-            "{row}: the pairing id can't be selected"
-        );
-
-        let copy = list::copy_key(pane, &row);
         let copies = clipboard.revision();
-        let at = rect_of(&rt, &copy).expect("a Copy control beside the id");
+        let at = if row == rules::LOCAL_ROW {
+            let [x, y, w, h] = rt
+                .elements()
+                .into_iter()
+                .find(|node| node.text.as_deref() == Some(shown.as_str()) && !node.exiting)
+                .expect("the local pairing id")
+                .rect;
+            let y = y + h / 2.;
+            rt.pointer_move(x + 0.5, y);
+            rt.pointer_down(x + 0.5, y);
+            rt.frame(0.);
+            rt.pointer_move(x + w - 0.5, y);
+            rt.frame(0.);
+            rt.pointer_up(x + w - 0.5, y);
+            settle(&mut rt, 2);
+            assert_eq!(rt.selected_text().as_deref(), Some(shown.as_str()));
+            rect_of(&rt, &list::copy_key(pane, &row)).expect("Copy beside the local id")
+        } else {
+            assert!(top_of(&rt, &shown).is_none());
+            assert!(rect_of(&rt, &list::copy_key(pane, &row)).is_none());
+            let [x, y, w, h] = rect_of(&rt, &format!("computers-{pane}-computer-{row}")).unwrap();
+            let (x, y) = (x + w / 2., y + h / 2.);
+            rt.button_down(x, y, rune::PointerButton::Secondary);
+            rt.button_up(x, y, rune::PointerButton::Secondary);
+            settle(&mut rt, 2);
+            labelled(&rt, "Copy pairing id").expect("Copy in the paired row's menu")
+        };
         click(&mut rt, at);
         assert_eq!(clipboard.revision(), copies + 1);
         assert_eq!(clipboard.content().unwrap().text(), id, "{row}");
-        assert!(labelled(&rt, "Copy pairing id").is_some());
 
         rt.update(|_, tx| tx.focus(pane_key(pane), false));
         settle(&mut rt, 1);

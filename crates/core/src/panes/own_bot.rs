@@ -7,9 +7,10 @@
 
 use std::collections::HashMap;
 
-/// Whether the app offers a Fonso its own bot. Off until its screens are
-/// approved and creating a bot is connected: the details then have no
-/// GitHub row.
+use crate::wire::connections::bot as wire;
+
+/// Off until Credential Vault publicly supports resuming a bot by slug
+/// with `--continue`. Older versions can only create a new bot.
 const OFFERED: bool = false;
 
 /// [`OFFERED`], and always in tests. `sample` says the window draws the
@@ -26,6 +27,8 @@ pub const WHERE: &str = "Where are the repositories?";
 pub const ITS_NAME: &str = "Its name on GitHub";
 /// Beside Continue while what is typed can't be a name there.
 pub const NOT_A_NAME: &str = "GitHub names have only letters, digits and single hyphens.";
+pub const NEEDS_UPDATE: &str =
+    "Going on with this bot needs a newer Credential Vault. Update CortexKit, then continue.";
 
 const OWN: &str = "Your own account";
 const ORGANIZATION: &str = "Organization";
@@ -42,18 +45,58 @@ pub struct Held {
 }
 
 /// One Fonso's bot, by the Fonso's id in [`Held::bots`].
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Bot {
     /// None until it is known.
     pub standing: Option<Standing>,
     /// The bot's name on GitHub, also before there is a bot.
     pub login: Option<String>,
+    /// The latest reply from Service Connections, separate from the setup command.
+    pub connection: Option<wire::Bot>,
+    /// Whether the setup command confirmed the GitHub notices destination.
+    pub notices: Option<bool>,
+    /// What stopped notice registration on this run of Alfonso, never saved to disk.
+    pub notice_issue: Option<NoticeIssue>,
+    /// Changes when a different setup decision is shown for this Fonso.
+    pub revision: u64,
     /// Kept here, so closing the sheet loses nothing that was picked or
     /// typed.
     pub question: Question,
     /// The creation under way, or how it ended. It is the app's, not the
     /// sheet's: closing the sheet leaves it, and every window shows it.
     pub run: Option<Run>,
+    /// A process still owns this Fonso's setup, including a retry of its notices.
+    pub active: bool,
+    /// The process has a browser page that the window may open again.
+    pub page_open: bool,
+    /// The exact slug this run is working on, once the helper has named it.
+    pub run_slug: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NoticeIssue {
+    Refused(String),
+    NeedsUpdate { last: String },
+}
+
+impl NoticeIssue {
+    pub fn button(&self) -> Option<RowButton> {
+        match self {
+            Self::NeedsUpdate { .. } => Some(RowButton::OpenUpdates),
+            Self::Refused(code)
+                if matches!(
+                    code.as_str(),
+                    "relay_unavailable"
+                        | "relay_registration_failed"
+                        | "github_app_rotation_pending"
+                        | "vault_unavailable"
+                ) =>
+            {
+                Some(RowButton::TryAgain)
+            }
+            Self::Refused(_) => None,
+        }
+    }
 }
 
 /// How a Fonso stands on GitHub.
@@ -83,6 +126,36 @@ pub enum Standing {
     Elsewhere {
         computer: String,
     },
+    Disabled,
+    Moving,
+}
+
+impl Standing {
+    pub fn from_connection(
+        bot: &wire::Bot,
+        key: bool,
+        computer: Option<&str>,
+        notices: Option<bool>,
+    ) -> Option<Self> {
+        use wire::State;
+        let login = || bot.slug.clone();
+        Some(match &bot.state {
+            State::None => Self::NoBot { key },
+            State::SettingUp => Self::Unfinished,
+            State::WaitingForApproval(_) => Self::Waiting,
+            State::Ready { .. } if notices == Some(false) => Self::Unheard { login: login()? },
+            State::Ready { repositories, .. } => Self::Ready {
+                login: login()?,
+                repositories: Some(repositories.len() as u64),
+            },
+            State::NoRepository => Self::NoneInProjects { login: login()? },
+            State::Disabled => Self::Disabled,
+            State::Moving => Self::Moving,
+            State::Elsewhere => Self::Elsewhere {
+                computer: computer.unwrap_or_default().into(),
+            },
+        })
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -93,6 +166,7 @@ pub enum RowButton {
     OpenOnGitHub,
     ChooseRepositories,
     TryAgain,
+    OpenUpdates,
 }
 
 impl RowButton {
@@ -104,6 +178,7 @@ impl RowButton {
             Self::OpenOnGitHub => "Open on GitHub".into(),
             Self::ChooseRepositories => "Choose repositories…".into(),
             Self::TryAgain => "Try again".into(),
+            Self::OpenUpdates => "Open Updates".into(),
         }
     }
 }
@@ -173,10 +248,21 @@ pub fn row(offered: bool, standing: Option<&Standing>) -> Option<Row> {
             format!("Writes as {login}, but doesn’t hear about new comments yet"),
             None,
             false,
-            Some(RowButton::TryAgain),
+            None,
         ),
         Standing::Elsewhere { computer } => (
-            format!("Set up its bot in Alfonso on {computer}."),
+            if computer.is_empty() {
+                "Set up its bot in Alfonso on its own computer.".into()
+            } else {
+                format!("Set up its bot in Alfonso on {computer}.")
+            },
+            None,
+            false,
+            None,
+        ),
+        Standing::Disabled => ("Its bot is switched off here.".into(), None, false, None),
+        Standing::Moving => (
+            "Its bot can’t be set up while it moves.".into(),
             None,
             false,
             None,
@@ -254,6 +340,10 @@ pub struct Question {
 }
 
 impl Question {
+    pub fn has_pick(&self) -> bool {
+        self.pick.is_some()
+    }
+
     pub fn pick(&mut self, pick: Pick) {
         self.pick = Some(pick);
     }
@@ -429,6 +519,8 @@ pub struct End {
     pub code: String,
     /// The computer the Fonso lives on, for an end that names it.
     pub computer: Option<String>,
+    /// The exact slug of the saved bot this end allows the person to continue.
+    pub slug: Option<String>,
 }
 
 impl End {
@@ -436,6 +528,7 @@ impl End {
         Self {
             code: code.into(),
             computer: None,
+            slug: None,
         }
     }
 }
@@ -453,6 +546,7 @@ pub enum RunButton {
     StartAgain,
     Continue,
     TryAgain,
+    OpenUpdates,
 }
 
 impl RunButton {
@@ -467,6 +561,7 @@ impl RunButton {
             Self::StartAgain => "Start again",
             Self::Continue => "Continue",
             Self::TryAgain => "Try again",
+            Self::OpenUpdates => "Open Updates",
         }
     }
 
@@ -649,6 +744,13 @@ impl Run {
         let Some(end) = &self.end else {
             return (String::new(), None, Vec::new());
         };
+        if end.slug.is_some() {
+            return (
+                "The setup didn’t finish. You can continue with the same bot.".into(),
+                None,
+                vec![B::Continue],
+            );
+        }
         let (words, buttons): (String, &[B]) = match end.code.as_str() {
             "agent_held_elsewhere" => (
                 match &end.computer {
@@ -697,10 +799,42 @@ impl Run {
                 "The Credential Vault doesn’t answer right now.".into(),
                 &[B::TryAgain],
             ),
+            "continue_needs_update" => (
+                NEEDS_UPDATE.into(),
+                &[B::OpenUpdates],
+            ),
+            "not_found" => (
+                "The Credential Vault doesn’t have this bot any more. Look on GitHub’s page of your apps first.".into(),
+                &[B::OpenThatPage, B::StartAgain],
+            ),
+            "github_identity_conflict" => (
+                format!("{name} has another GitHub account, set by hand. Remove that one first, then try again."),
+                &[B::TryAgain],
+            ),
+            "gone" => (
+                format!("{name} isn’t here any more, so it can’t get a bot."),
+                &[B::Close],
+            ),
+            "relay_slot_limit" => (
+                "Your account has no room for the GitHub notices of another bot. Remove a bot that isn’t used any more, then try again.".into(),
+                &[B::TryAgain],
+            ),
+            "fleet_unnamed" => (
+                "This computer has no shared list of Fonsos and projects yet. To try again, run this in a terminal first: ck projects log enable".into(),
+                &[B::TryAgain],
+            ),
+            "machine_id_missing" => (
+                "This computer has no ID from CortexKit yet. To try again, run this in a terminal first: ck module restart claustrum".into(),
+                &[B::TryAgain],
+            ),
+            "no_repositories_in_projects" => (
+                "Its bot can’t write anywhere yet.".into(),
+                &[B::Close],
+            ),
             code => {
                 return (
                     format!("{name}’s bot couldn’t be finished."),
-                    Some(code.into()),
+                    plain_code(code).map(str::to_owned),
                     vec![B::TryAgain],
                 );
             }
@@ -713,6 +847,11 @@ impl Run {
         (self.end.is_none() && self.at != Step::Ready)
             .then(|| format!("Closing this doesn’t stop it. It goes on from {name}’s details."))
     }
+}
+
+/// An unrecognised code can describe a failure, but never carry a URL or raw output.
+fn plain_code(code: &str) -> Option<&str> {
+    (code.len() <= 64 && code.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')).then_some(code)
 }
 
 impl Default for Run {

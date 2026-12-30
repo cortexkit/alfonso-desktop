@@ -99,6 +99,9 @@ fn open(s: &mut App, target: &Target, tx: &mut Tx) {
     }
     close(s, tx);
     match target {
+        Target::Ask(id) if crate::source::settings_waiting::has_program_review(s, id) => {
+            crate::panes::settings::file_change::open_in_settings(s, tx);
+        }
         Target::Ask(id) => {
             crate::panes::ask_dialog::open(s, crate::dialog::one_holder::By::Press(tx), id);
         }
@@ -202,11 +205,13 @@ pub fn draw(s: &App, which: impl Which, cx: &Cx<App>, layer: &mut Vec<El>) {
         .max_h(max_list)
         .shrink()
         .scroll(ScrollSpec::default());
-    let list = if approvals.len() <= LIST_LIMIT {
+    let total = approvals.len();
+    let list = if total <= LIST_LIMIT {
         list.children(
             approvals
                 .into_iter()
-                .map(|approval| card(s, held, approval)),
+                .enumerate()
+                .map(|(at, approval)| card(s, held, approval, at, total)),
         )
     } else {
         let targets: Rc<Vec<_>> = Rc::new(approvals.into_iter().map(Approval::target).collect());
@@ -223,7 +228,8 @@ pub fn draw(s: &App, which: impl Which, cx: &Cx<App>, layer: &mut Vec<El>) {
                         let Some(held) = s.windows.get(which).approvals_panel.as_ref() else {
                             return el();
                         };
-                        find(s, &targets[at]).map_or_else(el, |approval| card(s, held, approval))
+                        find(s, &targets[at])
+                            .map_or_else(el, |approval| card(s, held, approval, at, total))
                     },
                 )
                 .virtual_overscan(0., 0.),
@@ -288,7 +294,7 @@ fn words(value: impl Into<String>, size: f32, line: f32, weight: f32, ink: Color
         .color(ink)
 }
 
-fn card(s: &App, held: &Opened, approval: Approval<'_>) -> El {
+fn card(s: &App, held: &Opened, approval: Approval<'_>, at: usize, total: usize) -> El {
     let target = approval.target();
     let reached = held.panel.reached.as_ref() == Some(&target);
     // A paired computer's card is shown with that computer's name.
@@ -312,7 +318,29 @@ fn card(s: &App, held: &Opened, approval: Approval<'_>) -> El {
         &crate::panes::ask_dialog::headline_lines,
         &|id| crate::panes::ask_dialog::settings_card::approvable_here(s, None, id),
     );
-    let label = spoken.spoken_label();
+    let deadline = match approval {
+        Approval::Card(ask) => ask.expires,
+        Approval::Device(card) => card.due_at,
+        Approval::Presence(row) => Some(row.clock.our_time(row.expires_at_ms)),
+        Approval::Settings(_) | Approval::ProtectSettings => None,
+    };
+    let mut label = if let Approval::Card(ask) = approval
+        && let Some(details) = s
+            .data
+            .approvals
+            .cards
+            .get(&ask.id)
+            .and_then(|card| card.sandbox_escape.as_ref())
+    {
+        let command = alfonso_core::panes::ask_dialog::approval::spoken_command(details);
+        format!("{} wants to run {command}", spoken.who)
+    } else {
+        spoken.spoken_label()
+    };
+    if let Some(at) = deadline.and_then(|at| s.zone().at(at)) {
+        label.push_str(&format!(", expires at {}", at.format("%H:%M")));
+    }
+    label.push_str(&format!(", {} of {total}", at + 1));
     // A card whose text Approvals holds in memory only shows that text's
     // label here, never the text: the card itself opens it.
     let preview = match approval {
@@ -470,3 +498,78 @@ fn card(s: &App, held: &Opened, approval: Approval<'_>) -> El {
 pub(crate) mod scenes;
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[test]
+fn approvals_accessible_rows_name_the_request_deadline_and_position() {
+    use crate::screen_tests::{settle, window_of};
+    use rune::accesskit::Role;
+    let mut rt = window_of((1440., 1080.));
+    rt.update(|s, _| scenes::chat(s, true));
+    settle(&mut rt, 3);
+    rt.update(|s, tx| toggle(s, true, tx));
+    settle(&mut rt, 3);
+    let tree = rt.accessibility_tree();
+    let labels: Vec<_> = tree
+        .nodes
+        .iter()
+        .filter_map(|(_, node)| {
+            (node.role() == Role::Button)
+                .then(|| node.label())
+                .flatten()
+        })
+        .filter(|label| label.ends_with(" of 3"))
+        .collect();
+    assert_eq!(labels.len(), 3);
+    for position in 1..=3 {
+        assert!(
+            labels
+                .iter()
+                .any(|label| label.ends_with(&format!(", {position} of 3")))
+        );
+    }
+    let command = labels
+        .iter()
+        .find(|label| label.contains("Run one command outside the sandbox?"))
+        .expect("command row");
+    let agent = &rt.state.model.agents[0].name;
+    assert!(command.contains(agent), "{command}");
+    let expires = rt.state.zone().at(rt.state.model.now + 120_000).unwrap();
+    assert!(
+        command.contains(&format!(", expires at {}", expires.format("%H:%M"))),
+        "{command}"
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn approvals_accessible_command_row_names_the_command_itself() {
+    use crate::screen_tests::{settle, window_of};
+    let scene = crate::panes::ask_dialog::sandbox_scenes::SCENES
+        .iter()
+        .find(|(name, _)| *name == "sandbox-approval-rest")
+        .unwrap()
+        .1;
+    let mut rt = window_of((1440., 1080.));
+    rt.update(|s, _| scene(s));
+    settle(&mut rt, 3);
+    rt.update(|s, tx| {
+        s.close_dialog(tx.window_key());
+        toggle(s, true, tx);
+    });
+    settle(&mut rt, 3);
+    let tree = rt.accessibility_tree();
+    let command = tree
+        .nodes
+        .iter()
+        .find_map(|(_, node)| node.label().filter(|label| label.contains("wants to run")))
+        .expect("command row");
+    let command = command.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        command.starts_with("One of Lark's workers wants to run printf"),
+        "{command}"
+    );
+    assert!(command.contains("'Garden inventory'"), "{command}");
+    assert!(command.contains(", expires at "), "{command}");
+    assert!(command.ends_with(", 1 of 1"), "{command}");
+}

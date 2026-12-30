@@ -101,8 +101,8 @@ pub fn accept(connection: &str, digest: &str) -> Request {
 }
 
 /// How long either write waits for its answer.
-pub fn options() -> CallOptions {
-    crate::wire::confirmation_options()
+pub fn options(op: Op) -> CallOptions {
+    crate::wire::operation_options(op, crate::wire::call_options(), None)
 }
 
 /// Why Service Connections did nothing.

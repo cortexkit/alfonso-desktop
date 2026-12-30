@@ -463,8 +463,7 @@ mod tests {
 
     #[test]
     fn a_count_of_unlisted_items_keeps_the_stop_partial() {
-        let recorded =
-            reply(fixture!("phone-stop-all-count-v2-pretag/01-count.json").as_bytes()).unwrap();
+        let recorded = reply(fixture!("phone-stop-all-count-v2/01-count.json").as_bytes()).unwrap();
         assert!(
             matches!(&recorded.providers[0].answer, Answer::Answered { more: true, items } if items.len() == 3)
         );
@@ -486,7 +485,7 @@ mod tests {
     #[test]
     fn a_turn_that_did_not_end_is_not_a_lost_reply() {
         let error =
-            serde_json::from_str(fixture!("phone-stop-all-count-v2-pretag/02-retry.json")).unwrap();
+            serde_json::from_str(fixture!("phone-stop-all-count-v2/02-retry.json")).unwrap();
         let failed = outcome(Err(CallError::Module(error))).unwrap_err();
         assert!(!failed.maybe_sent && !failed.unsupported);
         assert!(failed.reason.contains("No tools were asked to stop"));
@@ -494,10 +493,8 @@ mod tests {
 
     #[test]
     fn a_superseded_request_needs_a_fresh_hold_not_a_replay() {
-        let error = serde_json::from_str(fixture!(
-            "phone-stop-all-count-v2-pretag/03-superseded.json"
-        ))
-        .unwrap();
+        let error =
+            serde_json::from_str(fixture!("phone-stop-all-count-v2/03-superseded.json")).unwrap();
         let failed = outcome(Err(CallError::Module(error))).unwrap_err();
         assert!(!failed.maybe_sent && !failed.unsupported);
         assert_eq!(

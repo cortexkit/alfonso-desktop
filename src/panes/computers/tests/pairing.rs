@@ -118,10 +118,10 @@ fn shown(rt: &mut Runtime<App>, words: &str) {
 fn notice(rt: &mut Runtime<App>, event: &Value) {
     rt.update(|s, _| {
         let generation = s.data.computer_pairing.generation();
-        let step = wire::step(&serde_json::to_vec(event).unwrap())
+        let notice = wire::notice(&serde_json::to_vec(event).unwrap())
             .unwrap()
-            .expect("a step this app knows");
-        computer_pairing::arrive(&mut s.data, generation, Ok(step));
+            .expect("a notice this app knows");
+        computer_pairing::arrive_notice(&mut s.data, generation, Ok(notice));
     });
     settle(rt, 2);
 }
@@ -137,6 +137,59 @@ fn operation(kind: &'static str, target: &str, choice: &str) -> Operation {
 fn here(rt: &Runtime<App>) -> String {
     let inventory = rt.state.data.computers.inventory.as_ref().unwrap();
     inventory.fingerprint.clone().unwrap()
+}
+
+#[test]
+fn pairing_shows_peer_still_paired_until_the_watch_clears_it() {
+    const WORDS: &str = "Build box still has this computer as paired. \
+                         Unpair this computer there, then pair again there.";
+    let recording: Value = serde_json::from_str(include_str!(
+        "../../../../fixtures/computer-pairing-ops-v16-pretag/cases.json"
+    ))
+    .unwrap();
+    let case = recording["cases"].as_array().unwrap().last().unwrap();
+    assert_eq!(case["id"], "watch_peer_still_paired");
+    let events = case["events"].as_array().unwrap();
+
+    let live_lines = |rt: &Runtime<App>| {
+        rt.accessibility_tree()
+            .nodes
+            .into_iter()
+            .filter_map(|(id, node)| {
+                (node.label() == Some(WORDS) && node.live().is_some()).then_some((id, node.live()))
+            })
+            .collect::<Vec<_>>()
+    };
+    let seen = Seen::default();
+    let mut rt = window(&seen, recorded);
+    key(&mut rt, "p");
+    notice(&mut rt, &events[0]);
+    shown(&mut rt, "Waiting for Build box");
+    assert!(top_of(&rt, WORDS).is_none());
+    assert!(live_lines(&rt).is_empty());
+
+    notice(&mut rt, &events[1]);
+    shown(&mut rt, WORDS);
+    assert!(top_of(&rt, "Waiting for Build box").unwrap() < top_of(&rt, WORDS).unwrap());
+    let first = live_lines(&rt);
+    assert_eq!(first.len(), 1);
+    assert_eq!(first[0].1, Some(rune::accesskit::Live::Polite));
+
+    notice(&mut rt, &events[2]);
+    shown(&mut rt, "Connecting to Build box\u{2026}");
+    shown(&mut rt, WORDS);
+    assert_eq!(live_lines(&rt), first, "the same live line stays in place");
+
+    notice(&mut rt, &events[3]);
+    shown(&mut rt, "Connecting to Build box\u{2026}");
+    assert!(top_of(&rt, WORDS).is_none());
+    assert!(live_lines(&rt).is_empty());
+
+    notice(&mut rt, &events[4]);
+    shown(&mut rt, "The time to pair ran out.");
+    assert!(top_of(&rt, WORDS).is_none());
+    assert!(live_lines(&rt).is_empty());
+    assert_eq!(ops(&seen), [Op::CallosumPairOpen]);
 }
 
 /// Before a pairing, the row says what pairing turns on by itself in the

@@ -222,6 +222,21 @@ impl Reading {
             .iter()
             .find(|answer| answer.feature == row.feature && answer.permission == row.permission)
     }
+
+    /// An inventory may replace the process even if the permission and its
+    /// installation have not changed.
+    pub fn contains(&self, wanted: &VerifiedRow) -> bool {
+        self.rows()
+            .any(|(module, row)| VerifiedRow::of(module, row).as_ref() == Some(wanted))
+    }
+
+    /// What a check learned of the verified row, not of its replacement.
+    pub fn answer_for(&self, wanted: &VerifiedRow) -> Option<&PermissionStatusRow> {
+        let (module, row) = self
+            .rows()
+            .find(|(module, row)| VerifiedRow::of(module, row).as_ref() == Some(wanted))?;
+        self.answer(module, row)
+    }
 }
 
 fn rows(
@@ -370,8 +385,8 @@ fn programs(inventory: &PermissionSetupInventoryReply) -> HashSet<Program<'_>> {
 /// One row whose program Subconscious verified, as a press names it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VerifiedRow {
-    module: PermissionSetupModule,
-    target: PermissionSetupTarget,
+    pub(super) module: PermissionSetupModule,
+    pub(super) target: PermissionSetupTarget,
     pub feature: PermissionSetupFeature,
     pub permission: PermissionSetupPermission,
     pub program: PermissionSetupProgram,
@@ -403,6 +418,20 @@ impl VerifiedRow {
             program: self.program,
             file,
         }
+    }
+
+    /// Includes the process and installation so confirmation of an old row
+    /// cannot authorize a request after the module restarts or updates.
+    pub(crate) fn request_scope(&self, epoch: u64) -> String {
+        serde_json::json!([
+            epoch,
+            self.module.as_str(),
+            self.target.incarnation,
+            self.target.spawn,
+            self.install.as_str(),
+            self.feature.as_str(),
+        ])
+        .to_string()
     }
 }
 

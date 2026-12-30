@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 
 use alfonso_core::approval_registration::{LocalState, Permission};
 use alfonso_core::log_line;
-use alfonso_core::permission_sign::{Key, offered};
+use alfonso_core::permission_sign::Key;
 use alfonso_core::second_key::{
     Call, Kind, Landed, Now, Offer, Paired, Place, Registration, Rules, Served, StatementJob,
     TapKey,
@@ -94,7 +94,7 @@ impl ApprovalKeys {
     /// Takes what the services on this computer list over the connection at
     /// `epoch`.
     pub(in crate::source) fn second_key_served(&mut self, epoch: u64, served: Served) {
-        if self.second.rules.observe_served(epoch, served) && offered() {
+        if self.second.rules.observe_served(epoch, served) {
             self.changed();
         }
     }
@@ -135,9 +135,6 @@ impl Live {
         account_changed: bool,
         now: i64,
     ) {
-        if !offered() {
-            return;
-        }
         let keys = &mut data.approval_keys;
         let first = keys.registration.signing_key();
         let epoch = here.map(|here| here.epoch);

@@ -94,6 +94,60 @@ fn the_local_vault_takes_access_requests_only_while_its_catalog_lists_them() {
     }
 }
 
+/// Sign-ins & keys offers to ask another computer for the recovery key by this
+/// alone. A vault that lists its operations has to list all three: with only
+/// some of them, a request could be started and never cancelled.
+#[test]
+fn a_recovery_key_is_asked_for_only_where_the_vault_serves_the_whole_transfer() {
+    let ops = [
+        Op::VaultRecoveryTransferStatus,
+        Op::VaultRecoveryTransferStart,
+        Op::VaultRecoveryTransferCancel,
+    ]
+    .map(Op::name);
+    let listing = |verified: bool, served: &[&str]| -> subc_client_rs::CatalogList {
+        let operations: Vec<_> = served
+            .iter()
+            .map(|name| json!({"name": name, "kind": "mutate"}))
+            .collect();
+        serde_json::from_value(json!({"generation": 1, "modules": [{
+            "module_id": "claustrum", "ready": true, "control_ops": [],
+            "nonce_verified": verified,
+            "roles": [{
+                "role": "management_surface", "operations": operations,
+                "config_schema": {}, "observability": [], "identity_scope": [],
+            }],
+        }]}))
+        .unwrap()
+    };
+    let capability = [crate::wire::recovery::transfer::CAPABILITY];
+    for (what, read, offered) in [
+        ("not read", None, false),
+        ("all three", Some(listing(true, &ops)), true),
+        ("one missing", Some(listing(true, &ops[..2])), false),
+        ("not verified", Some(listing(false, &ops)), false),
+        (
+            "only its capability is known",
+            Some(catalog("claustrum", true, &capability)),
+            true,
+        ),
+        (
+            "an older vault",
+            Some(catalog("claustrum", true, &["approval-key-rsa/v1"])),
+            false,
+        ),
+    ] {
+        let mut vault = LocalVault::default();
+        vault.observe(1, read.as_ref());
+        assert_eq!(vault.transfers_recovery_key(Some(1)), offered, "{what}");
+        assert!(
+            !vault.transfers_recovery_key(Some(2)),
+            "{what}: another connection"
+        );
+        assert!(!vault.transfers_recovery_key(None), "{what}: no connection");
+    }
+}
+
 /// Only a catalog read on the current connection says that this computer's
 /// vault refuses a second key for one connection.
 #[test]

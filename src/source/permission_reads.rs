@@ -13,7 +13,7 @@
 //! Every read asks for the email scope of each grant and for the last rows
 //! of a module that can't be reached, and whether a module left out any it
 //! couldn't read (`clientFeatures` in
-//! `alfonso_core::wire::permissions::list_params_with_features`), from the
+//! `alfonso_core::wire::permissions::list_params_to_sign`), from the
 //! first: a version is only ever sent back to the reader that gave it, so no
 //! read mixes in a version taken without them.
 //!
@@ -111,10 +111,7 @@ impl ListCall {
     /// The parameters the read sends. Every read declares the same features,
     /// so a version it is given back came from a read that asked the same.
     pub(crate) fn params(&self) -> Value {
-        if alfonso_core::permission_sign::offered() {
-            return permissions::list_params_to_sign(self.since.clone());
-        }
-        permissions::list_params_with_features(self.since.clone())
+        permissions::list_params_to_sign(self.since.clone())
     }
 
     async fn send(self, consumer: &SubcConsumer) -> Result<(InventoryRead, Vec<String>), String> {

@@ -521,6 +521,7 @@ pub(super) fn computer_line(card: &Card, at: usize, zone: Zone, border: Color, p
         .children(
             computer
                 .reason
+                .as_deref()
                 .map(|reason| line_words(reason, p.ink_2).pb(S6)),
         );
     if last {

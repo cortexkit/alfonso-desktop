@@ -280,6 +280,7 @@ const UNMANAGED_CHECK: &str = "analytics-runs-unmanaged";
 pub(super) fn pane(s: &InWindow, pane: u64, frame: Frame) -> Drawn {
     let window = s.id();
     let head = col()
+        .key("analytics-heading")
         .w_full()
         .min_w(0.)
         .px(GUTTER)
@@ -292,7 +293,10 @@ pub(super) fn pane(s: &InWindow, pane: u64, frame: Frame) -> Drawn {
             .min_w(0.)
             .min_h(0.)
             .child(head)
-            .child(body(s, window, pane)),
+            .child(
+                crate::panes::first_picture::analytics_body(s, pane)
+                    .unwrap_or_else(|| body(s, window, pane)),
+            ),
         count: None,
         // Analytics is its own header on the recessed sheet even while reading.
         bare: true,
@@ -300,6 +304,17 @@ pub(super) fn pane(s: &InWindow, pane: u64, frame: Frame) -> Drawn {
         recessed: true,
         column: None,
     }
+}
+
+pub(super) fn opening_ready(s: &App, window: WindowId) -> bool {
+    live::range(s.data.analytics.span, super::at(s)).is_err()
+        || runs_tab::window(s, window).is_some_and(|runs| {
+            runs.blocked().is_some()
+                || (runs.shows_computers(&s.data.analytics)
+                    && runs.listing().is_some_and(|listing| {
+                        listing.totals().is_some() || listing.failure().is_some()
+                    }))
+        })
 }
 
 /// What stands under the tabs: the filters, then the list once a read

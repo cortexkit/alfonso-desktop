@@ -79,7 +79,11 @@ pub async fn send_scoped_revoke(
             target,
             id,
             body,
-            crate::wire::confirmation_options(),
+            crate::wire::operation_options(
+                Op::PermissionsRevoke,
+                crate::wire::call_options(),
+                None,
+            ),
         )
         .await,
         &params,

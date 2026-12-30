@@ -62,8 +62,7 @@ pub const COMPUTERS: Hints = &[
 
 pub const COMPUTERS_SAVE: Hint = ("Return", "Save when ready");
 
-/// The keys for Computers while the open row shows a pairing id, which `y`
-/// copies.
+/// The keys for Computers while the open row's pairing id can be copied.
 pub const COMPUTERS_WITH_ID: Hints = &[
     ("\u{2191}\u{2193}", "Computer"),
     ("Enter", "Open or close"),
@@ -72,7 +71,7 @@ pub const COMPUTERS_WITH_ID: Hints = &[
     ("m n", "Codes match, or don\u{2019}t"),
     ("c", "Cancel pairing"),
     ("p", "Pair"),
-    ("y", "Copy pairing id"),
+    ("y", crate::menus::COPY_PAIRING_ID),
     ("e", "Removed computers"),
 ];
 

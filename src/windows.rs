@@ -295,31 +295,42 @@ fn state_for_open(s: &App, record: &WindowRecord) -> WindowState {
     window
 }
 
-/// ⌘N on macOS, Ctrl+N elsewhere, with no other modifier (⇧⌘N is the
-/// Notices panel): a window beside this one, showing what it shows. This is
-/// the window's key capture (`on_key_capture`), which hears each key before
-/// whatever holds the keyboard, so it works while a dialog's field does: a
-/// window's own key preview never hears a key whose focus is in a dialog.
-/// Only a fresh press acts and is taken: a held key opens one window, and
-/// its repeats, like every other key, pass on as before. Every key is heard
-/// first by [`crate::ui::hear_key`], which takes none. A letter typed while
-/// this copy opened in place of another ends here
-/// ([`crate::typing::takes_no_letter`]).
+/// The window's key capture hears each key before whatever holds the keyboard.
+/// Quit and New window belong here because the window's key preview never
+/// sees a key whose focus is in a dialog.
 pub(crate) fn capture_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    capture_key_on(s, ev, tx, std::env::consts::OS)
+}
+
+pub(crate) fn capture_key_on(s: &mut App, ev: &KeyEvent, tx: &mut Tx, system: &str) -> bool {
     let _part = crate::hang_watch::enter(crate::hang_watch::Part::Key, tx.window_key());
     crate::ui::hear_key(s, ev, tx);
     crate::module_health::recovery::restarted::heard(s);
-    if s.windows.has(tx.window_key()) && crate::typing::takes_no_letter(s, ev, tx) {
+    if !s.windows.has(tx.window_key()) {
+        return false;
+    }
+    if quit_key(s, ev, tx, system) || crate::typing::takes_no_letter(s, ev, tx) {
         return true;
     }
-    if !chord(ev, 'n')
-        || tx.key_repeat()
-        || !s.windows.has(tx.window_key())
-        || !key_opens_windows(s)
-    {
+    // A held New window key opens just one window; its repeats pass on.
+    if !chord(ev, 'n', system) || tx.key_repeat() || !key_opens_windows(s) {
         return false;
     }
     new_window(s, tx);
+    true
+}
+
+fn quit_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx, system: &str) -> bool {
+    if system != "linux" || !chord(ev, 'q', system) {
+        return false;
+    }
+    // Rune's `quit` is the approved exit, not a request. Ask the same
+    // guard as the system's Quit menu before allowing it to end the app.
+    if !tx.key_repeat()
+        && placement::quit_requested(s, rune::QuitReason::User, tx) == rune::QuitResponse::Quit
+    {
+        tx.quit();
+    }
     true
 }
 
@@ -328,7 +339,7 @@ pub(crate) fn capture_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
 /// Only a fresh press closes: the repeats of a held key never do, in this
 /// window or in the one that takes the keyboard once this one has gone.
 pub(crate) fn close_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    if !chord(ev, 'w') || tx.key_repeat() || s.windows.iter().count() < 2 {
+    if !chord(ev, 'w', std::env::consts::OS) || tx.key_repeat() || s.windows.iter().count() < 2 {
         return false;
     }
     let window = s.windows.id_of(tx.window_key());
@@ -341,9 +352,9 @@ pub(crate) fn close_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
 /// The platform's shortcut key with `letter` and no other modifier: no
 /// Shift or Alt, and neither Control on macOS nor the Windows or Super key
 /// elsewhere.
-fn chord(ev: &KeyEvent, letter: char) -> bool {
+fn chord(ev: &KeyEvent, letter: char, system: &str) -> bool {
     let mods = ev.mods;
-    let other = if cfg!(target_os = "macos") {
+    let other = if system == "macos" {
         mods.ctrl
     } else {
         mods.logo
@@ -361,6 +372,17 @@ fn chord(ev: &KeyEvent, letter: char) -> bool {
 pub(crate) fn new_window(s: &mut App, tx: &mut Tx) {
     let record = showing(s.windows.get(tx.window_key())).record(None);
     open_beside(s, tx, record, None);
+}
+
+/// A shortcut from a form can show another place without leaving that form.
+pub(crate) fn open_place_beside(s: &mut App, tx: &mut Tx, place: &str) -> Option<WindowId> {
+    if s.pages.get(place).is_some() {
+        let mut record = showing(s.windows.get(tx.window_key())).record(None);
+        record.page = place.to_owned();
+        Some(open_beside(s, tx, record, None))
+    } else {
+        None
+    }
 }
 
 /// "Open in a new window" on the Alfonso `agent`: a window beside this one
@@ -400,7 +422,12 @@ pub(crate) fn open_for(s: &mut App, tx: &mut Tx, agent: &str) {
 /// with `cursor`, a page and one of its groups, as its group cursor there.
 /// When the main window is hidden (it closed while another stayed open), it
 /// comes back in that place instead of a new window opening.
-fn open_beside(s: &mut App, tx: &mut Tx, record: WindowRecord, cursor: Option<(String, u64)>) {
+fn open_beside(
+    s: &mut App,
+    tx: &mut Tx,
+    record: WindowRecord,
+    cursor: Option<(String, u64)>,
+) -> WindowId {
     let opening = s.window_place.beside(s.windows.number(tx.window_key()));
     let key = if s.windows.has(Some(MAIN)) {
         open(s, tx, record, opening)
@@ -411,6 +438,7 @@ fn open_beside(s: &mut App, tx: &mut Tx, record: WindowRecord, cursor: Option<(S
         let window = s.windows.get_mut(Some(key.as_str()));
         window.pages.last_group.insert(page, group);
     }
+    s.windows.id_of(Some(key.as_str()))
 }
 
 /// Shows the hidden main window again from `record`, at `opening`, and
@@ -488,6 +516,7 @@ pub(crate) fn frame_drawn(rt: &rune::Runtime<App>) {
     crate::pictures::frame_drawn(rt);
     crate::panes::status_page::frame_drawn(rt);
     crate::dialog::presence_review::frame_drawn(rt);
+    crate::panes::settings::file_change::frame_drawn(rt);
     crate::module_health::recovery::restarted::frame_drawn(rt);
 }
 
@@ -521,7 +550,10 @@ fn poll_window(s: &mut App, tx: &mut Tx) -> bool {
     keep_least_size(s, tx);
     minimize_as_left(s, tx);
     crate::shell::keep_front_tab_in_sight(s, tx);
-    crate::panes::sign_ins::poll(s, tx)
+    let sign_ins = crate::panes::sign_ins::poll(s, tx);
+    let opening = crate::panes::first_picture::poll(s, tx);
+    sign_ins
+        || opening
         || changed
         || status_page
         || permission_card

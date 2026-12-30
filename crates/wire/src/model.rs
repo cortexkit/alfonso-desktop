@@ -33,6 +33,7 @@ pub enum AgentState {
     Working,
     Waiting,
     Idle,
+    Paused,
     /// No module this app may read says what the Alfonso is doing.
     Unknown,
 }
@@ -95,6 +96,9 @@ pub struct Agent {
     /// When `state` began, in epoch milliseconds. For an unknown state, when
     /// it last ran a model step, or 0 when no step of it is known.
     pub since: i64,
+    /// What put the current turn on hold and when it may be tried again.
+    #[serde(default)]
+    pub paused: Option<crate::wire::residence::TurnPause>,
     /// How many of its asks wait on the person, as counted by the module that
     /// holds them, when that module can tell. The sample lists its asks
     /// instead, so it has none of these and the count comes from the list.
@@ -1061,6 +1065,9 @@ pub struct Work {
     /// Older workers have no recorded run evidence, so retain their lifecycle display.
     #[serde(default, rename = "runState")]
     pub run_state: Option<RunState>,
+    /// State words from Agent Coordination's model-wait cause, if it reported one.
+    #[serde(skip)]
+    pub model_wait: Option<String>,
     /// Only sent while the runner is paused at a spending limit.
     #[serde(default, rename = "spendLimit")]
     pub spend_limit: Option<SpendLimitPause>,
@@ -1768,6 +1775,29 @@ mod changes_from_tests {
     const NOW: i64 = 1_760_000_000_000;
 
     #[test]
+    fn archived_creatures_rest_even_if_the_fleet_last_reported_work() {
+        let model = Model::sample(NOW);
+        let mut agent = model.agents[0].clone();
+        agent.state = AgentState::Working;
+        let mut place = Place {
+            agent_id: agent.id.clone(),
+            status: "archived".into(),
+            holder_name: None,
+            holder_box: None,
+            archive_id: None,
+            archived_on: None,
+            archived_on_name: None,
+            stale: true,
+            moving: None,
+        };
+        agent.place = Some(place.clone());
+        assert_eq!(model.mood(&agent), Mood::Working);
+        place.stale = false;
+        agent.place = Some(place);
+        assert_eq!(model.mood(&agent), Mood::Sleepy);
+    }
+
+    #[test]
     fn model_contents_ignore_replacement_history() {
         let before = Model::sample(NOW);
         let mut after = Model::sample(NOW);
@@ -2386,7 +2416,7 @@ impl Model {
         let rank = |s: AgentState| match s {
             AgentState::Working => 0,
             AgentState::Waiting => 1,
-            AgentState::Idle => 2,
+            AgentState::Idle | AgentState::Paused => 2,
             AgentState::Unknown => 3,
         };
         let counts = self.need_counts();
@@ -2402,11 +2432,17 @@ impl Model {
     }
 
     pub fn mood(&self, agent: &Agent) -> Mood {
+        if agent.place.as_ref().is_some_and(Place::is_archived) {
+            return Mood::Sleepy;
+        }
         if agent.state == AgentState::Working {
             return Mood::Working;
         }
         if self.needs(&agent.id) > 0 {
             return Mood::Waiting;
+        }
+        if agent.state == AgentState::Paused {
+            return Mood::Sleepy;
         }
         // `since` is 0 when no time is known, which says nothing about how
         // long the Alfonso has been still.

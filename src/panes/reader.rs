@@ -709,7 +709,13 @@ pub fn pane(s: &InWindow, pane: u64, agent: Option<&str>) -> Option<Drawn> {
         page::keep_none(s, s.id(), pane);
         own.pdfs.end(pane);
         own.want(pane, Wants::default());
-        return Some(notice(s, pane, Component::Reader, rules::NOTHING_PICKED));
+        let list = artifacts::held(s, &artifacts::list_key(s, s.id(), agent));
+        let words = if s.sample() || list.as_ref().is_some_and(|list| list.read && !list.pending) {
+            rules::NOTHING_PICKED
+        } else {
+            list.as_ref().and_then(|list| list.failed.as_deref())?
+        };
+        return Some(notice(s, pane, Component::Reader, words));
     };
     if let Some(review) = &picked.review
         && s.data.seen_reviews.new_replies(review)

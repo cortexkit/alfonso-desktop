@@ -229,6 +229,7 @@ pub struct Disclosure<'a, T> {
     pub content: &'a T,
 }
 
+#[derive(Default)]
 pub struct Foot<'a> {
     pub field: Option<&'a str>,
     pub durations: Vec<DurationChip>,
@@ -563,7 +564,12 @@ pub fn show<'a>(
     };
 
     let fleet_hides_durations = fleet.is_some() && !fleet_allows;
-    let durations = if vault.is_some_and(grants::VaultChoices::shows_durations)
+    let program_input =
+        vault.is_some_and(|vault| vault.items.iter().any(|item| item.program_input.is_some()));
+    let media_quote = card.and_then(super::media::scope).is_some();
+    let media_decline = |label: &str| media_quote && label == "Don't allow";
+    let durations = if !program_input
+        && vault.is_some_and(grants::VaultChoices::shows_durations)
         && !all_expired
         && !fleet_hides_durations
         && phone.is_none()
@@ -581,7 +587,8 @@ pub fn show<'a>(
     } else {
         Vec::new()
     };
-    let no_duration = vault.is_some_and(grants::VaultChoices::shows_durations)
+    let no_duration = !program_input
+        && vault.is_some_and(grants::VaultChoices::shows_durations)
         && !all_expired
         && !fleet_hides_durations
         && phone.is_none()
@@ -605,14 +612,28 @@ pub fn show<'a>(
                 },
                 state: if s.sending == Some(index) {
                     ChoiceState::Sending
-                } else if !s.can_act || (option.grant && waits.is_some()) {
+                } else if !s.can_act
+                    || (option.grant && waits.is_some())
+                    || option
+                        .id
+                        .as_deref()
+                        .is_some_and(|id| card.is_some_and(|card| card.ambiguous_folder_option(id)))
+                {
                     ChoiceState::Quiet
                 } else if s.armed == Some(index) {
                     ChoiceState::Readied
                 } else {
                     ChoiceState::Ready
                 },
-                label: Cow::Borrowed(option.label.as_str()),
+                label: Cow::Borrowed(if program_input && option.grant {
+                    "Allow once"
+                } else if program_input && option.id.as_deref() == Some("decline") {
+                    PROGRAM_DECLINE
+                } else if media_decline(&option.label) {
+                    super::media::DECLINE
+                } else {
+                    option.label.as_str()
+                }),
                 check: runs_check(index).then(computer_check::badge),
                 wait: waits.clone().filter(|_| option.grant),
                 unread: false,
@@ -735,7 +756,23 @@ pub fn show<'a>(
                         .filter(|_| {
                             !card.is_some_and(crate::settings_card_approval::waits_for_an_answer)
                         })
-                        .map(|label| Cow::Owned(format!("If you don't answer: {label}")))
+                        .map(|label| {
+                            // Its button has words of its own, and this line
+                            // names that button.
+                            let label = if media_decline(label) {
+                                super::media::DECLINE
+                            } else if program_input && is_decline(ask, label) {
+                                PROGRAM_DECLINE
+                            } else {
+                                label
+                            };
+                            let silence = if media_quote {
+                                "If you don’t answer"
+                            } else {
+                                "If you don't answer"
+                            };
+                            Cow::Owned(format!("{silence}: {label}"))
+                        })
                 }),
             danger: (!dangerous.is_empty()).then(|| Danger {
                 open: s.danger_open,
@@ -743,6 +780,16 @@ pub fn show<'a>(
             }),
         },
     }
+}
+
+/// The answer that lets no program have the password.
+const PROGRAM_DECLINE: &str = "Don’t allow";
+
+/// Whether the choice with this label is the card's Decline.
+fn is_decline(ask: &Ask, label: &str) -> bool {
+    ask.options
+        .iter()
+        .any(|option| option.id.as_deref() == Some("decline") && option.label == label)
 }
 
 /// When the card names no one, the heading is just [`super::NO_ASKER`].

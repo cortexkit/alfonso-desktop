@@ -288,7 +288,7 @@ fn staged(head: Head, parts: Vec<Part>) -> Opened {
     opened
 }
 
-pub(super) fn make(
+pub(in crate::dialog::call) fn make(
     tool: &str,
     title: &str,
     input: Value,

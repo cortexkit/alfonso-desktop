@@ -587,10 +587,18 @@ fn model(s: &InWindow, id: OpenDraftId, form: &Form) -> El {
         .model
         .as_ref()
         .and_then(|model| Some((model, models?.label(model, names)?)));
-    let provider = picks
+    let beside = picks
         .model
         .as_ref()
-        .and_then(|model| models?.shared_name_provider(model, names));
+        .zip(models)
+        .and_then(|(model, models)| {
+            let provider = models.shared_name_provider(model, names);
+            match (models.effort_note(model), provider) {
+                (Some(note), Some(provider)) => Some(format!("{note} · {provider}")),
+                (Some(note), None) => Some(note.to_owned()),
+                (None, provider) => provider,
+            }
+        });
     let value = match (picked, models) {
         (Some((model, label)), _) => chosen_model_words(label.name, model),
         (None, None) if at.is_some() && !failed => READING_MODELS.to_owned(),
@@ -603,7 +611,7 @@ fn model(s: &InWindow, id: OpenDraftId, form: &Form) -> El {
         glyph: None,
         mono: false,
         on: failed || models.is_some_and(|models| !models.is_empty()),
-        beside: provider,
+        beside,
         opens: Opens::Dialog,
     }
     .draw(s, move |s, tx| open_models(s, id, tx))

@@ -173,6 +173,10 @@ pub(crate) fn page(s: &App) -> Page {
     crate::panes::settings::with_spending_inputs(s, |inputs| rules::budgets(inputs, &budget))
 }
 
+pub(super) fn opening_ready(s: &App) -> bool {
+    !matches!(page(s), Page::Reading)
+}
+
 /// The key of row `scope`'s line in `pane`'s list, which its editor's
 /// controls are named from.
 pub(crate) fn row_key(pane: u64, scope: &Scope) -> String {
@@ -293,6 +297,30 @@ pub(super) fn layout(width: f32) -> Layout {
 /// lines near sight, however many limits and computers there are.
 pub(super) fn pane(s: &InWindow, pane: u64, frame: Frame) -> Drawn {
     let p = &s.palette;
+    if let Some(waiting) = crate::panes::first_picture::analytics_body(s, pane) {
+        return Drawn {
+            body: col()
+                .w_full()
+                .h_full()
+                .min_w(0.)
+                .min_h(0.)
+                .child(
+                    col()
+                        .key("analytics-heading")
+                        .w_full()
+                        .min_w(0.)
+                        .px(GUTTER)
+                        .child(header(None, p))
+                        .child(super::tabs(s, pane, frame, None)),
+                )
+                .child(waiting),
+            count: None,
+            bare: true,
+            trailing: None,
+            recessed: true,
+            column: None,
+        };
+    }
     let window = s.id();
     let shared = budget_shared::selected(s, window, pane);
     let width = room(pane).map_or(BUDGETS_REGULAR_MIN, |[w, _]| w);
@@ -321,6 +349,7 @@ pub(super) fn pane(s: &InWindow, pane: u64, frame: Frame) -> Drawn {
         .filter(|_| !budget_shared::day_start_said(s, window, pane));
     let titled = reset.is_some();
     let head = col()
+        .key("analytics-heading")
         .w_full()
         .min_w(0.)
         .px(GUTTER)

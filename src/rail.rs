@@ -1,21 +1,21 @@
 //! The places listed in the rail drawn by [`crate::shell`], and the order
 //! of its Alfonsos, which core's rail lays out
-//! ([`alfonso_core::panes::rail`]). Also what the rail and Fleet say when
-//! the window's filter of workspaces and projects matches no Alfonso. The
-//! rail's header is [`head`], and the panels its controls open, Filter and
-//! sort among them, are [`panel`].
+//! ([`alfonso_core::panes::rail`]). The rail counts Fonsos its filter hides;
+//! Fleet says when no Fonso matches. The rail's header is [`head`], and
+//! the panels its controls open, Filter and sort among them, are [`panel`].
 
 use alfonso_core::model::{Agent, Model};
-use alfonso_core::panes::rail::{Choice, RailList};
-use rune::{Align, El, Tx, col, text};
+use alfonso_core::panes::rail::{Choice, RailList, hidden_words};
+use rune::{Align, El, Tx, col, row, text};
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use crate::state::{App, InWindow, Which};
-use crate::ui::scale::{S8, S12, S16, TEXT};
+use crate::ui::scale::{META, RADIUS_RAIL_CONTROL, S2, S4, S6, S8, S10, S12, S16, TEXT};
 use crate::views::Reach;
 use alfonso_core::views::Page;
 
 pub(crate) mod by_command;
+pub(crate) mod filter_scenes;
 pub(crate) mod head;
 pub(crate) mod panel;
 pub(crate) mod quick_area;
@@ -57,17 +57,80 @@ pub fn initials(name: &str) -> String {
     letters.to_uppercase()
 }
 
-/// What the rail and Fleet say in place of their Alfonsos when the window's
-/// filter matches none of them.
+/// What Fleet says in place of its Alfonsos when the filter matches none.
 pub(crate) const NO_MATCHES: &str = "No matching Fonsos";
 /// The control beside [`NO_MATCHES`] that shows every workspace again.
 pub(crate) const CLEAR_FILTERS: &str = "Clear filters";
-/// The spoken name and tooltip of the collapsed rail's one button in their
-/// place, which has no room for words.
-pub(crate) const NO_MATCHES_CLEAR: &str = "No matching Fonsos. Clear filters";
-/// The start of the key of the rail's Clear filters button, open or
-/// collapsed (see [`clear_key`]).
-pub(crate) const RAIL_CLEAR: &str = "rail-clear-filters";
+/// The quiet line after the last visible Fonso and the start of its button's
+/// key (see [`clear_key`]).
+pub(crate) const FILTER_SUMMARY: &str = "rail-filter-summary";
+pub(crate) const SHOW_ALL: &str = "rail-show-all";
+
+/// The rail's list and the summary scroll together, so showing only one
+/// workspace still leaves the rest a single press away at the end of the list.
+pub(crate) fn filter_summary(s: &InWindow, hidden: usize, waiting: usize) -> Option<El> {
+    let list = &s.window().rail_list;
+    let words = hidden_words(list, hidden, waiting)?;
+    let p = &s.palette;
+    let drawn = list.choices.clone();
+    let key = clear_key(SHOW_ALL, &drawn);
+    let focused_key = key.clone();
+    let button = row()
+        .key(key)
+        .role("button")
+        .label("Show all")
+        .focusable(true)
+        .keyboard_focus_only()
+        .preserve_focus_on_press(true)
+        .shrink_by(0.)
+        .px(S4)
+        .py(S2)
+        .radius(RADIUS_RAIL_CONTROL)
+        .hover_fill(p.sheet_2)
+        .child(
+            text("Show all")
+                .font(META)
+                .color(p.ink_2)
+                .nowrap()
+                .a11y_hidden(),
+        )
+        .on_press(move |s: &mut App, tx: &mut Tx| {
+            let held = tx.focused() == Some(focused_key.as_str());
+            // The button disappears with the filter. Keep the keyboard in
+            // the rail if it was on that button, but don't take it otherwise.
+            if clear_filters(s, tx, &drawn) && held {
+                crate::ui::focus(tx, panel::FILTER_BUTTON);
+            }
+        });
+    Some(
+        row()
+            .key(FILTER_SUMMARY)
+            .w_full()
+            .min_w(0.)
+            .px(S6)
+            .py(S4)
+            .gap(S10)
+            .center_y()
+            .child(
+                row()
+                    .role("label")
+                    .help(words.spoken.clone())
+                    .label(words.spoken)
+                    .min_w(0.)
+                    .shrink()
+                    .child(
+                        text(words.visible)
+                            .font(META)
+                            .color(p.ink_3)
+                            .min_w(0.)
+                            .shrink()
+                            .wrap()
+                            .a11y_hidden(),
+                    ),
+            )
+            .child(button),
+    )
+}
 
 /// Whether the filter of window `which` chooses some workspaces or projects
 /// and the fleet's list of Alfonsos has answered. Only then does an empty
@@ -126,15 +189,16 @@ pub(crate) fn clear_key(base: &str, choices: &[Choice]) -> String {
 /// the order the person chose, but only while its filter is still `drawn`,
 /// the one the pressed control was drawn for: a press that lands after
 /// another filter was applied leaves that filter alone.
-pub(crate) fn clear_filters(s: &mut App, tx: &mut Tx, drawn: &[Choice]) {
+pub(crate) fn clear_filters(s: &mut App, tx: &mut Tx, drawn: &[Choice]) -> bool {
     let which = tx.window_key().map(str::to_owned);
     let which = which.as_deref();
     let list = &s.windows.get(which).rail_list;
     if list.is_all() || list.choices != drawn {
-        return;
+        return false;
     }
     tx.instant();
     s.windows.get_mut(which).rail_list.choices.clear();
+    true
 }
 
 /// How the rail draws reports under the Alfonsos they report to. Only the

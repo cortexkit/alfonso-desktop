@@ -83,7 +83,7 @@ impl Recording {
     }
 
     /// Every call was a list page with the features the app declares now:
-    /// the fleet cards' features come last, only while the app answers them.
+    /// the fleet cards' features are included only while the app answers them.
     fn assert_calls(&self, continuations: &[Option<Value>]) {
         let features = if allow_enabled() {
             json!([
@@ -110,6 +110,9 @@ impl Recording {
                 "secret-hour",
                 "grant-hour",
                 "secret-sign-in",
+                "secret-program-input",
+                "folder-choice",
+                "option-grant",
                 "config-plan",
                 "config-plan-files"
             ])
@@ -133,6 +136,8 @@ impl Recording {
                 "flow-install-fleet-statements",
                 "served-time",
                 "secret-rule-port",
+                "folder-choice",
+                "option-grant",
                 "config-plan",
                 "config-plan-files"
             ])
@@ -197,28 +202,30 @@ async fn run(conn: Conn) -> ReadEvidence {
     let start = start(&conn);
     // Even when this computer cannot approve its own changes, the paired
     // computer's entire list must have the same features as its watch.
-    let (_, reply) = read_grant_list(conn, start, false).await;
+    let (_, reply) = read_grant_list(conn, start, Features::default()).await;
     reply.unwrap().evidence
 }
 
 #[tokio::test]
 async fn checking_a_grant_keeps_the_local_watches_settings_declaration_on_every_page() {
-    let (link, conn) = Recording::with_pages(&[MORE, FINAL]);
-    read_grant_pages(&conn, Instant::now() + call_options().timeout, true)
-        .await
-        .unwrap();
-    let calls = link.calls.lock().unwrap();
-    assert_eq!(calls.len(), 2);
-    for (_, body, _) in calls.iter() {
-        let features = &body["params"]["clientFeatures"];
-        assert_eq!(features, &json!(features_on(true)));
-        assert!(features.as_array().unwrap().contains(&json!("config-plan")));
-        assert!(
-            features
-                .as_array()
-                .unwrap()
-                .contains(&json!("config-plan-files"))
-        );
+    for option_grants in [false, true] {
+        let (link, conn) = Recording::with_pages(&[MORE, FINAL]);
+        let declaration = Features {
+            settings: true,
+            option_grants,
+            ..Features::default()
+        };
+        read_grant_pages(&conn, Instant::now() + call_options().timeout, declaration)
+            .await
+            .unwrap();
+        let calls = link.calls.lock().unwrap();
+        assert_eq!(calls.len(), 2);
+        for (_, body, _) in calls.iter() {
+            let features = body["params"]["clientFeatures"].as_array().unwrap();
+            assert!(features.contains(&json!("config-plan")));
+            assert!(features.contains(&json!("config-plan-files")));
+            assert_eq!(features.contains(&json!("option-grant")), option_grants);
+        }
     }
 }
 
@@ -254,7 +261,7 @@ async fn both_readers_keep_the_same_raw_row_facts_across_pages_and_display_order
     link.assert_calls(&[None, Some(json!("next"))]);
 
     let (link, conn) = Recording::with_pages(&pages);
-    let ordinary = read_all(&conn, "test", false).await.unwrap();
+    let ordinary = read_all(&conn, "test", Features::default()).await.unwrap();
     link.assert_calls(&[None, Some(json!("next"))]);
 
     assert_eq!(ordinary.cards, checked.cards);
@@ -285,7 +292,7 @@ async fn both_readers_declare_the_fleet_feature_only_while_the_app_answers_fleet
                 assert!(matches!(run(conn).await, ReadEvidence::List(_)));
             } else {
                 assert!(
-                    read_all(&conn, "test", false)
+                    read_all(&conn, "test", Features::default())
                         .await
                         .unwrap()
                         .cards
@@ -296,11 +303,14 @@ async fn both_readers_declare_the_fleet_feature_only_while_the_app_answers_fleet
             let calls = link.calls.lock().unwrap();
             for (_, body, _) in &*calls {
                 let features = body["params"]["clientFeatures"].as_array().unwrap();
-                assert_eq!(features.len(), if on { 25 } else { 20 });
+                assert_eq!(features.len(), if on { 28 } else { 22 });
+                assert!(features.contains(&json!("option-grant")));
+                assert!(features.contains(&json!("folder-choice")));
                 assert_eq!(features.contains(&json!("secret-use-envelope")), on);
                 assert_eq!(features.contains(&json!("secret-hour")), on);
                 assert_eq!(features.contains(&json!("grant-hour")), on);
                 assert_eq!(features.contains(&json!("secret-sign-in")), on);
+                assert_eq!(features.contains(&json!("secret-program-input")), on);
             }
         }
     }
@@ -325,7 +335,7 @@ async fn malformed_nonfinal_envelopes_stop_only_the_grant_list() {
 
         let (link, conn) = Recording::with_pages(&[malformed, FINAL]);
         assert!(
-            read_all(&conn, "test", false)
+            read_all(&conn, "test", Features::default())
                 .await
                 .unwrap()
                 .cards
@@ -350,7 +360,7 @@ async fn a_continuation_repeating_any_earlier_page_stops_only_the_grant_list() {
     let pages = [pages[0], pages[1], pages[2], FINAL];
     let (link, conn) = Recording::with_pages(&pages);
     assert!(
-        read_all(&conn, "test", false)
+        read_all(&conn, "test", Features::default())
             .await
             .unwrap()
             .cards
@@ -414,7 +424,7 @@ async fn aborting_a_pending_page_drops_the_list_and_makes_no_more_calls() {
         ),
     ]);
     let start = start(&conn);
-    let task = tokio::spawn(read_grant_list(conn, start, false));
+    let task = tokio::spawn(read_grant_list(conn, start, Features::default()));
     while link.calls.lock().unwrap().len() < 2 {
         link.called.notified().await;
     }
@@ -429,7 +439,7 @@ async fn the_list_cannot_run_on_another_allocation_with_the_same_fingerprint() {
     let (issued, conn) = Recording::with_pages(&[]);
     let start = start(&conn);
     let (other, conn) = Recording::with_pages(&[]);
-    let (_, reply) = read_grant_list(conn, start, false).await;
+    let (_, reply) = read_grant_list(conn, start, Features::default()).await;
     assert!(reply.is_none());
     issued.assert_calls(&[]);
     other.assert_calls(&[]);

@@ -8,17 +8,17 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use alfonso_core::panes::settings::updates::{
-    self as facts, Action, Computer, PackageUpdate, Ready, Section, Skipped, Updates,
+    self as facts, Action, Computer, Own, PackageUpdate, Ready, Section, Skipped, Updates,
 };
 
 use super::edits::{enter, focus, wait_for};
 use super::*;
 use crate::panes::settings::scenes::updates::{self as sample_updates, install};
 use crate::panes::settings::updates_page::{
-    Part, divider_key, piece_key, refresh_key, row_key, update_key,
+    Part, divider_key, heading_key, piece_key, refresh_key, row_key, update_key,
 };
 use crate::shell::UPDATES_TRIGGER;
-use crate::ui::scale::{CONTROL_SMALL, S2, S8, UPDATES_ROW};
+use crate::ui::scale::{CONTROL_SMALL, S2, S8, UPDATES_ROW, UPDATES_STATUS_ROW};
 
 /// The reference window sizes.
 const SIZES: [(f32, f32); 3] = [(980., 640.), (1280., 800.), (1728., 1080.)];
@@ -79,7 +79,7 @@ fn whole(rt: &Runtime<App>) -> String {
     let facts = now_facts(rt);
     update_key(
         pane_id(&rt.state),
-        &Part::Computer.shown(&facts).rows,
+        &Part::Computer.shown(&facts),
         &Part::Skipped.shown(&facts).rows,
     )
 }
@@ -92,6 +92,8 @@ fn hit(rt: &mut Runtime<App>, key: &str) {
 
 #[path = "updates_tests/automatic.rs"]
 mod automatic;
+#[path = "updates_tests/changes.rs"]
+mod changes;
 #[path = "updates_tests/update_all.rs"]
 mod update_all;
 
@@ -142,11 +144,18 @@ fn a_desktop_report_has_notes_package_review_upgrade_and_restart() {
         wait_for(&mut rt, |rt| has(rt, facts::CHECKING));
         let pane = pane_id(&rt.state);
         assert!(rect_of(&rt, &refresh_key(pane)).is_some());
-        change(&mut rt, sample_updates::together(None));
+        rt.update(|s, _| {
+            let source = s.data.updates.as_mut().unwrap();
+            source.facts = sample_updates::together(None);
+            source.software_answered();
+            s.data.cloud_catalog.installed_check.state =
+                crate::source::catalog_reads::CheckState::Checked;
+        });
         wait_for(&mut rt, |rt| rect_of(rt, UPDATES_TRIGGER).is_some());
         assert!(has(&rt, "Alfonso 0.1.1 is ready"));
         assert!(has(&rt, facts::RELEASE_NOTES));
-        assert!(has(&rt, facts::REVIEW_UPDATE));
+        assert!(has(&rt, "CTO persona"));
+        assert!(rect_of(&rt, &button(&rt, Part::Catalog, 0)).is_some());
         assert!(has(&rt, facts::RESTART));
         assert!(has(&rt, facts::RESTART_LATER));
         assert!(has(&rt, facts::UPDATE_THIS_COMPUTER));
@@ -158,6 +167,39 @@ fn a_desktop_report_has_notes_package_review_upgrade_and_restart() {
         assert!(rect_of(&rt, UPDATES_TRIGGER).is_none());
         assert!(!has(&rt, facts::RELEASE_NOTES));
     }
+}
+
+#[test]
+fn waiting_after_a_failed_updates_check_opens_the_restart_question() {
+    use alfonso_core::panes::settings::software;
+    use serde_json::{Value, json};
+
+    let (mut rt, _) = on_updates((1280., 860.), sample_updates::unavailable);
+    let mut report: Value = serde_json::from_str(include_str!(
+        "../../../fixtures/updates-v1/ck-app-waiting.json"
+    ))
+    .unwrap();
+    report["index"] = json!({
+        "state": "unavailable", "signed_at_ms": null,
+        "reason": {"code": "offline", "message": "offline"}
+    });
+    report["plan_digest"] = Value::Null;
+    let status =
+        subc_client_rs::UpdatesStatus::new(Some(serde_json::from_value(report).unwrap()), false);
+    rt.update(|s, _| {
+        let source = s.data.updates.as_mut().unwrap();
+        software::take_status(&mut source.facts, &status);
+        source.record = None;
+    });
+    wait_for(&mut rt, |rt| has(rt, "Alfonso 1.2.3 is ready"));
+    assert!(matches!(now_facts(&rt).computer, Section::Failed(_)));
+    assert!(rect_of(&rt, UPDATES_TRIGGER).is_some());
+    let restart = button(&rt, Part::Computer, 0);
+    hit(&mut rt, &restart);
+    wait_for(&mut rt, |rt| {
+        rect_of(rt, crate::dialog::restart::LEAVE).is_some()
+    });
+    assert!(rect_of(&rt, crate::dialog::restart::RESTART).is_some());
 }
 
 #[test]
@@ -185,6 +227,7 @@ fn automatic_updates_need_a_fresh_press_after_the_fleet_changes_at_position_zero
     };
     let (mut rt, _) = on_updates((980., 640.), |_| Updates {
         checked_at: None,
+        own: Own::default(),
         computer: Section::Known(Computer::default()),
         catalog: Section::Known(Vec::new()),
     });
@@ -268,6 +311,7 @@ fn settings_reviews_the_exact_offer_only_after_a_fresh_press() {
     const FLOW: &str = "@example/flow-board-tidy";
     let (mut rt, recorded) = on_updates((980., 640.), |_| Updates {
         checked_at: None,
+        own: Own::default(),
         computer: Section::Known(Computer::default()),
         catalog: Section::Incomplete(vec![PackageUpdate {
             name: "Board tidy".into(),
@@ -361,6 +405,7 @@ fn the_update_review_reads_its_installed_version_with_only_settings_open() {
     const FLOW: &str = "@example/flow-board-tidy";
     let (mut rt, _) = on_updates((1280., 800.), |_| Updates {
         checked_at: None,
+        own: Own::default(),
         computer: Section::Known(Computer::default()),
         catalog: Section::Known(vec![PackageUpdate {
             name: "Board tidy".into(),
@@ -590,12 +635,11 @@ fn the_page_says_each_state_in_its_words_and_offers_only_its_actions() {
     let (rt, _) = on_updates((1280., 800.), sample_updates::ready);
     for words in [
         facts::TITLE,
-        "Last checked just now",
         facts::THIS_COMPUTER,
         "Alfonso",
-        "0.1.0 \u{2192} 0.1.1 \u{b7} Restart Alfonso to finish the update.",
+        "0.1.0 \u{2192} 0.1.1",
         "Voice & Media",
-        "1.2.0 \u{2192} 1.2.1 \u{b7} This module will restart.",
+        "1.2.0 \u{2192} 1.2.1",
         facts::CATALOG,
         facts::CATALOG_CAPTION,
         "CTO persona",
@@ -614,14 +658,13 @@ fn the_page_says_each_state_in_its_words_and_offers_only_its_actions() {
     // The order on the page.
     let order = [
         facts::TITLE,
-        "Last checked just now",
         facts::THIS_COMPUTER,
         "Alfonso",
         "Voice & Media",
         facts::CATALOG,
         "CTO persona",
     ]
-    .map(|words| top_of(&rt, words).unwrap());
+    .map(|words| page_top(&rt, words));
     assert!(order.is_sorted(), "{order:?}");
 
     let (rt, _) = on_updates((1280., 800.), sample_updates::restart);
@@ -663,6 +706,38 @@ fn the_page_says_each_state_in_its_words_and_offers_only_its_actions() {
     assert!(rect_of(&rt, &button(&rt, Part::Computer, 0)).is_none());
     assert!(rect_of(&rt, &whole(&rt)).is_none());
     assert!(rect_of(&rt, UPDATES_TRIGGER).is_none());
+}
+
+#[test]
+fn the_last_check_has_a_line_and_is_help_for_check_again() {
+    let (mut rt, _) = on_updates((1280., 800.), sample_updates::ready);
+    let spoken = |rt: &Runtime<App>| {
+        rt.accessibility_tree()
+            .nodes
+            .into_iter()
+            .find(|(_, node)| node.label() == Some(facts::CHECK_AGAIN))
+            .expect("Check again has a spoken label")
+            .1
+            .description()
+            .map(str::to_owned)
+    };
+    let words = "Last checked just now";
+    assert!(has(&rt, words));
+    assert_eq!(spoken(&rt).as_deref(), Some(words));
+    let key = refresh_key(pane_id(&rt.state));
+    let [x, y, w, h] = rect_of(&rt, &key).unwrap();
+    assert!(rt.help_tooltip().is_none());
+    rt.pointer_move(x + w / 2., y + h / 2.);
+    settle(&mut rt, 60);
+    assert_eq!(rt.help_tooltip().map(|(text, _)| text), Some(words));
+
+    let (rt, _) = on_updates((1280., 800.), |_| Updates {
+        checked_at: None,
+        computer: Section::Failed("Reconnect to the internet, then check again."),
+        ..sample_updates::unavailable(None)
+    });
+    assert!(has(&rt, "Reconnect to the internet, then check again."));
+    assert_eq!(spoken(&rt), None);
 }
 
 /// Every button hands on exactly the action its row names, once, by a
@@ -955,6 +1030,7 @@ fn change(rt: &mut Runtime<App>, to: Updates) {
         if let Some(source) = s.data.updates.as_mut() {
             source.facts = to;
         }
+        crate::panes::settings::updates_page::retain_changes(s);
     });
     settle(rt, 3);
 }
@@ -976,7 +1052,7 @@ fn held_across(rt: &mut Runtime<App>, key: &str, then: Updates) {
 #[test]
 fn release_notes_are_bound_to_the_exact_report_link() {
     use crate::panes::document::outside::Action::Web;
-    use alfonso_core::{gate::Gate, wire::updates::Reading};
+    use alfonso_core::{gate::Gate, panes::settings::software};
     use std::sync::Arc;
     let (mut rt, _) = on_updates((1280., 800.), sample_updates::ready);
     let status = |link: &str| {
@@ -992,10 +1068,10 @@ fn release_notes_are_bound_to_the_exact_report_link() {
     let original = status("https://github.com/cortexkit/claustrum/releases/tag/v2.0.0");
     let current = "https://github.com/cortexkit/claustrum/releases/tag/rebuild-1+vault";
     let revised = status(current);
-    let page = |reading: Reading| Updates {
-        checked_at: None,
-        computer: Section::from(reading),
-        catalog: Section::Unavailable,
+    let page = |status: &subc_client_rs::UpdatesStatus| {
+        let mut page = sample_updates::unavailable(None);
+        software::take_status(&mut page, status);
+        page
     };
     // The test window has no daemon. Supply its latest report to the
     // action handler separately from the visible row.
@@ -1010,12 +1086,12 @@ fn release_notes_are_bound_to_the_exact_report_link() {
             pressed.borrow_mut().push(action);
         }));
     });
-    change(&mut rt, page(Reading::from(original.as_ref())));
+    change(&mut rt, page(&original));
     let old = button(&rt, Part::Computer, 0);
     hit(&mut rt, &old);
     assert!(rt.state.documents.outside.as_ref().unwrap().is_empty());
     assert_eq!(presses.borrow().len(), 1);
-    held_across(&mut rt, &old, page(Reading::from(revised.as_ref())));
+    held_across(&mut rt, &old, page(&revised));
     assert_eq!(presses.borrow().len(), 1);
     assert!(rt.state.documents.outside.as_ref().unwrap().is_empty());
     let fresh = button(&rt, Part::Computer, 0);
@@ -1097,13 +1173,14 @@ fn a_press_held_across_a_change_never_reaches_the_replacement() {
     // Release notes becoming Restart Alfonso… in the same place.
     let notes = button(&rt, Part::Computer, 0);
     let then = Updates {
-        computer: Section::Known(Computer {
+        computer: Section::Known(Computer::default()),
+        own: Own {
             restart: Some(Ready {
                 name: "Alfonso".into(),
                 version: "0.1.1".into(),
             }),
-            ..Computer::default()
-        }),
+            ..Own::default()
+        },
         ..now_facts(&rt)
     };
     held_across(&mut rt, &notes, then);
@@ -1164,8 +1241,11 @@ fn words_rect(rt: &Runtime<App>, part: Part, i: usize) -> [f32; 4] {
         .map(|words| text_rect(rt, words, piece));
     texts
         .reduce(|a, b| {
-            let (right, foot) = ((a[0] + a[2]).max(b[0] + b[2]), b[1] + b[3]);
-            [a[0].min(b[0]), a[1], right - a[0].min(b[0]), foot - a[1]]
+            let left = a[0].min(b[0]);
+            let top = a[1].min(b[1]);
+            let right = (a[0] + a[2]).max(b[0] + b[2]);
+            let bottom = (a[1] + a[3]).max(b[1] + b[3]);
+            [left, top, right - left, bottom - top]
         })
         .unwrap()
 }
@@ -1202,7 +1282,7 @@ fn the_cards_keep_their_layout_at_each_reference_size() {
 
 /// The button for a whole section stands at the end of its heading's own line,
 /// where the card ends, and the heading starts where the card starts. The
-/// first card stays where it is whether or not there is a button over it.
+/// card has the same inset whether there is an update to install or not.
 #[test]
 fn a_sections_button_ends_its_headings_line() {
     for size in SIZES {
@@ -1230,6 +1310,28 @@ fn a_sections_button_ends_its_headings_line() {
             tops.iter().all(|top| (top - tops[0]).abs() <= 0.01),
             "{tops:?} at {size:?}"
         );
+    }
+}
+
+#[test]
+fn updates_headings_leave_the_same_room_between_sections() {
+    let (rt, _) = on_updates((1440., 900.), |at| {
+        let mut report = sample_updates::mixed(at);
+        report.catalog = Section::Known(Vec::new());
+        report
+    });
+    let pane = pane_id(&rt.state);
+    let title = rect_of(&rt, &format!("settings-head-{pane}")).unwrap();
+    let checked = rect_of(&rt, &format!("settings-updates-last-checked-{pane}")).unwrap();
+    assert!((checked[1] - title[1] - title[3] - 28.).abs() <= 0.5);
+    let mut before = checked[1] + checked[3];
+    for (part, last) in [(Part::Computer, 1), (Part::Skipped, 0), (Part::Catalog, 0)] {
+        let head = rect_of(&rt, &heading_key(pane, part)).unwrap();
+        let card = rect_of(&rt, &piece_key(pane, part, 0)).unwrap();
+        assert!((head[1] - before - 28.).abs() <= 0.5);
+        assert!((card[1] - head[1] - head[3] - 16.).abs() <= 0.5);
+        let end = rect_of(&rt, &piece_key(pane, part, last)).unwrap();
+        before = end[1] + end[3];
     }
 }
 
@@ -1301,14 +1403,13 @@ fn page_buttons(rt: &Runtime<App>) -> Vec<(String, String)> {
 #[test]
 fn each_report_lists_its_parts_in_the_drawn_order_with_only_its_actions() {
     let button = |words: &str| (words.to_owned(), "button".to_owned());
+    let review = || button("Review update: CTO persona, 1.0.0 to 1.0.1");
 
     let (rt, _) = on_updates((1280., 800.), sample_updates::mixed);
     let order = [
         facts::THIS_COMPUTER,
-        "Agent Foundational Toolkit",
-        "1.0.0 \u{2192} 2.0.0 \u{b7} This module will restart.",
         "CortexKit",
-        "1.0.0 \u{2192} 2.0.0 \u{b7} The service will restart.",
+        "Agent Foundational Toolkit",
         "Not included in this update",
         "Model Catalog",
         "CortexKit setup does not manage this copy.",
@@ -1319,10 +1420,7 @@ fn each_report_lists_its_parts_in_the_drawn_order_with_only_its_actions() {
     assert!(order.is_sorted(), "mixed: {order:?}");
     assert_eq!(
         page_buttons(&rt),
-        [
-            button(facts::UPDATE_THIS_COMPUTER),
-            button("Review update: CTO persona")
-        ]
+        [button(facts::UPDATE_THIS_COMPUTER), review()]
     );
     assert!(all_in_page(&rt, facts::SKIPPED).is_empty());
     assert!(all_in_page(&rt, facts::UP_TO_DATE).is_empty());
@@ -1336,7 +1434,7 @@ fn each_report_lists_its_parts_in_the_drawn_order_with_only_its_actions() {
     let order = [
         facts::THIS_COMPUTER,
         facts::UPDATE_THIS_COMPUTER,
-        "1.0.0 \u{2192} 2.0.0 \u{b7} This module will restart.",
+        "1.0.0 \u{2192} 2.0.0",
         "Not included in this update",
         "Automations",
         "The installed version is unknown.",
@@ -1346,15 +1444,12 @@ fn each_report_lists_its_parts_in_the_drawn_order_with_only_its_actions() {
     .map(|words| page_top(&rt, words));
     assert!(order.is_sorted(), "partial: {order:?}");
     assert!(
-        vault[0][1] < order[2] && vault[1][1] > order[4],
+        (vault[0][1] - order[2]).abs() < 4. && vault[1][1] > order[4],
         "{vault:?} {order:?}"
     );
     assert_eq!(
         page_buttons(&rt),
-        [
-            button(facts::UPDATE_THIS_COMPUTER),
-            button("Review update: CTO persona")
-        ]
+        [button(facts::UPDATE_THIS_COMPUTER), review()]
     );
 
     // Nothing to install: no card, no Up to date and no Update this
@@ -1375,7 +1470,7 @@ fn each_report_lists_its_parts_in_the_drawn_order_with_only_its_actions() {
     assert!(all_in_page(&rt, facts::UP_TO_DATE).is_empty());
     assert!(all_in_page(&rt, facts::COMPUTER_CURRENT).is_empty());
     assert!(all_in_page(&rt, "Not included in this update").is_empty());
-    assert_eq!(page_buttons(&rt), [button("Review update: CTO persona")]);
+    assert_eq!(page_buttons(&rt), [review()]);
 
     // A restart and an update together: the restart first, and both the
     // restart and Update this computer….
@@ -1393,8 +1488,11 @@ fn each_report_lists_its_parts_in_the_drawn_order_with_only_its_actions() {
         [
             button(facts::UPDATE_THIS_COMPUTER),
             button("Restart Alfonso: Alfonso 0.1.1 is ready"),
-            button("Release notes: Voice and Media"),
-            button("Review update: CTO persona"),
+            (
+                "Release notes: Voice and Media, 1.2.0 to 1.2.1".to_owned(),
+                "link".to_owned()
+            ),
+            review(),
         ]
     );
     assert!(all_in_page(&rt, facts::SKIPPED).is_empty());
@@ -1654,6 +1752,7 @@ fn unread_facts_list_nothing_as_skipped_and_skipped_alone_has_no_entry() {
     ] {
         let then = Updates {
             checked_at: None,
+            own: Own::default(),
             computer,
             catalog: Section::Known(vec![sample_updates::persona()]),
         };
@@ -1711,11 +1810,8 @@ fn a_cut_off_update_is_named_and_finished_from_the_page() {
     assert_eq!(*pressed.borrow(), [Action::UpdateThisComputer]);
 }
 
-/// Checks every card row of `parts` as set here: at least as tall as the
-/// page gives it (exactly that when `fits`), its words 18 points in and
-/// kept clear of its button, its button inside the card and 19 points from
-/// its right edge (or under the words on a narrow page), and the line
-/// between rows 18 points short of either edge.
+/// Checks the card's compact listings and taller status messages, including
+/// their separate links or whole-row controls and the inset dividers.
 fn check_rows(rt: &Runtime<App>, parts: &[Part], fits: bool, at: &str) {
     let pane = pane_id(&rt.state);
     let facts = now_facts(rt);
@@ -1723,13 +1819,20 @@ fn check_rows(rt: &Runtime<App>, parts: &[Part], fits: bool, at: &str) {
         let shown = part.shown(&facts);
         for (i, line) in shown.rows.iter().enumerate() {
             let piece = rect_of(rt, &piece_key(pane, part, i)).unwrap();
-            assert!(piece[3] >= UPDATES_ROW - 0.5, "row {i}: {piece:?} {at}");
+            let catalog_row = matches!(line.action, Some((_, Action::ReviewUpdate { .. })));
+            let versioned = catalog_row || shown.pending_at(i).is_some();
+            let expected = if versioned || part == Part::Skipped {
+                UPDATES_ROW
+            } else {
+                UPDATES_STATUS_ROW
+            };
+            assert!(piece[3] >= expected - 0.5, "row {i}: {piece:?} {at}");
             // The edges and the line under the row are part of its height, so
             // its middle can be half a point off.
             let row_middle = middle(piece);
-            if fits {
+            if fits && part != Part::Skipped {
                 assert!(
-                    (piece[3] - UPDATES_ROW).abs() <= 0.5,
+                    (piece[3] - expected).abs() <= 0.5,
                     "row {i}: {piece:?} {at}"
                 );
                 let words = middle(words_rect(rt, part, i));
@@ -1746,11 +1849,17 @@ fn check_rows(rt: &Runtime<App>, parts: &[Part], fits: bool, at: &str) {
                 .map(|words| text_rect(rt, words, piece))
                 .collect();
             let right = piece[0] + piece[2];
-            for text in &words {
+            for (j, text) in words.iter().enumerate() {
                 assert!(
-                    (text[0] - piece[0] - 18.).abs() <= 0.5 && text[0] + text[2] <= right + 0.5,
-                    "{text:?} 18 in and inside {piece:?}: {at}"
+                    text[0] - piece[0] >= 17.5 && text[0] + text[2] <= right + 0.5,
+                    "{text:?} inset and inside {piece:?}: {at}"
                 );
+                if j == 0 || !versioned {
+                    assert!(
+                        (text[0] - piece[0] - 18.).abs() <= 0.5,
+                        "{text:?} 18 in: {at}"
+                    );
+                }
                 assert!(text[1] + text[3] <= piece[1] + piece[3] + 0.5, "{at}");
             }
             if line.action.is_some() {
@@ -1759,21 +1868,28 @@ fn check_rows(rt: &Runtime<App>, parts: &[Part], fits: bool, at: &str) {
                     control[0] >= piece[0] && control[0] + control[2] <= right + 0.5,
                     "the button inside its card: {at}"
                 );
-                let words_end = words.iter().map(|r| r[0] + r[2]).fold(0., f32::max);
-                let words_foot = words.iter().map(|r| r[1] + r[3]).fold(0., f32::max);
-                assert!(
-                    words_end <= control[0] + 0.5 || words_foot <= control[1] + 0.5,
-                    "the words clear of the button, beside it or over it: {at}"
-                );
-                if words_end <= control[0] + 0.5 {
+                if catalog_row {
                     assert!(
-                        (middle(control) - row_middle).abs() <= 1.,
-                        "row {i}'s button {control:?} in {piece:?}: {at}"
+                        (control[2] - piece[2] + 2.).abs() <= 0.5,
+                        "the whole card width is actionable: {at}"
                     );
+                } else {
+                    let words_end = words.iter().map(|r| r[0] + r[2]).fold(0., f32::max);
+                    let words_foot = words.iter().map(|r| r[1] + r[3]).fold(0., f32::max);
                     assert!(
-                        (right - (control[0] + control[2]) - 19.).abs() <= 0.5,
-                        "the button 19 from the edge: {at}"
+                        words_end <= control[0] + 0.5 || words_foot <= control[1] + 0.5,
+                        "the words clear of the button, beside it or over it: {at}"
                     );
+                    if words_end <= control[0] + 0.5 {
+                        assert!(
+                            (middle(control) - row_middle).abs() <= 1.,
+                            "row {i}'s button {control:?} in {piece:?}: {at}"
+                        );
+                        assert!(
+                            (right - (control[0] + control[2]) - 19.).abs() <= 0.5,
+                            "the button 19 from the edge: {at}"
+                        );
+                    }
                 }
             }
             if i + 1 < shown.rows.len() {
@@ -1818,8 +1934,7 @@ fn blocks(rt: &Runtime<App>) -> Vec<(&'static str, [f32; 4])> {
 }
 
 /// At every reference size each report's parts stand one under the other
-/// without overlapping, inside the page's column, with every card row as high
-/// as the others.
+/// without overlapping. Skipped rows can grow to fit a reason on its own line.
 #[test]
 fn the_reports_keep_their_layout_at_each_reference_size() {
     for size in SIZES {
@@ -1857,11 +1972,11 @@ fn the_reports_keep_their_layout_at_each_reference_size() {
 /// notes, and two skipped programs.
 fn long_report(checked_at: Option<i64>) -> Updates {
     let mut report = sample_updates::mixed(checked_at);
+    report.own.restart = Some(Ready {
+        name: "Alfonso with an unusually long name for the application itself".into(),
+        version: "10.121.0-beta.20261222.build.4502".into(),
+    });
     if let Section::Known(found) = &mut report.computer {
-        found.restart = Some(Ready {
-            name: "Alfonso with an unusually long name for the application itself".into(),
-            version: "10.121.0-beta.20261222.build.4502".into(),
-        });
         found.pending[0].name =
             "Agent Foundational Toolkit with an unusually long display name for its module".into();
         found.pending[0].from = Some("10.120.3-beta.20261215.build.4471".into());
@@ -1995,7 +2110,10 @@ fn an_incomplete_catalog_check_lists_its_update_then_says_some_went_unchecked() 
     assert!(page_top(&rt, "CTO persona") < page_top(&rt, facts::UNCHECKED));
     assert_eq!(
         page_buttons(&rt),
-        [("Review update: CTO persona".to_owned(), "button".to_owned())]
+        [(
+            "Review update: CTO persona, 1.0.0 to 1.0.1".to_owned(),
+            "button".to_owned()
+        )]
     );
     assert!(rect_of(&rt, UPDATES_TRIGGER).is_some());
     let pane = pane_id(&rt.state);
@@ -2141,7 +2259,10 @@ fn the_unchecked_line_adds_one_catalog_row_and_moves_nothing_above_it() {
         let [cx, cy, cw, ch] = incomplete[0];
         assert!((x - cx).abs() <= 0.5 && (w - cw).abs() <= 0.5, "{at}");
         assert!((y - (cy + ch)).abs() <= 0.5, "right under the update: {at}");
-        assert!((h - UPDATES_ROW).abs() <= 0.5, "one row's height: {h} {at}");
+        assert!(
+            (h - UPDATES_STATUS_ROW).abs() <= 0.5,
+            "one status row's height: {h} {at}"
+        );
 
         let current = rows(sample_updates::current);
         let none = rows(sample_updates::catalog_incomplete_none);

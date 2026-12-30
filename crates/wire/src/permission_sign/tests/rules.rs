@@ -10,7 +10,7 @@ use crate::permission_sign::samples::rules::{
 use crate::wire::connection_rules::{
     self as wire, Added, NewRule, NotTaken, Refusal as Refused, RuleEffect, Scope,
 };
-use crate::wire::permissions::{InventoryRead, list_outcome};
+use crate::wire::permissions::{Grant, InventoryRead, list_outcome};
 
 fn wanted() -> Wanted {
     Wanted {
@@ -220,6 +220,13 @@ fn each_answer_to_a_signed_rule_says_what_follows() {
         Ok(Added::Added(id.as_str().unwrap().to_owned()))
     );
     assert_eq!(of("add-tool-again"), Ok(Added::Unchanged));
+    let other = exchange("add-tool-other-record");
+    assert_eq!(other["reply"]["rule_id"], id);
+    assert_ne!(
+        other["request"]["params"]["container_b64url"],
+        exchange("add-tool")["request"]["params"]["container_b64url"]
+    );
+    assert_eq!(of("add-tool-other-record"), Ok(Added::Unchanged));
     assert_eq!(of("add-tool-taken-away"), Err(NotTaken::Changed));
     assert_eq!(of("add-grant-changed"), Err(NotTaken::Changed));
     assert_eq!(
@@ -249,24 +256,41 @@ fn each_answer_to_a_signed_rule_says_what_follows() {
     }
 }
 
+#[test]
+fn a_plain_add_reply_does_not_confirm_a_signed_rule() {
+    for (name, shared) in [("add-tool", None), ("add-tool-again", Some(false))] {
+        let mut reply = exchange(name)["reply"].clone();
+        reply.as_object_mut().unwrap().remove("shared");
+        if let Some(shared) = shared {
+            reply["shared"] = json!(shared);
+        }
+        assert!(wire::add_reply(as_received(&reply)).is_ok());
+        assert_eq!(
+            wire::signed_add_reply(as_received(&reply)),
+            Err(NotTaken::Unanswered)
+        );
+    }
+}
+
+/// Service Connections sends its own rows; Approvals wraps them in the list
+/// of modules that the desktop reads.
+fn rows(grants: Value) -> Vec<Grant> {
+    let reply = json!({"result": {
+        "version": "v",
+        "modules": [{"module": "plexus", "status": "ok", "grants": grants}],
+    }});
+    let (read, _) = list_outcome(Ok(serde_json::to_vec(&reply).unwrap())).unwrap();
+    match read {
+        InventoryRead::Full(inventory) => inventory.grants,
+        InventoryRead::Unchanged(_) => panic!("a list"),
+    }
+}
+
 /// The app has no form for a permission to send email yet. These are read so
 /// that a change of their form is noticed: the rows that adding answers with
 /// are those of the Permissions page.
 #[test]
 fn the_recorded_rows_of_an_email_permission_are_those_of_the_page() {
-    let rows = |grants: Value| {
-        let reply = json!({"result": {
-            "version": "v",
-            "modules": [{"module": "plexus", "status": "ok", "grants": grants}],
-        }});
-        // Approvals adds to each row where its record is by now. These come
-        // from Service Connections itself and don't have that.
-        let (read, _) = list_outcome(Ok(serde_json::to_vec(&reply).unwrap())).unwrap();
-        match read {
-            InventoryRead::Full(inventory) => inventory.grants,
-            InventoryRead::Unchanged(_) => panic!("a list"),
-        }
-    };
     let tools = rows(exchange("permissions-list")["reply"]["result"]["grants"].clone());
     assert_eq!(tools.len(), 1);
     assert_eq!(
@@ -288,6 +312,47 @@ fn the_recorded_rows_of_an_email_permission_are_those_of_the_page() {
         );
         for row in &added {
             assert!(page.contains(row), "{name}: {}", row.id);
+        }
+    }
+}
+
+#[test]
+fn the_rule_and_kept_permissions_keep_their_scope_in_the_new_lists() {
+    let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures");
+    let read = |folder: &str, file: &str| {
+        let body = std::fs::read(fixtures.join(folder).join(file)).unwrap();
+        let exchange: Value = serde_json::from_slice(&body).unwrap();
+        rows(exchange["reply"]["result"]["grants"].clone())
+    };
+    for (before, current, files) in [
+        (
+            "rules-prepare-v1.1",
+            "rules-prepare-v1",
+            &["permissions-list.json"][..],
+        ),
+        (
+            "keep-permissions-v1",
+            "keep-permissions-v1",
+            &[
+                "list-before.json",
+                "list-after.json",
+                "move-list-before.json",
+                "move-list-after.json",
+            ][..],
+        ),
+    ] {
+        for file in files {
+            let old = read(before, file);
+            let new = read(&format!("plexus-0.1.23-pretag/{current}"), file);
+            assert!(!old.is_empty());
+            assert_eq!(old.len(), new.len(), "{file}");
+            for (older, latest) in old.iter().zip(&new) {
+                assert_eq!(older.id, latest.id, "{file}");
+                assert_eq!(older.holder, latest.holder, "{file}");
+                assert_eq!(older.shared, latest.shared, "{file}");
+                assert_eq!(older.waiting, latest.waiting, "{file}");
+                assert!(latest.plugin.is_some(), "{file}: {}", latest.id);
+            }
         }
     }
 }

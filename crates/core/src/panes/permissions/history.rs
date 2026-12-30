@@ -334,7 +334,7 @@ fn rows(list: &List, shown: &Shown) -> Vec<Row> {
                 } else {
                     "Your answer"
                 },
-                answer: entry.answer.clone(),
+                answer: entry.answer_label.as_ref().unwrap_or(&entry.answer).clone(),
                 picked: (!entry.picked.is_empty()).then(|| entry.picked.join(", ")),
                 when: match &who.origin {
                     Some(origin) => format!("{date} · {origin}"),

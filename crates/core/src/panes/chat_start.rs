@@ -105,6 +105,57 @@ mod tests {
     use serde_json::{Value, json};
 
     #[test]
+    fn structured_start_causes_named_by_the_reader_are_in_the_catalogue() {
+        let catalogue: Value = serde_json::from_str(include_str!(
+            "../../../../fixtures/causes-prefrontal-v1.2/causes.json"
+        ))
+        .unwrap();
+        assert_eq!(catalogue["schema"], "cortexkit.causes/v1");
+        assert_eq!(catalogue["owner"], "prefrontal");
+        let causes = catalogue["causes"].as_array().unwrap();
+        let admission = causes
+            .iter()
+            .find(|cause| cause["code"] == "fonso_admission_wait")
+            .unwrap();
+        let reason = admission["values"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|value| value["name"] == "reason")
+            .unwrap();
+        for expected in [
+            "computer_replaced",
+            "residence_pending",
+            "replacement_summary_pending",
+            "folder_not_approved",
+            "restored_chat_pending",
+            "restored_chat_missing",
+        ] {
+            assert!(
+                reason["options"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|option| option == expected)
+            );
+        }
+        let hire: Vec<_> = causes
+            .iter()
+            .filter(|cause| cause["code"].as_str().unwrap().starts_with("hire_"))
+            .collect();
+        assert!(!hire.is_empty());
+        for cause in hire {
+            let code = cause["code"].as_str().unwrap();
+            let status: StartStatus = serde_json::from_value(json!({
+                "state":"failed", "code":"start_failed", "text":"Cannot start.", "retrying":false,
+                "causes":[{"code":code}]
+            }))
+            .unwrap();
+            assert!(status.first_hire(), "{code}");
+        }
+    }
+
+    #[test]
     fn not_confirmed_here_recorded_status_words_and_actions() {
         let samples: Value = serde_json::from_str(include_str!(
             "../../../../fixtures/not-confirmed-here-v1/samples.json"

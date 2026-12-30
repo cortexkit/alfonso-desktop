@@ -20,7 +20,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Instant;
 
-use alfonso_chat::list::shared::{Entry, Kind, State};
+use alfonso_chat::list::shared::{Entry, Held, Kind, State};
 use alfonso_core::attachments::Staged;
 use alfonso_core::dnd::Sleep;
 use alfonso_core::gate::{Operation, Press};
@@ -178,28 +178,119 @@ pub(super) fn guarded_retry(
             .map(|_| Some(model.clone()))
             .ok_or(());
     }
-    if !original.is_some_and(outbox::Sent::quota_refused)
-        && !data
+    let quota = original.is_some_and(outbox::Sent::quota_refused)
+        || data
             .chat_list(chat)
-            .is_some_and(|list| outbox::QuotaRetry::refused(list.held(), id))
-    {
+            .is_some_and(|list| outbox::QuotaRetry::refused(list.held(), id));
+    let listed = follow
+        .and_then(|list| list.held().entry(id))
+        .is_some_and(|entry| entry.kind == Kind::Person && entry.state == State::Refused);
+    if !quota && !listed {
         return Ok(None);
     }
     let list = follow.ok_or(())?.held();
-    if !outbox::QuotaRetry::refused(list, id)
-        || data
-            .outbox
-            .for_agent(agent)
-            .any(|s| s.replacing() == Some(id))
+    if data
+        .outbox
+        .for_agent(agent)
+        .any(|s| s.replacing() == Some(id))
     {
         return Err(());
     }
     if !outbox::QuotaRetry::supported(list) {
-        return outbox::QuotaRetry::older_sender(list)
+        if !quota && !says_whether_it_retries(list) {
+            return Ok(None);
+        }
+        return (outbox::QuotaRetry::older_sender(list) && outbox::QuotaRetry::refused(list, id))
             .then_some(None)
             .ok_or(());
     }
+    if !list
+        .entry(id)
+        .is_some_and(outbox::QuotaRetry::can_retry_listed)
+    {
+        return Err(());
+    }
     data.chat_model_inputs(agent).0.cloned().map(Some).ok_or(())
+}
+
+/// Whether the chat says about its sender whether it takes a refused message
+/// again. An older service doesn't say it, and may say nothing of the sender.
+fn says_whether_it_retries(list: &Held) -> bool {
+    let sender = list.chat().and_then(|row| row.content.get("sender"));
+    sender.is_some_and(|sender| sender.get("retryUnsent").is_some())
+}
+
+pub(super) fn offers_listed_retry(data: &Data, agent: &str, chat: &Key) -> bool {
+    data.with_quota_chat(agent, |home, list| {
+        (home.chat == chat
+            && outbox::QuotaRetry::supported(list)
+            && data.chat_model_inputs(agent).0.is_some())
+        .then_some(())
+    })
+    .is_some()
+}
+
+pub(super) fn can_send_listed(data: &Data, agent: &str, chat: &Key, id: &str, now: i64) -> bool {
+    listed_send(data, agent, chat, id, now).is_some()
+}
+
+#[derive(Clone, PartialEq)]
+enum ListedSend {
+    Original {
+        log: String,
+        rev: u64,
+        model: Selection,
+        repeat: Option<String>,
+    },
+    Legacy(String),
+}
+
+fn listed_send(data: &Data, agent: &str, chat: &Key, id: &str, now: i64) -> Option<ListedSend> {
+    data.with_quota_chat(agent, |home, list| {
+        if home.chat != chat || list.is_withdrawn(id) {
+            return None;
+        }
+        if outbox::QuotaRetry::supported(list) {
+            let entry = list
+                .entry(id)
+                .filter(|row| outbox::QuotaRetry::can_retry_listed(row))?;
+            let (log, _) = list.resume(alfonso_chat::list::shared::View::Simple)?;
+            let model = data.chat_model_inputs(agent).0?.clone();
+            let pending = data
+                .outbox
+                .for_agent(agent)
+                .find(|sent| sent.replacing() == Some(id));
+            let repeat = match pending {
+                Some(sent) => {
+                    if !sent.can_repeat_listed_retry(now)
+                        || sent.computer.as_deref() != home.computer
+                        || (&sent.harness, &sent.session) != (&chat.0, &chat.1)
+                        || sent.runner() != home.runner
+                        || list.entry(&sent.id).is_some()
+                        || list.is_withdrawn(&sent.id)
+                    {
+                        return None;
+                    }
+                    Some(sent.id.clone())
+                }
+                None if data.chat_words_went.contains(id) => return None,
+                None => None,
+            };
+            Some(ListedSend::Original {
+                log: log.into(),
+                rev: entry.rev,
+                model,
+                repeat,
+            })
+        } else if says_whether_it_retries(list) {
+            // An explicit refusal to offer guarded retry is not an older sender.
+            None
+        } else {
+            let words = refused_words(data, chat, id)?;
+            (guarded_retry(data, agent, chat, id) == Ok(None))
+                .then(|| ListedSend::Legacy(words.to_owned()))
+        }
+    })
 }
 
 fn retry_operation(send: Operation, previous: &str, model: &Selection) -> Operation {
@@ -312,10 +403,9 @@ impl TakeBack {
 /// One press on Send again under a message that the chat has as refused and that
 /// this app didn't send.
 struct WordsAgain {
-    guarded: Option<Selection>,
     pane: u64,
     refused: TakeBack,
-    words: String,
+    send: ListedSend,
     wake: Wake,
 }
 
@@ -323,16 +413,14 @@ impl WordsAgain {
     fn holds(&self, s: &App, window: WindowId) -> bool {
         shows(s, window, self.pane, &self.refused.agent)
             && self.wake.holds(s, &self.refused.agent)
-            && self.arrived(&s.data)
+            && self.arrived(&s.data, s.clock.now())
     }
 
-    fn arrived(&self, data: &Data) -> bool {
+    fn arrived(&self, data: &Data, now: i64) -> bool {
         let agent = &self.refused.agent;
         self.refused.holds(data)
-            && guarded_retry(data, agent, &self.refused.chat, &self.refused.message).as_ref()
-                == Ok(&self.guarded)
-            && refused_words(data, &self.refused.chat, &self.refused.message)
-                == Some(self.words.as_str())
+            && listed_send(data, agent, &self.refused.chat, &self.refused.message, now).as_ref()
+                == Some(&self.send)
             && Wake::of(data, agent, self.wake.shown) == self.wake
     }
 }
@@ -873,7 +961,7 @@ impl App {
                     && let Some(sent) = s.data.outbox.get(&id)
                     && sent.replacing().is_none()
                 {
-                    s.data.outbox.replace_quota(&sent, model, s.clock.now())
+                    s.data.outbox.replace_refusal(&sent, model, s.clock.now())
                 } else if placement {
                     let wall = s.clock.now();
                     s.data
@@ -1038,8 +1126,8 @@ impl App {
 
     /// Send again on message `id`, which the chat of `agent` has as refused and which
     /// this app doesn't hold: another device sent it, or the drafts file is gone.
-    /// Its words go as a new message, and the refused one is taken back. One with
-    /// files stays as it is, because only the device that sent it had them.
+    /// Ask Chat Views for the complete original. An older service can only
+    /// get a new send when the entire message is available as plain text.
     pub(super) fn send_words_again(
         &mut self,
         pane: u64,
@@ -1055,25 +1143,26 @@ impl App {
         let Some(chat) = refused_in_chat(&self.data, agent, id) else {
             return;
         };
-        let Some(words) = refused_words(&self.data, &chat, id).map(str::to_owned) else {
+        let Some(send) = listed_send(&self.data, agent, &chat, id, self.clock.now()) else {
             self.says_incomplete(agent, &chat, id);
             return;
         };
-        let Ok(guarded) = guarded_retry(&self.data, agent, &chat, id) else {
-            return;
+        let operation = match &send {
+            ListedSend::Original { model, repeat, .. } => Operation {
+                kind: "session.retry_unsent",
+                target: chat.1.clone(),
+                choice: serde_json::json!([id, model, repeat]).to_string(),
+            },
+            ListedSend::Legacy(words) => {
+                send_in_place_operation(send_operation(&chat.1, words, &[]), id)
+            }
         };
-        let send = send_operation(&chat.1, &words, &[]);
-        let send = match &guarded {
-            Some(model) => retry_operation(send, id, model),
-            None => send_in_place_operation(send, id),
-        };
-        let operation = shown.place.operation(Some(&chat), send);
+        let operation = shown.place.operation(Some(&chat), operation);
         let Some(operation) = self.chat_write(operation, agent, wake_shown) else {
             return;
         };
         let press = self.press_kind(control, tx);
         let checked = Rc::new(WordsAgain {
-            guarded: guarded.clone(),
             pane,
             refused: TakeBack {
                 edit: None,
@@ -1082,11 +1171,12 @@ impl App {
                 chat: chat.clone(),
                 message: id.to_owned(),
             },
-            words: words.clone(),
+            send: send.clone(),
             wake: Wake::of(&self.data, agent, wake_shown),
         });
         let (current, arrival) = (checked.clone(), checked);
         let (agent, id) = (agent.to_owned(), id.to_owned());
+        let clock = self.clock.clone();
         #[cfg(test)]
         let recorded = operation.clone();
         screen_reader::perform(
@@ -1097,43 +1187,66 @@ impl App {
             press,
             Target::new(
                 move |s, window| current.holds(s, window).then(|| operation.clone()),
-                move |data, _| arrival.arrived(data),
+                move |data, _| arrival.arrived(data, clock.now()),
             ),
             move |s, _| {
                 let wake = s.wake_until(wake_shown);
+                let retry = match send {
+                    ListedSend::Original { repeat, model, .. } => {
+                        let at = s.data.write_place(&agent);
+                        let runner = s.data.chat_runner(&agent, &chat);
+                        let now = s.clock.now();
+                        if let Some(repeat) = repeat {
+                            let home = outbox::Home {
+                                agent: &agent,
+                                chat: &chat,
+                                runner: runner.as_deref(),
+                                computer: at.fingerprint(),
+                                binding: at.number(),
+                            };
+                            if !s.data.outbox.repeat_listed_retry(&repeat, &home, now) {
+                                return;
+                            }
+                            repeat
+                        } else {
+                            let pending = outbox::new_sent(
+                                &agent,
+                                &chat,
+                                String::new(),
+                                Vec::new(),
+                                now,
+                                false,
+                                s.data.chat_stands(&agent, &chat),
+                            )
+                            .to_computer(at.fingerprint(), at.number())
+                            .with_runner(runner.as_deref())
+                            .retry_listed(&id, &model);
+                            let retry = pending.id.clone();
+                            s.data.outbox.sent.push(pending);
+                            retry
+                        }
+                    }
+                    ListedSend::Legacy(words) => {
+                        if s.send_words(&agent, Some(chat.clone()), words, Vec::new(), false, wake)
+                            .is_some()
+                        {
+                            s.keep_chat_sent();
+                            crate::shown::Shown::quiet(&mut s.drafts).flush_pending(false);
+                            s.data.chat_words_went.insert(id.clone());
+                            s.send_take_back(&chat, &id);
+                        }
+                        #[cfg(test)]
+                        s.chat_send_operations.push(recorded);
+                        s.show_sent();
+                        return;
+                    }
+                };
                 #[cfg(test)]
                 s.chat_send_operations.push(recorded);
-                let went = if let Some(model) = &guarded {
-                    let at = s.data.write_place(&agent);
-                    let runner = s.data.chat_runner(&agent, &chat);
-                    let pending = outbox::new_sent(
-                        &agent,
-                        &chat,
-                        words,
-                        Vec::new(),
-                        s.clock.now(),
-                        false,
-                        s.data.chat_stands(&agent, &chat),
-                    )
-                    .to_computer(at.fingerprint(), at.number())
-                    .with_runner(runner.as_deref())
-                    .replace_words(&id, model);
-                    let retry = pending.id.clone();
-                    s.data.outbox.sent.push(pending);
-                    s.dispatch_after_wake(&agent, wake, ChatWrite::Send(retry.clone()));
-                    Some(retry)
-                } else {
-                    s.send_words(&agent, Some(chat.clone()), words, Vec::new(), false, wake)
-                };
-                // On disk before it leaves, as any message.
+                s.data.chat_words_went.insert(id);
                 s.keep_chat_sent();
                 crate::shown::Shown::quiet(&mut s.drafts).flush_pending(false);
-                if went.is_some() {
-                    s.data.chat_words_went.insert(id.clone());
-                    if guarded.is_none() {
-                        s.send_take_back(&chat, &id);
-                    }
-                }
+                s.dispatch_after_wake(&agent, wake, ChatWrite::Send(retry));
                 s.show_sent();
             },
         );

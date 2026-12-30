@@ -54,7 +54,7 @@ impl Target {
     }
 }
 
-fn absolute(path: &str) -> bool {
+pub(super) fn absolute(path: &str) -> bool {
     path.starts_with('/')
         || path.starts_with("\\\\")
         || matches!(path.as_bytes(), [drive, b':', b'/' | b'\\', ..] if drive.is_ascii_alphabetic())
@@ -113,6 +113,17 @@ pub fn capture_files(plan: &PlanView) -> Result<Vec<ChangedFile>, serde_json::Er
     {
         return Err(incomplete());
     }
+    settings_files(plan, false)
+}
+
+/// Once the daemon settings file has its own complete review, the same
+/// ordinary-file checks still apply to every other setting in the plan.
+pub(super) fn settings_files(
+    plan: &PlanView,
+    allow_no_settings: bool,
+) -> Result<Vec<ChangedFile>, serde_json::Error> {
+    let incomplete = || invalid("the settings capture does not name every changed file");
+    let apply = &plan.raw["plan"]["changeset"]["apply_plan"];
     let approvals: Vec<Approval> = optional(apply, "project_file_approvals")?.unwrap_or_default();
     let targets = approvals
         .into_iter()
@@ -139,6 +150,13 @@ pub fn capture_files(plan: &PlanView) -> Result<Vec<ChangedFile>, serde_json::Er
             }
         }
         files
+    } else if allow_no_settings
+        && plan.fields.is_empty()
+        && targets.is_empty()
+        && apply.get("previous").is_none()
+        && apply.get("snapshot").is_none()
+    {
+        Vec::new()
     } else {
         let mut files = user_files(apply).ok_or_else(incomplete)?;
         files.extend(targets);

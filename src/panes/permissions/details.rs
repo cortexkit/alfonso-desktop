@@ -48,14 +48,14 @@ pub(crate) fn view(s: &App, window: WindowId, agent: &str, workers: Workers, que
         zone: s.zone(),
     };
     let now = s.fleet_model().now;
-    let everywhere = s.windows.get(window).panes.permissions.everywhere();
+    let everywhere = &s.windows.get(window).panes.permissions.everywhere;
     let (mut view, computer) = if let Some(machine) = machine {
         elsewhere::with_source(s, machine, true, |one| {
             Some((
                 rules::elsewhere::view_on(
                     one,
                     s.data.project_computers.this_computer(),
-                    everywhere.as_ref(),
+                    Some(everywhere),
                     &s.model,
                     shown,
                     workers,
@@ -72,7 +72,7 @@ pub(crate) fn view(s: &App, window: WindowId, agent: &str, workers: Workers, que
                     held,
                     removals: &s.data.permission_removals,
                     machine: None,
-                    everywhere: everywhere.as_ref(),
+                    everywhere: Some(everywhere),
                 },
                 &[],
                 &s.model,

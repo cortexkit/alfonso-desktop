@@ -1286,6 +1286,7 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> (bool, bool) {
                 &s.panes.computers.account.computers,
             );
         }
+        observe_shared_permissions(s);
         if let Some(page) = page
             && !s.windows.get(tx.window_key()).gate.looks_only()
         {
@@ -1337,6 +1338,22 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> (bool, bool) {
     }
     host::poll(s, tx);
     (synced || changed || batch, machine_ids_changed)
+}
+
+pub(crate) fn observe_shared_permissions(s: &mut App) {
+    #[cfg(test)]
+    if s.data.approval_keys.settings.test_account_held() {
+        return;
+    }
+    let account = &s.panes.computers.account;
+    let joining = account.joining(None);
+    let can = rules::signs_shared_permissions(
+        joining.as_ref(),
+        s.data.computers.inventory.as_ref(),
+        |id| account.paired(id),
+        |id| s.data.approval_keys.registration.last_permission(id),
+    );
+    s.data.approval_keys.settings.observe_shared_choices(can);
 }
 
 fn computer_name(computers: &alfonso_core::wire::computers::Computers) -> Option<&str> {

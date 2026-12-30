@@ -326,6 +326,98 @@ fn one_activation_sends_only_the_complete_email_shown_on_this_device() {
 }
 
 #[test]
+fn screen_reader_answers_with_the_preview_read_before_the_computer_took_focus() {
+    use crate::source::screen_reader::played;
+    let mut w = window(SEND, None);
+    played::begin(&mut w.rt);
+    w.land_sample(SEND, 0);
+    assert!(w.allow_answerable());
+    let revision = w.opened().approval_revision.get();
+    played::activate(&mut w.rt, "option-1");
+    assert_eq!(played::questions(&w.rt).len(), 1);
+    assert!(w.answered().is_empty());
+    // This fixture normally pins the gate as settled. Let the window's
+    // focus changes start and end the real dwell for this activation.
+    w.rt.update(|s, _| s.windows.first_mut().gate.unsettle());
+    w.rt.window_focus(false);
+    settle(&mut w.rt, 3);
+    assert_ne!(w.opened().approval_revision.get(), revision);
+    assert!(!w.shows(&text_of(SEND)));
+    played::answer(&mut w.rt, true);
+    assert!(
+        w.answered().is_empty(),
+        "the pressed window has not returned yet"
+    );
+    w.rt.window_focus(true);
+    settle(&mut w.rt, 2);
+    w.rt.frame(alfonso_core::gate::DWELL.as_secs_f64() + 0.1);
+    settle(&mut w.rt, 4);
+    let answers = w.answered();
+    assert_eq!(answers.len(), 1);
+    assert_eq!(answers[0].body(), sent_by(SEND, "approve"));
+    assert_eq!(
+        w.opens(),
+        1,
+        "a new open would replace the reviewed challenge"
+    );
+    assert_eq!(played::questions(&w.rt).len(), 1);
+    settle(&mut w.rt, 4);
+    assert_eq!(w.answered().len(), 1, "the receipt was used up");
+}
+
+#[test]
+fn a_read_preview_receipt_is_not_for_another_card_choice_or_text_version() {
+    for changed in ["card", "choice", "text"] {
+        let mut w = window(SEND, None);
+        w.land_sample(SEND, 0);
+        let id = w.id.clone();
+        w.rt.update(|s, _| {
+            let window = s.windows.first_id();
+            let card = &s.data.approvals.cards[&id];
+            let choice = card
+                .options
+                .iter()
+                .find(|choice| choice.effect == "grant")
+                .unwrap();
+            let operation =
+                alfonso_core::panes::ask_dialog::approval::operation(&card.id, &choice.label);
+            let receipt = s
+                .read_preview(window, &operation, &choice.id, |card, text| {
+                    AnswerRequest::previewed(card, &choice.id, Some(text))
+                })
+                .expect("a laid-out preview");
+            let mut other = operation;
+            match changed {
+                "card" => other.target = "another card".into(),
+                "choice" => other.choice = "another choice".into(),
+                _ => {
+                    let card = s.data.approvals.cards.get_mut(&id).unwrap();
+                    let text = card.transient_preview.as_mut().unwrap().as_mut().unwrap();
+                    text.bytes += 1;
+                }
+            }
+            let now = crate::gate::now(s);
+            s.windows
+                .first_mut()
+                .gate
+                .confirm_assistive(vec![other.clone()], now);
+            assert!(
+                s.admit_read_preview(
+                    window,
+                    "option-1",
+                    &other,
+                    crate::gate::PreviewPress::Answer,
+                    receipt
+                )
+                .is_none(),
+                "{changed}"
+            );
+        });
+        assert!(w.answered().is_empty());
+    }
+}
+
+#[test]
 fn a_send_click_cannot_cross_to_a_replacement_preview() {
     let mut w = window(SEND, None);
     w.land_sample(SEND, 0);
@@ -476,9 +568,10 @@ fn a_held_click_or_a_first_press_never_crosses_to_another_opening() {
     w.number("1");
     assert_eq!(w.answered().len(), 1);
     assert_eq!(w.answered()[0].body(), sent_by(LOCAL, "approve"));
-    // Leaving the window and coming back is a new open as well.
+    // Leaving the window and coming back is a new open as well, but not while
+    // the answer that carries this text is under way.
     w.leave_and_return();
-    assert_eq!(w.opens(), 4);
+    assert_eq!(w.opens(), 3);
 }
 
 #[test]
@@ -549,13 +642,14 @@ fn a_card_filed_again_at_the_same_size_says_it_changed_until_opened_afresh() {
     assert_eq!(w.answered().len(), 1);
 }
 
-#[test]
-fn an_allow_refused_as_changed_is_not_read_again_until_the_card_is_listed_anew() {
-    let mut w = window(LOCAL, None);
-    w.land_sample(LOCAL, 0);
+/// Presses Allow twice, as this card asks, and has Approvals refuse it as
+/// changed.
+fn refuse_as_changed(w: &mut Window) {
+    let before = w.answered().len();
     w.number("1");
     w.number("1");
-    let request = w.answered()[0].clone();
+    assert_eq!(w.answered().len(), before + 1);
+    let request = w.answered()[before].clone();
     w.rt.update(move |s, _| {
         s.data.approval_replies.push(ApprovalReply {
             request,
@@ -563,13 +657,36 @@ fn an_allow_refused_as_changed_is_not_read_again_until_the_card_is_listed_anew()
         })
     });
     settle(&mut w.rt, 3);
+}
+
+#[test]
+fn an_allow_refused_as_changed_reads_the_text_afresh_for_another_press() {
+    let mut w = window(LOCAL, None);
+    w.land_sample(LOCAL, 0);
+    refuse_as_changed(&mut w);
+    assert_eq!(w.opens(), 2, "the text is read once more");
+    assert!(!w.shows(&text_of(LOCAL)) && !w.allow_answerable());
+    assert_eq!(w.answered().len(), 1, "nothing goes again by itself");
+    w.land_sample(LOCAL, 1);
+    assert!(w.shows(&text_of(LOCAL)) && w.allow_answerable());
+    w.number("1");
+    w.number("1");
+    assert_eq!(w.answered().len(), 2);
+}
+
+#[test]
+fn a_card_that_changed_is_not_read_again_until_it_is_listed_anew() {
+    let mut w = window(LOCAL, None);
+    w.land_sample(LOCAL, 0);
+    refuse_as_changed(&mut w);
+    w.land(1, Err(OpenFailed::Refused(Refusal::CardChanged)));
     assert!(w.shows(texts::CHANGED));
     assert!(!w.shows(&text_of(LOCAL)));
     // Coming back, or opening it again, finds the same version listed.
     w.leave_and_return();
     w.close_card();
     w.open_card();
-    assert_eq!(w.opens(), 1, "the refused version was read again");
+    assert_eq!(w.opens(), 2, "the refused version was read again");
     assert!(w.shows(texts::CHANGED));
     // Once the list shows the card anew, opening it reads it.
     w.rt.update(|s, _| {
@@ -579,7 +696,33 @@ fn an_allow_refused_as_changed_is_not_read_again_until_the_card_is_listed_anew()
     });
     w.close_card();
     w.open_card();
-    assert_eq!(w.opens(), 2);
+    assert_eq!(w.opens(), 3);
+}
+
+/// Approvals counts only the newest text it gave this computer, so nothing
+/// may be read between an answer and what becomes of it.
+#[test]
+fn the_text_is_not_read_again_while_an_answer_that_carries_it_is_on_its_way() {
+    let mut w = window(LOCAL, None);
+    w.land_sample(LOCAL, 0);
+    w.number("1");
+    w.number("1");
+    assert_eq!(w.answered().len(), 1);
+    w.leave_and_return();
+    assert_eq!(w.opens(), 1);
+    let request = w.answered()[0].clone();
+    w.rt.update(move |s, _| {
+        s.data.approval_replies.push(ApprovalReply {
+            request,
+            result: AnswerDelivery::NotTaken("busy".into()),
+        })
+    });
+    settle(&mut w.rt, 3);
+    assert_eq!(
+        w.opens(),
+        2,
+        "the answer is over, so the card opens its text"
+    );
 }
 
 #[test]

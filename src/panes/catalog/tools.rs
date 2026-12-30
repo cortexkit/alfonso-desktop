@@ -37,6 +37,7 @@ use alfonso_core::panes::connections::tools::shared::{
 use alfonso_core::panes::connections::tools::target::{self, Target};
 use alfonso_core::panes::connections::tools::{face, list_changed};
 use alfonso_core::wire::cloud_catalog::browse::Package;
+use alfonso_core::wire::connections::Health;
 use alfonso_core::wire::connections::tools::{List, Listing, Tool};
 use rune::{Color, El, Key, KeyEvent, TextEdit, Tx, col, row, text};
 
@@ -474,6 +475,18 @@ fn changed_line(s: &InWindow, target: &Target, owner: &str) -> Option<String> {
     list_changed(owner, &change, s.fleet_model().now, s.zone())
 }
 
+fn needs_sign_in(s: &InWindow, target: &Target) -> bool {
+    s.data
+        .connections
+        .overview
+        .as_ref()
+        .is_some_and(|overview| {
+            overview.connections.iter().any(|row| {
+                row.connection_id == target.connection_id && row.state == Health::AuthRequired
+            })
+        })
+}
+
 /// The area for `target`, whose descriptions are said to come from
 /// `owner`: the plugin's title or the added server's name.
 fn tool_section(s: &InWindow, pane: u64, target: &Target, owner: &str) -> Option<El> {
@@ -484,6 +497,12 @@ fn tool_section(s: &InWindow, pane: u64, target: &Target, owner: &str) -> Option
     // local server may still have the tools known from before.
     let nothing = |list: &List| list.listing == Listing::Failed && list.tools.is_empty();
     if problem.is_none() && list.is_none_or(nothing) {
+        return None;
+    }
+    // Service Connections reads the tools only after a sign-in, so until then
+    // none are on their way. The connection row asks for the sign-in already.
+    let unasked = |list: &List| list.listing == Listing::Pending && list.tools.is_empty();
+    if problem.is_none() && list.is_some_and(unasked) && needs_sign_in(s, target) {
         return None;
     }
     let p = &s.palette;

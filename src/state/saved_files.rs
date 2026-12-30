@@ -10,8 +10,102 @@ use std::sync::OnceLock;
 use alfonso_core::saved_copies::{self, Record, SavedFile, WindowsLeft};
 use alfonso_core::{analytics, appearance, chat_levels, drafts, input, panes, placement, wire};
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 
 use crate::instance::Run;
+
+const SETTINGS_LIST: &str = "settings-list.json";
+
+/// A picture of the list, with no settings, proofs or account references.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub(crate) struct SettingsList {
+    version: u8,
+    pub(crate) modules: Vec<SettingsListModule>,
+    pub(crate) computer_permissions: bool,
+    pub(crate) approval: bool,
+    pub(crate) updates: bool,
+    pub(crate) import: bool,
+    pub(crate) remote_builds: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub(crate) struct SettingsListModule {
+    pub(crate) id: String,
+    pub(crate) title: String,
+    pub(crate) icon: Option<String>,
+}
+
+impl SettingsList {
+    pub(crate) fn new(
+        modules: Vec<SettingsListModule>,
+        own: panes::settings::Listed,
+        import: bool,
+        remote_builds: Option<String>,
+    ) -> Self {
+        Self {
+            version: 1,
+            modules,
+            computer_permissions: own.computer_permissions,
+            approval: own.approval,
+            updates: own.updates,
+            import,
+            remote_builds,
+        }
+    }
+
+    fn read(bytes: &[u8]) -> Option<Self> {
+        let list: Self = serde_json::from_slice(bytes).ok()?;
+        let mut ids = std::collections::BTreeSet::new();
+        (list.version == 1
+            && list.modules.iter().all(|row| {
+                !row.id.is_empty() && !row.title.trim().is_empty() && ids.insert(&row.id)
+            })
+            && list.remote_builds.as_ref().is_none_or(|mark| {
+                mark.len() == 64 && mark.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+            }))
+        .then_some(list)
+    }
+}
+
+pub(crate) struct SettingsListFile {
+    file: PathBuf,
+    saves: crate::snapshot_writer::Saves,
+    last: Option<SettingsList>,
+}
+
+impl SettingsListFile {
+    pub(crate) fn open(
+        run: Run,
+        folder: Option<&Path>,
+        saves: &crate::snapshot_writer::Saves,
+        data: &mut crate::source::Data,
+    ) -> Option<Self> {
+        if run.draws_pictures() || run.desktop(|| ()).is_none() {
+            return None;
+        }
+        let file = folder.map(|dir| dir.join(SETTINGS_LIST));
+        let last = file.as_ref().and_then(|path| {
+            std::fs::read(path)
+                .ok()
+                .and_then(|bytes| SettingsList::read(&bytes))
+        });
+        crate::source::settings_reads::Driver::start_listing(data, last.as_ref());
+        Some(Self {
+            file: file?,
+            saves: saves.clone(),
+            last,
+        })
+    }
+
+    pub(crate) fn keep(&mut self, next: SettingsList) {
+        if self.last.as_ref() != Some(&next)
+            && let Ok(bytes) = serde_json::to_vec(&next)
+        {
+            self.saves.save(&self.file, bytes);
+            self.last = Some(next);
+        }
+    }
+}
 
 /// Whether `bytes` read as `T`, as the file's own reader reads them.
 fn json<T: DeserializeOwned>(bytes: &[u8]) -> bool {
@@ -48,12 +142,20 @@ const FILES: &[SavedFile] = &[
         reads: json::<chat_levels::Levels>,
     },
     SavedFile {
+        name: crate::chat::settings::TAKEN_OVER_FILE,
+        reads: json::<crate::chat::settings::TakenOver>,
+    },
+    SavedFile {
         name: appearance::FILE,
         reads: json::<appearance::Appearance>,
     },
     SavedFile {
         name: super::appearance::SETTINGS_VIEW,
         reads: super::appearance::reads_settings_view,
+    },
+    SavedFile {
+        name: SETTINGS_LIST,
+        reads: |bytes| SettingsList::read(bytes).is_some(),
     },
     SavedFile {
         name: super::appearance::SETTINGS_OFFER,
@@ -135,6 +237,14 @@ const FILES: &[SavedFile] = &[
         name: panes::computers::main_computer::NOTE_FILE,
         reads: json::<Option<panes::computers::main_computer::Note>>,
     },
+    SavedFile {
+        name: super::device_removals::FILE,
+        reads: json::<Vec<panes::computers::removal::flow::Saved>>,
+    },
+    SavedFile {
+        name: panes::computers::removal::flow::checklist::FILE,
+        reads: json::<Vec<panes::computers::removal::flow::checklist::Checklist>>,
+    },
 ];
 
 /// The app's folder and what its `version.json` held once the start was
@@ -206,6 +316,11 @@ impl Kept {
         }
         saved.is_ok()
     }
+}
+
+/// Discardable rest pictures, outside the settings and their version copies.
+pub(super) fn creature_cache_dir() -> Option<std::path::PathBuf> {
+    dirs::cache_dir().map(|cache| cache.join("Alfonso").join("creatures"))
 }
 
 #[cfg(test)]
@@ -297,6 +412,8 @@ mod tests {
             (super::super::chat_moves::FILE, "[]"),
             (alfonso_core::approvals_under_way::FILE, "[]"),
             (wire::access_request::FILE, "[]"),
+            (super::super::device_removals::FILE, "[]"),
+            (panes::computers::removal::flow::checklist::FILE, "[]"),
             (
                 panes::computers::main_computer::NOTE_FILE,
                 r#"{"computer": "51c3", "name": "server"}"#,
@@ -305,6 +422,16 @@ mod tests {
             folder.put(name, text);
         }
         for (name, value) in [
+            (
+                SETTINGS_LIST,
+                serde_json::to_string(&SettingsList::new(
+                    Vec::new(),
+                    Default::default(),
+                    false,
+                    None,
+                ))
+                .unwrap(),
+            ),
             (
                 input::FILE,
                 serde_json::to_string(&input::Input::default()).unwrap(),
@@ -462,5 +589,54 @@ mod tests {
         }
         start(live, None);
         assert!(kept().is_none());
+    }
+
+    #[test]
+    fn settings_list_ignores_a_damaged_or_newer_file_and_a_looking_window_never_opens_it() {
+        let folder = Folder::new("settings-list");
+        let saves = crate::snapshot_writer::Saves::default();
+        let native = Run::classify(false, false, false, false, false);
+        let script = Run::classify(false, true, false, false, false);
+        let list = SettingsList::new(
+            Vec::new(),
+            panes::settings::Listed {
+                updates: true,
+                ..Default::default()
+            },
+            false,
+            None,
+        );
+        let text = serde_json::to_string(&list).unwrap();
+        let mut data = crate::source::Data::new(wire::Link::Connecting);
+        folder.put(SETTINGS_LIST, &text);
+        assert!(SettingsListFile::open(script, Some(&folder.0), &saves, &mut data).is_none());
+        assert!(!crate::source::settings_reads::Driver::manages_listing(
+            &data
+        ));
+        assert_eq!(folder.text(SETTINGS_LIST), Some(text.clone()));
+        let mut file = SettingsListFile::open(native, Some(&folder.0), &saves, &mut data).unwrap();
+        assert_eq!(
+            crate::source::settings_reads::Driver::listing_in_file(&data),
+            Some(&list)
+        );
+        file.keep(list);
+        assert!(saves.queued(&folder.0.join(SETTINGS_LIST)).is_none());
+        let changed = SettingsList::new(Vec::new(), Default::default(), true, None);
+        file.keep(changed.clone());
+        saves.wait(std::time::Duration::from_secs(2));
+        assert_eq!(
+            SettingsList::read(folder.text(SETTINGS_LIST).unwrap().as_bytes()),
+            Some(changed)
+        );
+
+        for broken in [
+            "{half".to_owned(),
+            text.replace("\"version\":1", "\"version\":2"),
+        ] {
+            folder.put(SETTINGS_LIST, &broken);
+            assert!(SettingsListFile::open(native, Some(&folder.0), &saves, &mut data).is_some());
+            assert!(crate::source::settings_reads::Driver::listing_in_file(&data).is_none());
+            assert_eq!(folder.text(SETTINGS_LIST), Some(broken));
+        }
     }
 }

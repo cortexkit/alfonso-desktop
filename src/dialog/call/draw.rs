@@ -149,7 +149,7 @@ pub(in crate::dialog) fn draw(s: &InWindow, opened: &Opened, [wide, high]: [f32;
                 .gap(S16)
                 .child(content),
         );
-    if tab == Tab::View && matches!(&selected, Body::Built(_)) {
+    if tab == Tab::View && matches!(&selected, Body::Built(_) | Body::Page(..)) {
         // A reader covering the call unmounts its viewport. Keep its last
         // offset with its folds so returning to it doesn't start at the top.
         let scroll = opened.view_scroll.clone();
@@ -545,6 +545,7 @@ fn view_body(
             (width - 2. * INSET).max(0.),
             view::Controls {
                 key: "call-view",
+                files: super::file_open::Scope::new(s, opened),
                 chat: opened.chat.as_ref(),
                 expanded: &opened.expanded,
                 words_heights: &opened.words_heights,

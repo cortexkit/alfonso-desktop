@@ -8,10 +8,10 @@ use rune::{El, Tx, col, row};
 use super::super::{Edge, Page, fields, frame, views};
 use super::{App, drawn_updates, styled};
 use crate::source::catalog_reads::automatic;
-use crate::ui::scale::{S4, S8, S10, S12, SETTINGS_ROW_TITLE, UPDATES_DETAIL, UPDATES_ROW_START};
+use crate::ui::scale::{S4, S8, S12, SETTINGS_ROW_TITLE, UPDATES_DETAIL, UPDATES_ROW_START};
 use crate::ui::setup_offer;
 
-pub(super) fn card(s: &crate::state::InWindow, pane: u64) -> El {
+pub(super) fn card(s: &crate::state::InWindow, pane: u64, reading: bool) -> El {
     let p = &s.palette;
     let notice = automatic::message(s);
     // While a change is out, or its answer waits for the read sent after
@@ -44,6 +44,8 @@ pub(super) fn card(s: &crate::state::InWindow, pane: u64) -> El {
             notice.unwrap_or_else(|| rules::explanation(on)),
             notice.is_some(),
         )
+    } else if reading {
+        (row(), alfonso_core::panes::settings::MODULE_READING, false)
     } else {
         (
             styled("Unavailable", UPDATES_DETAIL, p.ink_3),
@@ -108,7 +110,6 @@ pub(super) fn card(s: &crate::state::InWindow, pane: u64) -> El {
     col()
         .w_full()
         .min_w(0.)
-        .pt(S10)
         .child(frame(body, Edge::at(0, 1), p))
 }
 

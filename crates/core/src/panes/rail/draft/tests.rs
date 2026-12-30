@@ -131,7 +131,7 @@ fn a_choice_of_some_projects_stays_so_when_more_arrive() {
     assert_eq!(tree.mark(&workspace("w"), &list.choices), Mark::Part);
     assert_eq!(tree.mark(&project("e"), &list.choices), Mark::Off);
     assert!(!list.admits(model.agents.last().unwrap()));
-    assert_eq!(list.tag(&tree).as_deref(), Some("2 projects"));
+    assert_eq!(list.showing(&tree).as_deref(), Some("app and bay"));
 }
 
 #[test]
@@ -147,25 +147,28 @@ fn a_press_addresses_an_id_whatever_its_name_is_now() {
     let mut list = RailList::default();
     list.toggle(&before.branches[1].choice, &after);
     assert_eq!(list.choices, [workspace("w")]);
-    assert_eq!(list.tag(&after).as_deref(), Some("Atelier"));
+    assert_eq!(list.showing(&after).as_deref(), Some("Atelier"));
 }
 
-fn tag(choices: &[Choice]) -> Option<String> {
-    chosen(choices).tag(&Tree::new(&model(), None, &[]))
+fn showing(choices: &[Choice]) -> Option<String> {
+    chosen(choices).showing(&Tree::new(&model(), None, &[]))
 }
 
 #[test]
-fn the_tag_names_one_choice_or_counts_them_by_kind() {
-    assert_eq!(tag(&[]), None);
-    assert_eq!(tag(&[workspace("w")]).as_deref(), Some("Studio"));
-    assert_eq!(tag(&[project("a")]).as_deref(), Some("app"));
-    assert_eq!(tag(&[Choice::NoWorkspace]).as_deref(), Some("No workspace"));
+fn the_summary_names_up_to_three_known_choices_or_counts_them_by_kind() {
+    assert_eq!(showing(&[]), None);
+    assert_eq!(showing(&[workspace("w")]).as_deref(), Some("Studio"));
+    assert_eq!(showing(&[project("a")]).as_deref(), Some("app"));
     assert_eq!(
-        tag(&[Choice::NoProject(Some("w".into()))]).as_deref(),
+        showing(&[Choice::NoWorkspace]).as_deref(),
+        Some("No workspace")
+    );
+    assert_eq!(
+        showing(&[Choice::NoProject(Some("w".into()))]).as_deref(),
         Some("Studio / No project")
     );
     assert_eq!(
-        tag(&[Choice::NoProject(None)]).as_deref(),
+        showing(&[Choice::NoProject(None)]).as_deref(),
         Some("No workspace / No project")
     );
     for unknown in [
@@ -174,32 +177,33 @@ fn the_tag_names_one_choice_or_counts_them_by_kind() {
         Choice::NoProject(Some("gone".into())),
     ] {
         assert_eq!(
-            tag(&[unknown]).as_deref(),
+            showing(&[unknown]).as_deref(),
             Some("1 selected"),
             "a name is never made up"
         );
     }
-    assert_eq!(tag(&[project("a"), project("a")]).as_deref(), Some("app"));
     assert_eq!(
-        tag(&[project("a"), project("gone")]).as_deref(),
+        showing(&[project("a"), project("a")]).as_deref(),
+        Some("app")
+    );
+    assert_eq!(
+        showing(&[project("a"), project("gone")]).as_deref(),
         Some("2 projects")
     );
     assert_eq!(
-        tag(&[project("a"), Choice::NoProject(Some("w".into()))]).as_deref(),
-        Some("2 projects"),
-        "No project counts as a project"
+        showing(&[project("a"), Choice::NoProject(Some("w".into()))]).as_deref(),
+        Some("app and Studio / No project")
     );
     assert_eq!(
-        tag(&[workspace("w"), Choice::NoWorkspace]).as_deref(),
-        Some("2 workspaces"),
-        "No workspace counts as a workspace"
+        showing(&[workspace("w"), Choice::NoWorkspace]).as_deref(),
+        Some("Studio and No workspace")
     );
     assert_eq!(
-        tag(&[workspace("w"), project("d")]).as_deref(),
-        Some("2 selected")
+        showing(&[workspace("w"), project("d")]).as_deref(),
+        Some("Studio and dock")
     );
     assert_eq!(
-        tag(&[workspace("w"), project("a"), project("b")]).as_deref(),
+        showing(&[workspace("w"), project("a"), project("b")]).as_deref(),
         Some("Studio"),
         "a whole workspace takes in its projects"
     );
@@ -217,4 +221,22 @@ fn the_foot_counts_the_choices_that_count() {
         chosen(&[project("a"), project("b"), project("d")]).foot(&tree),
         "3 selected"
     );
+}
+
+#[test]
+fn four_named_workspaces_are_counted_rather_than_listing_their_names() {
+    let model = fleet(
+        ["Studio", "Workshop", "Garden", "Dock"]
+            .into_iter()
+            .map(|name| placed(alfonso(name, name), Some((name, name)), None))
+            .collect(),
+    );
+    let list = chosen(&[
+        workspace("Studio"),
+        workspace("Workshop"),
+        workspace("Garden"),
+        workspace("Dock"),
+    ]);
+    let tree = Tree::new(&model, None, &[]);
+    assert_eq!(list.showing(&tree).as_deref(), Some("4 workspaces"));
 }

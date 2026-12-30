@@ -187,6 +187,9 @@ impl Again {
 /// What the place has read and sent, shared by every window.
 #[derive(Default)]
 pub struct Held {
+    /// First reads of storage use, computers, and recent runs that have
+    /// either answered or failed. A retry need not hide the rest of the page.
+    side_answered: u8,
     opening_out: u8,
     opening_calls: u8,
     /// How backups stand, as the watch last said; none before it has.
@@ -223,6 +226,8 @@ pub struct Held {
     pub toggle: Option<Writing>,
     /// The restore start under way or refused, from the dialog.
     pub start: Option<Writing>,
+    /// Keep a lost copy's key even if somebody asks for another target next.
+    uncertain_copies: HashMap<(String, String), String>,
     /// The request key of the last restore start that went through, for the
     /// dialog that sent it.
     pub went_through: Option<String>,
@@ -262,6 +267,22 @@ pub struct Held {
 }
 
 impl Held {
+    pub fn page_ready(&self) -> bool {
+        (self.overview.is_some() || self.overview_failure.is_some())
+            && (self.points.is_some() || self.points_failure.is_some())
+            && (self.usage.is_some() || self.side_answered & 1 != 0)
+            && (self.computers.is_some() || self.side_answered & 2 != 0)
+            && (self.history.is_some() || self.side_answered & 4 != 0)
+    }
+
+    pub fn copy_uncertain(&self, restore: &Restore) -> bool {
+        restore.copy_contents().is_some_and(|contents| {
+            self.uncertain_copies
+                .keys()
+                .any(|(held, _)| held == &contents)
+        })
+    }
+
     /// The listing of `place`, as read so far.
     pub fn listing(&self, place: &Place) -> Option<&Listing> {
         self.listings.get(place)
@@ -433,6 +454,7 @@ fn call_with(
         return;
     };
     runtime.spawn(async move {
+        let options = alfonso_core::wire::operation_options(op, options, None);
         let result = conn.call(op, &params, options).await;
         deliver(&out, answer(result));
     });
@@ -755,7 +777,14 @@ pub fn start_restore(s: &mut App, point: Place, restore: Restore, name: String) 
         return None;
     }
     let about = restore.retry_identity();
-    let key = key_for(held.start.as_ref(), Action::Restore, &about);
+    let key = match restore.copy_contents() {
+        Some(contents) => held
+            .uncertain_copies
+            .get(&(contents, restore.target.clone()))
+            .cloned()
+            .unwrap_or_else(outbox::new_id),
+        None => key_for(held.start.as_ref(), Action::Restore, &about),
+    };
     s.data.backup.start = Some(Writing {
         action: Action::Restore,
         key: key.clone(),
@@ -905,8 +934,12 @@ fn arrivals(s: &mut App, now: f64) -> bool {
         }
         Shown::apply(&mut s.data.backup, |held| {
             let unread = held.older_unread();
+            let ready = held.page_ready();
+            held.side_answered |= opening & 7;
             held.note_read(&event, now);
-            let differs = apply(held, event, prompt.as_ref(), at) | (held.older_unread() != unread);
+            let differs = apply(held, event, prompt.as_ref(), at)
+                | (held.older_unread() != unread)
+                | (held.page_ready() != ready);
             changed |= differs;
             differs
         });
@@ -1047,10 +1080,22 @@ fn apply(held: &mut Held, event: Event, prompt: Prompt, now: Instant) -> bool {
                 return false;
             };
             writing.out = false;
+            if let Some(contents) = restore.copy_contents() {
+                let identity = (contents, restore.target.clone());
+                if result
+                    .as_ref()
+                    .is_err_and(|failure| failure.may_have_landed())
+                {
+                    held.uncertain_copies.insert(identity, key.clone());
+                } else if result.is_ok() {
+                    held.uncertain_copies.remove(&identity);
+                }
+            }
             match result {
                 Ok(started) => {
                     held.start = None;
                     held.went_through = Some(key);
+                    let copy = restore.copy_contents().is_some();
                     take_job(
                         held,
                         started.job_id,
@@ -1058,6 +1103,9 @@ fn apply(held: &mut Held, event: Event, prompt: Prompt, now: Instant) -> bool {
                         Some(name),
                         Some(restore.target),
                     );
+                    if let Some(job) = held.job.as_mut().filter(|_| copy) {
+                        job.copy = true;
+                    }
                 }
                 Err(failure) => {
                     if failure.code() == Some("restore_point_changed") {

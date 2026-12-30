@@ -33,6 +33,10 @@ pub(crate) mod live;
 pub(crate) mod results;
 pub(crate) mod review;
 
+pub(crate) const SCENES: &[crate::Scene] = &[("projects-removal-blocked-archived", |s| {
+    super::scenes::removal_stop(s, "blocked-archived")
+})];
+
 /// Whether Remove project… opens the review that also deletes the project's
 /// chats, memories and other records instead of the review that removes only
 /// the registration, where this computer serves it.
@@ -69,6 +73,7 @@ enum Stage {
     ReadyAfterSetup(Box<Plan>),
     Finished,
     Stopped(String),
+    Blocked { words: String, id: String },
     ReviewStopped(Stop),
 }
 
@@ -384,7 +389,13 @@ fn stopped(s: &App, failure: &Failure, sent: bool) -> Stage {
             words.push_str(&names.join(", "));
         }
     }
-    Stage::Stopped(words)
+    match failure {
+        Failure::InUse(ids) if ids.len() == 1 => Stage::Blocked {
+            words,
+            id: ids[0].clone(),
+        },
+        _ => Stage::Stopped(words),
+    }
 }
 
 pub(super) fn previewed(s: &mut App, number: u64, result: Result<Box<Plan>, Failure>) {
@@ -661,6 +672,17 @@ pub(crate) fn draw(s: &InWindow, opened: &Opened) -> Frame {
                 .on_press(dialog::close_pressed)
         }),
     );
+    let details_action = if project {
+        match &opened.stage {
+            Stage::ReviewStopped(Stop::Blocked { id: Some(id), .. })
+            | Stage::Blocked { id, .. } => review::details_button(s, id, opened.number, None),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    let opens_details = details_action.is_some();
+    foot.actions.extend(details_action);
     let line = |words: &str| {
         text(words.to_owned())
             .font(BODY)
@@ -698,7 +720,18 @@ pub(crate) fn draw(s: &InWindow, opened: &Opened) -> Frame {
             )
         }
         Stage::Stopped(words) => line(words),
-        Stage::ReviewStopped(stop) => line(&stop.text()),
+        Stage::Blocked { words, id } if project => {
+            line(&review::blocker_words(s, id).unwrap_or_else(|| words.clone()))
+        }
+        Stage::Blocked { words, .. } => line(words),
+        Stage::ReviewStopped(stop) => {
+            let words = match (project, stop) {
+                (true, Stop::Blocked { id: Some(id), .. }) => review::blocker_words(s, id),
+                _ => None,
+            }
+            .unwrap_or_else(|| stop.text());
+            line(&words)
+        }
         Stage::Finished => line(if project {
             "Project removed. No files were deleted."
         } else {
@@ -714,7 +747,7 @@ pub(crate) fn draw(s: &InWindow, opened: &Opened) -> Frame {
         },
         label: format!("{title}: {}", opened.name),
         ground: Ground::Flat(p.sheet),
-        focus_surface: true,
+        focus_surface: !opens_details,
         scroll: true,
         head: Head::new(s, title),
         body: col()

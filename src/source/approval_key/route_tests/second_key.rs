@@ -2,7 +2,6 @@
 //! and brought to a paired computer, over which connection, and that none of
 //! it goes before it may.
 
-use alfonso_core::permission_sign::offer_for_tests;
 use alfonso_core::second_key::{FILE, Served};
 
 use super::*;
@@ -30,7 +29,7 @@ impl HereLink for Computer {
     }
 
     fn call(&self, step: Step, plan: LocalPlan, epoch: u64) -> Call<'_> {
-        if step == Step::SecondKey {
+        if matches!(step, Step::SecondKey | Step::VaultSign) {
             return self.second.call(step, plan, epoch);
         }
         let answer = match step {
@@ -51,7 +50,6 @@ struct Pair {
     vm: Arc<Recorder>,
     first: String,
     _link: LinkControl,
-    _offered: alfonso_core::permission_sign::Offered,
 }
 
 /// The paired computer's answers: this desktop's approval key counts there
@@ -81,7 +79,6 @@ fn answers(vm: &Recorder, first: Option<&str>, second: Option<&str>) {
 /// This computer with its approval key registered, paired with one whose
 /// answers `answers` gives, both with services that know a second key.
 fn pair(there: impl FnOnce(&Recorder, &str, &Services)) -> Pair {
-    let offered = offer_for_tests(true);
     let (memory, first) = store(Kept::Found);
     let first = first.unwrap();
     let here = Arc::new(Computer {
@@ -111,7 +108,6 @@ fn pair(there: impl FnOnce(&Recorder, &str, &Services)) -> Pair {
         vm,
         first,
         _link: link,
-        _offered: offered,
     }
 }
 
@@ -248,4 +244,87 @@ fn a_computer_that_cant_take_it_is_never_asked() {
         assert_eq!(w.there(STATUS_THERE), (0, 0), "{}", w.first);
         assert_eq!(w.there(REGISTER_THERE), (0, 0));
     }
+}
+
+#[test]
+fn a_paired_cards_tap_key_waits_for_a_second_press_before_signing() {
+    use crate::{dialog::one_holder::By, panes::ask_dialog, screen_tests};
+    use alfonso_core::permission_sign::samples::cards;
+    use alfonso_core::wire::consent::{self, Update};
+    use rune::{Key, KeyEvent, Mods, PhysicalInput, PhysicalKeyCode};
+
+    let mut w = pair(|vm, first, second| answers(vm, Some(first), Some(&second.fingerprint())));
+    let services = w.here.second.clone();
+    w.rt.update(move |s, _| s.data.approval_keys.second.played = Some(services));
+    w.until("second key can be set up", |w| {
+        let keys = &w.rt.state.data.approval_keys;
+        keys.registration.signing_key().is_some_and(|first| {
+            keys.second
+                .rules
+                .offer(first.approval_key(), TEST_CLOCK)
+                .is_some()
+        })
+    });
+    w.yes();
+    w.until("second key registered there", |w| {
+        w.there(REGISTER_THERE).0 == 1
+    });
+
+    let sent = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let wire = sent.clone();
+    let card = consent::card(&cards::served(&cards::tapped("option"))).unwrap();
+    let id = card.id.clone();
+    w.rt.update(move |s, tx| {
+        s.test_clock.as_ref().unwrap().set(cards::NOW);
+        s.model.now = cards::NOW;
+        s.data
+            .approval_keys
+            .shared_description(Some((1, HERE.into())));
+        s.panes.ask_dialog.approval_wire = Some(Box::new(move |request| {
+            wire.borrow_mut()
+                .push(serde_json::from_slice::<Value>(request.body()).unwrap());
+            None
+        }));
+        s.data.approvals.apply_there(VM, Update::All(vec![card]));
+        s.model.asks = crate::source::model(&s.data, s.model.now).asks;
+        assert!(ask_dialog::open(s, By::Press(tx), &id));
+    });
+    screen_tests::read_card(&mut w.rt);
+    w.until("the paired lasting answer is offered", |w| {
+        w.rt.elements()
+            .iter()
+            .any(|e| !e.exiting && e.key.as_deref() == Some("option-2") && e.focusable)
+    });
+    w.here.second.asked();
+    let _ = crate::gate::take_authorized();
+    let press = |rt: &mut Runtime<App>| {
+        for pressed in [true, false] {
+            rt.physical_key_input(
+                PhysicalInput::Key {
+                    key: PhysicalKeyCode::Digit2,
+                    mods: Mods::default(),
+                    text: None,
+                    consumed_mods: Mods::default(),
+                    pressed,
+                    repeat: false,
+                },
+                KeyEvent::from(Key::Text("2".into())),
+                Some('2'),
+            );
+            rt.frame(0.);
+        }
+    };
+    press(&mut w.rt);
+    assert!(sent.borrow().is_empty());
+    assert!(w.here.second.asked().is_empty());
+    assert!(crate::gate::take_authorized().is_empty());
+    assert!(screen_tests::rect_of(&w.rt, "option-2-tag").is_some());
+    press(&mut w.rt);
+    w.until("one signed answer", |_| sent.borrow().len() == 1);
+    assert_eq!(w.here.second.asked(), ["approver.tap_sign"]);
+    assert_eq!(sent.borrow().len(), 1);
+    assert_eq!(
+        sent.borrow()[0]["params"]["grantSignatures"][0]["signer"],
+        w.here.second.fingerprint()
+    );
 }

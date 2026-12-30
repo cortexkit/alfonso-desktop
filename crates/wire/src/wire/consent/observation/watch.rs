@@ -29,6 +29,11 @@ pub(in crate::wire::consent) enum WatchEvent {
 }
 
 impl WatchDelivery {
+    /// Only a new full list can replace the cards from an old declaration.
+    pub fn is_full_list(&self) -> bool {
+        matches!(self.event, WatchEvent::All(_))
+    }
+
     /// The local consumer epoch at subscription; paired deliveries have none.
     pub fn epoch(&self) -> Option<u64> {
         self.epoch

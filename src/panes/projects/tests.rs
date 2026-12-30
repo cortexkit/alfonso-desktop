@@ -943,6 +943,42 @@ fn a_long_purpose_takes_only_the_space_after_the_alfonsos_name() {
 }
 
 #[test]
+fn projects_archived_head_is_listed_without_a_live_status() {
+    let mut rt = window_of((1400., 1000.));
+    rt.update(|s, _| scenes::scene(s, "project"));
+    settle(&mut rt, 3);
+    assert!(top_of(&rt, "Head · Archived").is_none());
+    rt.update(|s, _| {
+        let id = s
+            .data
+            .fleet
+            .agents
+            .values()
+            .find(|row| row.display_name == "Mae")
+            .unwrap()
+            .agent_id
+            .clone();
+        s.data.places.by_agent.insert(
+            id.clone(),
+            crate::chat::scenes::archived::place(&id, "mae-file", None),
+        );
+    });
+    let until = Instant::now() + Duration::from_secs(5);
+    while top_of(&rt, "Head · Archived").is_none() {
+        assert!(
+            Instant::now() < until,
+            "the archived status did not reach the project row"
+        );
+        rt.frame(0.);
+    }
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|e| e.label.as_deref() == Some("Show Fonso Mae, head, archived"))
+    );
+}
+
+#[test]
 fn projects_detail_parts_and_workspace_rows_follow_their_order() {
     let mut rt = window_of((1400., 1000.));
     let positions = |rt: &Runtime<App>, keys: &[&str]| {

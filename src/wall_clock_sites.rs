@@ -32,6 +32,24 @@ const SITES: &[(&str, &str, usize, &str)] = &[
         "Stamp a message that stays here because its Fonso is on another computer.",
     ),
     (
+        "src/panes/computers/removal.rs",
+        ".and_then(|flow| flow.confirm_drawn(true, crate::state::now_ms()))",
+        2,
+        "Whether the service's end time of a device's removal has passed when the person presses.",
+    ),
+    (
+        "src/source/computer_removal/live.rs",
+        "let now = crate::state::now_ms();",
+        2,
+        "The same end time, checked again before the removal is sent.",
+    ),
+    (
+        "src/source/computer_removal/live.rs",
+        "let now_ms = crate::state::now_ms();",
+        2,
+        "Judge the end time that a reply about a removal names.",
+    ),
+    (
         "crates/wire/src/wire/picture_cache.rs",
         "self.tidy(SystemTime::now());",
         2,
@@ -48,6 +66,12 @@ const SITES: &[(&str, &str, usize, &str)] = &[
         "file.set_modified(SystemTime::now() - ago).unwrap();",
         1,
         "A test's saved picture that was last used a while ago.",
+    ),
+    (
+        "src/creatures/disk.rs",
+        "SystemTime::now()",
+        1,
+        "Compare and update creature cache file times on the cache thread; never shown.",
     ),
     (
         "src/panes/ask_dialog/approval_view/access.rs",

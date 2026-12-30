@@ -194,6 +194,27 @@ pub(crate) fn standalone(s: &mut App, path: &str, line: Option<u32>) {
     open(s, file(path, line, path == MARKDOWN_PATH), None);
 }
 
+/// A scene and a window test read held bytes, never the named disk file.
+pub(crate) fn sample_call_file(s: &mut App, path: &str, bytes: Vec<u8>) {
+    s.documents
+        .samples
+        .insert(path.into(), Reply::File(bytes.into()));
+}
+
+#[cfg(test)]
+pub(crate) fn sample_call_file_missing(s: &mut App, path: &str) {
+    let (words, retry) = super::rules::file_failure(alfonso_core::wire::files::Failure::Missing);
+    s.documents
+        .samples
+        .insert(path.into(), Reply::Failed(words, retry));
+}
+
+pub(crate) fn call_file(s: &mut App, path: &str, anchor: super::rules::line_anchor::Anchor) {
+    let window = s.windows.first_id();
+    let view = super::call_file_reader(s, path.into(), Some(anchor));
+    super::cover(s, window, view, None);
+}
+
 pub(crate) fn open_in_menu(s: &mut App) {
     standalone(s, MARKDOWN_PATH, None);
     super::outside::show_menu(s, s.windows.first_id(), Some(Ok(sample_apps())));

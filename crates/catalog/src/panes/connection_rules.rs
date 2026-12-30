@@ -122,7 +122,7 @@ pub const DEFAULT: &str = "Default";
 pub const SAME_AS_OTHERS: &str = "Same as other actions";
 pub const ADD_A_RULE: &str = "Add a rule\u{2026}";
 pub const NO_RULES: &str = "No rules. Every call follows the setting above.";
-pub const RULES_NOTE: &str = "A rule decides one address, one site or one whole action, whatever the setting above says. The most exact rule wins, and \u{201c}Not allowed\u{201d} wins a tie. A blocked action stays blocked.";
+pub const RULES_NOTE: &str = "A rule decides one address, one site or one whole action, whatever the setting above says. \u{201c}Not allowed\u{201d} always wins; otherwise the most exact rule decides. A blocked action stays blocked.";
 pub const ALLOWED: &str = "Allowed";
 pub const NOT_ALLOWED: &str = "Not allowed";
 pub const REVOKE: &str = "Revoke";
@@ -131,8 +131,7 @@ pub const UNAVAILABLE: &str = "Unavailable";
 /// On a permission that has no effect while a "Don't allow" covers it.
 pub const STOPPED: &str = "Stopped by a \u{201c}Don\u{2019}t allow\u{201d}";
 /// Under a rule that counts on several computers.
-pub const SHARED: &str =
-    "Counts on your other computers, too. Change it in Settings \u{2192} Permissions.";
+pub const SHARED: &str = "Counts on your other computers, too. Change it in Permissions.";
 pub const UNAVAILABLE_SETTING: &str = "Unavailable · Saved setting: Allow";
 pub const CHOOSE_ANOTHER: &str = "This action is unavailable. Choose another action.";
 pub const NOTHING_YET: &str = "Nothing yet. Each time a Fonso uses this connection, it shows here.";
@@ -468,12 +467,9 @@ pub fn rule_row(rule: &Rule, name: &dyn Fn(&str) -> Option<String>) -> RuleRow {
 pub fn omitted(count: u64) -> Option<String> {
     match count {
         0 => None,
-        1 => Some(
-            "1 more rule isn\u{2019}t shown here. Settings \u{2192} Permissions lists them all."
-                .into(),
-        ),
+        1 => Some("1 more rule isn\u{2019}t shown here. Permissions lists them all.".into()),
         n => Some(format!(
-            "{n} more rules aren\u{2019}t shown here. Settings \u{2192} Permissions lists them all."
+            "{n} more rules aren\u{2019}t shown here. Permissions lists them all."
         )),
     }
 }
@@ -667,15 +663,13 @@ pub const DONT_ALLOW: &str = "Don\u{2019}t allow";
 pub const WHO: &str = "Who";
 pub const WHAT: &str = "What";
 pub const TO: &str = "To";
-pub const RULE: &str = "Rule";
 pub const CHOOSE: &str = "Choose\u{2026}";
 pub const ANY_ALFONSO: &str = "Any Fonso";
 pub const EVERY_ACTION: &str = "Every action";
-pub const ANYONE_AT_DOMAIN: &str = "Anyone at this domain";
-pub const LEFT_EMPTY: &str = "Left empty, the rule covers every call of this action.";
 pub const CHOOSE_WHO: &str = "Choose who this rule is for.";
 pub const ALREADY_THERE: &str = "That rule is already there.";
-pub const FORBIDS_NOTE: &str = "A rule that only forbids is saved without asking.";
+pub const ADD_RULE: &str = "Add rule";
+pub const APPROVALS_NOT_SET_UP: &str = "Approvals aren\u{2019}t set up yet.";
 
 /// Who a new rule is for.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -688,9 +682,9 @@ pub enum Who {
 /// The line an answer leaves on the form.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AddLine {
-    /// Grey, under the sentence: nothing went wrong.
+    /// Quiet footer status: nothing went wrong.
     Quiet(String),
-    /// Red, under the sentence.
+    /// A refusal in the footer, or a notice about an earlier shared rule.
     Danger(String),
     /// Red, under the field, which is marked too: the value was refused.
     Field(String),
@@ -706,7 +700,7 @@ pub struct AddForm {
     pub who: Option<Who>,
     /// The action, or `*` for every action.
     pub what: String,
-    /// The switch: the value is a domain, and covers anyone at it.
+    /// The tick: the value is a domain, and covers anyone at it.
     pub domain: bool,
     /// The write on its way, by its number, with the value it named.
     sending: Option<(u64, String)>,
@@ -745,12 +739,26 @@ pub fn what_choices(listed: Option<&Listed>) -> Vec<(String, String)> {
     choices
 }
 
-/// The field's placeholder for a target of `kind`.
-pub fn placeholder(kind: &str) -> &'static str {
-    match kind {
-        "web.host" => "Site",
-        _ => "Address",
-    }
+/// Extracts a domain for the tick's label, without validating or changing the
+/// value sent to Service Connections. Only the service can refuse a shared domain.
+pub fn domain_tick(kind: &str, typed: &str) -> (String, bool) {
+    let value = typed.trim();
+    let address_domain = value.rsplit_once('@').map(|(_, domain)| domain);
+    let site = (kind == "web.host")
+        .then(|| url::Url::parse(value).ok())
+        .flatten();
+    let domain = site
+        .as_ref()
+        .and_then(url::Url::domain)
+        .or(address_domain)
+        .unwrap_or(value);
+    let complete = matches!(url::Host::parse(domain), Ok(url::Host::Domain(host))
+    if host.contains('.') && host.split('.').all(|label| {
+        !label.is_empty() && !label.starts_with('-') && !label.ends_with('-')
+            && label.bytes().all(|ch| ch.is_ascii_alphanumeric() || ch == b'-')
+    }));
+    let domain = if complete { domain } else { "this domain" };
+    (format!("Everyone at {domain}"), complete)
 }
 
 fn policy<'a>(listed: Option<&'a Listed>, action: &str) -> Option<&'a Policy> {
@@ -785,6 +793,20 @@ impl AddForm {
             .targets
             .first()
             .map(String::as_str)
+    }
+
+    /// The empty field covers every target; name its kind when the action has
+    /// reviewed wording, rather than describing an unreviewed target as an address.
+    pub fn placeholder(&self, listed: Option<&Listed>) -> &'static str {
+        match policy(listed, &self.what)
+            .filter(|policy| policy.words.is_some())
+            .and_then(|policy| policy.targets.first())
+            .map(String::as_str)
+        {
+            Some("web.host") => "Every site",
+            Some("email") => "Every address",
+            _ => "Everyone",
+        }
     }
 
     /// The target `typed` names; none while the field is empty, when the
@@ -827,7 +849,7 @@ impl AddForm {
         })
     }
 
-    /// The sentence the person reads before adding: what will be saved,
+    /// The Add rule button's spoken description: what will be saved,
     /// built from the served words. None until Who is chosen.
     pub fn sentence(
         &self,
@@ -872,25 +894,6 @@ impl AddForm {
             (RuleEffect::Deny, None) => format!("No Fonso may {verb}."),
             (RuleEffect::Deny, Some(who)) => format!("{who} may not {verb}."),
         })
-    }
-
-    /// The line under the sentence that says whether adding asks for this
-    /// computer's check.
-    pub fn note(&self) -> String {
-        match self.effect {
-            RuleEffect::Allow => {
-                format!("An allow rule asks you to {}.", computer_check::VERIFY_MID)
-            }
-            RuleEffect::Deny => FORBIDS_NOTE.into(),
-        }
-    }
-
-    /// The button's words.
-    pub fn button(&self) -> String {
-        match self.effect {
-            RuleEffect::Allow => computer_check::verify_to("Add rule"),
-            RuleEffect::Deny => "Add rule".into(),
-        }
     }
 
     /// Something on the form changed: the last answer's line no longer

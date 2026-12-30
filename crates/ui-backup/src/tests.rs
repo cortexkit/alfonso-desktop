@@ -27,6 +27,7 @@ use alfonso_desktop::test_support::{
 };
 
 mod at_rest;
+mod calmer;
 mod cannot_ask;
 mod commands;
 mod dialogs;
@@ -167,7 +168,7 @@ fn backup_rest_draws_how_backups_stand_from_the_samples() {
             // The v5 overview's recovery copy is sealed with the vault's
             // recovery key; the old code's card is gone.
             "Recovery",
-            "If you lose all your computers, you will need your recovery key\u{2019}s 24 words to get these backups back. Alfonso can\u{2019}t do that yet. While one of your computers still runs, a new one can use them from there.",
+            "Keep your recovery key safe. If you lose all your computers, it brings these backups back, with a later version of CortexKit.",
         ],
     );
     assert!(!shows(&rt, "Recovery code"));
@@ -220,9 +221,8 @@ fn backup_opened_lists_the_parts_with_restore() {
         &rt,
         &[
             "Today 08:00",
-            "Example computer · manual backup · 1 item",
+            "Example computer",
             "tree",
-            "2 items",
             "96 KB",
             "Export\u{2026}",
             "The newest restore point can\u{2019}t be deleted.",
@@ -259,7 +259,7 @@ fn backup_narrow_stands_in_one_column_and_keeps_its_names() {
         let [x, y, w, h] = boxed(&rt, "opened").unwrap();
         for words in [
             "Today 08:00",
-            "Example computer \u{b7} manual backup \u{b7} 1 item",
+            "Example computer",
             "tree",
             "The newest restore point can\u{2019}t be deleted.",
         ] {
@@ -479,6 +479,7 @@ struct Engram {
     points: Arc<Mutex<Option<&'static str>>>,
     point_reply: Arc<Mutex<Option<Value>>>,
     browse_replies: Arc<Mutex<Option<(Value, Value)>>>,
+    entry_pages: Arc<Mutex<std::collections::VecDeque<Answer>>>,
     /// The reads engram refuses for now.
     refuses: Arc<Mutex<Vec<Op>>>,
     /// Whether the restore points go on past the first page, and the code
@@ -527,7 +528,10 @@ fn points_page(second: bool) -> Vec<u8> {
 /// The recorded folder as the first of two pages, or one more file on the
 /// second.
 fn files_page(second: bool) -> Vec<u8> {
-    let mut page: Value = serde_json::from_slice(&scenes::v5_reply("browse-children")).unwrap();
+    let mut page: Value = serde_json::from_slice(&scenes::project_listing(scenes::v5_reply(
+        "browse-children",
+    )))
+    .unwrap();
     let result = &mut page["result"];
     if second {
         result["items"].as_array_mut().unwrap().truncate(1);
@@ -576,6 +580,12 @@ impl Engram {
                     Op::BackupList => Ok(scenes::v5_reply(
                         engram.points.lock().unwrap().unwrap_or("restore-points"),
                     )),
+                    Op::BackupBrowse
+                        if params.get("entry").is_none()
+                            && !engram.entry_pages.lock().unwrap().is_empty() =>
+                    {
+                        engram.entry_pages.lock().unwrap().pop_front().unwrap()
+                    }
                     Op::BackupBrowse if engram.browse_replies.lock().unwrap().is_some() => {
                         let replies = engram.browse_replies.lock().unwrap();
                         let (entries, children) = replies.as_ref().unwrap();
@@ -587,8 +597,11 @@ impl Engram {
                         Ok(serde_json::to_vec(reply).unwrap())
                     }
                     Op::BackupBrowse if params.get("entry").is_none() => {
-                        let mut body: Value =
-                            serde_json::from_slice(&reply("browse-entries")).unwrap();
+                        let mut body: Value = serde_json::from_slice(&scenes::project_listing(
+                            reply("browse-entries"),
+                        ))
+                        .unwrap();
+                        body["result"]["items"][0]["kind"] = json!("repo");
                         body["result"]["items"][0]["restoreOptions"][0]["params"]["generation"] =
                             params["generation"].clone();
                         Ok(serde_json::to_vec(&body).unwrap())
@@ -601,7 +614,9 @@ impl Engram {
                             None => Ok(files_page(next)),
                         }
                     }
-                    Op::BackupBrowse => Ok(scenes::v5_reply("browse-children")),
+                    Op::BackupBrowse => {
+                        Ok(scenes::project_listing(scenes::v5_reply("browse-children")))
+                    }
                     Op::BackupJobWatch => Ok(reply("job-watch-terminal")),
                     _ => engram.writes.lock().unwrap().remove(0),
                 }
@@ -1055,10 +1070,10 @@ fn backup_keys_open_a_point_a_folder_and_go_back() {
     assert_eq!(
         engram.sent(Op::BackupBrowse)[1],
         json!({"computer": "00000000000000000000000000000001", "generation": 1,
-               "entry": "configs/tree", "limit": 50})
+               "entry": "repo/configs/tree", "limit": 50})
     );
     press(&mut rt, Key::Escape);
-    until(&mut rt, |rt| shows(rt, "2 items"));
+    until(&mut rt, |rt| shows(rt, "tree") && !shows(rt, "data.bin"));
     press(&mut rt, Key::Escape);
     until(&mut rt, |rt| boxed(rt, "points").is_some());
     // On the list, Esc is the window's: the pane doesn't take it.
@@ -1204,7 +1219,7 @@ fn backup_restore_starts_once_and_the_job_line_follows_it_to_its_end() {
             .ends_with(std::path::Path::new("Restored").join("tree 2027-01-15")),
         "{target}"
     );
-    assert_eq!(sent[0]["paths"], json!(["configs/tree"]));
+    assert_eq!(sent[0]["paths"], json!(["repo/configs/tree"]));
     assert_eq!(sent[0]["device"], "00000000000000000000000000000001");
     assert_eq!(sent[0]["generation"], 1);
     assert_eq!(

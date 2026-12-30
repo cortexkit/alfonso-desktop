@@ -6,7 +6,7 @@ use crate::wire::conn::PairedFailure;
 use crate::wire::connectors::{Kind, State};
 use crate::wire::sync::Candidate;
 
-const PHONE: &[u8] = fixture_bytes!("manage-phone-v1.2-pretag/cases.json");
+const PHONE: &[u8] = fixture_bytes!("manage-phone-v1.2/cases.json");
 const DESKTOP: &[u8] = fixture_bytes!("manage-desktop-v1-pretag/cases.json");
 
 const METHODS: [&str; 5] = [

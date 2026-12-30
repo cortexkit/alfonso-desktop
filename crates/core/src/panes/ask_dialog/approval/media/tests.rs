@@ -9,7 +9,7 @@ fn recorded(case: &str) -> Value {
     serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
 }
 
-fn projected(reply: &Value) -> Card {
+fn projected(reply: &Value) -> Quote {
     let card = consent::card(reply).unwrap();
     show(card.spend_scope.as_ref().unwrap(), |scope, id| {
         match (scope, id) {
@@ -24,32 +24,25 @@ fn projected(reply: &Value) -> Card {
 }
 
 #[test]
-fn a_default_an_explicit_rule_and_an_ordinary_limit_are_distinct() {
+fn a_quote_shows_its_reserve_and_a_limit_shows_what_is_left() {
     let default = projected(&recorded("default-ask"));
     assert_eq!(default.headline, "CMO wants to make one 10-second video");
     assert_eq!(default.project.as_deref(), Some("Launch"));
     assert_eq!(default.model, "example-model · example-provider");
-    assert_eq!(default.estimate, "$1.12");
-    assert_eq!(default.reserve.as_deref(), Some("· $1.68 to reserve"));
+    assert_eq!(default.cost, "About $1.12");
     assert_eq!(
-        default.terms,
-        "Approve once covers this request only. The provider may charge more than $1.68."
-    );
-    assert_eq!(
-        default.reason,
-        "No allowance set · Ask every time (default)"
+        default.reserve.as_deref(),
+        Some("$1.68 is reserved. The provider may charge more.")
     );
     assert!(default.crossings.is_none());
     let ask = projected(&recorded("rule-ask"));
-    assert_eq!(ask.reason, "Launch · Video · Ask every time");
+    assert!(ask.crossings.is_none());
     let ordinary = projected(&recorded("ordinary-limit-only"));
-    assert_eq!(ordinary.reason, "Spending limit");
+    assert_eq!(ordinary.cost, "$1.12");
     assert_eq!(ordinary.reserve, None);
-    assert_eq!(ordinary.terms, "Approve once covers this request only.");
-    assert_eq!(
-        ordinary.crossings.unwrap().lines,
-        ["All paid usage · Spending limit: $1.00 left of $1 today."]
-    );
+    let crossings = ordinary.crossings.unwrap();
+    assert_eq!(crossings.heading, "This goes over a spending limit.");
+    assert_eq!(crossings.lines, ["All paid usage: $1.00 left of $1 today."]);
     let card = consent::card(&recorded("overall-limit")).unwrap();
     assert!(
         show(card.spend_scope.as_ref().unwrap(), |_, _| panic!(
@@ -62,14 +55,17 @@ fn a_default_an_explicit_rule_and_an_ordinary_limit_are_distinct() {
 #[test]
 fn the_request_carries_both_allowances_and_the_crossed_ordinary_limit() {
     let shown = projected(&recorded("allowance-exhausted"));
-    assert_eq!(shown.reason, "CMO · Video · One-off $2");
     let crossings = shown.crossings.unwrap();
+    assert_eq!(
+        crossings.heading,
+        "This goes over several allowances and limits."
+    );
     assert_eq!(
         crossings.lines,
         [
             "CMO · Video: $0.32 left of $2.",
             "Launch · All generated media: $1.32 left of $3 this month.",
-            "All paid usage · Spending limit: $0.32 left of $2 today.",
+            "All paid usage: $0.32 left of $2 today.",
         ]
     );
 }
@@ -119,16 +115,15 @@ fn ordinary_limits_next_to_an_allowance_name_their_own_targets() {
         scoped("project", "another-project"),
     ]);
     let shown = projected(&reply);
-    assert_eq!(shown.reason, "CMO · Video · One-off $2");
     let rows = shown.crossings.unwrap().lines;
     assert_eq!(rows.len(), 6);
     assert_eq!(
         rows[2..],
         [
-            "CMO · Spending limit: $0.32 left of $2 today.",
-            "Launch · Spending limit: $0.32 left of $2 today.",
-            "Studio · Spending limit: $0.32 left of $2 today.",
-            "Unknown project · Spending limit: $0.32 left of $2 today.",
+            "CMO: $0.32 left of $2 today.",
+            "Launch: $0.32 left of $2 today.",
+            "Studio: $0.32 left of $2 today.",
+            "Unknown project: $0.32 left of $2 today.",
         ]
     );
 }
@@ -148,18 +143,11 @@ fn each_limit_names_its_own_scope_even_while_the_deciding_rule_asks() {
     unknown["scope"] = json!("new_scope");
     media["limits"] = json!([limit, monthly, unknown]);
     let shown = projected(&reply);
-    assert_eq!(shown.reason, "Launch · Video · Ask every time");
     let rows = shown.crossings.unwrap().lines;
     assert_eq!(rows.len(), 5);
-    assert_eq!(rows[2], "Studio · Spending limit: $0.32 left of $2 today.");
-    assert_eq!(
-        rows[3],
-        "Studio · Spending limit: $0.32 left of $2 this month."
-    );
-    assert_eq!(
-        rows[4],
-        "Unknown scope · Spending limit: $0.32 left of $2 this month."
-    );
+    assert_eq!(rows[2], "Studio: $0.32 left of $2 today.");
+    assert_eq!(rows[3], "Studio: $0.32 left of $2 this month.");
+    assert_eq!(rows[4], "Unknown scope: $0.32 left of $2 this month.");
 }
 
 #[test]
@@ -171,17 +159,16 @@ fn subcent_quotes_do_not_show_zero_or_round_a_reservation_down() {
     let mut reply = recorded("default-ask");
     reply["result"]["scope"]["media"]["max_cost_nanos"] = json!(1_120_000_001);
     let card = projected(&reply);
-    assert_eq!(card.reserve.as_deref(), Some("· $1.120000001 to reserve"));
+    assert_eq!(card.cost, "About $1.12");
     assert_eq!(
-        card.terms,
-        "Approve once covers this request only. The provider may charge more than $1.120000001."
+        card.reserve.as_deref(),
+        Some("$1.120000001 is reserved. The provider may charge more.")
     );
 }
 
 #[test]
 fn a_quote_equal_to_the_reservation_is_shown_once() {
     let card = projected(&recorded("scoped-limit"));
-    assert_eq!(card.estimate, "$1.12");
+    assert_eq!(card.cost, "$1.12");
     assert_eq!(card.reserve, None);
-    assert_eq!(card.terms, "Approve once covers this request only.");
 }

@@ -190,11 +190,11 @@ fn wait_takes_every_size_of_each_pinned_type_at_once() {
 }
 
 #[test]
-fn a_stored_folded_paper_creature_draws_independently_of_the_picker() {
-    // A paired computer can choose a newer type before this picker lists it.
+fn a_folded_paper_creature_is_offered_last_and_drawn_without_a_shadow() {
     let kind = "creature.folded-paper";
-    assert!(avatar_kind(kind).is_none());
-    assert_eq!(avatar::types().len(), 7);
+    let offered = avatar::types();
+    assert_eq!(offered.len(), 8);
+    assert_eq!(offered.last().unwrap().wire, kind);
     let saved = fixtures::stored(fixtures::GENOME_B, kind, 1);
     let prepared = Prepared::read(&saved).unwrap();
     let genome = hex::decode(saved.genome.trim()).unwrap();
@@ -224,6 +224,20 @@ fn a_stored_folded_paper_creature_draws_independently_of_the_picker() {
             image.pixels == expected.pixels,
             "paper animals have no ground shadow"
         );
+    }
+}
+
+/// It is drawn before it is offered, so that every app can show it by then. Its
+/// pattern has no face: only the outline says how the Fonso is.
+#[test]
+fn an_abstract_avatar_is_drawn_but_not_offered_and_its_outline_shows_the_mood() {
+    let kind = "creature.abstract";
+    assert!(avatar::types().iter().all(|offered| offered.wire != kind));
+    let saved = fixtures::stored(fixtures::GENOME_B, kind, 1);
+    let prepared = Prepared::read(&saved).unwrap();
+    for size in [24, 92] {
+        let at = |mood| prepared.image(mood, size).unwrap().pixels;
+        assert!(at(Mood::Neutral) != at(Mood::Sleepy), "at {size}");
     }
 }
 
@@ -315,6 +329,39 @@ fn an_unknown_avatar_type_draws_nothing_and_logs_once() {
 #[test]
 fn an_unknown_avatar_version_draws_nothing_and_logs_once() {
     assert!(rejection(avatar::WILD, 99)[0].contains("unsupported avatar version 99"));
+}
+
+#[test]
+fn a_new_creature_that_cant_be_drawn_doesnt_leave_the_old_one_standing() {
+    let (mut model, mut genomes) =
+        fixtures::fleet(vec![fixtures::stored(fixtures::GENOME_B, avatar::WILD, 2)]);
+    let mut creatures = cache(true);
+    assert!(creatures.ensure(&model, &genomes, None, None));
+    let drawn = |creatures: &Creatures, model: &Model| {
+        matches!(
+            creatures.of(&model.agents[0], Mood::Neutral, Source::Live, 24.),
+            Drawn::Picture(_)
+        )
+    };
+    assert!(drawn(&creatures, &model));
+
+    model.agents[0].creature = Some("next".into());
+    assert!(
+        drawn(&creatures, &model),
+        "the old one stays while the new one is made"
+    );
+    genomes.by_agent.insert(
+        model.agents[0].id.clone(),
+        (
+            "next".into(),
+            fixtures::stored(fixtures::GENOME_B, "creature.unknown", 2),
+        ),
+    );
+    creatures.ensure(&model, &genomes, None, None);
+    assert!(matches!(
+        creatures.of(&model.agents[0], Mood::Neutral, Source::Live, 24.),
+        Drawn::Cannot
+    ));
 }
 
 #[test]

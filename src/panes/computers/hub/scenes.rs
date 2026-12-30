@@ -160,7 +160,9 @@ fn show(s: &mut App, scene: Scene, narrow: bool) {
         pairing.change(generation, |session| {
             session.window = Some(4294967297);
             session.expires_at = Some(now + 292_000);
-            session.step = Step::Waiting;
+            session.step = Step::Waiting {
+                peer_still_paired: false,
+            };
         });
     }
 }

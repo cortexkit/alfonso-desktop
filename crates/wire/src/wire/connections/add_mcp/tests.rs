@@ -93,7 +93,7 @@ fn checked(change: impl FnOnce(&mut Add<'_>)) -> Result<Request, Invalid> {
 fn each_recorded_add_is_sent_byte_for_byte_and_waits_for_the_check() {
     let adds = adds();
     let two_picks = sample(fixture_bytes!(
-        "connections-app-v1.17/mcp-add-two-picks.json"
+        "plexus-0.1.23-pretag/connections-app-v1/mcp-add-two-picks.json"
     ));
     let none = Vec::new();
     let two = ids(&["two-picks-ada", "two-picks-bo"]);
@@ -155,10 +155,6 @@ fn each_recorded_add_is_sent_byte_for_byte_and_waits_for_the_check() {
     );
     // Service Connections may wait 290 seconds for this computer's check.
     assert_eq!(options().timeout, Duration::from_secs(300));
-    assert_eq!(
-        options().timeout,
-        crate::wire::confirmation_options().timeout
-    );
 }
 
 /// How this app meets one recorded add that Service Connections refused.

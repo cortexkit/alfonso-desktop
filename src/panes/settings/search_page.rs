@@ -485,14 +485,6 @@ fn open(
     tx: &mut Tx,
 ) {
     // A match found before the Remote Builds rule hid it opens nothing.
-    let module = match &found.goal {
-        Goal::Page(page) => page.listed_module(),
-        Goal::Setting { module, .. } => Some(module.as_str()),
-        Goal::Control(_) => None,
-    };
-    if let Some(module) = module {
-        super::settle_proof(s, module);
-    }
     let state = &s.data.settings;
     if !super::visibility(s).goal_allowed(state, &found.goal)
         && rules::Visibility::new(true).goal_allowed(state, &found.goal)

@@ -45,15 +45,6 @@ fn said(name: &str) -> (AllComputers, Instant) {
 }
 
 #[test]
-fn it_is_off() {
-    assert!(!OFFERED && !offered());
-    let on = offer_for_tests(true);
-    assert!(offered());
-    drop(on);
-    assert!(!offered());
-}
-
-#[test]
 fn the_form_is_asked_about_once_it_stood_unchanged_for_a_while() {
     let start = Instant::now();
     let mut all = AllComputers::default();
@@ -158,7 +149,10 @@ fn the_block_says_where_the_rule_counts() {
         Block::HereOnly(Some(until))
     );
     assert_eq!(says("prepare-only-this-computer", Signs::Yes), Block::Empty);
-    assert_eq!(EVERYWHERE, "Counts on all your computers.");
+    assert_eq!(
+        EVERYWHERE,
+        "On all your computers \u{b7} Until you remove it"
+    );
     assert_eq!(HERE_ONLY, "Counts on this computer only.");
     let said = |from, now| here_only(from, now, Zone::Utc);
     let day = 24 * 60 * 60 * 1000;

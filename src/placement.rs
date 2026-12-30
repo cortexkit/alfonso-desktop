@@ -1163,6 +1163,7 @@ pub(super) fn close_or_quit(s: &mut App, tx: &mut rune::Tx) {
         forget_window(s, key);
     } else if !rune::quitting() && s.windows.iter().count() == 1 {
         crate::source::account_login::quitting(s);
+        crate::source::own_bot::quitting(s);
         crate::source::connect_github::quitting(s);
         crate::source::phone_code::quitting(s);
         tx.quit();
@@ -1205,9 +1206,8 @@ pub(crate) fn forget_window(s: &mut App, key: Option<&str>) {
 }
 
 /// Runs once when the app starts to quit, in the main window, before any
-/// window closes for it: on macOS for ⌘Q, the app menu's Quit, the Dock's
-/// Quit, and a logout, restart or shutdown; on Windows for a logoff or
-/// shutdown. Every open window keeps its record, with the place it has now.
+/// window closes for it. Every open window keeps its record, with the place
+/// it has now, whether the quit came from a shortcut, a menu or the system.
 ///
 /// Rune runs it in the main window even when that one closed while another
 /// stayed open. The key `tx` gives then names no open window, so what this
@@ -1250,6 +1250,7 @@ pub(crate) fn quit(s: &mut App, tx: &mut rune::Tx) {
         s.windows.get_mut(key).native_pages.close();
     }
     crate::source::account_login::quitting(s);
+    crate::source::own_bot::quitting(s);
     crate::source::connect_github::quitting(s);
     crate::source::phone_code::quitting(s);
     if reopen::quit_began(s) {
@@ -1285,10 +1286,9 @@ pub(crate) fn close_requested(s: &mut App, tx: &mut rune::Tx) -> rune::CloseResp
     rune::CloseResponse::Close
 }
 
-/// Runs when the person quits the app on macOS, and when the system asks it to
-/// end. Only the person's own quit can wait for an answer: held up here, a
-/// logout or a shutdown of the computer would be called off. Elsewhere the app
-/// is quit by closing its windows.
+/// The request behind the Quit menu on macOS and Ctrl+Q on Linux. Only a
+/// person's quit can wait for an answer: deferring a request from the system
+/// would cancel its logout or shutdown.
 pub(crate) fn quit_requested(
     s: &mut App,
     reason: rune::QuitReason,

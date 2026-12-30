@@ -109,8 +109,10 @@ impl Reading {
         if !Arc::ptr_eq(&self.project, &query.project) {
             return Err(Problem::DifferentOpening);
         }
-        let review =
-            review::decode(query.owner, bytes, query.computer()).map_err(Problem::Unreadable)?;
+        let review = review::decode(query.owner, bytes, query.computer()).map_err(|error| {
+            crate::log_line!("projects: {} answered: {error}", module(query.owner));
+            Problem::Unreadable(error)
+        })?;
         self.replies.push(review);
         Ok(())
     }

@@ -37,7 +37,9 @@ pub(super) fn sheet_for<'a>(
     sheet::show(
         held,
         q,
-        s.model.agent(&q.agent).map(|agent| agent.name.as_str()),
+        held.and_then(|card| super::spend::media_agent(s, card))
+            .or_else(|| s.model.agent(&q.agent))
+            .map(|agent| agent.name.as_str()),
         sheet::State {
             now: opened.card_now(s),
             clock: opened.card_clock(s),
@@ -304,7 +306,10 @@ fn paired(
     let keeps_action =
         opened.approval_card.borrow().as_ref().is_some_and(|card| {
             card.spend_scope.is_some() || approval::names_settings_action(card)
-        });
+        }) || q
+            .vault
+            .as_ref()
+            .is_some_and(|vault| vault.items.iter().any(|item| item.program_input.is_some()));
     // Set-up uses the same slot as a grant but does not approve the card.
     for row in rows_mut(foot).filter(|row| row.option.grant) {
         row.check = face

@@ -82,6 +82,7 @@ pub(super) async fn fetch(request: Request) -> Result<Response, String> {
     if host::checked_url(&request.url).is_none() {
         return Err("the address may not be asked for an icon".into());
     }
+    crate::tls::no_internet_in_tests().await;
     let mut response = client()?
         .get(request.url.clone())
         .send()

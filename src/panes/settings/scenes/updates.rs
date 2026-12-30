@@ -14,7 +14,7 @@ use std::rc::Rc;
 
 use alfonso_core::panes::settings::Page;
 use alfonso_core::panes::settings::updates::{
-    Action, Computer, Failed, Finish, Notes, PackageUpdate, Pending, Ready, Section, Skipped,
+    Action, Computer, Failed, Finish, Notes, Own, PackageUpdate, Pending, Ready, Section, Skipped,
     Updates,
 };
 
@@ -22,7 +22,18 @@ use super::super::sample;
 use crate::panes::settings::UpdatesSource;
 use crate::state::App;
 
+mod many;
+
 pub(crate) const UPDATES_SCENES: &[crate::Scene] = &[
+    ("settings-updates-many", many::show),
+    ("settings-updates-many-narrow", many::narrow),
+    ("settings-updates-many-open-short", many::open_short),
+    (
+        "settings-updates-many-open-short-dark",
+        many::open_short_dark,
+    ),
+    ("settings-updates-many-open-long", many::open_long),
+    ("settings-updates-many-no-changes", many::no_changes),
     ("settings-updates-ready", |s| scene(s, ready)),
     ("settings-updates-restart", |s| scene(s, restart)),
     ("settings-updates-catalog", |s| scene(s, catalog)),
@@ -40,7 +51,60 @@ pub(crate) const UPDATES_SCENES: &[crate::Scene] = &[
     ("settings-updates-partial", |s| scene(s, partial)),
     ("settings-updates-skipped", |s| scene(s, skipped)),
     ("settings-updates-together", |s| scene(s, together)),
+    ("settings-updates-ready-check-failed", |s| {
+        light_report(s, |at| reported(at, true, false))
+    }),
+    ("settings-updates-ready-with-updates", |s| {
+        light_report(s, |at| reported(at, false, false))
+    }),
+    ("settings-updates-install-check-failed", |s| {
+        light_report(s, |at| reported(at, true, true))
+    }),
 ];
+
+fn light_report(s: &mut App, facts: fn(Option<i64>) -> Updates) {
+    scene(s, facts);
+    s.pick_theme(alfonso_core::appearance::Theme::Light);
+}
+
+fn reported(checked_at: Option<i64>, check_failed: bool, install_failed: bool) -> Updates {
+    use alfonso_core::panes::settings::software;
+    use serde_json::{Value, json};
+
+    let mut report: Value = serde_json::from_str(include_str!(
+        "../../../../fixtures/updates-v1/ck-app-place-failed.json"
+    ))
+    .unwrap();
+    report["app"]["staged"]["version"] = json!("0.3.0");
+    report["app"]["installed"] = json!("0.2.0");
+    report["app_placement"]["version"] = json!("0.3.0");
+    if check_failed {
+        report["index"] = json!({
+            "state": "unavailable", "signed_at_ms": null,
+            "reason": {"code": "offline", "message": "offline"}
+        });
+        report["plan_digest"] = Value::Null;
+    } else {
+        report["updates"] = json!([
+            {"id": "alfonso-desktop", "name": "Alfonso", "from": "0.2.0",
+             "to": "0.3.0", "finish": "app_restart", "notes_url": null},
+            {"id": "voice-media", "name": "Voice & Media", "from": "1.2.0",
+             "to": "1.2.1", "finish": "module_restart", "notes_url": null}
+        ]);
+    }
+    let placement = report["app_placement"].clone();
+    let mut status =
+        subc_client_rs::UpdatesStatus::new(Some(serde_json::from_value(report).unwrap()), false);
+    status.app_placement = install_failed.then_some(placement);
+    let mut facts = Updates {
+        checked_at: checked_at.filter(|_| !check_failed),
+        computer: Section::Checking,
+        own: Own::default(),
+        catalog: Section::Known(Vec::new()),
+    };
+    software::take_status(&mut facts, &status);
+    facts
+}
 
 /// Settings open on the Updates page, with `facts` as checked just now.
 fn scene(s: &mut App, facts: fn(Option<i64>) -> Updates) {
@@ -55,6 +119,7 @@ pub(crate) fn install(s: &mut App, facts: Updates) -> Rc<RefCell<Vec<Action>>> {
     let pressed = Rc::new(RefCell::new(Vec::new()));
     let record = pressed.clone();
     *s.data.updates = Some(UpdatesSource {
+        opening: None,
         facts,
         installs: true,
         record: Some(Rc::new(
@@ -73,6 +138,7 @@ pub(crate) fn as_reported(s: &mut App, facts: fn(Option<i64>) -> Updates) {
     sample::setup(s, Page::Updates);
     let now = s.model.now;
     *s.data.updates = Some(UpdatesSource {
+        opening: None,
         facts: facts(Some(now)),
         record: None,
         installs: alfonso_core::panes::settings::updates::UPDATE_FROM_APP,
@@ -96,6 +162,7 @@ fn pending(id: &str, name: &str, from: &str, to: &str, finish: Finish) -> Pendin
         from: Some(from.into()),
         to: to.into(),
         finish,
+        changes: None,
         notes: Some(
             Notes::from_url(&format!(
                 "https://github.com/cortexkit/example/releases/tag/{id}-example"
@@ -142,6 +209,7 @@ pub(crate) fn persona() -> PackageUpdate {
 pub(crate) fn ready(checked_at: Option<i64>) -> Updates {
     Updates {
         checked_at,
+        own: Own::default(),
         computer: Section::Known(only_pending(vec![
             pending(
                 "alfonso-desktop",
@@ -166,21 +234,17 @@ pub(crate) fn ready(checked_at: Option<i64>) -> Updates {
 /// waits, so its row offers the restart again.
 pub(crate) fn failed(checked_at: Option<i64>) -> Updates {
     let mut updates = restart(checked_at);
-    if let Section::Known(found) = &mut updates.computer {
-        found.failed = Some(Failed {
-            version: "0.1.1".into(),
-            message: "The version you have wasn\u{2019}t changed.".into(),
-        });
-    }
+    updates.own.failed = Some(Failed {
+        version: "0.1.1".into(),
+        message: "The version you have wasn\u{2019}t changed.".into(),
+    });
     updates
 }
 
 /// A version that waits for something other than Alfonso closing.
 pub(crate) fn by_hand(checked_at: Option<i64>) -> Updates {
     let mut updates = restart(checked_at);
-    if let Section::Known(found) = &mut updates.computer {
-        found.by_hand = true;
-    }
+    updates.own.by_hand = true;
     updates
 }
 
@@ -188,10 +252,11 @@ pub(crate) fn by_hand(checked_at: Option<i64>) -> Updates {
 pub(crate) fn restart(checked_at: Option<i64>) -> Updates {
     Updates {
         checked_at,
-        computer: Section::Known(Computer {
+        computer: Section::Known(Computer::default()),
+        own: Own {
             restart: Some(alfonso_ready()),
-            ..Computer::default()
-        }),
+            ..Own::default()
+        },
         catalog: Section::Known(vec![persona()]),
     }
 }
@@ -208,6 +273,7 @@ fn alfonso_ready() -> Ready {
 pub(crate) fn catalog(checked_at: Option<i64>) -> Updates {
     Updates {
         checked_at,
+        own: Own::default(),
         computer: Section::Known(Computer::default()),
         catalog: Section::Known(vec![persona()]),
     }
@@ -220,6 +286,7 @@ pub(crate) fn catalog(checked_at: Option<i64>) -> Updates {
 pub(crate) fn catalog_incomplete(_: Option<i64>) -> Updates {
     Updates {
         checked_at: None,
+        own: Own::default(),
         computer: Section::Known(Computer::default()),
         catalog: Section::Incomplete(vec![persona()]),
     }
@@ -230,6 +297,7 @@ pub(crate) fn catalog_incomplete(_: Option<i64>) -> Updates {
 pub(crate) fn catalog_incomplete_none(_: Option<i64>) -> Updates {
     Updates {
         checked_at: None,
+        own: Own::default(),
         computer: Section::Known(Computer::default()),
         catalog: Section::Incomplete(Vec::new()),
     }
@@ -239,6 +307,7 @@ pub(crate) fn catalog_incomplete_none(_: Option<i64>) -> Updates {
 pub(crate) fn current(checked_at: Option<i64>) -> Updates {
     Updates {
         checked_at,
+        own: Own::default(),
         computer: Section::Known(Computer::default()),
         catalog: Section::Known(Vec::new()),
     }
@@ -248,6 +317,7 @@ pub(crate) fn current(checked_at: Option<i64>) -> Updates {
 pub(crate) fn unavailable(_: Option<i64>) -> Updates {
     Updates {
         checked_at: None,
+        own: Own::default(),
         computer: Section::Unavailable,
         catalog: Section::Unavailable,
     }
@@ -257,6 +327,7 @@ pub(crate) fn unavailable(_: Option<i64>) -> Updates {
 pub(crate) fn cut_off(checked_at: Option<i64>) -> Updates {
     Updates {
         checked_at,
+        own: Own::default(),
         computer: Section::CutOff(
             "The last update was cut off before it was finished. Start it again to finish it."
                 .into(),
@@ -270,6 +341,7 @@ pub(crate) fn long(checked_at: Option<i64>) -> Updates {
     let name = "Agent Foundational Toolkit with an unusually long display name for its module";
     Updates {
         checked_at,
+        own: Own::default(),
         computer: Section::Known(only_pending(vec![
             pending(
                 "aft",
@@ -303,6 +375,7 @@ pub(crate) fn long(checked_at: Option<i64>) -> Updates {
 pub(crate) fn mixed(checked_at: Option<i64>) -> Updates {
     Updates {
         checked_at,
+        own: Own::default(),
         computer: Section::Known(Computer {
             pending: vec![
                 without_notes(pending(
@@ -313,7 +386,7 @@ pub(crate) fn mixed(checked_at: Option<i64>) -> Updates {
                     Finish::ModuleRestarts,
                 )),
                 without_notes(pending(
-                    "cortexkit",
+                    "core",
                     "CortexKit",
                     "1.0.0",
                     "2.0.0",
@@ -321,7 +394,6 @@ pub(crate) fn mixed(checked_at: Option<i64>) -> Updates {
                 )),
             ],
             skipped: vec![model_catalog()],
-            ..Computer::default()
         }),
         catalog: Section::Known(vec![persona()]),
     }
@@ -332,6 +404,7 @@ pub(crate) fn mixed(checked_at: Option<i64>) -> Updates {
 pub(crate) fn partial(checked_at: Option<i64>) -> Updates {
     Updates {
         checked_at,
+        own: Own::default(),
         computer: Section::Known(Computer {
             pending: vec![without_notes(pending(
                 "credential-vault",
@@ -347,7 +420,6 @@ pub(crate) fn partial(checked_at: Option<i64>) -> Updates {
                     "Some parts will stay as they are because their versions are unknown.",
                 ),
             ],
-            ..Computer::default()
         }),
         catalog: Section::Known(vec![persona()]),
     }
@@ -358,6 +430,7 @@ pub(crate) fn partial(checked_at: Option<i64>) -> Updates {
 pub(crate) fn skipped(checked_at: Option<i64>) -> Updates {
     Updates {
         checked_at,
+        own: Own::default(),
         computer: Section::Known(Computer {
             skipped: vec![
                 skip("Automations", "No release is available for this computer."),
@@ -373,8 +446,11 @@ pub(crate) fn skipped(checked_at: Option<i64>) -> Updates {
 pub(crate) fn together(checked_at: Option<i64>) -> Updates {
     Updates {
         checked_at,
-        computer: Section::Known(Computer {
+        own: Own {
             restart: Some(alfonso_ready()),
+            ..Own::default()
+        },
+        computer: Section::Known(Computer {
             pending: vec![pending(
                 "voice-media",
                 "Voice and Media",

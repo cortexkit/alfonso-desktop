@@ -1,7 +1,6 @@
-//! What a pane about a Fonso's session says while the Fonso lives on another
-//! computer whose chats can't be reached from here. What the pane read before
-//! stays; one that has nothing to show says where the Fonso is, in place of a
-//! read that never ends or a list that only looks empty.
+//! What a pane about a Fonso's session says when the Fonso is archived or its
+//! computer can't be reached. What the pane read before stays; a pane with
+//! nothing to show says why rather than looking empty or waiting forever.
 
 use alfonso_core::model::Agent;
 use alfonso_core::panes::moved_away::Why;
@@ -43,7 +42,11 @@ pub(super) fn ended(
 }
 
 pub(super) fn words(s: &InWindow, component: Component, agent: &Agent) -> Option<String> {
-    let away = s.data.moved_away(&agent.id)?;
+    let words = if s.data.archived_place(&agent.id).is_some() {
+        alfonso_core::panes::archive::archived_notice(&agent.name)
+    } else {
+        s.data.moved_away(&agent.id)?.in_a_pane()
+    };
     let read = s.agent_model(&agent.id);
     let shows = match component {
         Component::Board => read.lanes().is_some_and(|lanes| !lanes.is_empty()),
@@ -69,5 +72,5 @@ pub(super) fn words(s: &InWindow, component: Component, agent: &Agent) -> Option
         Component::StepLog => super::step_log::lists_any(s, agent),
         _ => return None,
     };
-    (!shows).then(|| away.in_a_pane())
+    (!shows).then_some(words)
 }

@@ -94,7 +94,7 @@ fn a_draft_with_a_hidden_change_can_be_discarded_but_not_reviewed() {
         let held = draft(&rt, AFT).expect("the draft");
         let beside = draft(&rt, TWIN).expect("the twin's draft");
 
-        rt.update(|s, _| watch.end(&mut s.data));
+        deny(&mut rt, &watch);
         wait_for(&mut rt, |rt| !control(rt, ENABLED));
         assert_eq!(draft(&rt, AFT).as_ref(), Some(&held), "{case}");
         assert_eq!(
@@ -132,54 +132,73 @@ fn a_draft_with_a_hidden_change_can_be_discarded_but_not_reviewed() {
 /// it.
 #[test]
 fn losing_the_answer_closes_an_unsent_review_and_sends_nothing() {
-    for planned in [false, true] {
-        let case = if planned { "showing Apply" } else { "planning" };
-        let mut rt = fleet(Page::Module(AFT.into()));
-        let watch = grant(&mut rt);
-        wait_for(&mut rt, |rt| control(rt, ENABLED));
-        switch_on(&mut rt);
-        type_into(&mut rt, LOCAL, "5");
-        let held = draft(&rt, AFT);
-        click_on(&mut rt, REVIEW);
-        let [id] = plans(&rt).try_into().expect("one plan is asked for");
-        let made = plan(
-            AFT,
-            &[
-                (ENABLED, json!(false), json!(true)),
-                (LOCAL, json!(1), json!(5)),
-            ],
-        );
-        let mut saved = None;
-        if planned {
-            let answer = PlanAnswer::Plan(made.clone());
-            rt.update(|s, _| take_level_plan(&mut s.data, &id, answer));
-            wait_for(&mut rt, |rt| rect_of(rt, APPLY).is_some());
-            saved = Some((rect_of(&rt, APPLY).unwrap(), approval(&rt, AFT)));
-        }
+    lose_during_review(false);
+}
 
-        rt.update(|s, _| watch.end(&mut s.data));
-        settle(&mut rt, 3);
+#[test]
+fn a_change_withheld_in_a_remote_builds_review_is_neither_shown_nor_applied() {
+    lose_during_review(true);
+}
+
+fn lose_during_review(planned: bool) {
+    let case = if planned { "showing Apply" } else { "planning" };
+    let mut rt = fleet(Page::Module(AFT.into()));
+    let watch = grant(&mut rt);
+    wait_for(&mut rt, |rt| control(rt, ENABLED));
+    switch_on(&mut rt);
+    type_into(&mut rt, LOCAL, "5");
+    let held = draft(&rt, AFT);
+    click_on(&mut rt, REVIEW);
+    let [id] = plans(&rt).try_into().expect("one plan is asked for");
+    let made = plan(
+        AFT,
+        &[
+            (ENABLED, json!(false), json!(true)),
+            (LOCAL, json!(1), json!(5)),
+        ],
+    );
+    let mut saved = None;
+    if planned {
+        let answer = PlanAnswer::Plan(made.clone());
+        rt.update(|s, _| take_level_plan(&mut s.data, &id, answer));
+        wait_for(&mut rt, |rt| rect_of(rt, APPLY).is_some());
         assert!(
-            Driver::level_review(&rt.state.data).unsent().is_none(),
-            "{case}"
+            !sent::hidden_said(&rt).is_empty(),
+            "the whole plan is shown with proof"
         );
-        assert!(rect_of(&rt, APPLY).is_none(), "{case}");
-        if let Some((at, (approve, operation))) = saved {
-            click(&mut rt, at);
-            crate::screen_tests::press_return(&mut rt, true);
-            rt.update(move |s, tx| Driver::approve_level(s, &approve, APPLY, operation, tx));
-        }
-        rt.update(|s, _| take_level_plan(&mut s.data, &id, PlanAnswer::Plan(made)));
-        settle(&mut rt, 3);
-        assert!(rect_of(&rt, APPLY).is_none(), "{case}: a late plan");
-        assert_eq!(applies(&rt), 0, "{case}: nothing is applied");
-        assert_eq!(draft(&rt, AFT), held, "{case}");
-        if rt.state.windows.first().dialog.is_some() {
-            close_dialog(&mut rt);
-        }
-        click_on(&mut rt, DISCARD);
-        assert_eq!(draft(&rt, AFT), None, "{case}");
+        saved = Some((rect_of(&rt, APPLY).unwrap(), approval(&rt, AFT)));
     }
+
+    rt.update(|s, _| watch.end(&mut s.data));
+    settle(&mut rt, 3);
+    assert!(
+        Driver::level_review(&rt.state.data).unsent().is_none(),
+        "{case}"
+    );
+    assert!(rect_of(&rt, APPLY).is_none(), "{case}");
+    if let Some((at, (approve, operation))) = saved {
+        click(&mut rt, at);
+        crate::screen_tests::press_return(&mut rt, true);
+        rt.update(move |s, tx| Driver::approve_level(s, &approve, APPLY, operation, tx));
+    }
+    rt.update(|s, _| take_level_plan(&mut s.data, &id, PlanAnswer::Plan(made)));
+    settle(&mut rt, 3);
+    assert!(rect_of(&rt, APPLY).is_none(), "{case}: a late plan");
+    assert!(
+        control(&rt, ENABLED),
+        "{case}: the setting still stands on the page"
+    );
+    assert!(
+        sent::hidden_said(&rt).is_empty(),
+        "{case}: no unverified setting is in the review"
+    );
+    assert_eq!(applies(&rt), 0, "{case}: nothing is applied");
+    assert_eq!(draft(&rt, AFT), held, "{case}");
+    if rt.state.windows.first().dialog.is_some() {
+        close_dialog(&mut rt);
+    }
+    click_on(&mut rt, DISCARD);
+    assert_eq!(draft(&rt, AFT), None, "{case}");
 }
 
 /// A review of the twin's draft goes on when the answer is lost, though
@@ -208,13 +227,11 @@ fn a_review_of_another_module_goes_on_when_the_answer_is_lost() {
     assert_eq!(change(&rt, TWIN, POOL), Some(EditAction::Set(json!(4))));
 }
 
-/// Remote Builds' own draft has no foot, count or way to review it while
-/// the answer is lost, and stays exactly as it was. Once the answer
-/// returns its foot comes back. A pointer held on Discard while the answer
-/// went and came back discards nothing when it comes up; Discard pressed
-/// now takes the draft, and Review… of a new one asks for a plan.
+/// A denial hides the draft without deleting it. A pointer captured by
+/// Discard for one account cannot discard it in another account; a fresh
+/// press still can. Only a new draft can be reviewed in the new account.
 #[test]
-fn a_hidden_modules_draft_is_out_of_reach_until_the_answer_returns() {
+fn a_denied_modules_draft_is_kept_but_cannot_be_reviewed_in_another_account() {
     let mut rt = fleet(Page::Module(MOTOR.into()));
     let watch = grant(&mut rt);
     wait_for(&mut rt, |rt| control(rt, POOL));
@@ -222,7 +239,7 @@ fn a_hidden_modules_draft_is_out_of_reach_until_the_answer_returns() {
     wait_for(&mut rt, |rt| rect_of(rt, DISCARD).is_some());
     let held = draft(&rt, MOTOR).expect("the draft");
 
-    rt.update(|s, _| watch.end(&mut s.data));
+    deny(&mut rt, &watch);
     wait_for(&mut rt, |rt| !control(rt, POOL));
     for key in [DISCARD, REVIEW, SUMMARY] {
         assert!(rect_of(&rt, key).is_none(), "{key}");
@@ -239,7 +256,7 @@ fn a_hidden_modules_draft_is_out_of_reach_until_the_answer_returns() {
     wait_for(&mut rt, |rt| rect_of(rt, DISCARD).is_some());
     assert_eq!(draft(&rt, MOTOR).as_ref(), Some(&held));
 
-    // Away and back within one poll, while the pointer is down.
+    // The account changes while the pointer is down.
     let [x, y, w, h] = rect_of(&rt, DISCARD).unwrap();
     let (x, y) = (x + w / 2., y + h / 2.);
     rt.pointer_move(x, y);
@@ -250,12 +267,15 @@ fn a_hidden_modules_draft_is_out_of_reach_until_the_answer_returns() {
         watch.end(&mut s.data);
         watch.relist(&mut s.data);
     });
-    answer(&mut rt, positive(ACCOUNT, START));
+    answer(&mut rt, positive("00000000000000bb", START));
     assert!(proof(&rt).is_some() && proof(&rt) != before);
     wait_for(&mut rt, |rt| rect_of(rt, DISCARD).is_some());
     rt.pointer_up(x, y);
     settle(&mut rt, 3);
     assert_eq!(draft(&rt, MOTOR).as_ref(), Some(&held), "the held press");
+    assert!(disabled(&rt, REVIEW));
+    rt.update(|s, _| Driver::review_level(s, FIRST, &key(MOTOR)));
+    assert!(plans(&rt).is_empty());
 
     click_on(&mut rt, DISCARD);
     assert_eq!(draft(&rt, MOTOR), None);

@@ -48,10 +48,10 @@ pub use alfonso_wire::{
     grant_approval, grant_review, hold, input, instance, log, log_line, model, module_name,
     module_names, money, no_link, operator_review, paths, permission_card, permission_sign,
     permission_words, phrases, presence_approval, presence_system, provider_names, quick_sessions,
-    reader_timing, references, saved_login_sign_in, second_key, setting_renewal,
-    settings_card_approval, setup, sizes, spend_pause, spoken, stack, times, tool_label,
-    typed_number, vault_access_view, vault_card_approval, vault_view, versions, visible_text,
-    voice, wire,
+    reader_timing, recovery_transfer_card, references, saved_login_sign_in, second_key,
+    setting_renewal, settings_card_approval, setup, sizes, spend_pause, spoken, stack, times,
+    tool_label, typed_number, vault_access_view, vault_card_approval, vault_view, versions,
+    visible_text, voice, wire,
 };
 
 pub mod artifacts_list;

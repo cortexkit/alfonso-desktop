@@ -23,6 +23,7 @@ use crate::shown::{Shown, ShownBy};
 use crate::state::App;
 use crate::state::window::WindowId;
 
+mod hints;
 #[cfg(target_os = "macos")]
 pub(crate) mod mac;
 pub(crate) mod record;
@@ -155,6 +156,8 @@ impl Here {
 pub(crate) enum PackRead {
     Reading,
     Read(Pack),
+    /// Keep offering the microphone while privacy is read again.
+    Refreshing(Pack),
     /// The read failed at this time on the model's clock (ms); it is read
     /// again after [`voice::PACK_RETRY`].
     Failed(i64),
@@ -171,6 +174,9 @@ pub(crate) struct Held {
     window: WindowId,
     /// The recording as a WAV file, once the microphone stopped.
     wav: Option<Arc<[u8]>>,
+    /// Fixed when the microphone stops, together with the recording.
+    hints: Vec<speech_hints::Term>,
+    hint_remote: bool,
     /// Stops a transcription under way.
     cancel: Option<Arc<CancelWrite>>,
 }
@@ -310,6 +316,8 @@ impl Voice {
                 spot,
                 window,
                 wav: None,
+                hints: Vec::new(),
+                hint_remote: false,
                 cancel: None,
             },
         );
@@ -331,7 +339,7 @@ pub(crate) fn offer(s: &App, spot: &Spot) -> Offer {
         .alfonso
         .as_deref()
         .and_then(|agent| match voice.packs.get(agent) {
-            Some(PackRead::Read(pack)) => Some(pack.audio),
+            Some(PackRead::Read(pack) | PackRead::Refreshing(pack)) => Some(pack.audio),
             Some(PackRead::Reading) => None,
             Some(PackRead::Failed(at)) => {
                 // Only whether to read again: what the box shows doesn't
@@ -445,7 +453,9 @@ pub(crate) fn press(s: &mut App, spot: &Spot, tx: &mut Tx) -> bool {
 
 fn preview_inputs(s: &App, spot: &Spot) -> Option<(Audio, bool)> {
     match s.voice.packs.get(spot.alfonso.as_ref()?)? {
-        PackRead::Read(pack) => Some((pack.audio, !pack.terms.is_empty())),
+        PackRead::Read(pack) | PackRead::Refreshing(pack) => {
+            Some((pack.audio, !pack.terms.is_empty()))
+        }
         _ => None,
     }
 }
@@ -512,6 +522,32 @@ fn ask_microphone(s: &App, recording: u64, preview: Option<(Audio, bool)>) {
 }
 
 fn start_recording(s: &mut App, at: &VoiceBox) {
+    if let Some(agent) = s
+        .voice
+        .held
+        .get(at)
+        .and_then(|held| held.spot.alfonso.clone())
+        && let Some(PackRead::Read(pack)) = s.voice.packs.get(&agent)
+    {
+        let mut previous = pack.clone();
+        let reading = crate::source::voice::read_pack(
+            Shown::peek(&s.live).as_ref(),
+            &agent,
+            Some(previous.clone()),
+            s.voice.arrivals.clone(),
+        );
+        let next = if reading {
+            PackRead::Refreshing(previous)
+        } else {
+            // Without a fresh privacy answer, old hints only work on this computer.
+            previous.bias_remote = false;
+            previous.version = None;
+            PackRead::Read(previous)
+        };
+        if s.voice.packs.get(&agent) != Some(&next) {
+            s.voice.packs.insert(agent, next);
+        }
+    }
     let recorder = if s.voice.here.is_some() {
         record::Recorder::detached()
     } else {
@@ -687,8 +723,24 @@ fn take_audio(s: &mut App, at: &VoiceBox) {
         return;
     };
     let samples = recorder.finish();
+    let Some(held) = s.voice.held.get(at) else {
+        return;
+    };
+    let (pack, hint_remote) = match held
+        .spot
+        .alfonso
+        .as_ref()
+        .and_then(|agent| s.voice.packs.get(agent))
+    {
+        Some(PackRead::Read(pack)) => (Some(pack), pack.bias_remote),
+        Some(PackRead::Refreshing(pack)) => (Some(pack), false),
+        _ => (None, false),
+    };
+    let hints = hints::at_end(s, held, pack);
     if let Some(held) = s.voice.held.get_mut(at) {
         held.wav = Some(voice::wav(&samples, voice::SAMPLE_RATE).into());
+        held.hints = hints;
+        held.hint_remote = hint_remote;
     }
 }
 
@@ -728,13 +780,15 @@ fn transcribe(s: &mut App, at: &VoiceBox) {
     };
     let cancel = Arc::new(CancelWrite::default());
     held.cancel = Some(cancel.clone());
-    let pack = held
+    let (pack, bias_remote) = held
         .spot
         .alfonso
         .as_deref()
-        .and_then(|agent| match voice.packs.get(agent) {
-            Some(PackRead::Read(pack)) => Some(pack.clone()),
-            _ => None,
+        .and_then(|agent| voice.packs.get(agent))
+        .map_or((None, false), |read| match read {
+            PackRead::Read(pack) => (Some(pack.clone()), held.hint_remote && pack.bias_remote),
+            PackRead::Refreshing(pack) => (Some(pack.clone()), false),
+            _ => (None, false),
         });
     let run = crate::source::voice::Run {
         recording: held.recording,
@@ -744,6 +798,8 @@ fn transcribe(s: &mut App, at: &VoiceBox) {
             .unwrap_or_else(|| voice::wav(&[], voice::SAMPLE_RATE).into()),
         agent: held.spot.alfonso.clone(),
         pack,
+        hints: held.hints.clone(),
+        bias_remote,
         recognizer: here.recognizer,
         cancel,
     };
@@ -944,9 +1000,15 @@ fn apply(s: &mut App, arrival: Arrival, tx: &mut Tx) -> bool {
             true
         }
         Arrival::Pack { agent, pack } => {
-            let read = match pack {
-                Some(pack) => PackRead::Read(pack),
-                None => PackRead::Failed(s.model.now),
+            let read = match (pack, s.voice.packs.get(&agent)) {
+                (Some(pack), _) => PackRead::Read(pack),
+                (None, Some(PackRead::Refreshing(pack))) => {
+                    let mut local = pack.clone();
+                    local.version = None;
+                    local.bias_remote = false;
+                    PackRead::Read(local)
+                }
+                (None, _) => PackRead::Failed(s.model.now),
             };
             if Shown::peek(&s.voice).packs.get(&agent) == Some(&read) {
                 return false;
@@ -1022,7 +1084,7 @@ fn read_packs(s: &mut App) {
     let wanted = std::mem::take(&mut *Shown::peek(&s.voice).wanted.borrow_mut());
     for agent in wanted {
         let reading = match Shown::peek(&s.voice).packs.get(&agent) {
-            Some(PackRead::Reading | PackRead::Read(_)) => true,
+            Some(PackRead::Reading | PackRead::Read(_) | PackRead::Refreshing(_)) => true,
             Some(PackRead::Failed(at)) => {
                 s.model.now.saturating_sub(*at) < voice::PACK_RETRY.as_millis() as i64
             }
@@ -1032,7 +1094,7 @@ fn read_packs(s: &mut App) {
             continue;
         }
         let arrivals = Shown::peek(&s.voice).arrivals.clone();
-        if crate::source::voice::read_pack(Shown::peek(&s.live).as_ref(), &agent, arrivals) {
+        if crate::source::voice::read_pack(Shown::peek(&s.live).as_ref(), &agent, None, arrivals) {
             s.voice.packs.insert(agent, PackRead::Reading);
         }
     }

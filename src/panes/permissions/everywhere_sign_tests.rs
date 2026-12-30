@@ -16,7 +16,6 @@ use alfonso_core::panes::permissions::everywhere::asked as words;
 use alfonso_core::permission_sign::samples::{
     FOUR, NOW, decoded, four, lift_alone, list_for, list_of, published, recorded,
 };
-use alfonso_core::permission_sign::{Offered, offer_for_tests};
 use alfonso_core::wire::Op;
 use alfonso_core::wire::permissions::inventory;
 use rune::Runtime;
@@ -36,12 +35,10 @@ struct Page {
     rt: Runtime<App>,
     /// How often the person was asked.
     checks: Arc<AtomicUsize>,
-    _offered: Offered,
 }
 
 /// The page with the list `list` over a live connection.
 fn page_with(list: &Value, outcome: CheckOutcome, registered: bool) -> Page {
-    let offered = offer_for_tests(true);
     let checks = Arc::new(AtomicUsize::new(0));
     let mut rt = window_of((1280., 1000.));
     let (list, asked) = (list.clone(), checks.clone());
@@ -58,11 +55,7 @@ fn page_with(list: &Value, outcome: CheckOutcome, registered: bool) -> Page {
     });
     settle(&mut rt, 3);
     let _ = crate::gate::take_authorized();
-    Page {
-        rt,
-        checks,
-        _offered: offered,
-    }
+    Page { rt, checks }
 }
 
 fn page(list: &Value) -> Page {
@@ -349,8 +342,8 @@ fn each_refusal_of_the_check_or_the_service_says_so_and_sends_nothing_more() {
     let ask = page.ask(FOUR[0]);
     page.click(&ask);
     page.prepared(&exchange["reply"]);
-    assert!(page.says(words::NOT_SET_UP) && page.says(SENTENCE));
-    page.click(permission_confirm::CONFIRM);
+    assert!(page.has(permission_confirm::SET_UP) && page.says(SENTENCE));
+    assert!(!page.has(permission_confirm::CONFIRM), "nothing can be signed yet");
     assert_eq!(page.check(), 0);
     assert_eq!(page.counts(), [1, 0, 0]);
 }
@@ -490,27 +483,20 @@ fn the_keyboard_alone_confirms() {
 }
 
 #[test]
-fn the_page_shows_shared_status_without_signing_controls_or_features() {
-    let asks_for_it = || {
-        let read = crate::source::permission_reads::ListCall {
-            since: None,
-            options: alfonso_core::wire::call_options(),
-        };
-        let params = read.params();
-        let features = params["clientFeatures"].as_array().unwrap();
-        features.contains(&"permissions-sign".into())
+fn older_approvals_lists_permissions_without_signing_controls() {
+    let read = crate::source::permission_reads::ListCall {
+        since: None,
+        options: alfonso_core::wire::call_options(),
     };
-    let on = offer_for_tests(true);
-    assert!(asks_for_it());
-    drop(on);
-    assert!(!asks_for_it());
-
-    let waiting = list_for(&four());
-    let refused = list_for(&lift_alone("no-1"));
-    let waiting = waiting["modules"][0]["grants"].as_array().unwrap();
-    let refused = refused["modules"][0]["grants"].as_array().unwrap();
-    let rows = [waiting[0].clone(), waiting[1].clone(), refused[0].clone()];
-    let list = list_of(&rows);
+    assert_eq!(
+        read.params()["clientFeatures"].as_array().unwrap().last(),
+        Some(&"permissions-sign".into())
+    );
+    let exchange: Value = serde_json::from_str(include_str!(
+        "../../../fixtures/shared-dont-allow-v1/permissions-list-older-approvals.json"
+    ))
+    .unwrap();
+    let list = list_of(exchange["reply"]["result"]["grants"].as_array().unwrap());
     let mut rt = window_of((1280., 1000.));
     rt.update(move |s, _| {
         s.model.source = alfonso_core::model::Source::Live;
@@ -524,8 +510,9 @@ fn the_page_shows_shared_status_without_signing_controls_or_features() {
     assert!(top_of(&rt, everywhere::CONFIRM_ROW).is_none());
     assert!(top_of(&rt, "Confirm all\u{2026}").is_none());
     assert!(top_of(&rt, everywhere::ALLOW_AGAIN_ROW).is_none());
-    assert!(top_of(&rt, "Needs your confirmation on this computer").is_some());
-    assert!(top_of(&rt, everywhere::NOT_ALLOWED_LOCKED).is_some());
+    assert!(top_of(&rt, "Needs your confirmation on this computer").is_none());
+    assert!(top_of(&rt, everywhere::NOT_ALLOWED_LOCKED).is_none());
+    assert!(top_of(&rt, "Mail").is_some());
     assert!(
         requests(&rt)
             .iter()

@@ -227,6 +227,57 @@ fn closing_knows_whether_the_last_try_kept_the_words() {
 }
 
 #[test]
+#[cfg(target_os = "linux")]
+fn quitting_with_ctrl_q_in_a_message_box_keeps_unsaved_words_to_send() {
+    use alfonso_core::app_update::{CLOSE_ALFONSO, Unfinished};
+
+    let config = Config::new();
+    // A directory in the file's place makes the final save fail as a full disk would.
+    std::fs::create_dir_all(config.file().join("in the way")).unwrap();
+    let mut rt = config.window(false);
+    rt.update(|s, tx| crate::gate::focus(s, true, tx));
+    let agent = super::focus_message_box(&mut rt);
+    let field = super::keyboard_at(&rt);
+    let text = "Please keep these words";
+    press_text(&mut rt, text);
+    let mut pending = 0;
+    rt.update(|s, _| {
+        let files = s.composer_mut(&agent).unwrap().files_mut();
+        pending = files.begin_reading(&["example.txt".into()])[0];
+    });
+
+    rt.key(crate::test_support::shortcut('q'));
+    settle(&mut rt, 3);
+    let name = &rt.state.model.agent(&agent).unwrap().name;
+    let place = format!("Chat with {name}");
+    let lost = Unfinished::Unsaved(Some(place.clone())).words();
+    assert!(top_of(&rt, CLOSE_ALFONSO).is_some());
+    assert!(top_of(&rt, &lost).is_some());
+    assert!(top_of(&rt, &Unfinished::Loading { place, count: 1 }.words()).is_some());
+    assert_eq!(rt.shell_request, None);
+
+    let keep = rect_of(&rt, crate::dialog::before_closing::KEEP_OPEN).expect("Keep open");
+    super::click(&mut rt, keep);
+    settle(&mut rt, 3);
+    assert!(rt.state.windows.first().dialog.is_none());
+    assert_eq!(super::keyboard_at(&rt), field);
+    assert_eq!(rt.state.composer(&agent).unwrap().draft.text, text);
+
+    std::fs::remove_dir_all(config.file()).unwrap();
+    rt.update(|s, _| {
+        assert!(s.composer_mut(&agent).unwrap().files_mut().give_up(pending));
+    });
+    rt.frame(1.);
+    let send = rect_of(&rt, "send").expect("Send");
+    super::click(&mut rt, send);
+    let [sent] = rt.state.data.outbox.sent.as_slice() else {
+        panic!("the draft was not sent once after keeping the window open");
+    };
+    assert_eq!(sent.text, text);
+    assert!(rt.state.composer(&agent).unwrap().draft.text.is_empty());
+}
+
+#[test]
 fn keyboard_selection_in_the_chat_and_ask_fields_still_edits_their_own_text() {
     use rune::Mods;
 
@@ -478,6 +529,30 @@ fn chat_drafts_stay_separate_when_switching_alfonsos_and_remounting_the_pane() {
     assert_eq!(
         folder.contents(),
         json!({ (first): "For the first!", (second): "For the second!" })
+    );
+}
+
+#[test]
+fn chat_removal_undo_restores_the_room_quote_at_its_seam() {
+    let folder = Config::new();
+    let mut rt = folder.window(false);
+    let pane = show_room(&mut rt);
+    type_words(&mut rt, &room_box(pane), "Here is the update:");
+    focus(&mut rt, &crate::holder::pane_key(pane));
+    press_text(&mut rt, "q");
+    type_words(&mut rt, &room_box(pane), "Can we continue?");
+    let remove = rect_of(&rt, "room-unquote-0").unwrap();
+    super::click(&mut rt, remove);
+    assert!(rect_of(&rt, "room-quote-0").is_none());
+    super::chat_files::undo_key(&mut rt, false);
+    assert!(rect_of(&rt, "room-quote-0").is_some());
+    pass(&mut rt, 0.55);
+    assert_eq!(
+        folder.contents()[ROOM],
+        json!({
+            "text": "Can we continue?",
+            "quotes": [{"before": "Here is the update:", "quote": "Ordinary progress update."}],
+        })
     );
 }
 

@@ -233,10 +233,15 @@ pub enum StopReply {
     RunNotFound,
 }
 
-/// A successful reply must name the requested run. A refusal uses the
-/// command's `error` object; its cause and sentence don't affect the result.
+/// A reply naming a run must name the requested run. Older refusals use the
+/// command's `error` object; current stop replies put their code at the top.
 pub fn read_stop(stdout: &[u8], run_id: &str) -> Option<StopReply> {
     let reply: Value = serde_json::from_slice(stdout).ok()?;
+    if let Some(named) = reply.get("run_id")
+        && named.as_str()? != run_id
+    {
+        return None;
+    }
     if let Some(error) = reply.get("error").filter(|error| !error.is_null()) {
         return match error.get("code")?.as_str()? {
             "too_late" => Some(StopReply::TooLate),
@@ -247,6 +252,14 @@ pub fn read_stop(stdout: &[u8], run_id: &str) -> Option<StopReply> {
     }
     if reply.get("run_id")?.as_str()? != run_id {
         return None;
+    }
+    if reply.get("stopped").and_then(Value::as_bool) == Some(false) {
+        match reply.get("code").and_then(Value::as_str) {
+            Some("too_late") => return Some(StopReply::TooLate),
+            Some("already_ended") => return Some(StopReply::AlreadyEnded),
+            Some("run_not_found") => return Some(StopReply::RunNotFound),
+            _ => {}
+        }
     }
     match reply.get("stopped")?.as_bool()? {
         true => Some(StopReply::Stopped),
@@ -495,7 +508,7 @@ pub fn read_last(stdout: &[u8]) -> Option<Last> {
         reason: run
             .get("reason")
             .and_then(|value| serde_json::from_value(value.clone()).ok()),
-        sentence: sentence(run.get("error")),
+        sentence: sentence(run.get("error")).or_else(|| sentence(Some(run))),
         finished_at_ms: run.get("finished_at_ms").and_then(Value::as_i64),
         app: answer
             .get("app_placement")

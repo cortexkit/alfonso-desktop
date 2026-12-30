@@ -33,11 +33,15 @@ const ON_KEY: Mods = Mods {
 /// A linked window drawing the named scene, with a stand-in for the
 /// connection that records what would be sent.
 fn approval_window(scene: &str) -> Runtime<App> {
-    let mut rt = window();
     let (_, draw) = crate::panes::settings::APPROVAL_SCENES
         .iter()
         .find(|(name, _)| *name == scene)
         .expect("a Settings protection scene");
+    approval_window_with(draw)
+}
+
+fn approval_window_with(draw: impl FnOnce(&mut App)) -> Runtime<App> {
+    let mut rt = window();
     rt.update(|s, _| {
         s.settings_approval.calls = Some(Vec::new());
         s.settings_waiting.calls = Some(Vec::new());
@@ -614,6 +618,50 @@ fn settings_approval_shows_the_wait_even_when_no_device_can_receive_the_card() {
     assert!(has(&rt, "1 change to settings is waiting"));
     assert!(!shows(&rt, &review_key(&Waits::Settings)));
     assert!(applies(&rt).is_empty());
+}
+
+#[test]
+fn settings_card_code_is_drawn_on_the_protection_row_and_in_its_review() {
+    let samples: Vec<Value> = serde_json::from_slice(scenes::CARD_NOT_SENT_SAMPLE).unwrap();
+    let cases = [
+        (
+            "no_approving_device",
+            "No other device may approve this yet.",
+        ),
+        (
+            "only_this_computer",
+            "This can only be approved on this computer.",
+        ),
+        (
+            "too_many_changes",
+            "Too many changes for a phone. Review them here.",
+        ),
+    ];
+    for (code, sentence) in cases {
+        let details = samples
+            .iter()
+            .find(|row| row["pending_settings_card_code"] == code)
+            .unwrap();
+        let mut rt = approval_window_with(|s| scenes::card_not_sent(s, details));
+        wait_for(&mut rt, |rt| has(rt, sentence));
+        assert!(!has(
+            &rt,
+            details["pending_settings_card_reason"].as_str().unwrap()
+        ));
+
+        enter(&mut rt, &review_key(&Waits::Settings));
+        wait_for(&mut rt, |rt| {
+            matches!(
+                rt.state.windows.first().dialog.as_ref(),
+                Some(Dialog::SettingsChange)
+            ) && rt.elements().iter().any(|e| {
+                !e.exiting
+                    && e.key.as_deref() == Some("settings-change-no-card")
+                    && e.text.as_deref() == Some(sentence)
+            })
+        });
+        assert!(applies(&rt).is_empty());
+    }
 }
 
 #[test]

@@ -467,6 +467,12 @@ pub fn row<'a>(
                 Some(card) if card.sandbox_escape.is_some() => {
                     crate::wire::consent::sandbox_escape::TITLE
                 }
+                Some(card)
+                    if card.kind == crate::recovery_transfer_card::KIND
+                        && card.recovery_transfer.is_some() =>
+                {
+                    card.title.as_str()
+                }
                 Some(card) if ask.q == card.prompt && card.picks.is_some() => card.title.as_str(),
                 // A typed-text ask names the field, not the action. Use
                 // the same headline here as in the dialog.

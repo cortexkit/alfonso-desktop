@@ -14,6 +14,10 @@ macro_rules! expected_reach {
         /// whether the live dialog sends it there.
         pub fn expected(op: Op) -> (Reach, Option<&'static str>, bool) {
             match op {
+                // These go to the local control channel, not into the module
+                // routing tests that iterate over OPS.
+                Op::SupervisorDrainNow | Op::ApproverList | Op::ApproverDecide =>
+                    (Reach::ThisComputer, None, false),
                 $($(Op::$op)|+ => $answer,)+
             }
         }
@@ -22,6 +26,7 @@ macro_rules! expected_reach {
 }
 
 expected_reach! {
+    (Reach::Holder, Some("thalamus-harness"), false) => [HarnessStatus],
     (Reach::Holder, Some("occipital"), false) => [
         OccipitalRemovalPreview,
         OccipitalRemovalStatus,
@@ -292,6 +297,19 @@ expected_reach! {
         BasalFlowTemplates,
     ],
     (Reach::ThisComputer, None, false) => [
+        MailAssignmentsRead,
+        MailAssignmentsWatch,
+        MailPrepare,
+        MailCommit,
+        MailResult,
+        GmailSourceAddresses,
+        GmailSourceState,
+        GmailSourceStateWatch,
+        GmailGapSeen,
+        AppleMailSourceAddresses,
+        AppleMailSourceState,
+        AppleMailSourceStateWatch,
+        AppleMailGapSeen,
         UsageRunsList,
         UsageRunsRows,
         UsageRunsDetail,
@@ -392,10 +410,11 @@ expected_reach! {
         VaultSecretDelete,
         VaultSecretHome,
         VaultSecretList,
+        VaultSecretCopiesCheck,
+        VaultSecretCopies,
         ConnectorsWatch,
         McpAdapterList,
         McpAdapterWatch,
-        HarnessStatus,
         HarnessInstall,
         HarnessRemove,
         HarnessChooseFolder,
@@ -412,6 +431,7 @@ expected_reach! {
         VaultApproverKeyStatus,
         VaultApproverKeyCreate,
         VaultApproverSign,
+        VaultApproverTransferAllow,
         VaultApproverKeyDelete,
         VaultApproverTapKeyStatus,
         VaultApproverTapKeyCreate,
@@ -434,6 +454,9 @@ expected_reach! {
         VaultRecoveryPasskeySeal,
         VaultRecoveryPasswordFileCreate,
         VaultRecoveryImport,
+        VaultRecoveryTransferStatus,
+        VaultRecoveryTransferStart,
+        VaultRecoveryTransferCancel,
         GithubInstallations,
         GithubInstallationRepositories,
         PermissionsList,
@@ -452,6 +475,7 @@ expected_reach! {
         AbilityAccessRevoke,
         BrowserDetect,
         PermissionStatus,
+        PermissionRequest,
         RemoteBuildsEligibility,
         ConnectionsOverview,
         GithubBot,
@@ -513,10 +537,16 @@ expected_reach! {
         CallosumPairConfirm,
         CallosumPairCancel,
         CallosumIntroduce,
+        CallosumStartAnew,
+        CallosumSharedPermissionsUse,
         CallosumPhoneCodeOpen,
         CallosumPhoneCodeWatch,
         CallosumPhoneCodeConfirm,
         CallosumPhoneCodeCancel,
+        CallosumDeviceRemovalOtherStart,
+        CallosumDeviceRemovalOtherState,
+        CallosumDeviceRemovalOtherConfirm,
+        CallosumDeviceRemovalOtherCancel,
         CallosumRemotePairingCandidatesRead,
         CallosumRemotePairingOpen,
         CallosumRemotePairingWatch,

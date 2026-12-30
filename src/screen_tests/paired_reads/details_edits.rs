@@ -356,7 +356,7 @@ fn authoring_workshop(agent: &str, atomic: bool) -> (Arc<Recorder>, Value) {
     }
     let workshop = holder(agent, "local", Some(&offers));
     let samples = json_of(include_str!(
-        "../../../fixtures/persona-authoring-v1.6/save-for-agent.json"
+        "../../../fixtures/persona-authoring-v1.7/save-for-agent.json"
     ));
     let samples = &samples["samples"];
     let copy = &samples["copy-catalog-persona"];

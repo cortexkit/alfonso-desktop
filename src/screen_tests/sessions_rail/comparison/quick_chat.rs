@@ -590,8 +590,8 @@ const COMMAND_VIEW: &str =
 
 /// At Conversation, which hides the work, the chat's last line says what the
 /// call that runs does, in the words of the call's own row, as an Alfonso's
-/// chat does. It names the tool of a call that has no such words, and says
-/// the session thinks once none runs. An ordinary chat can have the same session
+/// chat does. It names the tool of a call that has no such words, and keeps
+/// the newest step while the turn goes on. An ordinary chat can have the same session
 /// id in the same program (OpenCode, say), and what the app holds of that
 /// chat's calls words nothing here.
 #[test]
@@ -641,7 +641,8 @@ fn at_conversation_the_line_names_the_sessions_own_running_call() {
         };
         let command = json!({"callKey": OTHER_CALL, "tool": "command", "schemaPin": COMMAND_VIEW});
         says(command, "Using command\u{2026}");
-        says(Value::Null, "Thinking\u{2026}");
+        // The turn goes on, so its newest step stays on the line.
+        says(Value::Null, "Using command\u{2026}");
     });
 }
 

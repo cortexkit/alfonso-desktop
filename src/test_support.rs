@@ -34,6 +34,8 @@ pub(crate) mod new_ids;
 pub mod opener;
 pub mod pointer;
 pub mod rested;
+#[cfg(feature = "test-support")]
+pub mod startup;
 pub mod still;
 pub mod touches;
 pub mod tree;

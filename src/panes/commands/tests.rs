@@ -5,7 +5,7 @@ use alfonso_core::panes::rail::{Choice as RailChoice, RailList, Sort};
 use rune::{ElementInfo, Runtime};
 
 use super::*;
-use crate::screen_tests::{click, labelled, rect_of, settle, top_of, window_of};
+use crate::screen_tests::{click, labelled, rect_of, settle, window_of};
 use alfonso_core::model::AskKind;
 
 fn window() -> Runtime<App> {
@@ -388,6 +388,51 @@ fn the_speech_model_command_opens_the_same_dialog_by_keyboard() {
     ));
 }
 
+#[test]
+fn retire_and_archive_commands_open_reviews_for_the_fonso_in_focus_without_writing() {
+    let mut rt = window();
+    let agent = rt
+        .state
+        .model
+        .agents
+        .iter()
+        .find(|agent| agent.id != *rt.state.windows.first().focus)
+        .expect("a Fonso other than the one the window first shows")
+        .id
+        .clone();
+    rt.update(|s, _| s.show_alone(agent.clone()));
+    let name = rt.state.agent(&agent).unwrap().name.clone();
+    for (query, verb, review) in [
+        ("close down", "Retire", "details-retirement"),
+        ("put away", "Archive", "details-archive-step"),
+    ] {
+        press(&mut rt, Key::Command('k'));
+        let command = format!("{verb} {name}…");
+        assert!(!words(&rows(&rt)).contains(&command.as_str()));
+        type_text(&mut rt, query);
+        assert_eq!(
+            highlighted(&rt).and_then(|row| row.label).as_deref(),
+            Some(command.as_str())
+        );
+        crate::gate::take_authorized();
+        press(&mut rt, Key::Enter);
+        assert_eq!(
+            crate::dialog::details::shown_agent(&rt.state, crate::state::FIRST),
+            Some(agent.as_str())
+        );
+        assert!(
+            rect_of(&rt, review).is_some(),
+            "{verb} opened About instead of its review"
+        );
+        assert!(
+            crate::gate::take_authorized().is_empty(),
+            "opening {verb} authorised a write"
+        );
+        rt.update(|s, _| s.close_dialog(crate::state::FIRST));
+        settle(&mut rt, 3);
+    }
+}
+
 /// The command list has the import before any scan of the old store and after a
 /// scan that found nothing, and no longer once every chat found was imported.
 #[test]
@@ -467,10 +512,9 @@ fn the_approvals_command_opens_the_panel_instead_of_listing_individual_cards() {
 
 /// The command list's Show [workspace] narrows the rail to that one
 /// workspace, as the retired workspace picker did, keeping the order; the
-/// rail's header then names it in the filter's tag, and Show every
-/// workspace takes the tag away again.
+/// rail's filter button then names it, and Show every workspace clears it.
 #[test]
-fn show_a_workspace_from_the_command_list_narrows_the_rail_and_tags_it() {
+fn show_a_workspace_from_the_command_list_narrows_the_rail_and_marks_it() {
     let mut rt = window();
     rt.update(|s, _| {
         crate::workspace_scene(s);
@@ -492,8 +536,8 @@ fn show_a_workspace_from_the_command_list_narrows_the_rail_and_tags_it() {
     let key = format!("rail-{other}");
     assert!(rect_of(&rt, &key).is_some());
     assert!(
-        rect_of(&rt, crate::rail::head::TAG).is_none(),
-        "no filter, no tag"
+        rect_of(&rt, crate::rail::head::FILTER_DOT).is_none(),
+        "no filter, no dot"
     );
     press(&mut rt, Key::Command('k'));
     type_text(&mut rt, "Show Birch Lab");
@@ -508,19 +552,24 @@ fn show_a_workspace_from_the_command_list_narrows_the_rail_and_tags_it() {
         }
     );
     assert!(rect_of(&rt, &key).is_none());
-    let tag = rt
+    let filter = rt
         .elements()
         .into_iter()
-        .find(|e| e.key.as_deref() == Some(crate::rail::head::TAG) && !e.exiting)
-        .expect("the filter's tag");
-    assert_eq!(tag.label.as_deref(), Some("Birch Lab"));
+        .find(|e| e.key.as_deref() == Some(crate::rail::panel::FILTER_BUTTON) && !e.exiting)
+        .expect("Filter and sort");
+    assert!(
+        filter
+            .label
+            .is_some_and(|label| label.starts_with("Filter and sort. Showing Birch Lab."))
+    );
+    assert!(rect_of(&rt, crate::rail::head::FILTER_DOT).is_some());
     press(&mut rt, Key::Command('k'));
     type_text(&mut rt, "Show every workspace");
     press(&mut rt, Key::Enter);
     settle(&mut rt, 3);
     assert!(rt.state.windows.first().rail_list.is_all());
     assert_eq!(rt.state.windows.first().rail_list.sort, Sort::Name);
-    assert!(rect_of(&rt, crate::rail::head::TAG).is_none());
+    assert!(rect_of(&rt, crate::rail::head::FILTER_DOT).is_none());
     assert!(rect_of(&rt, &key).is_some());
 }
 
@@ -916,8 +965,8 @@ fn show_every_workspace_clears_a_kept_workspace_the_fleet_does_not_list() {
     let shown = rt.state.shown_agents(crate::state::FIRST).len();
     assert!(rail_cells(&rt).len() <= shown, "{:?}", rail_cells(&rt));
     assert!(
-        rect_of(&rt, crate::rail::head::TAG).is_some(),
-        "the filter's tag stays to clear the choice"
+        rect_of(&rt, crate::rail::head::FILTER_DOT).is_some(),
+        "the kept filter still marks the button"
     );
     assert_eq!(*rt.state.windows.first().rail_list, kept);
     press(&mut rt, Key::Command('k'));
@@ -950,10 +999,10 @@ fn clear_control(rt: &Runtime<App>, base: &str) -> Option<ElementInfo> {
     })
 }
 
-/// A filter no Alfonso matches says so on the rail, above the Alfonsos the
-/// page shows from outside it, which stay out of the keys: no number in the
-/// command list, nothing for \u{2318}1 or the step keys to reach. Clear
-/// filters shows every workspace again and keeps the order.
+/// A filter no Alfonso matches counts the hidden Fonsos below those the
+/// page shows from outside it. Those visible Fonsos stay out of the keys:
+/// no number in the command list, nothing for \u{2318}1 or the step keys to
+/// reach. Show all opens every workspace again and keeps the order.
 #[test]
 fn a_filter_no_alfonso_matches_says_so_keys_no_one_and_clears_keeping_the_order() {
     let mut rt = window();
@@ -973,14 +1022,13 @@ fn a_filter_no_alfonso_matches_says_so_keys_no_one_and_clears_keeping_the_order(
         !outside.is_empty(),
         "the page shows Fonsos the filter leaves out"
     );
-    let said = top_of(&rt, crate::rail::NO_MATCHES).expect("the rail says nothing matches");
-    let apart = top_of(&rt, "ALSO IN THIS VIEW").expect("the page's Fonsos stand apart");
+    let button = clear_control(&rt, crate::rail::SHOW_ALL).expect("Show all");
+    let [_, y, _, h] = rect_of(&rt, &format!("rail-{}", outside.last().unwrap())).unwrap();
     assert!(
-        said < apart,
-        "the words stand above the Fonsos the page shows"
+        y + h <= button.rect[1],
+        "the line stands below the Fonsos the page shows"
     );
-    let button = clear_control(&rt, crate::rail::RAIL_CLEAR).expect("Clear filters");
-    assert_eq!(button.label.as_deref(), Some(crate::rail::CLEAR_FILTERS));
+    assert_eq!(button.label.as_deref(), Some("Show all"));
     assert!(
         !button.focused,
         "the button doesn't take the keyboard by itself"
@@ -1013,7 +1061,7 @@ fn a_filter_no_alfonso_matches_says_so_keys_no_one_and_clears_keeping_the_order(
             choices: Vec::new()
         }
     );
-    assert!(top_of(&rt, crate::rail::NO_MATCHES).is_none());
+    assert!(rect_of(&rt, crate::rail::FILTER_SUMMARY).is_none());
     let every: Vec<String> = crate::rail::order(&rt.state.model, None)
         .iter()
         .map(|agent| agent.id.clone())
@@ -1227,8 +1275,8 @@ fn the_remote_builds_settings_command_follows_the_answer_while_the_list_is_open(
     rt.update(|s, _| watch.end(&mut s.data));
     settle(&mut rt, 3);
     assert!(
-        follows(&rt, false),
-        "the open list loses only those commands"
+        follows(&rt, true),
+        "closing the watch does not remove those commands"
     );
     assert_eq!(picked(&rt).1, pick.1, "the pick stays on its row");
     for _ in 0..3 {
@@ -1240,7 +1288,7 @@ fn the_remote_builds_settings_command_follows_the_answer_while_the_list_is_open(
     assert!(opened(&rt.state, crate::state::FIRST).is_none());
     rt.update(|s, _| open(s, crate::state::FIRST));
     settle(&mut rt, 3);
-    assert!(follows(&rt, false), "{:?}", pages(&rt));
+    assert!(follows(&rt, true), "{:?}", pages(&rt));
 }
 
 /// Only a Settings page whose contents depend on the Remote Builds answer
@@ -1279,8 +1327,10 @@ fn updates_is_listed_while_settings_has_the_page() {
     let before = settings_inputs(&rt.state);
     rt.update(|s, _| {
         *s.data.updates = Some(crate::panes::settings::UpdatesSource {
+            opening: None,
             facts: settings::updates::Updates {
                 checked_at: None,
+                own: Default::default(),
                 computer: settings::updates::Section::Checking,
                 catalog: settings::updates::Section::Checking,
             },

@@ -851,6 +851,21 @@ impl Data {
         self.chat_agent(chat).or(known)
     }
 
+    /// Both complete fleet lists have stopped naming the known owner. A
+    /// failure from Chat Views, or a Fonso missing from only one list, says
+    /// nothing about whether an unseen chat should still be kept up to date.
+    fn owner_no_longer_listed(&self, chat: &Key) -> bool {
+        !is_quick(chat)
+            && self.fleet.read
+            && self.residences.read
+            && self.whose_chat(chat).is_some_and(|agent| {
+                !self.fleet.agents.contains_key(agent)
+                    && !self.residences.rows.contains_key(agent)
+                    && !self.elsewhere(agent)
+                    && self.is_archived(Some(agent)) != Some(true)
+            })
+    }
+
     fn chat_list_inputs(&self, connected: bool) -> Inputs {
         (
             [
@@ -928,18 +943,21 @@ impl Live {
         let inputs = data.chat_list_inputs(self.here_conn().is_some());
         let lists = ShownBy::quiet(&mut data.chat_lists);
         let routes_stay = lists.seen == Some(inputs) && same_routes(&lists.quick, quick);
+        let screens_changed = lists.screens != screens;
         let nothing_waits = lists.arrived.is_empty() && lists.again.is_empty();
-        if routes_stay && lists.screens == screens && nothing_waits && !lists.is_due() {
+        if routes_stay && !screens_changed && nothing_waits && !lists.is_due() {
             return;
         }
         if !routes_stay {
             lists.quick.clone_from(quick);
-            self.reroute_chat_lists(data);
+            self.reroute_chat_lists(data, screens, false);
             self.sweep_chat_copies(data);
             // Asking for a Fonso's route can decide where it is read, which
             // is no reason to work the routes out again.
             let inputs = data.chat_list_inputs(self.here_conn().is_some());
             ShownBy::quiet(&mut data.chat_lists).seen = Some(inputs);
+        } else if screens_changed {
+            self.reroute_chat_lists(data, screens, true);
         }
         self.leave_refused_chats(data);
         if ShownBy::peek(&data.chat_lists).screens != screens {
@@ -1115,12 +1133,29 @@ impl Live {
         self.set_chat_alarm(data);
     }
 
-    /// Tells the follower of every chat whose route is another one now.
-    fn reroute_chat_lists(&self, data: &mut Data) {
+    /// Tells the follower of every chat whose route is another one now. Only
+    /// chats with unlisted owners change routes as screens leave or show them.
+    fn reroute_chat_lists(
+        &self,
+        data: &mut Data,
+        screens: &[(Screen, Key, Sees)],
+        visibility_only: bool,
+    ) {
         let lists = ShownBy::peek(&data.chat_lists);
-        let chats = lists.most_needed_first(lists.by.keys().cloned().collect());
+        let shown = |chat: &Key| screens.iter().any(|(_, shows, _)| shows == chat);
+        let chats = lists.by.keys().filter(|chat| {
+            !visibility_only
+                || (lists.is_on_screen(chat) != shown(chat) && data.owner_no_longer_listed(chat))
+        });
+        let chats = lists.most_needed_first(chats.cloned().collect());
         for chat in chats {
-            let route = self.chat_list_route(data, &chat);
+            // Recent chats normally keep following while out of sight. Put
+            // this one aside until its owner is listed or a reader shows it.
+            let route = if !shown(&chat) && data.owner_no_longer_listed(&chat) {
+                None
+            } else {
+                self.chat_list_route(data, &chat)
+            };
             let quick = ShownBy::peek(&data.chat_lists).quick.get(&chat).cloned();
             let fonso = data.whose_chat(&chat).map(str::to_owned);
             let archived = data.is_archived(fonso.as_deref());

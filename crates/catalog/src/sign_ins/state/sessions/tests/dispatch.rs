@@ -156,6 +156,55 @@ fn a_personal_add_binds_the_named_account_even_when_the_default_is_taken() {
 }
 
 #[test]
+fn mail_reauth_keeps_the_credential_and_never_offers_to_replace_the_mailbox() {
+    for event in [
+        json!({"result":{"event":"done", "id":GOOGLE_ID,
+            "identity":{"email":"office@example.org"}, "notes":[]}}),
+        json!({"result":{"event":"failed", "reason":"account_changed"}}),
+    ] {
+        let mut vault = Vault::ready(vec![account(GOOGLE_ID, GOOGLE)], entries());
+        assert!(vault.state.open_row(GOOGLE_ID));
+        let key = vault.state.row_key(GOOGLE_ID).unwrap();
+        let effect = vault
+            .state
+            .start_row(
+                &key,
+                RowAction::SignInAgain,
+                Vault::input(&mut vault.gate, vault.now),
+            )
+            .unwrap();
+        let id = write_id(&effect);
+        let Effect::Write {
+            body: WriteBody::Plain((_, _, body)),
+            ..
+        } = effect
+        else {
+            panic!("a Google renewal sends login.start");
+        };
+        let sent: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(sent["params"]["id"], GOOGLE_ID);
+        assert_eq!(sent["params"]["replace"], true);
+        assert!(sent["params"].get("replace_account").is_none());
+        assert!(vault.state.hold_mail_sign_in(id, Some(GOOGLE_ID)));
+        let watch = vault.watched(id, &recorded("google-workspace_new_id")["reply"]["body"]);
+        let (start, answer) = vault
+            .state
+            .mail_sign_in_reply(&watch, &serde_json::to_vec(&event).unwrap())
+            .unwrap();
+        assert_eq!(start, id);
+        vault.event(&watch, &event);
+        if event["result"]["event"] == "done" {
+            assert!(matches!(answer, MailAnswer::Mailbox(email) if email == "office@example.org"));
+            assert!(vault.state.panel().is_none());
+        } else {
+            assert!(matches!(answer, MailAnswer::AnotherMailbox));
+            assert!(vault.panel().ended());
+            assert!(vault.panel().account_question().is_none());
+        }
+    }
+}
+
+#[test]
 fn google_add_sends_no_permissions_and_ends_on_its_done_id() {
     let mut vault = Vault::ready(Vec::new(), labelled_entries());
     let review = vault.review(add(GOOGLE_LABELLED)).unwrap();

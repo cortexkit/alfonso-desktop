@@ -334,6 +334,7 @@ pub enum Shown {
     Stopped {
         text: String,
         offers_new_review: bool,
+        blocked_id: Option<String>,
     },
     /// Remove was pressed and its answer hasn't come back.
     Sending,
@@ -360,8 +361,9 @@ pub enum Confirmation {
     /// The registry is previewing the choices shown. Holds the line to show.
     Checking(&'static str),
     /// Remove may be pressed. `summary` is the registry's own description of
-    /// the removal, which the serving computer shows again when it asks the
-    /// person to confirm on the device.
+    /// the removal, which the serving computer shows when it asks the person
+    /// to confirm on the device. The page doesn't repeat it, because its
+    /// checked boxes already say the same.
     Ready { summary: String },
 }
 
@@ -726,7 +728,13 @@ impl Editor {
             confirmation::Failure::Reply(removal::Failure::NoAnswer) => {
                 self.preview_computer_stop(Stop::Unanswered)
             }
-            confirmation::Failure::Reply(removal::Failure::InUse(_)) => Stop::Blocked(None),
+            confirmation::Failure::Reply(removal::Failure::InUse(ids)) => Stop::Blocked {
+                name: None,
+                id: match ids.as_slice() {
+                    [id] => Some(id.clone()),
+                    _ => None,
+                },
+            },
             confirmation::Failure::Reply(removal::Failure::CannotAsk) => {
                 Stop::Refused(crate::wire::projects::PRESENCE_UNAVAILABLE.into())
             }
@@ -1113,6 +1121,7 @@ impl Editor {
             _ if self.expired(now_ms) => Shown::Stopped {
                 text: Stop::Expired.text(),
                 offers_new_review: false,
+                blocked_id: None,
             },
             Phase::Reading { .. } => Shown::Reading,
             Phase::Review { choices, .. } => {
@@ -1161,6 +1170,10 @@ fn stopped(stop: &Stop) -> Shown {
     Shown::Stopped {
         text: stop.text(),
         offers_new_review: stop.offers_new_review(),
+        blocked_id: match stop {
+            Stop::Blocked { id, .. } => id.clone(),
+            _ => None,
+        },
     }
 }
 

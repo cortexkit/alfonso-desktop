@@ -74,6 +74,11 @@ impl Change {
         self.left.as_ref().is_some_and(|left| left.waits)
     }
 
+    /// Whether the person gave the page's card no answer whose fate is open.
+    pub(super) fn unanswered(&self) -> bool {
+        matches!(self.answer, Answer::None | Answer::TooLate)
+    }
+
     pub(super) fn line(&self) -> Option<&'static str> {
         self.came.as_ref()?.line
     }
@@ -90,6 +95,16 @@ impl Change {
 impl Opened {
     /// An answer to the open approval goes out.
     pub(super) fn answer_starts(&mut self) {
+        self.spoken_answer = self.approval_sending.and_then(|(row, round)| {
+            let held = self.approval_card.borrow();
+            let command = held.as_ref().and_then(|card| card.sandbox_escape.as_ref());
+            let label = if let Some(command) = command {
+                command.choices().get(row)?.label()
+            } else {
+                &self.taken.options.get(row)?.label
+            };
+            Some((round, label.to_owned()))
+        });
         self.settings_sent = None;
         self.spoken_wait.set(false);
         self.exchange.start(true);

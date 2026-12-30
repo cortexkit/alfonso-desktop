@@ -244,10 +244,7 @@ pub fn under_another_key(request: &Request, key: &str) -> Request {
 /// Making an Alfonso takes a chat's start, which can wait on a runner far
 /// longer than an ordinary call.
 pub fn hire_options() -> CallOptions {
-    CallOptions {
-        timeout: std::time::Duration::from_secs(180),
-        ..super::call_options()
-    }
+    super::operation_options(Op::CoreAgentHire, super::call_options(), None)
 }
 
 pub async fn send_hire(request: &Request, consumer: &SubcConsumer) -> Result<Vec<u8>, CallError> {

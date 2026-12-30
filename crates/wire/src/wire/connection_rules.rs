@@ -106,12 +106,7 @@ pub fn revoke(id: &str) -> Request {
 /// Removing a denial can also ask for a device check. The service decides
 /// whether to ask, so every rule removal must leave time for an answer.
 pub fn options(op: Op) -> CallOptions {
-    match op {
-        Op::ConnectionPolicySet | Op::ConnectionRuleAdd | Op::ConnectionRuleRevoke => {
-            super::confirmation_options()
-        }
-        _ => super::call_options(),
-    }
+    super::operation_options(op, super::call_options(), None)
 }
 
 // ---- The settings and rules
@@ -662,7 +657,13 @@ pub fn signed_add_reply(reply: Result<Vec<u8>, CallError>) -> Result<Added, NotT
                     let later = later(detail) || value["error"]["retryable"] == true;
                     Some(by_code(code, later))
                 }
-                None if matches!(value["outcome"].as_str(), Some("added" | "unchanged")) => None,
+                // A plain local add can say "added" too. Publish the record
+                // only when the service says it took a shared rule.
+                None if value["shared"] == true
+                    && matches!(value["outcome"].as_str(), Some("added" | "unchanged")) =>
+                {
+                    None
+                }
                 None => Some(NotTaken::Unanswered),
             },
             Err(_) => Some(NotTaken::Unanswered),

@@ -29,6 +29,7 @@ use alfonso_desktop::source::backup::{
 use alfonso_desktop::state::App;
 use alfonso_desktop::ui::setup_offer;
 
+pub(super) mod calmer;
 pub(super) mod setup;
 
 /// The samples' own instant, Fri 15 Jan 2027 08:00 UTC, and the scenes'
@@ -71,6 +72,13 @@ pub(crate) const SCENES: &[alfonso_desktop::Scene] = &[
         )
     }),
     ("backup-rest", |s| story(s, "rest")),
+    ("backup-calm-point", |s| calmer::point(s, false)),
+    ("backup-calm-parts", |s| calmer::point(s, true)),
+    ("backup-calm-invite", |s| calmer::enrollment(s, false)),
+    ("backup-calm-invited", |s| setup::show(s, "off")),
+    ("backup-calm-account", |s| calmer::enrollment(s, true)),
+    ("backup-calm-folder-not-saved", calmer::folder_not_saved),
+    ("backup-calm-long", calmer::long),
     ("backup-opened", |s| story(s, "opened")),
     ("backup-folder", |s| story(s, "folder")),
     ("backup-restore", |s| story(s, "restore")),
@@ -129,7 +137,6 @@ pub(crate) const SCENES: &[alfonso_desktop::Scene] = &[
     ("backup-off-cannot-ask", |s| {
         setup::show(s, "off-cannot-ask")
     }),
-    ("backup-off-no-prices", |s| setup::show(s, "off-no-prices")),
     ("backup-needs-key", |s| setup::show(s, "needs-key")),
     ("backup-waiting", |s| setup::show(s, "waiting")),
     ("backup-setting-up", |s| setup::show(s, "setting-up")),
@@ -278,21 +285,40 @@ fn fill(s: &mut App, overview: &str, computers: &str) {
 }
 
 fn listing_of_entries() -> Listing {
+    let mut entries = backup::page::<Entry>(
+        Ok(project_listing(reply("browse-entries"))),
+        "project entries",
+    )
+    .unwrap()
+    .items;
+    entries[0].kind = backup::EntryKind::Repo;
     Listing {
-        entries: page::<Entry>("browse-entries").items,
+        entries,
         read: true,
         ..Listing::default()
     }
 }
 
 fn listing_of_children() -> Listing {
-    let first = v5_page::<Child>("browse-children");
+    let first = backup::page::<Child>(
+        Ok(project_listing(v5_reply("browse-children"))),
+        "project children",
+    )
+    .unwrap();
     Listing {
         children: first.items,
         read: true,
         next: first.next,
         ..Listing::default()
     }
+}
+
+/// A project folder with the same files as the sample module's folder.
+pub(crate) fn project_listing(recorded: Vec<u8>) -> Vec<u8> {
+    String::from_utf8(recorded)
+        .unwrap()
+        .replace("configs/tree", "repo/configs/tree")
+        .into_bytes()
 }
 
 /// The restore of the sample's one part into its default folder.
@@ -373,6 +399,7 @@ pub(crate) fn story(s: &mut App, state: &str) {
                 began: restore.target.clone(),
                 restore,
                 selection: (top(&point), 0),
+                module_parts: false,
                 name,
                 return_focus: dialog::row_button(0, 0),
                 picker_problem: None,
@@ -566,7 +593,7 @@ pub(crate) fn more(s: &mut App, state: &str) {
         "limit-refused" => {
             own.limit = Some(TextEdit::new("0"));
             // The place's own rule refuses it before anything is sent.
-            let limits::Typed::Refused(words) = limits::typed("0", limit, used) else {
+            let limits::Typed::Refused(words) = limits::typed("0", limit, used, None) else {
                 panic!("a zero limit is below what the samples store");
             };
             s.data.backup.limit = Some(Writing {

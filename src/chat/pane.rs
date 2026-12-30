@@ -963,20 +963,39 @@ fn beside_box(
     s: &InWindow,
     composer: impl FnOnce(f32, f32) -> Option<El>,
 ) -> El {
+    let (side, column) = box_room(pane, binding.chosen(s, s.id()).width.points());
+    conversation_frame(notice, None, composer(side, column))
+}
+
+fn box_room(pane: u64, chosen: f32) -> (f32, f32) {
     let width = crate::panes::room(pane).map_or(f32::MAX, |[width, _]| width);
-    let side = if width < NARROW { 16. } else { 28. };
-    let column = width.min(binding.chosen(s, s.id()).width.points());
+    (if width < NARROW { 16. } else { 28. }, width.min(chosen))
+}
+
+fn start_slot(notice: Option<El>) -> El {
+    col()
+        .key("chat-start-slot")
+        .w_full()
+        .min_w(0.)
+        .children(notice)
+}
+
+fn conversation_frame(words: El, start: Option<El>, prompt: Option<El>) -> El {
     col()
         .w_full()
         .grow(1.)
         .min_h(0.)
-        .child(notice)
-        .children(composer(side, column))
+        .child(words)
+        .children(start)
+        .children(prompt)
 }
 
 /// The chat of `agent` in pane `pane`, at the level and width `binding`
 /// keeps.
 pub fn pane(s: &InWindow, pane: u64, agent: &Agent, binding: &ChatBinding) -> El {
+    if let Some(place) = s.data.archived_place(&agent.id) {
+        return super::archived::draw(s, pane, agent, place);
+    }
     // Keep the viewport and editor in the same place in Rune's tree when
     // the explanation appears or is dismissed.
     col()
@@ -1042,7 +1061,9 @@ fn conversation(s: &InWindow, pane: u64, agent: &Agent, binding: &ChatBinding) -
     let subject = Subject::Alfonso(agent.id.clone());
     let look = s.chat_look(&agent.id);
     let refused = look.filter(|look| look.not_readable);
-    let notice = if refused.is_none()
+    let notice = if let Some(empty) = crate::panes::first_picture::chat_words(s, pane, &agent.id) {
+        empty
+    } else if refused.is_none()
         && let Some(start) = s.data.chat_start(&agent.id)
     {
         if let Some(chat) = reader(s, pane, subject) {
@@ -1098,7 +1119,10 @@ fn conversation(s: &InWindow, pane: u64, agent: &Agent, binding: &ChatBinding) -
     } else {
         super::restore_folder::project(s, pane, agent).unwrap_or_else(|| nothing_yet(s, agent))
     };
-    beside_box(notice, pane, binding, s, |side, column| {
+    let (side, column) = box_room(pane, binding.chosen(s, s.id()).width.points());
+    conversation_frame(
+        notice,
+        Some(start_slot(None)),
         composer(
             s,
             pane,
@@ -1106,8 +1130,8 @@ fn conversation(s: &InWindow, pane: u64, agent: &Agent, binding: &ChatBinding) -
             side,
             column,
             super::approval::header(s, pane, &agent.id),
-        )
-    })
+        ),
+    )
 }
 
 /// Where a Fonso whose chat didn't start is hired again: where it was.
@@ -1357,21 +1381,13 @@ pub(crate) fn marked_reader(
     };
     let start = author.filter(|_| !subject.read_only()).map(|agent| {
         // Keep the message box in the same slot when the watch clears the notice.
-        col().key("chat-start-slot").w_full().min_w(0.).children(
+        start_slot(
             s.data
                 .chat_start(&agent.id)
                 .map(|start| start_notice(s, pane, agent, start, true)),
         )
     });
-    Some(
-        col()
-            .w_full()
-            .grow(1.)
-            .min_h(0.)
-            .child(viewport)
-            .children(start)
-            .children(prompt),
-    )
+    Some(conversation_frame(viewport, start, prompt))
 }
 
 fn composer(
@@ -1385,7 +1401,12 @@ fn composer(
     let tones = Tones::of(&s.palette);
     let below = |inside: El| {
         let column = col().w_full().max_w(column).px(side).child(inside);
-        row().w_full().justify_center().pb(S12).child(column)
+        row()
+            .key("chat-composer")
+            .w_full()
+            .justify_center()
+            .pb(S12)
+            .child(column)
     };
     if let Some(away) = s.data.moved_away(&agent.id) {
         return Some(below(super::moved_away::notice(
@@ -1848,6 +1869,12 @@ pub(crate) fn key<'a>(
     use alfonso_core::panes::chat_ring::{Key as R, Scroll};
 
     let chat = chat.into();
+
+    if let ChatRef::Agent(agent) = chat
+        && s.data.archived_place(agent).is_some()
+    {
+        return false;
+    }
 
     if tx.focused() != Some(crate::holder::pane_key(pane).as_str()) {
         return false;
@@ -2391,6 +2418,7 @@ fn alfonso_prompt(
             wake_note,
             tray: super::files::tray(
                 s,
+                pane,
                 ChatRef::Agent(&agent.id),
                 &chat.files.staged,
                 &chat.files.lost,

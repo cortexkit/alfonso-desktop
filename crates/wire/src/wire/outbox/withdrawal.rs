@@ -9,7 +9,7 @@ use chat_outbox::{
     Action, Address, Answer, Brought, Change, ChatShows, ComputerId, Door, Event, FileId, Found,
     Kept, MessageId, Mode, Outbox, Record, Standing, State, To, Was, Why, bring,
 };
-pub use chat_outbox::{Now, Outcome, RequestId, Shows, TookBack, WriteId};
+pub use chat_outbox::{NotRun, Now, Outcome, Request, RequestId, Shows, TookBack, WriteId};
 use serde_json::Value;
 
 /// A separate instance owns just the message the person selected. Unsent
@@ -25,7 +25,7 @@ pub struct Withdrawal {
 #[derive(Debug)]
 pub enum Step {
     Save(WriteId, Vec<u8>),
-    Ask(RequestId),
+    Ask(Request),
     ReturnToDraft,
     Removed,
     Delivered,
@@ -207,6 +207,10 @@ impl Withdrawal {
         }
     }
 
+    pub fn may_dispatch(&self, request: &Request, now: Now) -> bool {
+        self.inner.may_dispatch(request, now)
+    }
+
     pub fn answered(&mut self, request: RequestId, outcome: Outcome, now: Now) -> Vec<Step> {
         let answer = TookBack::read(&outcome, &self.id);
         let mut steps = self.advance(Event::Ended(request, outcome), now);
@@ -318,7 +322,7 @@ impl Withdrawal {
                     {
                         return vec![Step::Unconfirmed];
                     }
-                    steps.push(Step::Ask(call.number));
+                    steps.push(Step::Ask(call));
                 }
                 Action::Reply {
                     answer: Answer::HasArrived,

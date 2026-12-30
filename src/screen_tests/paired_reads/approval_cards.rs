@@ -283,8 +283,8 @@ fn paired_media_setup_cannot_answer_or_offer_a_second_approval_button() {
     w.until("setup in place of media approval", |rt| {
         label(rt, 0).as_deref() == Some("Set up approvals")
     });
-    assert!(rect_of(&w.rt, "approval-media-terms").is_some());
-    assert!(rect_of(&w.rt, "approval-media-buttons").is_none());
+    assert!(rect_of(&w.rt, "approval-media-crossings").is_some());
+    assert!(!drawn(&w.rt, "Allow once"));
     assert!(rect_of(&w.rt, "ask-option-0-check").is_none());
     answer(&mut w, 0);
     w.rt.update(|s, _| {
@@ -306,10 +306,9 @@ fn paired_media_uses_the_compact_one_time_choice_only_after_setup() {
         let (mut w, vm) = media_request();
         ready_command(&mut w);
         open_from_the_bar(&mut w);
-        assert!(rect_of(&w.rt, "approval-media-terms").is_some());
-        assert!(rect_of(&w.rt, "approval-media-buttons").is_some());
-        assert!(drawn(&w.rt, "Approve once"));
-        assert!(drawn(&w.rt, "Deny"));
+        assert!(rect_of(&w.rt, "approval-media-crossings").is_some());
+        assert!(drawn(&w.rt, "Allow once"));
+        assert!(drawn(&w.rt, "Don’t allow"));
         assert!(rect_of(&w.rt, "ask-option-0-check").is_some());
         assert!(rect_of(&w.rt, "ask-option-1-check").is_none());
         let key = format!("option-{}", index + 1);

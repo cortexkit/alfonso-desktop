@@ -1322,7 +1322,7 @@ fn a_new_hire_asks_only_the_first_ready_program_for_models() {
         crate::source::programs::recorded_here(
             s,
             serde_json::from_str(include_str!(
-                "../../../fixtures/chat-hosts-v1-pretag/runner-not-answering.json"
+                "../../../fixtures/chat-hosts-v1/runner-not-answering.json"
             ))
             .unwrap(),
         );
@@ -1361,7 +1361,7 @@ fn a_new_hire_waits_for_a_list_and_keeps_a_manual_choice_on_refresh() {
         crate::source::programs::recorded_here(
             s,
             serde_json::from_str(include_str!(
-                "../../../fixtures/chat-hosts-v1-pretag/all-ready.json"
+                "../../../fixtures/chat-hosts-v1/all-ready.json"
             ))
             .unwrap(),
         )
@@ -1397,7 +1397,7 @@ fn a_new_hire_with_no_models_never_starts_an_install() {
     let (mut rt, calls) = window(&[]);
     rt.update(|s, tx| {
         let mut list: Value = serde_json::from_str(include_str!(
-            "../../../fixtures/chat-hosts-v1-pretag/runner-not-answering.json"
+            "../../../fixtures/chat-hosts-v1/runner-not-answering.json"
         ))
         .unwrap();
         list["hosts"][0]["state"] = json!("no_models");
@@ -1431,7 +1431,7 @@ fn the_computers_programs_limit_hire_even_with_models_already_loaded() {
         crate::source::programs::recorded_here(
             s,
             serde_json::from_str(include_str!(
-                "../../../fixtures/chat-hosts-v1-pretag/runner-not-answering.json"
+                "../../../fixtures/chat-hosts-v1/runner-not-answering.json"
             ))
             .unwrap(),
         );
@@ -1588,6 +1588,33 @@ fn recommended_effort_reaches_the_new_fonso_field_and_hire_request() {
         serde_json::from_str::<Value>(&authorized.choice).unwrap()["params"],
         hire
     );
+}
+
+#[test]
+fn hire_shows_an_unchosen_effort_in_the_field_but_opens_the_usual_picker() {
+    let hires = &["hire-supervised-resumed"];
+    let (mut rt, calls) = window(hires);
+    let recorded = calls.clone();
+    rt.update(move |s, _| {
+        s.data.agent_dialogs.calls = Some(Box::new(move |op, params| {
+            let reply = replies(&recorded, hires, &["ok"], op, params)?;
+            if op != Op::RoutingHeadChoices {
+                return Ok(reply);
+            }
+            let mut list: Value = serde_json::from_slice(&reply).unwrap();
+            list["result"]["models"][0]["default_variant"] = json!("unsupported");
+            Ok(serde_json::to_vec(&list).unwrap())
+        }));
+    });
+    fill(&mut rt, reef(), "hiree", || "hiree".into());
+    assert!(shown_text(&rt, "No effort chosen"));
+    press(&mut rt, MODEL);
+    assert!(choosing_model(&rt));
+    press(&mut rt, "model-effort-1");
+    press(&mut rt, choose_model::USE);
+    assert!(shown_text(&rt, "Claude Opus 4.7 · High"));
+    assert!(!shown_text(&rt, "No effort chosen"));
+    assert!(sent(&calls, Op::CoreAgentHire).is_empty());
 }
 
 #[test]

@@ -16,6 +16,7 @@ use std::rc::Rc;
 
 use alfonso_core::panes::backup::{
     self as rules,
+    contents::{self, Contents, Part as ModulePart},
     jobs::{self, Action},
 };
 use alfonso_core::wire::backup::{self as wire, Child, Entry, Place, RestorePoint};
@@ -59,6 +60,9 @@ pub(crate) struct View {
     replacement: Option<replacement::Page>,
     pub pick: Option<(String, u64)>,
     pub open: Option<Place>,
+    pub(crate) module_parts: bool,
+    hovered_part: Option<(u64, usize)>,
+    focused_part: Option<(u64, usize)>,
     /// The restore point opened, as the list gave it. The list starts over
     /// after a backup, and then an older point isn't on its first page.
     opened: Option<RestorePoint>,
@@ -146,7 +150,8 @@ fn own_mut(s: &mut App, which: impl Which) -> &mut Shown<View> {
 pub(crate) fn shows_setup(s: &App, which: impl Which) -> bool {
     let window = s.windows.id_of(which);
     let held = &s.data.backup;
-    let visible = held.setup.unfinished().is_some()
+    let visible = setup::local_setup(s).is_some()
+        || setup::enrollment(s).is_some()
         || held
             .peers
             .values()
@@ -157,6 +162,14 @@ pub(crate) fn shows_setup(s: &App, which: impl Which) -> bool {
             .any(|(_, component)| *component == Component::Backup)
 }
 
+fn page_ready(s: &App) -> bool {
+    s.data.backup.page_ready()
+}
+
+fn account_maximum(s: &App) -> Option<u64> {
+    s.data.backup.usage.as_ref()?.max_quota_bytes
+}
+
 /// The control names the input gate knows the place's writes by.
 pub(crate) const PAUSE: &str = "backup-pause";
 pub(crate) const CANCEL: &str = "backup-cancel";
@@ -165,24 +178,36 @@ pub(crate) const FINISH_REMOVAL: &str = "backup-finish-removal";
 
 /// The rows of a place inside a restore point.
 pub(crate) enum Rows<'a> {
-    Entries(&'a [Entry]),
+    Entries(Contents<'a>),
+    Parts(Vec<ModulePart<'a>>),
     Children(&'a [Child]),
 }
 
 impl Rows<'_> {
     pub(crate) fn len(&self) -> usize {
         match self {
-            Self::Entries(rows) => rows.len(),
+            Self::Entries(rows) => rows.other.len() + usize::from(!rows.parts.is_empty()),
+            Self::Parts(rows) => rows.len(),
             Self::Children(rows) => rows.len(),
         }
     }
 }
 
 /// What place `place` holds, as read so far.
-pub(crate) fn rows<'a>(s: &'a App, place: &Place) -> Rows<'a> {
+pub(crate) fn rows<'a>(s: &'a App, place: &Place, module_parts: bool) -> Rows<'a> {
     let listing = s.data.backup.listing(place);
     match &place.entry {
-        None => Rows::Entries(listing.map_or(&[][..], |listing| &listing.entries)),
+        None => {
+            let entries: &[Entry] = listing
+                .filter(|listing| listing.read && listing.next.is_none())
+                .map_or(&[], |listing| &listing.entries);
+            let grouped = contents::group(entries, |id| module_name(s, id));
+            if module_parts {
+                Rows::Parts(grouped.parts)
+            } else {
+                Rows::Entries(grouped)
+            }
+        }
         Some(_) => Rows::Children(listing.map_or(&[][..], |listing| &listing.children)),
     }
 }
@@ -226,7 +251,10 @@ fn computers(s: &App) -> Option<Vec<wire::Computer>> {
 
 /// A module's plain name, as the catalog of modules gives it.
 pub(crate) fn module_name(s: &App, id: &str) -> Option<String> {
-    s.data.module_name(id).map(str::to_owned)
+    s.data
+        .module_name(id)
+        .or_else(|| alfonso_core::module_names::plain(id))
+        .map(str::to_owned)
 }
 
 /// What every window wants read.
@@ -246,9 +274,10 @@ fn wanted(s: &App) -> Wanted {
         let own = own(s, window);
         wanted.more_points |= own.open.is_none() && own.sight.points_end.get();
         if let Some(place) = &own.open {
-            wanted
-                .places
-                .push((place.clone(), own.sight.open_end.get()));
+            wanted.places.push((
+                place.clone(),
+                place.entry.is_none() || own.sight.open_end.get(),
+            ));
         }
     }
     wanted
@@ -300,6 +329,9 @@ fn leave_changed(s: &mut App) -> bool {
             };
             let state = own_mut(s, window);
             state.open = None;
+            state.module_parts = false;
+            state.hovered_part = None;
+            state.focused_part = None;
             state.opened = None;
             state.row = 0;
             state.boxed = None;
@@ -337,7 +369,7 @@ pub(crate) fn hints(s: &InWindow) -> alfonso_core::pane_keys::Hints {
 fn step(s: &mut App, which: impl Which, by: isize) -> bool {
     let window = s.windows.id_of(which);
     if let Some(place) = own(s, window).open.clone() {
-        let len = rows(s, &place).len();
+        let len = rows(s, &place, own(s, window).module_parts).len();
         if len == 0 {
             return false;
         }
@@ -387,6 +419,9 @@ pub(crate) fn open_point(s: &mut App, which: impl Which, computer: &str, generat
     let state = own_mut(s, which);
     state.pick = Some((computer.to_owned(), generation));
     state.open = Some(place);
+    state.module_parts = false;
+    state.hovered_part = None;
+    state.focused_part = None;
     state.opened = Some(point);
     state.row = 0;
     state.boxed = None;
@@ -398,11 +433,18 @@ pub(crate) fn open_row(s: &mut App, which: impl Which, at: usize) {
     let Some(place) = own(s, which).open.clone() else {
         return;
     };
-    let name = match rows(s, &place) {
-        Rows::Entries(entries) => entries
-            .get(at)
+    let name = match rows(s, &place, own(s, which).module_parts) {
+        Rows::Entries(entries) if !entries.parts.is_empty() && at == 0 => {
+            let state = own_mut(s, which);
+            state.module_parts = true;
+            state.row = 0;
+            state.boxed = None;
+            return;
+        }
+        Rows::Entries(entries) => dialog::entry_at(&entries, at)
             .filter(|entry| rules::opens(entry.kind))
             .map(|entry| entry.entry.clone()),
+        Rows::Parts(_) => None,
         Rows::Children(children) => children
             .get(at)
             .filter(|child| rules::child_opens(child.kind))
@@ -434,6 +476,13 @@ pub(crate) fn back(s: &mut App, which: impl Which) -> bool {
         return false;
     };
     let state = own_mut(s, which);
+    if state.module_parts {
+        state.module_parts = false;
+        state.hovered_part = None;
+        state.focused_part = None;
+        state.row = 0;
+        return true;
+    }
     state.open = place.up();
     if state.open.is_none() {
         state.opened = None;

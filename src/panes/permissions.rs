@@ -7,7 +7,6 @@ use std::rc::Rc;
 use alfonso_core::clock::Zone;
 use alfonso_core::model::Model;
 use alfonso_core::panes::empty::Empty;
-use alfonso_core::panes::lasting::Switched;
 use alfonso_core::panes::permissions::everywhere::asked::{Asked, Shown as SignedRows};
 use alfonso_core::panes::permissions::everywhere::{
     self, Asks, ConfirmAll, Everywhere, RowId, Standing,
@@ -109,7 +108,7 @@ pub struct State {
     folded: HashMap<u64, BTreeSet<Identity>>,
     /// Settings for showing signing controls in design samples, which have
     /// no live connection.
-    everywhere: Switched<Everywhere>,
+    everywhere: Everywhere,
     /// What a picture's dialog says for each row that has one, with the Fonso
     /// a "no" is for.
     signed: Vec<(RowId, SignedRows, Option<String>)>,
@@ -123,16 +122,6 @@ impl State {
             .get(&pane)
             .map(|q| q.text.trim())
             .filter(|q| !q.is_empty())
-    }
-
-    /// Settings for the local signing controls when offered in the live app
-    /// or in a design sample. Shared rows show their status without them.
-    fn everywhere(&self) -> Option<Everywhere> {
-        let offered = alfonso_core::permission_sign::offered;
-        self.everywhere
-            .get()
-            .cloned()
-            .or_else(|| offered().then(Everywhere::default))
     }
 
     /// A picture's dialog for the rows `pressed`; none for rows it has
@@ -644,12 +633,11 @@ pub(crate) fn tabs_through(s: &App, window: WindowId) -> bool {
                 .as_ref()
                 .is_some_and(|list| list.restored.is_some())
         })
-        || s.windows
-            .get(window)
-            .panes
+        || s.data
             .permissions
-            .everywhere()
-            .is_some()
+            .inventory
+            .as_ref()
+            .is_some_and(|list| list.shown().any(|row| row.waiting || row.is_shared_no()))
 }
 
 fn allowed_now(s: &InWindow, pane: u64) -> Option<Drawn> {
@@ -662,7 +650,6 @@ fn allowed_now(s: &InWindow, pane: u64) -> Option<Drawn> {
     let there = others.there();
     let computers = (held.needs_computer_names() || !there.is_empty())
         .then(|| super::projects::computer_labels(s));
-    let everywhere = state.everywhere();
     let (reached, visible) = {
         let order = elsewhere::Order::of(held, &others, state, alfonso, pane);
         // The card the arrows reached shows its ring, and its revoke
@@ -682,7 +669,7 @@ fn allowed_now(s: &InWindow, pane: u64) -> Option<Drawn> {
             machine: (!there.is_empty())
                 .then(|| s.data.project_computers.this_computer())
                 .flatten(),
-            everywhere: everywhere.as_ref(),
+            everywhere: Some(&state.everywhere),
         },
         &there,
         &s.model,

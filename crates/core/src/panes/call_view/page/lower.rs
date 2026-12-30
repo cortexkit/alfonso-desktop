@@ -605,6 +605,7 @@ fn found_line(line: &TreeValue) -> Result<FoundLine, Why> {
         number,
         text,
         spans,
+        cut: flag(fields, "cut")?.unwrap_or(false),
     })
 }
 
@@ -667,12 +668,16 @@ fn rows(props: &Props) -> Result<Vec<PagePart>, Why> {
                     state,
                 },
                 open: text(fields, "open")?.as_deref().and_then(Destination::of),
+                line: whole(fields, "line")?,
             })
         })
         .collect::<Result<Vec<_>, Why>>()?;
     Ok(if rows.is_empty() {
         Vec::new()
-    } else if rows.iter().any(|row| row.open.is_some()) {
+    } else if rows
+        .iter()
+        .any(|row| row.open.is_some() || row.line.is_some())
+    {
         vec![PagePart::Rows(rows)]
     } else {
         vec![PagePart::Native(Part::Rows(

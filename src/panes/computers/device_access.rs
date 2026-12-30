@@ -531,37 +531,11 @@ fn draw_row(s: &App, pane: u64, id: &str, item: &Row, selected: bool, busy: bool
         set_tree(s, tx.window_key(), pane, tree);
         crate::ui::focus(tx, pane_key(pane));
     });
-    let track = match item.state {
-        Aggregate::On => p.ink,
-        Aggregate::Mixed => p.ink_3,
-        Aggregate::Off => p.control_rule,
-    };
-    let left = match item.state {
-        Aggregate::On => 16.,
-        Aggregate::Mixed => 9.,
-        Aggregate::Off => 2.,
-    };
     let id = id.to_owned();
     let target = item.target.clone();
-    let switch = row()
-        .role("switch")
+    let switch = switch_face(p, item.state, item.unavailable, busy)
         .label(item.switch_label())
-        .checked(item.state == Aggregate::On)
         .focusable(false)
-        .disabled(item.unavailable || busy)
-        .cursor(crate::ui::hand_if(!(item.unavailable || busy)))
-        .w(34.)
-        .h(20.)
-        .radius(10.)
-        .fill(if item.unavailable { p.rule } else { track })
-        .child(
-            el().absolute(left, 2.)
-                .w(16.)
-                .h(16.)
-                .radius(8.)
-                .fill(p.sheet)
-                .a11y_hidden(),
-        )
         .on_press(move |s: &mut App, tx: &mut Tx| {
             let own = &s.windows.get(tx.window_key()).panes.computers;
             if let Some(pick) = own.panes.get(&pane) {
@@ -597,6 +571,31 @@ fn draw_row(s: &App, pane: u64, id: &str, item: &Row, selected: bool, busy: bool
         })
         .child(name)
         .child(switch)
+}
+
+pub(super) fn switch_face(p: &Palette, state: Aggregate, unavailable: bool, busy: bool) -> El {
+    let (track, left) = match state {
+        Aggregate::On => (p.ink, 16.),
+        Aggregate::Mixed => (p.ink_3, 9.),
+        Aggregate::Off => (p.control_rule, 2.),
+    };
+    row()
+        .role("switch")
+        .checked(state == Aggregate::On)
+        .disabled(unavailable || busy)
+        .cursor(crate::ui::hand_if(!(unavailable || busy)))
+        .w(34.)
+        .h(20.)
+        .radius(10.)
+        .fill(if unavailable { p.rule } else { track })
+        .child(
+            el().absolute(left, 2.)
+                .w(16.)
+                .h(16.)
+                .radius(8.)
+                .fill(p.sheet)
+                .a11y_hidden(),
+        )
 }
 
 fn set_tree(s: &mut App, which: impl Which, pane: u64, tree: Tree) {

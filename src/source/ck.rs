@@ -18,6 +18,9 @@ use alfonso_core::stack::{self, Here};
 use super::place::{SYSTEM, homes};
 use crate::instance::Run;
 
+mod child;
+pub(super) use child::{Process, Running};
+
 /// The places the installed `ck` may be, in the order to try them.
 fn candidates() -> Vec<String> {
     let (data_home, home) = homes();
@@ -172,6 +175,15 @@ pub(super) async fn answer(
     reads: bool,
 ) -> Result<(Option<i32>, Vec<u8>), NotRun> {
     let path = find().map_err(NotRun::NotFound)?;
+    answer_at(path, args, reads).await
+}
+
+/// A version probe and the read that depends on it must use the same path.
+pub(super) async fn answer_at(
+    path: String,
+    args: Vec<String>,
+    reads: bool,
+) -> Result<(Option<i32>, Vec<u8>), NotRun> {
     let mut command = command(&path, args);
     command.kill_on_drop(reads);
     let Said { code, stdout, .. } = said(command, path).await?;

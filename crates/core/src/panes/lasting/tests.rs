@@ -89,7 +89,7 @@ fn an_answer_says_its_reason_in_place_of_its_sentence_and_shows_no_check_then() 
         answer.under().lines,
         [
             "Cedar may use Gmail",
-            "On studio and laptop. From then on, a press is enough for everyday permissions."
+            "On studio and laptop. From then on, everyday permissions don’t need this check."
         ]
     );
     // An answer without a sentence of its own, whose card says under its lists
@@ -198,12 +198,12 @@ fn no_more_is_ticked_than_one_press_can_sign_and_the_block_says_so() {
 }
 
 #[test]
-fn only_a_sample_is_shown_while_the_app_offers_none() {
-    let mut held = Switched::<OnCard>::default();
-    assert!(held.get().is_none() && held.get_mut().is_none());
-    held.held = Some(OnCard::default());
-    assert_eq!(held.get().is_some(), OFFERED);
-    assert!(Switched::sample(OnCard::default()).get().is_some());
+fn live_and_sample_content_are_distinct() {
+    assert!(Presented::<OnCard>::default().get().is_none());
+    let live = Presented::real(OnCard::default());
+    assert!(live.get().is_some() && !live.is_sample());
+    let sample = Presented::sample(OnCard::default());
+    assert!(sample.get().is_some() && sample.is_sample());
 }
 
 #[test]

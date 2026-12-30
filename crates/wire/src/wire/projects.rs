@@ -67,7 +67,7 @@ impl Request {
     /// for a caller that must check the connection between open and request.
     pub fn route_parts(&self) -> (super::Request, subc_client_rs::CallOptions) {
         let options = if is_write(self.op) {
-            write_options()
+            super::operation_options(self.op, write_options(), None)
         } else {
             read_options(self.op)
         };
@@ -91,7 +91,14 @@ impl Request {
 
     async fn call_write(&self, consumer: &SubcConsumer) -> Result<Vec<u8>, CallError> {
         let (target, identity, body) = super::request(self.op, &self.params);
-        consumer.call(target, identity, body, write_options()).await
+        consumer
+            .call(
+                target,
+                identity,
+                body,
+                super::operation_options(self.op, write_options(), None),
+            )
+            .await
     }
 }
 

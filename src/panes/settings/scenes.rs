@@ -162,6 +162,9 @@ pub(super) mod capy;
 mod check;
 pub(super) mod dependencies;
 pub(super) mod file_change;
+mod program_change;
+#[cfg(test)]
+pub(in crate::panes::settings) use program_change::recording as program_recording;
 pub(super) mod fleet;
 pub(super) mod hints;
 mod input;
@@ -178,6 +181,8 @@ pub(crate) mod update_all;
 pub(crate) mod updates;
 pub(crate) use app_icon::APP_ICON_SCENES;
 pub(crate) use approval::{APPROVAL_SCENES, offer as protection_offer_scene};
+#[cfg(test)]
+pub(super) use approval::{CARD_NOT_SENT_SAMPLE, card_not_sent};
 pub(crate) use browser::BROWSER_SCENES;
 pub(crate) use capy::CAPY_SCENES;
 pub(crate) use input::INPUT_SCENES;
@@ -305,6 +310,30 @@ pub(crate) const STORY_SCENES: &[crate::Scene] = &[
     }),
     ("settings-file-review-several", |s| {
         file_change::show(s, file_change::Scene::Several)
+    }),
+    ("settings-program-added", |s| {
+        program_change::show(s, "added")
+    }),
+    ("settings-program-path", |s| {
+        program_change::show(s, "path-changed")
+    }),
+    ("settings-program-file", |s| {
+        program_change::show(s, "file-changed")
+    }),
+    ("settings-program-options", |s| {
+        program_change::show(s, "options-changed")
+    }),
+    ("settings-program-removed", |s| {
+        program_change::show(s, "removed")
+    }),
+    ("settings-program-two", |s| {
+        program_change::show(s, "two-at-once")
+    }),
+    ("settings-program-other", |s| {
+        program_change::show(s, "reserved-capabilities-changed")
+    }),
+    ("settings-program-incomplete", |s| {
+        program_change::show(s, "incomplete")
     }),
     ("settings-dependencies-unmet", |s| {
         dependencies::show(s, dependencies::Scene::Unmet)

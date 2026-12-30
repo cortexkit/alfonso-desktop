@@ -3,12 +3,12 @@ use subc_client_rs::CallError;
 
 use super::{computers, device_approvals as approvals, pairing, remote_pairing_batch};
 
-const PAIRING_13: &str = fixture!("computer-pairing-ops-v13-pretag/cases.json");
-const PAIRING_14: &str = fixture!("computer-pairing-ops-v14-pretag/cases.json");
-const RETURNED: &str = fixture!("devices-computer-returned-v1-pretag/cases.json");
-const APPROVALS_17: &str = fixture!("device-approval-ops-v1.7-pretag/cases.json");
-const APPROVALS_18: &str = fixture!("device-approval-ops-v1.8-pretag/cases.json");
-const APPROVALS_19: &str = fixture!("device-approval-ops-v1.9-pretag/cases.json");
+const PAIRING_13: &str = fixture!("computer-pairing-ops-v13/cases.json");
+const PAIRING_14: &str = fixture!("computer-pairing-ops-v14/cases.json");
+const RETURNED: &str = fixture!("devices-computer-returned-v1/cases.json");
+const APPROVALS_17: &str = fixture!("device-approval-ops-v1.7/cases.json");
+const APPROVALS_18: &str = fixture!("device-approval-ops-v1.8/cases.json");
+const APPROVALS_19: &str = fixture!("device-approval-ops-v1.9/cases.json");
 
 fn cases(sample: &str) -> Vec<Value> {
     let mut sample: Value = serde_json::from_str(sample).unwrap();

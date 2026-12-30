@@ -33,10 +33,11 @@ fn begin(sent: &Sent, edit: bool) -> (Withdrawal, WriteId, Vec<u8>) {
 fn ask(id: &str, edit: bool) -> (Withdrawal, RequestId) {
     let (mut trial, write, _) = begin(&waiting(id), edit);
     let actions = trial.saved(write, true, AT);
-    let [Step::Ask(number)] = &actions[..] else {
+    let [Step::Ask(request)] = &actions[..] else {
         panic!("expected only withdrawal, got {actions:?}")
     };
-    (trial, *number)
+    assert!(trial.may_dispatch(request, AT));
+    (trial, request.number)
 }
 
 #[test]
@@ -116,10 +117,14 @@ fn no_stays_reply_returns_the_words_even_if_its_reason_is_new() {
 fn a_lost_reply_is_checked_again_after_restart_without_a_second_send() {
     let sent = waiting("c-1");
     let (mut trial, write, bytes) = begin(&sent, true);
-    let [Step::Ask(number)] = trial.saved(write, true, AT)[..] else {
+    let [Step::Ask(request)] = &trial.saved(write, true, AT)[..] else {
         panic!()
     };
-    assert!(trial.answered(number, Outcome::Unknown, AT).is_empty());
+    assert!(
+        trial
+            .answered(request.number, Outcome::Unknown, AT)
+            .is_empty()
+    );
     let at = trial.wake_at().unwrap();
     assert!(at > AT.steady);
     let later = Now {
@@ -132,11 +137,11 @@ fn a_lost_reply_is_checked_again_after_restart_without_a_second_send() {
     assert!(Withdrawal::resume(&other, true, bytes.clone(), later).is_none());
     assert!(Withdrawal::resume(&sent, false, bytes.clone(), later).is_none());
     let (mut trial, steps) = Withdrawal::resume(&sent, true, bytes, later).unwrap();
-    let [Step::Ask(again)] = steps[..] else {
+    let [Step::Ask(again)] = &steps[..] else {
         panic!("{steps:?}")
     };
     let reply = fixture!("phone-chat-take-back-v2/03-asked-again.json");
-    let steps = trial.answered(again, Outcome::Answered(reply.into()), later);
+    let steps = trial.answered(again.number, Outcome::Answered(reply.into()), later);
     let [Step::Save(write, _)] = steps[..] else {
         panic!("{steps:?}")
     };

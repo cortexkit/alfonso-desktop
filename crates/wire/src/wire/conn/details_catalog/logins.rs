@@ -6,10 +6,10 @@ use super::{CatalogKind, CatalogOp, DetailsCatalog, PairedCatalogView, PairedErr
 use crate::wire::{
     Op,
     bindings::Binding,
-    call_options, confirmation_options,
+    call_options,
     conn::{CancelWrite, paired_module},
     connectors::manage::Order,
-    request,
+    operation_options, request,
 };
 
 const CHANGES: [Op; 5] = [
@@ -70,7 +70,13 @@ impl PairedLogins<'_> {
         let op = catalog(order.change.op(), CatalogKind::Mutate);
         let (_, _, body) = order.request();
         self.0
-            .change(op, &[list()], body, confirmation_options().timeout, cancel)
+            .change(
+                op,
+                &[list()],
+                body,
+                operation_options(order.change.op(), call_options(), None).timeout,
+                cancel,
+            )
             .await
     }
 }

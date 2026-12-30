@@ -351,7 +351,7 @@ fn taken_closes_the_dialog_and_the_read_shows_the_answered_card() {
 #[test]
 fn callosum_recordings_unconfirmed_removal_rereads_before_offering_another_answer() {
     let vectors: Value = serde_json::from_str(include_str!(
-        "../../../../fixtures/device-approval-ops-v1.7-pretag/cases.json"
+        "../../../../fixtures/device-approval-ops-v1.7/cases.json"
     ))
     .unwrap();
     let recorded = vectors["cases"]

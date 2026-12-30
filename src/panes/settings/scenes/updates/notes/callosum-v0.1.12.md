@@ -1,0 +1,9 @@
+- **Your devices from the phone.** A paired phone can now show which devices this computer is paired with, which of them are connected, and which computer is the main one. From there you can rename this computer, unpair a device, and pair two of your computers with each other. Pairing two computers always asks you to verify it's you, and so does unpairing a device that can approve things for this computer. It needs a version of the phone app that has the page.
+- **Removing a computer on your phone** now also ends the pairing on that computer, if it can be reached. It then sends no more alerts to the phone.
+- **Before the last device goes.** If this computer is the last one in your account that can approve new devices, removing it from the account now says so first.
+- **A cancelled request to join** is answered with a sentence instead of a block of data.
+- **Signing in from the terminal to an account that is waiting to be deleted** now says that no device can join it, and that cancelling the deletion keeps the account.
+- **Removing your only computer from the account** no longer advises you to move the main computer to another one first.
+- **Reports in the terminal** end quietly when you pipe them into a program that stops reading, for example `ck callosum devices | head -1`.
+- **Ready for repairs of shared history.** When a later version repairs the shared history of your computers after a fault, permissions that count on several computers stay paused on this one until they are checked. Nothing uses this yet.
+- Going back to 0.1.11 with `ck upgrade --undo` restores the database as it was before the update. Pair devices again that you added since then. If the other one is a computer, unpair this computer there first (`ck callosum unpair`).

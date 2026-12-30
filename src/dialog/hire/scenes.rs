@@ -53,7 +53,8 @@ pub(crate) const SCENES: &[Scene] = &[
     ("hire-form-models-paid", models_dialog_paid),
     ("hire-form-models-labelled", models_labelled),
     ("hire-form-models-labelled-picked", models_labelled_picked),
-    ("hire-form-model-effort", model_effort),
+    ("hire-form-model-effort", |s| model_effort(s, Some("high"))),
+    ("hire-form-model-no-effort", |s| model_effort(s, None)),
     ("hire-heads-you", heads_you),
     ("hire-heads-under", heads_under),
     ("hire-heads-menu", heads_menu),
@@ -416,7 +417,7 @@ fn models_labelled_picked(s: &mut App) {
     models_labelled_at(s, 3);
 }
 
-fn model_effort(s: &mut App) {
+fn model_effort(s: &mut App, effort: Option<&str>) {
     open_form(s);
     let window = s.windows.first_id();
     let opened = opened_mut(s, window).expect("the hire form");
@@ -430,7 +431,7 @@ fn model_effort(s: &mut App) {
     );
     opened.form.finish_models(opened.form.harness(), Ok(list));
     let pick = alfonso_core::wire::head_model::Selection {
-        variant: Some("high".into()),
+        variant: effort.map(str::to_owned),
         ..alfonso_core::wire::head_model::Selection::plain("anthropic", "claude-opus-5-5")
     };
     assert!(opened.form.pick_selection(&pick));

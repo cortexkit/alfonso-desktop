@@ -18,6 +18,9 @@ pub(crate) struct Driver {
     /// The answer on its way.
     report: Option<Receiver<Change>>,
     due: bool,
+    answered: bool,
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) replay_answered: Option<bool>,
     /// The windows that showed the Setup page at the last poll.
     seen: Vec<WindowId>,
     /// The number of the ended setup run that was there at the last poll.
@@ -31,6 +34,14 @@ pub(crate) struct Driver {
 }
 
 impl Driver {
+    pub(crate) fn opening_answered(&self) -> bool {
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(answered) = self.replay_answered {
+            return answered;
+        }
+        self.answered || self.report.is_none()
+    }
+
     /// Something may have changed what is left undone.
     pub(crate) fn again(&mut self) {
         self.due = true;
@@ -49,12 +60,16 @@ impl Driver {
         match report.try_recv() {
             Ok(change) => {
                 self.report = None;
+                self.answered = true;
                 #[cfg(any(feature = "tooling", test))]
                 crate::poll_log::arrival(change.producer, || (change.apply)(data, 0));
                 #[cfg(not(any(feature = "tooling", test)))]
                 (change.apply)(data, 0);
             }
-            Err(TryRecvError::Disconnected) => self.report = None,
+            Err(TryRecvError::Disconnected) => {
+                self.report = None;
+                self.answered = true;
+            }
             Err(TryRecvError::Empty) => {}
         }
     }

@@ -486,7 +486,7 @@ fn this_computers_report_maps_to_the_cards_steps() {
 fn leaving_out() -> Computers {
     use crate::wire::computers::{Device, DeviceEvent, inventory};
     let cases: serde_json::Value =
-        serde_json::from_str(fixture!("devices-batch-left-out-v1-pretag/cases.json")).unwrap();
+        serde_json::from_str(fixture!("devices-batch-left-out-v1/cases.json")).unwrap();
     let bytes = serde_json::to_vec(&cases["cases"][0]["reply"]).unwrap();
     let mut read = inventory(&bytes).unwrap().0;
     let more = |id: &str, name: &str, why: Option<&str>| Device {

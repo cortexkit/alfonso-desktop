@@ -205,10 +205,7 @@ pub async fn send_using<F: Future<Output = Result<Vec<u8>, CallError>>>(
     let result = match call(
         Op::CallosumIntroduce,
         json!({ "left": pair.left, "right": pair.right }),
-        CallOptions {
-            timeout: super::super::pairing::CONFIRM_TIMEOUT,
-            ..Default::default()
-        },
+        crate::wire::operation_options(Op::CallosumIntroduce, call_options(), None),
     )
     .await
     {

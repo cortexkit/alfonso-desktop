@@ -283,7 +283,7 @@ async fn paired_settings_are_requested_on_the_watch_every_page_and_the_receipt_c
     assert!(window.data.approvals.held_on(id, Some(COMPUTER)));
     let listed = &window.data.approvals.cards[id];
     assert!(listed.plan.is_some());
-    let (checked, _) = consent::recheck_answer(&window.routes.0, id, false)
+    let (checked, _) = consent::recheck_answer(&window.routes.0, id, consent::Features::default())
         .await
         .unwrap();
     assert_eq!(checked.as_ref(), Some(listed));

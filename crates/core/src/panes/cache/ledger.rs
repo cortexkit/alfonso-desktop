@@ -42,7 +42,7 @@ impl OlderFacts {
     fn of(bars: &[Bar]) -> Self {
         let mut places: Vec<_> = bars.iter().map(|bar| bar.id()).zip(0..).collect();
         places.sort_unstable();
-        let mut starts = starts(bars.iter().map(|bar| bar.run_id()));
+        let mut starts = starts(bars.iter().map(Bar::cache_turn_key));
         starts.shrink_to_fit();
         Self { starts, places }
     }
@@ -112,7 +112,7 @@ impl Ledger {
         all.truncate(all.partition_point(|start| (*start as usize) < split));
         let joined = split
             .checked_sub(1)
-            .and_then(|at| older[at].run_id())
+            .and_then(|at| older[at].cache_turn_key())
             .is_some_and(|run| {
                 recent
                     .first()

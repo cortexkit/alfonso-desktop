@@ -422,7 +422,7 @@ fn revoke_request(identity: &Identity, scope: &str) -> (Op, Value) {
 fn whole_read() -> (Op, Value) {
     (
         Op::PermissionsList,
-        json!({"method": "permissions.list_all", "params": {"clientFeatures": ["email-scope", "email-scope-replies", "last-read-permissions", "incomplete-permissions", "permissions-went-back"]}}),
+        json!({"method": "permissions.list_all", "params": {"clientFeatures": ["email-scope", "email-scope-replies", "last-read-permissions", "incomplete-permissions", "permissions-went-back", "permissions-sign"]}}),
     )
 }
 
@@ -570,6 +570,49 @@ fn the_keyboard_chooses_this_computer_and_its_return_sends_once() {
         requests(&rt),
         [revoke_request(&identity, "this_computer"), whole_read()]
     );
+}
+
+/// Tab stops once at the scopes, on the chosen one. Return there chooses
+/// nothing and sends nothing: a person who means the red button must not end
+/// up with another scope than the one they saw.
+#[test]
+fn return_on_a_scope_changes_nothing_and_the_arrows_choose() {
+    let mut rt = pane(&applied());
+    open_by_pointer(&mut rt);
+    let [here, all] = [RemovalScope::ThisComputer, RemovalScope::AllComputers].map(choice_key);
+    let scope = |rt: &Runtime<App>| shown(rt, None).map(|(_, scope, _)| scope);
+    let focused = |rt: &Runtime<App>| {
+        let mut elements = rt.elements().into_iter();
+        elements
+            .find(|element| element.focused)
+            .and_then(|element| element.key)
+    };
+    let mut stops = Vec::new();
+    for _ in 0..8 {
+        key(&mut rt, Key::Tab);
+        rt.frame(0.);
+        stops.extend(focused(&rt));
+        if focused(&rt).as_deref() == Some(all.as_str()) {
+            break;
+        }
+    }
+    assert_eq!(focused(&rt).as_deref(), Some(all.as_str()));
+    assert!(!stops.contains(&here), "one stop for the group: {stops:?}");
+    key(&mut rt, Key::Enter);
+    settle(&mut rt, 2);
+    assert_eq!(scope(&rt), Some(RemovalScope::AllComputers));
+    for (arrow, now, at) in [
+        (Key::Up, RemovalScope::ThisComputer, &here),
+        (Key::Enter, RemovalScope::ThisComputer, &here),
+        (Key::Down, RemovalScope::AllComputers, &all),
+    ] {
+        key(&mut rt, arrow);
+        settle(&mut rt, 2);
+        assert_eq!(scope(&rt), Some(now));
+        assert_eq!(focused(&rt).as_ref(), Some(at));
+    }
+    assert_eq!(summaries(&mut rt), []);
+    assert!(take_attempted().is_empty() && requests(&rt).is_empty());
 }
 
 /// Cancel, Escape and closing send nothing and ask the gate nothing, and

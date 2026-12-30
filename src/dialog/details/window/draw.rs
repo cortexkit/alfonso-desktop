@@ -14,7 +14,7 @@ use super::cards::{card, dot};
 use super::inner::{self, Inner};
 use super::{
     ARCHIVING, BACK, Opened, PAGE, SCROLL, Window, about, closing, follow_archive, github,
-    list_key, over, parts, permissions, save_bar, show,
+    list_key, mail, over, parts, permissions, save_bar, show,
 };
 use crate::creatures::PickerSize;
 use crate::dialog::persona_config;
@@ -59,7 +59,11 @@ pub(in crate::dialog::details) fn surface(
     let narrow = available < rules::NARROW;
     held.narrow.set(narrow);
     let column_wide = if narrow { DETAILS_NARROW } else { COLUMN };
-    let inside = inner::of(s, opened, agent);
+    let mail_inside = mail::inside(s, opened);
+    let (inside, head_style) = match mail_inside {
+        Some((inside, style)) => (Some(inside), style),
+        None => (inner::of(s, opened, agent), HeadStyle::default()),
+    };
     // The keyboard waits on the window itself where a page inside asks for
     // a hold or has nothing to press yet.
     let focus_surface = inside.is_some() || opened.refocus_add;
@@ -70,7 +74,15 @@ pub(in crate::dialog::details) fn surface(
         Some(_) if inside.is_none() => persona_config::tab_place(&held.made),
         _ => BODY_TAB,
     };
-    let page = page(s, opened, held, agent, inside, width - column_wide, tab);
+    let page = page(
+        s,
+        opened,
+        held,
+        agent,
+        (inside, head_style),
+        width - column_wide,
+        tab,
+    );
     let column = if narrow {
         narrow_column(s, opened, held, agent, ended)
     } else {
@@ -234,6 +246,7 @@ fn sign(part: Part) -> &'static Icon {
     match part {
         Part::About => &icons::USER,
         Part::Abilities => &icons::PLUG,
+        Part::Mail => &icons::MAIL,
         Part::Skills => &icons::BOOK_OPEN,
         Part::Automations => &icons::WORKFLOW,
         Part::Permissions => crate::shell::place_icon(part.words()),
@@ -251,7 +264,18 @@ fn count(s: &App, opened: &Opened, part: Part) -> Option<usize> {
     match part {
         Part::Abilities => {
             let (plugins, abilities) = persona_config::access_lists(s, made);
-            rules::abilities_on(plugins, abilities)
+            let off: &[&str] = if persona_config::mail_limit::is_limited(s, made) {
+                &[
+                    persona_config::LEGACY_MAIL,
+                    alfonso_core::wire::mail::GMAIL,
+                    alfonso_core::wire::mail::APPLE_MAIL,
+                ]
+            } else if s.data.mail.available() {
+                &[persona_config::LEGACY_MAIL]
+            } else {
+                &[]
+            };
+            rules::abilities_on_except(plugins, abilities, off)
         }
         Part::Skills => {
             let held = s.data.configurations.of(opened.agent())?;
@@ -260,6 +284,17 @@ fn count(s: &App, opened: &Opened, part: Part) -> Option<usize> {
         Part::Automations => persona_config::automations(s, made),
         Part::Permissions => permissions::count(s, opened).filter(|count| *count > 0),
         Part::Folders => folders::count(s, opened),
+        Part::Mail => mail::local(s, opened)
+            .then(|| {
+                s.data
+                    .mail
+                    .inbox(opened.agent())?
+                    .overview
+                    .as_ref()
+                    .map(|one| one.assignments.len())
+            })
+            .flatten()
+            .filter(|count| *count > 0),
         Part::About | Part::GitHub | Part::Memory | Part::Tools | Part::Workers => None,
     }
 }
@@ -271,10 +306,10 @@ fn list(s: &InWindow, opened: &Opened, held: &Window, agent: &Agent) -> El {
         .into_iter()
         .map(Part::of)
         .collect();
-    let rows = rules::parts(github(s, opened)).flat_map(|part| {
+    let rows = rules::parts(github(s, opened), s.data.mail.available()).flat_map(|part| {
         let on = part == held.part;
         let count = count(s, opened, part);
-        let changed = changed.contains(&part);
+        let changed = changed.contains(&part) || part == Part::Mail && held.mail.dirty();
         let spoken = std::iter::once(part.words().to_owned())
             .chain(count.map(|count| count.to_string()))
             .chain(changed.then(|| rules::NOT_SAVED.to_owned()))
@@ -363,11 +398,13 @@ pub(super) fn end_keys(s: &App, opened: &Opened) -> Vec<String> {
     let archives = if going {
         Some(ARCHIVING)
     } else {
-        archive::row_control(s, opened)
+        archive::row_control(s, opened.agent())
             .button()
             .map(|_| archive::ROW)
     };
-    let retires = retire::row_control(s, opened).button().map(|_| RETIRE);
+    let retires = retire::row_control(s, opened.agent())
+        .button()
+        .map(|_| RETIRE);
     archives
         .into_iter()
         .chain(retires)
@@ -391,7 +428,7 @@ fn ends(s: &InWindow, opened: &Opened, agent: &Agent, tab: i32) -> El {
             follow_archive,
         ))
     } else {
-        match archive::row_control(s, opened) {
+        match archive::row_control(s, opened.agent()) {
             Control::Button { enabled } => Some(
                 quiet(
                     s,
@@ -409,7 +446,7 @@ fn ends(s: &InWindow, opened: &Opened, agent: &Agent, tab: i32) -> El {
             Control::Nothing => None,
         }
     };
-    let retires = match retire::row_control(s, opened) {
+    let retires = match retire::row_control(s, opened.agent()) {
         Control::Button { enabled } => Some(
             quiet(
                 s,
@@ -491,7 +528,7 @@ fn page(
     opened: &Opened,
     held: &Window,
     agent: &Agent,
-    inside: Option<Inner>,
+    inside: (Option<Inner>, HeadStyle),
     width: f32,
     tab: i32,
 ) -> El {
@@ -499,11 +536,13 @@ fn page(
     let side = col().key(PAGE).h_full().grow(1.).min_w(0.).shrink();
     // The question stands in the foot whatever is shown over it.
     let question = closing::draw(s, opened, tab).map(|question| strip(s).child(question));
+    let (inside, style) = inside;
     let Some(inside) = inside else {
         let action = match part {
             Part::Folders => folders::head_action(s, opened, tab),
             Part::Memory => parts::open_memories(s, opened, tab),
             Part::Abilities => persona_config::add_button(s, &held.made),
+            Part::Mail => mail::assign(s, opened, tab),
             _ => None,
         };
         let content = match part {
@@ -516,6 +555,7 @@ fn page(
             }
             Part::Folders => scrolled(part.words(), folders::cards(s, opened, tab)),
             Part::Permissions => permissions::content(s, opened, &agent.name, tab),
+            Part::Mail => mail::content(s, opened, tab),
             Part::GitHub => scrolled(part.words(), parts::github(s, opened, &agent.name, tab)),
             Part::Memory => scrolled(part.words(), parts::memory(s, opened)),
             Part::Abilities | Part::Skills | Part::Automations | Part::Tools | Part::Workers => {
@@ -529,7 +569,7 @@ fn page(
             }
         });
         return side
-            .child(head(s, part.words(), None, false, action, tab))
+            .child(head(s, part.words(), None, false, action, tab, style))
             .child(content)
             .child(foot);
     };
@@ -558,7 +598,7 @@ fn page(
         // A page of its own starts at its top, whichever was scrolled before.
         scrolled("inside", vec![body])
     };
-    side.child(head(s, &title, subtitle, back, None, tab))
+    side.child(head(s, &title, subtitle, back, None, tab, style))
         .child(content)
         .children((!said.is_empty()).then(|| {
             col()
@@ -574,7 +614,7 @@ fn page(
 
 /// The cards of a page, 16 apart, in what scrolls between its title and its
 /// foot. Each page's has a key of its own, so another starts at its top.
-fn scrolled(name: &str, cards: Vec<El>) -> El {
+pub(super) fn scrolled(name: &str, cards: Vec<El>) -> El {
     filled(vec![
         col()
             .key(SCROLL)
@@ -602,6 +642,12 @@ fn filled(content: Vec<El>) -> El {
         .children(content)
 }
 
+#[derive(Default)]
+pub(super) struct HeadStyle {
+    pub sign: Option<El>,
+    pub back_to: Option<&'static str>,
+}
+
 fn head(
     s: &App,
     title: &str,
@@ -609,13 +655,15 @@ fn head(
     back: bool,
     action: Option<El>,
     tab: i32,
+    style: HeadStyle,
 ) -> El {
     let p = &s.palette;
     let back = back.then(|| {
         crate::ui::pressable(
             row()
                 .key(BACK)
-                .size(CLOSE, CLOSE)
+                .h(CLOSE)
+                .min_w(CLOSE)
                 .ml(-6.)
                 .mr(-6.)
                 .center()
@@ -628,7 +676,12 @@ fn head(
                 .keyboard_focus_only()
                 .hover(p.sheet_3)
                 .cursor(Cursor::Pointer)
-                .child(icon(&icons::CHEVRON_LEFT, 18., p.ink_2)),
+                .child(icon(&icons::CHEVRON_LEFT, 18., p.ink_2))
+                .children(
+                    style
+                        .back_to
+                        .map(|words| text(words).font(META).color(p.ink_2).a11y_hidden()),
+                ),
             |s, tx| {
                 super::super::back(s, tx);
             },
@@ -644,6 +697,7 @@ fn head(
         .gap(S12)
         .center_y()
         .children(back)
+        .children(style.sign)
         .child(
             col()
                 .grow(1.)
@@ -687,25 +741,25 @@ fn strip(s: &App) -> El {
 fn keys(s: &InWindow, opened: &Opened, part: Part, width: f32) -> El {
     use alfonso_core::panes::details_dialog::Page;
     let mut foot = match &opened.page {
-        Page::Rename(change) => {
-            let ready = change.enabled(&opened.edit.text);
-            Foot::new(ready.then_some((&["Return"][..], details_rules::CONFIRM_HINT)))
-        }
+        Page::Identity(edit) => Foot::new(
+            edit.avatar
+                .is_some()
+                .then_some([
+                    (&["\u{2190}", "\u{2192}"][..], details_rules::TYPE),
+                    (&["R"][..], details_rules::RANDOMIZE),
+                ])
+                .into_iter()
+                .flatten()
+                .chain([(&["Return"][..], alfonso_core::panes::hire::SAVE)]),
+        ),
         Page::Purpose(_) => Foot::new([(&["Return"][..], alfonso_core::panes::hire::SAVE)]),
-        Page::Avatar(_) => Foot::new([
-            (&["\u{2190}", "\u{2192}"][..], details_rules::TYPE),
-            (&["R"][..], details_rules::RANDOMIZE),
-            (&["Return"][..], "Use"),
-        ]),
         _ => Foot::new([
             (&["\u{2191}", "\u{2193}"][..], rules::PAGE_HINT),
             (&["\u{2192}"][..], rules::INTO_HINT),
         ]),
     };
-    let row_open = matches!(
-        opened.page,
-        Page::Rename(_) | Page::Purpose(_) | Page::Avatar(_)
-    ) && part == Part::About;
+    let row_open =
+        matches!(opened.page, Page::Identity(_) | Page::Purpose(_)) && part == Part::About;
     foot.escape_action(
         if row_open || (opened.on_about() && opened.questions.editing()) {
             details_rules::CANCEL

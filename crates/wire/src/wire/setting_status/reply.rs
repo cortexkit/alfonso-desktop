@@ -125,8 +125,10 @@ impl Target {
 
         let reason = self.reason.as_deref();
         let unconfirmed = match state {
+            // It always says what it waits for, also in words this app doesn't know.
             Waiting => {
-                (!matches!(reason?, "signer_unknown" | "guard_unavailable")).then_some("waiting")
+                reason?;
+                None
             }
             Unverifiable => {
                 (!matches!(reason?, "not_paired" | "key_unknown")).then_some("unverifiable")

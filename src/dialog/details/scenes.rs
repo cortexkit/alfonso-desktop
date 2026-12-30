@@ -55,6 +55,10 @@ const SCENES: &[Scene] = &[
     ("details-avatar-loading", avatar_loading),
     ("details-avatar-narrow", avatar_narrow),
     ("details-avatar-older-kind", avatar_older_kind),
+    ("details-identity", avatar_rest),
+    ("details-identity-changed", identity_changed),
+    ("details-identity-name-refused", identity_name_refused),
+    ("details-identity-avatar-refused", identity_avatar_refused),
     ("details-rename", rename),
     ("details-refused", refused),
     ("details-persona-today", persona_today),
@@ -137,7 +141,11 @@ pub(crate) fn with_base(base: impl IntoIterator<Item = &'static [Scene]>) -> &'s
     static ALL: OnceLock<Vec<Scene>> = OnceLock::new();
     ALL.get_or_init(|| {
         base.into_iter()
-            .chain([SCENES, super::window::scenes::SCENES])
+            .chain([
+                SCENES,
+                super::window::scenes::SCENES,
+                super::window::MAIL_SCENES,
+            ])
             .flatten()
             .copied()
             .collect()
@@ -509,6 +517,39 @@ fn avatar_refused(s: &mut App) {
     });
 }
 
+fn identity_changed(s: &mut App) {
+    avatar_type(s);
+    opened_mut(s, s.windows.first_id()).unwrap().edit = rune::TextEdit::new("Mira");
+}
+
+fn identity_name_refused(s: &mut App) {
+    identity_changed(s);
+    show_name_refusal(s, "Mira", write_case("rename-name-taken")["reply"].clone());
+}
+
+fn identity_avatar_refused(s: &mut App) {
+    avatar_refused(s);
+    let held = opened_mut(s, s.windows.first_id()).unwrap();
+    let observed = held.original.name.clone();
+    let request = wire::rename(held.agent(), "Mira", "scene");
+    let Page::Identity(edit) = &mut held.page else {
+        unreachable!()
+    };
+    let renamed = wire::Renamed {
+        agent: wire::RenamedAgent {
+            agent_id: request.agent().into(),
+            name: "Mira".into(),
+            name_version: 2,
+            agent_generation: 2,
+        },
+        generation: 2,
+        incarnation: "scene".into(),
+    };
+    edit.name.as_mut().unwrap().start("Mira", request.clone());
+    edit.finish_name(&request, Ok(renamed), &observed);
+    held.edit = rune::TextEdit::new("Mira");
+}
+
 fn avatar_loading(s: &mut App) {
     show_avatar(s, false, false, false, |_, _| {});
 }
@@ -627,12 +668,17 @@ pub(in crate::dialog) fn rename_cannot_ask(s: &mut App, typed_name: &str) {
 
 fn rename_answer(s: &mut App, name: &str, answer: Value) {
     super::open_name(s, &mut Tx::default());
+    show_name_refusal(s, name, answer);
+}
+
+fn show_name_refusal(s: &mut App, name: &str, answer: Value) {
     let opened = opened_mut(s, s.windows.first_id()).unwrap();
     opened.edit = rune::TextEdit::new(name);
     let req = wire::rename(opened.agent(), name, "scene");
-    let Page::Rename(rename) = &mut opened.page else {
+    let Page::Identity(edit) = &mut opened.page else {
         unreachable!()
     };
+    let rename = edit.name.as_mut().unwrap();
     rename.start(name, req.clone());
     rename.finish(&req, wire::rename_reply(Err(refusal(answer))));
 }

@@ -132,7 +132,7 @@ fn page_with_readers(
 fn renewal_asks_the_readers_only_after_confirm_and_uses_one_or_ten_checks() {
     let fixture: Value = serde_json::from_str(include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/fixtures/fleet-computers-v1-pretag/cases.json"
+        "/fixtures/fleet-computers-v1/cases.json"
     )))
     .unwrap();
     let readers = fixture["cases"]

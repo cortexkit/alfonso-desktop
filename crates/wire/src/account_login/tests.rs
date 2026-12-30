@@ -313,6 +313,7 @@ fn the_vaults_status_samples_name_saved_requests() {
                 state,
                 account_id: "01K00000000000000000000F02".into(),
                 by_itself_at_ms: deadline,
+                reason: None,
             })
         });
         assert_eq!(
@@ -327,6 +328,73 @@ fn the_vaults_status_samples_name_saved_requests() {
 }
 
 #[test]
+fn saved_request_status_reports_only_the_current_refusal() {
+    let message = "This computer couldn't check that the answer really came from CortexKit. If you're in a company network, try again from another one.";
+    for (sample, state, deadline, has_reason) in [
+        (
+            fixture!("status-joining-refused-v1/approved-refused.json"),
+            JoinState::Approved,
+            None,
+            true,
+        ),
+        (
+            fixture!("status-joining-refused-v1/waiting-refused.json"),
+            JoinState::Waiting,
+            Some(1_800_172_800_000),
+            true,
+        ),
+        (
+            fixture!("status-joining-refused-v1/approved.json"),
+            JoinState::Approved,
+            None,
+            false,
+        ),
+    ] {
+        assert_eq!(
+            status(Some(0), sample.as_bytes()),
+            Some(Standing::Joining(JoinRequest {
+                state,
+                account_id: "01ARZ3NDEKTSV4RRFFQ69G5FAV".into(),
+                by_itself_at_ms: deadline,
+                reason: has_reason.then(|| JoinReason {
+                    code: "account_key_unproven".into(),
+                    message: message.into(),
+                }),
+            }))
+        );
+    }
+}
+
+#[test]
+fn an_incomplete_or_malformed_reason_does_not_hide_the_join_request() {
+    for fields in [
+        r#", "message":"A reason.""#,
+        r#", "causes":[{"code":"a_code","group":"other"}]"#,
+        r#", "causes":{}, "message":"A reason.""#,
+        r#", "causes":[], "message":"A reason.""#,
+        r#", "causes":[{"code":"a_code"}], "message":"A reason.""#,
+        r#", "causes":[{"code":1,"group":"other"}], "message":"A reason.""#,
+        r#", "causes":[{"code":"a_code","group":"other"},{"code":"second","group":"other"}], "message":"A reason.""#,
+        r#", "causes":[{"code":"a_code","group":"other"}], "message":null"#,
+        r#", "causes":[{"code":"a_code","group":"other"}], "message":"   ""#,
+    ] {
+        let answer = format!(
+            r#"{{"signed_in":false,"joining":{{"account_id":"acct","state":"approved"{fields}}}}}"#
+        );
+        assert_eq!(
+            status(Some(0), answer.as_bytes()),
+            Some(Standing::Joining(JoinRequest {
+                state: JoinState::Approved,
+                account_id: "acct".into(),
+                by_itself_at_ms: None,
+                reason: None,
+            })),
+            "{fields}"
+        );
+    }
+}
+
+#[test]
 fn a_future_joining_state_is_unknown_but_an_unreadable_request_is_skipped() {
     let answer = br#"{"signed_in":false,"joining":{"account_id":"acct","state":"a_future_state"}}"#;
     assert_eq!(
@@ -335,6 +403,7 @@ fn a_future_joining_state_is_unknown_but_an_unreadable_request_is_skipped() {
             account_id: "acct".into(),
             state: JoinState::Unknown,
             by_itself_at_ms: None,
+            reason: None,
         }))
     );
     for joining in [
@@ -406,7 +475,7 @@ fn only_a_confirmed_revocation_allows_replacing_a_key() {
 #[test]
 fn connected_devices_reports_deletion_only_for_the_account_that_was_checked() {
     let rows: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../fixtures/account-read-v1-pretag/cases.json"
+        "../../../../fixtures/account-read-v1/cases.json"
     ))
     .unwrap();
     let rows = rows["cases"].as_array().unwrap();

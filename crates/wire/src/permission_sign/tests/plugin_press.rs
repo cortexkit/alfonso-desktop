@@ -107,7 +107,6 @@ impl Signer for Vault<'_> {
 
 #[test]
 fn one_plugin_is_signed_by_the_press_alone_and_granted_as_recorded() {
-    let _offered = offer_for_tests(true);
     let prepare = exchange("prepare-tap");
     let request = plugin_access::prepare(CEDAR, MAIL);
     let sent: Value = serde_json::from_slice(&request.body()).unwrap();
@@ -173,7 +172,6 @@ fn one_plugin_is_signed_by_the_press_alone_and_granted_as_recorded() {
 /// Every case but the one above is signed by the first key, with the check.
 #[test]
 fn everything_else_asks_for_the_check() {
-    let _offered = offer_for_tests(true);
     let registration = registration();
     let rules = standing(true);
     let checks = |prepared: &Arc<Prepared>, second: Option<&SecondKey>, why: &str| {
@@ -217,9 +215,6 @@ fn everything_else_asks_for_the_check() {
     let mut gone = standing(true);
     gone.check_again();
     checks(&tap, Some(&gone), "what the vault holds isn't known");
-    drop(_offered);
-    let _off = offer_for_tests(false);
-    checks(&tap, Some(&rules), "it is switched off");
 }
 
 /// Nor does the word open a way for a record that isn't what was asked for.
@@ -252,7 +247,6 @@ fn a_record_for_anything_else_is_refused_whatever_it_says() {
     ));
     // A press with the second key never carries more than what it may sign,
     // whoever put the review together.
-    let _offered = offer_for_tests(true);
     let registration = registration();
     let rules = standing(true);
     let both = prepared(&[
@@ -274,7 +268,6 @@ fn a_record_for_anything_else_is_refused_whatever_it_says() {
 /// still so.
 #[test]
 fn a_key_that_changes_meanwhile_signs_and_sends_nothing() {
-    let _offered = offer_for_tests(true);
     let registration = registration();
     let (ready, unready) = (standing(true), standing(false));
     let (press, check) = (
@@ -326,7 +319,6 @@ fn a_key_that_changes_meanwhile_signs_and_sends_nothing() {
 /// says that a press would be enough.
 #[test]
 fn a_waiting_row_is_confirmed_with_the_first_key_only() {
-    let _offered = offer_for_tests(true);
     let waiting = inventory_of_reply(&page("page-waiting"));
     let confirmed = inventory_of_reply(&page("page-confirmed"));
     let rows: Vec<_> = waiting.shown().collect();

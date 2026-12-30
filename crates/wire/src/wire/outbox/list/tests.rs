@@ -11,7 +11,10 @@ use crate::attachments::Staged;
 
 mod model_retry;
 mod orders;
+mod pool_reset;
+mod repeated_reset;
 mod required_check;
+mod restore_unknown;
 mod selected_turn;
 
 const HARNESS: &str = "opencode";
@@ -495,6 +498,61 @@ fn rule_4_a_message_never_seen_goes_again_in_its_place() {
     assert!(outbox.due_retries_at(6., T0 + 599_000).due.is_empty());
     assert!(outbox.due_retries_at(700., T0 + 600_000).marked);
     assert!(!outbox.get("c-1").unwrap().resends());
+}
+
+#[test]
+fn a_cached_account_refusal_uses_only_the_matching_entries_original_wait() {
+    let mut pending = outbox(SendState::Sending);
+    let receipt = serde_json::to_vec(
+        &json!({"result":{"ok":false,"code":"not_delivered","terminal":true,
+        "reason":"error","runnerCode":"account_limit_exhausted","retryAfterMs":90_000}}),
+    )
+    .unwrap();
+    let delivery = pending.sent[0].recorded_delivery(Ok(receipt));
+    pending.apply_delivery_at("c-1", delivery, T0);
+    assert_eq!(pending.sent[0].not_before, None);
+    assert!(pending.retry("c-1").is_none());
+
+    let refused = |code| {
+        person(
+            "c-1",
+            1,
+            "refused",
+            json!({
+                "reason":"error","runnerCode":code,"endedAtMs":T0-20_000,"retryAfterMs":90_000
+            }),
+        )
+    };
+    assert_eq!(
+        settle(
+            &mut pending,
+            &whole(vec![refused("account_selection_refused")])
+        ),
+        Settled::default()
+    );
+    settle(
+        &mut pending,
+        &whole(vec![refused("account_limit_exhausted")]),
+    );
+    assert_eq!(pending.sent[0].cached_account(), None);
+    assert_eq!(pending.sent[0].not_before, Some(T0 + 70_000));
+}
+
+#[test]
+fn an_unanswered_id_can_expire_between_queueing_and_dispatch_even_after_restart() {
+    let mut pending = outbox(lost());
+    pending.sent[0].at = T0;
+    pending.sent[0].uncertain = true;
+    assert!(pending.never_seen(&ids(&["c-1"])));
+    let restarted = reopened(&pending);
+    let next = restarted.get("c-1").unwrap();
+    let cutoff = T0 + 169_200_000;
+    assert!(!next.late_repeat(cutoff - 1));
+    assert!(next.late_repeat(cutoff));
+
+    let mut never_left = message("c-2", SendState::Sending);
+    never_left.at = T0;
+    assert!(!never_left.late_repeat(cutoff + 86_400_000));
 }
 
 #[test]

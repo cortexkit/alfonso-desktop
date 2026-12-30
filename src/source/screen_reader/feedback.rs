@@ -14,14 +14,20 @@ pub(crate) const NOT_SENT: &str = "Message not sent";
 pub(crate) const UNKNOWN: &str = "Alfonso can’t tell whether the message was sent";
 pub(crate) const ANSWER_WAITING: &str = "Your answer is waiting to be sent";
 pub(crate) const ANSWER_UNKNOWN: &str = "Alfonso can’t tell whether your answer arrived";
-pub(crate) const GRANTED: &str = "Permission granted";
-pub(crate) const DECLINED: &str = "Request declined";
+pub(crate) fn answered(label: &str) -> String {
+    let end = if label.ends_with(['.', '?', '!']) {
+        ""
+    } else {
+        "."
+    };
+    format!("Answered: {label}{end}")
+}
 
 pub(crate) fn answer_refused(reason: &str) -> String {
     if reason.is_empty() {
         "Your answer wasn’t accepted.".to_owned()
     } else {
-        format!("Your answer wasn’t accepted. {reason}")
+        reason.to_owned()
     }
 }
 
@@ -125,7 +131,10 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) {
             .collect();
         for (request, name) in current {
             if s.screen_reader.feedback.approvals.insert(request) {
-                lines.push(format!("{name}: approval needed"));
+                lines.push(format!(
+                    "{name}: approval needed. {} opens it.",
+                    crate::approvals_shortcut_label()
+                ));
             }
         }
     }

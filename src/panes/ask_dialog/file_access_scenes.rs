@@ -11,14 +11,14 @@ pub(crate) const SCENES: &[crate::Scene] = &[
     ("file-access-fonso", |s| {
         recorded(
             s,
-            include_str!("../../../fixtures/windows-paths-v1.2-pretag/covered-folders.json"),
+            include_str!("../../../fixtures/windows-paths-v1.2/covered-folders.json"),
             "/folder/get/reply/result",
         )
     }),
     ("file-access-worker", |s| {
         recorded(
             s,
-            include_str!("../../../fixtures/phone-ordinary-cards-v1.4-pretag/tool-permission.json"),
+            include_str!("../../../fixtures/phone-ordinary-cards-v1.4/tool-permission.json"),
             "/steps/14/reply/result",
         )
     }),

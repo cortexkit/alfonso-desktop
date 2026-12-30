@@ -28,6 +28,7 @@ const SIGN: f32 = 16.;
 const FACE: f32 = 24.;
 
 pub(super) fn draw(s: &App, opened: &Opened, shown: picks::Shown<'_>) -> El {
+    super::spoken::line(picks::CAPTION);
     let p = &s.palette;
     let held = crate::panes::ask_dialog::lasting::held(s, opened);
     let signs = held.as_ref().map(|held| &held.shown.signs);
@@ -58,7 +59,7 @@ pub(super) fn draw(s: &App, opened: &Opened, shown: picks::Shown<'_>) -> El {
             list(s, section, fonsos, PICKS_TAB, send::toggle_card_pick)
         }))
         .children(signs.and_then(|signs| signs::draw(s, signs, PICKS_TAB, send::signs_again)));
-    block(s, picks::CAPTION, body)
+    super::spoken::without(|| block(s, picks::CAPTION, || body))
 }
 
 /// `fonsos` says that each option is a Fonso, by its id, whose picture then
@@ -74,6 +75,11 @@ pub(in crate::panes) fn list(
     toggle: impl Fn(&mut App, &str, &str, &mut Tx) + Clone + 'static,
 ) -> El {
     let p = &s.palette;
+    super::spoken::line(section.label);
+    super::spoken::line(&section.hint);
+    if let Some(note) = section.note {
+        super::spoken::line(note);
+    }
     let mut options = col().w_full().min_w(0.);
     for (at, option) in section.options.iter().enumerate() {
         let (key, id) = (section.key.to_owned(), option.id.to_owned());
@@ -104,15 +110,18 @@ pub(in crate::panes) fn list(
                     .gap(S8)
                     .items_baseline()
                     .child(
-                        words(s, section.label, TITLE, p.ink)
+                        super::spoken::without(|| words(s, section.label, TITLE, p.ink))
                             .grow(1.)
                             .shrink()
                             .min_w(0.),
                     )
-                    .child(words(s, &section.hint, SMALL, p.ink_3)),
+                    .child(super::spoken::without(|| {
+                        words(s, &section.hint, SMALL, p.ink_3)
+                    })),
             )
             .children(section.note.map(|note| {
-                words(s, note, SMALL, p.ink_3).key(format!("approval-pick-note-{}", section.key))
+                super::spoken::without(|| words(s, note, SMALL, p.ink_3))
+                    .key(format!("approval-pick-note-{}", section.key))
             }))
             .child(options),
         p,
@@ -141,6 +150,10 @@ pub(in crate::panes) fn choice(
     press: impl Fn(&mut App, &mut Tx) + Clone + 'static,
 ) -> El {
     let p = &s.palette;
+    super::spoken::line(label);
+    if let Some(second) = second {
+        super::spoken::line(second);
+    }
     let spoken = match second {
         Some(second) => format!("{label}, {second}"),
         None => label.to_owned(),

@@ -135,11 +135,11 @@ fn a_kept_message_that_ends_on_a_missing_folder_says_so() {
 fn every_recorded_end_of_a_kept_message_says_what_kept_it() {
     for (recorded, words) in [
         (
-            fixture!("chat-list-kept-ends-v1-pretag/moving.json"),
+            fixture!("chat-list-kept-ends-v1/moving.json"),
             "this Fonso was still moving or changing its program",
         ),
         (
-            fixture!("chat-list-kept-ends-v1-pretag/folder-gone.json"),
+            fixture!("chat-list-kept-ends-v1/folder-gone.json"),
             "this chat\u{2019}s folder isn\u{2019}t there any more. Put it back, then send again.",
         ),
     ] {

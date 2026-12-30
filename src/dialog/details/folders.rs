@@ -124,10 +124,7 @@ pub(crate) fn pick_in(s: &mut App, window: WindowId, path: std::path::PathBuf, t
 pub(super) fn cancel(s: &mut App, tx: &mut Tx) -> bool {
     if !opened_mut(s, tx.window_key()).is_some_and(|held| {
         held.archive.is_none()
-            && matches!(
-                held.page,
-                super::Page::Rows | super::Page::Rename(_) | super::Page::Avatar(_)
-            )
+            && matches!(held.page, super::Page::Rows | super::Page::Identity(_))
             && held.folders.cancel()
     }) {
         return false;

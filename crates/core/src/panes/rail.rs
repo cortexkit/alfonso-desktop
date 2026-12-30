@@ -15,7 +15,7 @@ pub mod draft;
 pub mod rows;
 pub mod tree;
 
-pub use rows::{DEEPEST, Heading, Nest, Rail, Row, lay_out, order};
+pub use rows::{DEEPEST, Heading, HiddenSummary, Nest, Rail, Row, hidden_words, lay_out, order};
 pub use tree::{Branch, Leaf, Mark, Tree};
 
 #[cfg(test)]

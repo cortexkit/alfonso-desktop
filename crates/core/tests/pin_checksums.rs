@@ -12,6 +12,9 @@ mod chat;
 #[path = "pin_checksums/service_connections.rs"]
 mod service_connections;
 
+#[path = "pin_checksums/device_removal.rs"]
+mod device_removal;
+
 type FileDigest = (&'static str, &'static str);
 
 struct Pin {
@@ -20,7 +23,128 @@ struct Pin {
     archived: &'static [FileDigest],
 }
 
+const DRAIN_WAIT: Pin = Pin {
+    dir: "drain-wait-v1",
+    manifests: &[(
+        "SHA256SUMS",
+        "83aaa2c5dcf643ba239869c88905764e9182f0604f27dcf04bc047c2a27f6625",
+    )],
+    archived: &[],
+};
+
 const PINS: &[Pin] = &[
+    Pin {
+        dir: "plexus-0.1.23-pretag",
+        manifests: &[(
+            "SHA256SUMS",
+            "c47e337f4dc83509fb29f5b4e32a9c7bd61f763ed9c7f3fe27a339836cd031ff",
+        )],
+        archived: &[],
+    },
+    Pin {
+        dir: "fleet-record-status-v1.3-pretag",
+        manifests: &[(
+            "SHA256SUMS",
+            "5e0a3e03e44e6914276604f3390b890bf03cd932bef45812cf6e5e12b545ad23",
+        )],
+        archived: &[],
+    },
+    Pin {
+        dir: "own-app-key-v1-pretag",
+        manifests: &[(
+            "SHA256SUMS",
+            "f2221d45519796a831433ca0dc08a1597caaf8ae06390578b490fc1642c73a50",
+        )],
+        archived: &[],
+    },
+    Pin {
+        dir: "permission-request-v1-pretag",
+        manifests: &[(
+            "SHA256SUMS",
+            "73480b150e23183e66fd706bb40890e88cfa5975c8fe81eb556a9c2898a09e27",
+        )],
+        archived: &[(
+            "README.md",
+            "e8ae71223a9cdcbc97e6fe5a55ad5bb677ddf1145d66a3dbef33bd8f468ab5c8",
+        )],
+    },
+    Pin {
+        dir: "approver-list-v1",
+        manifests: &[(
+            "SHA256SUMS",
+            "5ccd1ff18d87722e6cfaea9b12c0579dd0a694044c020e7ba9edfe73e0e0c347",
+        )],
+        archived: &[],
+    },
+    Pin {
+        dir: "secret-edit-v1-pretag",
+        manifests: &[(
+            "SHA256SUMS",
+            "a9c5016d7b21ee08a38772b803baf88fff16ddb48a91bec01d1d27620b778042",
+        )],
+        archived: &[],
+    },
+    Pin {
+        dir: "file-pages-v1-pretag",
+        manifests: &[
+            (
+                "SHA256SUMS",
+                "ff88b21843fe18eb5b481d7fb2ccb3eaf2edd7efbf23cd0a1dbf8eb4f0a0affa",
+            ),
+            (
+                "v0.83.0/SHA256SUMS",
+                "11f7e2a5f47c2557224726750b998e4cd30c51f79f9fc61055de65643886c4f2",
+            ),
+        ],
+        archived: &[],
+    },
+    Pin {
+        dir: "key-replace-kept-v1-pretag",
+        manifests: &[(
+            "SHA256SUMS",
+            "195686a3f53c0efc1d8f941a4e85524790ba7ade0361da9192a3108c4acaa1df",
+        )],
+        archived: &[],
+    },
+    Pin {
+        dir: "status-joining-refused-v1",
+        manifests: &[(
+            "SHA256SUMS",
+            "970eda01b5ce58a5f584e7696ceca069c47c02da5a6edbaecf0081588a37779e",
+        )],
+        archived: &[(
+            "README.md",
+            "a32a1cce2be145479592734caf37e0373dded01ac2547a3c423fb314188de9ea",
+        )],
+    },
+    Pin {
+        dir: "flows-causes-v1-pretag4",
+        manifests: &[(
+            "SHA256SUMS",
+            "b342ec9c2021cddebcbcf552afe8a2cf802e03940d6cf48b098df7b99cbae82b",
+        )],
+        archived: &[(
+            "README.md",
+            "20952ab48e4fbd1eca7b1f4c757ef16e0ff38c7a362b9f80eaf07b14f469c141",
+        )],
+    },
+    Pin {
+        dir: "config-plan-programs-v1-pretag",
+        manifests: &[(
+            "SHA256SUMS",
+            "4838b51c7bae26a9620c8c4e2e65c9225a8323c21253aa1fe31674cb0c490f7b",
+        )],
+        archived: &[
+            (
+                "RECORDING.md",
+                "8e18d9b521ddd06fcef2fcb82260648e0826de48018f00ec0f0f8716fdde7632",
+            ),
+            (
+                "settings-card-not-sent.json",
+                "df6bde551144ad22d944d0085ce8856af87a51b5046b22609bfd1b28b5e8365f",
+            ),
+        ],
+    },
     Pin {
         dir: "device-host-v1.1",
         manifests: &[(
@@ -41,7 +165,7 @@ const PINS: &[Pin] = &[
         archived: &[],
     },
     Pin {
-        dir: "account-read-v1-pretag",
+        dir: "account-read-v1",
         manifests: &[(
             "SHA256SUMS",
             "88f2904421f66e438aa2c5f78309c92bd11b4ddabadecd564df04dd5a5fd5f16",
@@ -60,7 +184,7 @@ const PINS: &[Pin] = &[
         archived: &[],
     },
     Pin {
-        dir: "paid-extras-v1-pretag",
+        dir: "paid-extras-v1",
         manifests: &[(
             "SHA256SUMS",
             "19bc3bf3f78f28bb5d4e58e93784bf9ff923a517720a8719f5e6f9adfe0ff9f0",
@@ -122,7 +246,7 @@ const PINS: &[Pin] = &[
         )],
     },
     Pin {
-        dir: "budget-screen-v1-pretag",
+        dir: "budget-screen-v1",
         manifests: &[(
             "SHA256SUMS",
             "8a3555eb3500cb9c76bb90857b195a3f77ca905b8841a9c2925a98a46b87d8c1",
@@ -160,7 +284,7 @@ const PINS: &[Pin] = &[
         )],
     },
     Pin {
-        dir: "first-recorded-v1-pretag",
+        dir: "first-recorded-v1",
         manifests: &[(
             "SHA256SUMS",
             "e0d64ab38ed9872d4836eda897fecc0abc7ad7850b3dc8aefe5f736253297441",
@@ -182,7 +306,7 @@ const PINS: &[Pin] = &[
         )],
     },
     Pin {
-        dir: "thalamus-harness-install-v1.6-pretag",
+        dir: "thalamus-harness-install-v1.6",
         manifests: &[(
             "SHA256SUMS",
             "f9d46951333bc156f2e1dad82ac4f510b3354a267c190c6034fa08d0c56d9681",
@@ -193,7 +317,15 @@ const PINS: &[Pin] = &[
         )],
     },
     Pin {
-        dir: "thalamus-harness-switched-off-v1-pretag",
+        dir: "thalamus-harness-status-computer-v1.1-pretag",
+        manifests: &[(
+            "SHA256SUMS",
+            "5df723ab7f90658c52b7164c7f5856fd999014b3deefcc6a3be0466e2da3267d",
+        )],
+        archived: &[],
+    },
+    Pin {
+        dir: "thalamus-harness-switched-off-v1",
         manifests: &[(
             "SHA256SUMS",
             "294ecadbd6e1c403c346d3068c0e0ce25e24d93354868700e5bef98fcdd61598",
@@ -204,7 +336,7 @@ const PINS: &[Pin] = &[
         )],
     },
     Pin {
-        dir: "flows-phone-v1-instance-titles-pretag",
+        dir: "flows-phone-v1-instance-titles",
         manifests: &[(
             "SHA256SUMS",
             "d65c772600caee331f70ed99fa4449db1117b8498bf09586ade043db9828dcfe",
@@ -234,7 +366,7 @@ const PINS: &[Pin] = &[
         )],
     },
     Pin {
-        dir: "flow-decision-phone-v1.6-pretag",
+        dir: "flow-decision-phone-v1.6",
         manifests: &[(
             "SHA256SUMS",
             "09931902ed473f99326acbe416b6863dc3ce138fe75ec1515401b0502635662c",
@@ -250,7 +382,7 @@ const PINS: &[Pin] = &[
         archived: &[],
     },
     Pin {
-        dir: "basal-flow-install-cards-v1.14-pretag",
+        dir: "basal-flow-install-cards-v1.14",
         manifests: &[(
             "SHA256SUMS",
             "3a6756ecea866eb8f313633901d809c20c9b2b07596751f67dc486827d26aba5",
@@ -305,7 +437,7 @@ const PINS: &[Pin] = &[
     },
     Pin {
         // Approvals' ordinary cards, with the labels that name what they cover.
-        dir: "phone-ordinary-cards-v1.4-pretag",
+        dir: "phone-ordinary-cards-v1.4",
         manifests: &[(
             "SHA256SUMS",
             "89b90cf0fb6d70c5c3272906638068491d5e0829275b39d8634f345c187dc9ad",
@@ -314,7 +446,7 @@ const PINS: &[Pin] = &[
     },
     Pin {
         // Approvals' cards about files and commands of a paired Windows computer.
-        dir: "windows-paths-v1.2-pretag",
+        dir: "windows-paths-v1.2",
         manifests: &[(
             "SHA256SUMS",
             "8fd1cc0ee93010d351bac3b515ab11a778283fa73ab1acfef3a0782b0d68aa65",
@@ -340,7 +472,7 @@ const PINS: &[Pin] = &[
         archived: &[],
     },
     Pin {
-        dir: "fleet-computers-v1-pretag",
+        dir: "fleet-computers-v1",
         manifests: &[(
             "SHA256SUMS",
             "e1b76ba31240a5d552b25cd4a89c419f2a00a6c394515c0872ab3e377cf52e4b",
@@ -426,7 +558,7 @@ const PINS: &[Pin] = &[
         archived: &[],
     },
     Pin {
-        dir: "phone-stop-all-count-v2-pretag",
+        dir: "phone-stop-all-count-v2",
         manifests: &[(
             "SHA256SUMS",
             "6533cf0eb54032c06352f055a57ee7cd060c33f749517f25275c01a5eafe15ab",
@@ -440,7 +572,7 @@ const PINS: &[Pin] = &[
         // Chat Views' (occipital) recordings of an upload whose project
         // folder is gone, copied on 26 December 2026 from its test
         // vectors at 4314b482, before their tag.
-        dir: "phone-uploads-folder-gone-v1-pretag",
+        dir: "phone-uploads-folder-gone-v1",
         manifests: &[(
             "SHA256SUMS",
             "1828bc324f3b2daff6ba3662a3bf796d2a420a5fb7197d70cab98b3b00321bec",
@@ -856,7 +988,7 @@ const PINS: &[Pin] = &[
         archived: &[],
     },
     Pin {
-        dir: "computer-pairing-ops-v13-pretag",
+        dir: "computer-pairing-ops-v13",
         manifests: &[(
             "SHA256SUMS",
             "856254213fa3f7d3790c0113301fb0a28ee72e9fe06099b32c481aa4d532f8b3",
@@ -866,7 +998,7 @@ const PINS: &[Pin] = &[
     Pin {
         // Recorded by Connected Devices before its tag: why this computer
         // isn't paired with the hub it knows.
-        dir: "hub-conflicts-v1.3-pretag",
+        dir: "hub-conflicts-v1.3",
         manifests: &[(
             "SHA256SUMS",
             "6851f5c9941f2ab1c97375d68e55b91f3869f7706d1ad72761cea7361638e583",
@@ -874,7 +1006,7 @@ const PINS: &[Pin] = &[
         archived: &[],
     },
     Pin {
-        dir: "devices-computer-returned-v1-pretag",
+        dir: "devices-computer-returned-v1",
         manifests: &[(
             "SHA256SUMS",
             "096c1c7197a62729e67ed4075f0506f2f6f59cd9e62ff6be15d96cd5fc4ceb3f",
@@ -884,7 +1016,7 @@ const PINS: &[Pin] = &[
     Pin {
         // Recorded before its tag: another computer uses this computer's
         // identity.
-        dir: "devices-identity-in-use-v1-pretag",
+        dir: "devices-identity-in-use-v1",
         manifests: &[(
             "SHA256SUMS",
             "121c35e1ac853ddd9139a051a50a6816eae423cae8673250b3311b673ba55507",
@@ -892,9 +1024,26 @@ const PINS: &[Pin] = &[
         archived: &[],
     },
     Pin {
+        // Connected Devices 0.1.14 handler recordings, previewed by its owner.
+        dir: "start-anew-v1-pretag",
+        manifests: &[(
+            "SHA256SUMS",
+            "55057d3de733dd45cb291aea67f29cbf7edbe7440512fdf31729a4ac6c7a6744",
+        )],
+        archived: &[],
+    },
+    Pin {
+        dir: "shared-permissions-use-v1-pretag",
+        manifests: &[(
+            "SHA256SUMS",
+            "ab794239300f3ae943b8e8d0c8a2bd1d3a71aa2863cd7922396624b4c3af2bd3",
+        )],
+        archived: &[],
+    },
+    Pin {
         // Recorded before its tag: a computer that a pairing with all
         // computers leaves out.
-        dir: "devices-batch-left-out-v1-pretag",
+        dir: "devices-batch-left-out-v1",
         manifests: &[(
             "SHA256SUMS",
             "9fec2780e669446c08cc2359abe5df33491d01c23904ea9627c452290a38d7e6",
@@ -904,10 +1053,18 @@ const PINS: &[Pin] = &[
     Pin {
         // Recorded before its tag: one "They match" that names this app and
         // lets the other computer add computers here.
-        dir: "computer-pairing-ops-v14-pretag",
+        dir: "computer-pairing-ops-v14",
         manifests: &[(
             "SHA256SUMS",
             "cc716400971e48421a5e631795799f1d93d243dc293245857c8c46a54ffe36ab",
+        )],
+        archived: &[],
+    },
+    Pin {
+        dir: "computer-pairing-ops-v16-pretag",
+        manifests: &[(
+            "SHA256SUMS",
+            "c4400dedba0a8293fc0246e52e2fa9537ab2dde3b81defc2d8078ec86ddbc90a",
         )],
         archived: &[],
     },
@@ -920,7 +1077,7 @@ const PINS: &[Pin] = &[
         archived: &[],
     },
     Pin {
-        dir: "device-approval-ops-v1.7-pretag",
+        dir: "device-approval-ops-v1.7",
         manifests: &[(
             "SHA256SUMS",
             "43e9e17c69cd2c15ab355c208b39f4df6ad8a3d5a0125dc3667a3caf3d5a2f11",
@@ -928,7 +1085,7 @@ const PINS: &[Pin] = &[
         archived: &[],
     },
     Pin {
-        dir: "device-approval-ops-v1.9-pretag",
+        dir: "device-approval-ops-v1.9",
         manifests: &[(
             "SHA256SUMS",
             "2d2224065fc71a6b131c41b474848ef3f07ca5499961704bc0d4984728f1ee2f",
@@ -936,7 +1093,7 @@ const PINS: &[Pin] = &[
         archived: &[],
     },
     Pin {
-        dir: "device-approval-ops-v1.8-pretag",
+        dir: "device-approval-ops-v1.8",
         manifests: &[(
             "SHA256SUMS",
             "7fde3f2e108d92dd4b304da305371d74bfd42a3065df563272fd0ce7f96bb335",
@@ -1212,16 +1369,16 @@ const PINS: &[Pin] = &[
         archived: &[],
     },
     Pin {
-        // Subconscious' tag ck-upgrade-run-v1-v1.7, at 94352e0e. Its manifest
+        // Subconscious' tag ck-upgrade-run-v1-v1.9, at cf92fa7b. Its manifest
         // covers the samples, not README.md.
         dir: "ck-upgrade-run-v1",
         manifests: &[(
             "SHA256SUMS",
-            "c01aca23ad4bf52a33fdc1692390f5fdb8a9f73d1057379bd7c38a7f32e18262",
+            "9b6714c0835010b8b04edcc94cda05973fbaa922186cfe7aaafbc6bdf451e360",
         )],
         archived: &[(
             "README.md",
-            "3271a8b8b0f3a941ac44c91f1c12cfdef216debd4fe55d8cf4b8953aa20503de",
+            "96c35856fa68efe9d25a3203d4755e53417ee54b78ffc3cea179fa7ee04e4c3a",
         )],
     },
     Pin {
@@ -1585,15 +1742,29 @@ const PINS: &[Pin] = &[
     Pin {
         // Agent Coordination: a persona that takes over the updates of the
         // persona it builds on, and a release that says what changed.
-        dir: "persona-authoring-v1.6",
+        dir: "persona-authoring-v1.7",
         manifests: &[(
             "SHA256SUMS",
-            "6bd0894956deea78f966f349af5cacb50f2e2f3d43eb10c82394ad1cc3537213",
+            "a293fbc2f8ad86e09db5f9b43078852aba929f17588b98f907825f792bacaf41",
         )],
         archived: &[(
             "README.md",
-            "f5136a4e47f87885eb2ce06154a867c870001a11ebd4c781dbfdd94b0725b433",
+            "17d930ec0022d16e88f82f07b4beef695a93eaa623b614bdd69844bd2d9c10e0",
         )],
+    },
+    Pin {
+        dir: "causes-prefrontal-v1.2",
+        manifests: &[],
+        archived: &[
+            (
+                "SHA256SUMS",
+                "abcfa6a9d4df344d1781bc2560b5e4cdcae08b39ed303063535e7e1e926a304a",
+            ),
+            (
+                "causes.json",
+                "a1bd27b060bab9238d168e2647dba30f197d3c5044e9fedb0e3b1c56e2810a05",
+            ),
+        ],
     },
     Pin {
         dir: "persona-authoring-v1.3",
@@ -1676,6 +1847,14 @@ const PINS: &[Pin] = &[
         )],
     },
     Pin {
+        dir: "spelling-hints-v1-pretag",
+        manifests: &[(
+            "SHA256SUMS",
+            "d6113548a5b36eed6161757edeab6d25a2555e1e2c01d63f750cac3fcb867d4b",
+        )],
+        archived: &[],
+    },
+    Pin {
         dir: "route-select-media-preferred-v1-pretag",
         manifests: &[(
             "SHA256SUMS",
@@ -1737,6 +1916,14 @@ const PINS: &[Pin] = &[
         archived: &[],
     },
     Pin {
+        dir: "route-project-providers-v1",
+        manifests: &[(
+            "SHA256SUMS",
+            "6a6d2aed0d05b60d6c5af6b2f155d800d7a2c66286a283413dd69e521bae3588",
+        )],
+        archived: &[],
+    },
+    Pin {
         dir: "route-ordered-account-v1",
         manifests: &[(
             "SHA256SUMS",
@@ -1745,7 +1932,7 @@ const PINS: &[Pin] = &[
         archived: &[],
     },
     Pin {
-        dir: "route-settings-page-v1.6-pretag",
+        dir: "route-settings-page-v1.6",
         manifests: &[(
             "SHA256SUMS",
             "a47eba6a9892ff833660c79beb9925721a16a950ae28608fbd88d3b800422f10",
@@ -1860,7 +2047,7 @@ const PINS: &[Pin] = &[
     Pin {
         // AI Model Routing's answers while the vault keeps a group of keys from
         // it, copied on 26 December 2026 before their tag.
-        dir: "route-keys-withheld-v1-pretag",
+        dir: "route-keys-withheld-v1",
         manifests: &[(
             "SHA256SUMS",
             "9b148606249990405da8c7acf188ed6f16db9ce9287420c8f436d51957a0044e",
@@ -2228,6 +2415,17 @@ const PINS: &[Pin] = &[
         archived: &[],
     },
     Pin {
+        dir: "updates-v1-68-pretag",
+        manifests: &[(
+            "SHA256SUMS",
+            "95e9db346e81840b47d8cba9c997c91d9cd5a25c824ba2c973720aeead38209b",
+        )],
+        archived: &[(
+            "README.md",
+            "12dab6a1c1240f47f8e22b630a943b242d3b54589240b23e42e3c66b2d794fcd",
+        )],
+    },
+    Pin {
         dir: "updates-v1",
         manifests: &[(
             "SHA256SUMS",
@@ -2441,7 +2639,7 @@ const PINS: &[Pin] = &[
     },
     Pin {
         // A computer whose spending record can't be read.
-        dir: "budget-fleet-v1.6-pretag",
+        dir: "budget-fleet-v1.6",
         manifests: &[(
             "SHA256SUMS",
             "3783918671aff3f7907c253ed6b265bff63aee50156b7d3ac06147b6b46605d2",
@@ -2475,7 +2673,7 @@ const PINS: &[Pin] = &[
     },
     Pin {
         // A chat without a model for summaries, or whose spending approval changed.
-        dir: "mc-app-read-summarizer-cause-v2-pretag",
+        dir: "mc-app-read-summarizer-cause-v2",
         manifests: &[(
             "SHA256SUMS",
             "13450668d5c31041bcdac5b16ff6c3c99f9a027a9010759dbb467dd077c2addf",
@@ -2825,7 +3023,7 @@ const PINS: &[Pin] = &[
         archived: &[],
     },
     Pin {
-        dir: "permissions-github-links-v1-pretag",
+        dir: "permissions-github-links-v1",
         manifests: &[(
             "SHA256SUMS",
             "2a2f3e3718bda23e738370f76341ae46c23bd82424a8a21ac9468bd07b9350fe",
@@ -3205,7 +3403,7 @@ const PINS: &[Pin] = &[
         archived: &[],
     },
     Pin {
-        dir: "desktop-fleet-local-v1.1-pretag",
+        dir: "desktop-fleet-local-v1.1",
         manifests: &[(
             "SHA256SUMS",
             "4ead48e09a528617638dc936342a5b69b2d52cc966c57048c914f047c9aabc79",
@@ -3243,7 +3441,7 @@ const PINS: &[Pin] = &[
     },
     Pin {
         // Recorded before its tag: every `manage.*` request, reply and refusal.
-        dir: "manage-phone-v1.2-pretag",
+        dir: "manage-phone-v1.2",
         manifests: &[(
             "SHA256SUMS",
             "bd5085817858fde01c145b40ee1c9ad2e838aa976536b41bf2ea1dfc1fe1ea30",
@@ -3374,6 +3572,17 @@ const PINS: &[Pin] = &[
         archived: &[],
     },
     Pin {
+        dir: "usage-steps-summary-v2-preview",
+        manifests: &[(
+            "SHA256SUMS",
+            "e4cb10fc38c8f6b933d93d822542f74f2aef59ec9e7cf11e87c521c8decf7fda",
+        )],
+        archived: &[(
+            "README.md",
+            "f48f7034fbf0cc261fe4f232ce0f01b25f60265cc0510e42ba3b3d3f1134b9b4",
+        )],
+    },
+    Pin {
         dir: "usage-steps-estimated-v1",
         manifests: &[(
             "SHA256SUMS",
@@ -3433,6 +3642,25 @@ const PINS: &[Pin] = &[
             "9b4f3ab578e828dc473a7c8b2db1c40ebc2d0bd15c259e9ed51090dc6dada7aa",
         )],
         archived: &[],
+    },
+    Pin {
+        dir: "engram-folder-did-not-fit-1230-pretag",
+        manifests: &[(
+            "SHA256SUMS",
+            "5cd26e4cc4b668500a8633e1fd808b6905da44840a8e8862352b2f5f0bad368d",
+        )],
+        archived: &[],
+    },
+    Pin {
+        dir: "engram-account-limit-1230-pretag",
+        manifests: &[(
+            "SHA256SUMS",
+            "a659cc8c7d4a56eb7e30bcb133d9604e9a6a1bb879b727b0424c0247d58335d5",
+        )],
+        archived: &[(
+            "PROVENANCE.md",
+            "41f00afa8732aa9d8702c12d81bf6879ee5b91907b873210cbd78bb9dfd424ff",
+        )],
     },
     Pin {
         // Backup and Restore's (engram's) tag engram-backup-enable-v1.5, at
@@ -3518,7 +3746,7 @@ const PINS: &[Pin] = &[
         )],
     },
     Pin {
-        dir: "device-access-v1.6-pretag",
+        dir: "device-access-v1.6",
         manifests: &[(
             "SHA256SUMS",
             "063e717dd38e738aded9db9fb92d70b8140cdf457aa656dc84da1e4170365612",
@@ -3968,7 +4196,7 @@ const PINS: &[Pin] = &[
     Pin {
         // Approvals 0.88.0, before the tag: a restored list and the notice
         // that remains open across reads until this restore is acknowledged.
-        dir: "permissions-went-back-v1-pretag",
+        dir: "permissions-went-back-v1",
         manifests: &[(
             "SHA256SUMS",
             "55d793c86c65401df56ce0f55d430178296b16d4f1195b64aba80dcd10578d3e",
@@ -4002,7 +4230,7 @@ const PINS: &[Pin] = &[
         // The same service's newer set, recorded after that one:
         // each row says whether CortexKit can install the program, or use a
         // copy the person already has.
-        dir: "thalamus-harness-install-v1.5-pretag",
+        dir: "thalamus-harness-install-v1.5",
         manifests: &[(
             "SHA256SUMS",
             "1540ee8d5546eee2bf94d29c97e6230ee41b433e5ff4004e750a696cef67ffaa",
@@ -4053,7 +4281,7 @@ const PINS: &[Pin] = &[
     Pin {
         // Connected Devices' pairing watch and confirm samples, handed over on
         // 24 December 2026 before its tag, which comes with today's version.
-        dir: "pairing-qr-watch-v3-pretag",
+        dir: "pairing-qr-watch-v3",
         manifests: &[(
             "SHA256SUMS",
             "388a735c5c9c1e36d4b2fbf407e276287ea8542f45adca647bd308e4d6cc3218",
@@ -4173,7 +4401,7 @@ const PINS: &[Pin] = &[
     },
     Pin {
         // Every project with memories or notes on this computer.
-        dir: "mc-app-read-projects-v1-pretag",
+        dir: "mc-app-read-projects-v1",
         manifests: &[(
             "SHA256SUMS",
             "1d4bf23aff180d3ff45fb0c62e5a57e4991cff616ffb44c7681f7c6889a20bd4",
@@ -4185,7 +4413,7 @@ const PINS: &[Pin] = &[
     },
     Pin {
         // The same list, which marks a person's own projects.
-        dir: "mc-app-read-projects-v2-pretag",
+        dir: "mc-app-read-projects-v2",
         manifests: &[(
             "SHA256SUMS",
             "b3bb78c8194192cbbf4a5fe311f4a96a35fb23d173b188fa6f9a28ff4b388ca9",
@@ -4197,7 +4425,7 @@ const PINS: &[Pin] = &[
     },
     Pin {
         // The command to delete what a removed project left on this computer.
-        dir: "mc-user-commands-leftovers-delete-v1-pretag",
+        dir: "mc-user-commands-leftovers-delete-v1",
         manifests: &[(
             "SHA256SUMS",
             "a12b5e134e27e197a9eeb7404366d5b5160f428dc9ffdd4c5c207a8cffbe6156",
@@ -4209,7 +4437,7 @@ const PINS: &[Pin] = &[
     },
     Pin {
         // The projects the person removed, with their names.
-        dir: "project-removed-v1-pretag",
+        dir: "project-removed-v1",
         manifests: &[(
             "SHA256SUMS",
             "b4b6780a871b59f15781ba2cdb44fc5f384d9d292cc444f35725f3e7c8847d2c",
@@ -4241,7 +4469,29 @@ const PINS: &[Pin] = &[
         )],
     },
     Pin {
-        dir: "chat-hosts-v1-pretag",
+        dir: "github-bot-create-json-v1.1-pretag",
+        manifests: &[(
+            "SHA256SUMS",
+            "e8dd35d24616026d61d0a3a0a9ff5cc637d265718deffe211abb71321e45cd0a",
+        )],
+        archived: &[(
+            "README.md",
+            "c1b8d0b0e2e741eee14b03299df294d83fffd1adc2521eb3f9aea1bff83e85a9",
+        )],
+    },
+    Pin {
+        dir: "github-bot-relay-retry-json-v1-pretag",
+        manifests: &[(
+            "SHA256SUMS",
+            "1d9180c2b9f40c52fa781428c7ca6f896c3b111ff94e1d41539606b4cf2d9189",
+        )],
+        archived: &[(
+            "README.md",
+            "05113384c844bba784c5acd1ef86f90ee22530ca732363c8239c5ac2786c4332",
+        )],
+    },
+    Pin {
+        dir: "chat-hosts-v1",
         manifests: &[(
             "SHA256SUMS",
             "510fe6217d4adf9d52f8b9aeda06338af0bf9673ec21d46fd1ebd3a503b1de49",
@@ -4263,6 +4513,14 @@ const PINS: &[Pin] = &[
             "9967afd3d516e0d51157211218f9fc51994603161b414a1fabea2b93e9f6c625",
         )],
     },
+    Pin {
+        dir: "devices-list-json-v1",
+        manifests: &[(
+            "SHA256SUMS",
+            "26b65e5f12aec1b325b3427f1538e216faa1340b1f45291b26944f0387aa5a10",
+        )],
+        archived: &[],
+    },
 ];
 
 fn checked_bytes(path: &Path, digest: &str) -> Vec<u8> {
@@ -4277,6 +4535,69 @@ fn checked_bytes(path: &Path, digest: &str) -> Vec<u8> {
 }
 
 #[test]
+fn pin_checksums_drain_wait() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures")
+        .join(DRAIN_WAIT.dir);
+    for (name, digest) in DRAIN_WAIT.manifests {
+        let manifest = checked_bytes(&dir.join(name), digest);
+        for line in std::str::from_utf8(&manifest).unwrap().lines() {
+            let (digest, name) = line.split_once("  ").unwrap();
+            checked_bytes(&dir.join(name), digest);
+        }
+    }
+}
+
+#[test]
+fn desktop_mail_pins_match_the_producer_manifests() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures");
+    for (dir, digest, prefixes, count) in [
+        (
+            "mail-assignments-v1-pretag",
+            "3f20c388d7f0375f5fd9fde8f5cc524decbbbd7491960b852fdf4993cdb3c2d6",
+            [""].as_slice(),
+            47,
+        ),
+        (
+            "apple-mail-access-lift",
+            "6e14fd0e708cb73292495a0e2f5861924cb2cb86c6f0da19ba5749ea492be4fb",
+            [""].as_slice(),
+            3,
+        ),
+        (
+            "apple-mail-source-draft-3",
+            "048b6fea50b28709ee8c6060a5eee026cff6b378527997c9ecd65036829104c1",
+            ["management.jsonl"].as_slice(),
+            1,
+        ),
+        (
+            "apple-mail-picker-pair-v1-pretag",
+            "4dbcd4481885fc8f3aa32edc59b1601044b6ed30cd6f6d3e1e7aff45863d7d6c",
+            ["picker-pair.json"].as_slice(),
+            1,
+        ),
+        (
+            "gmail-source-v1-pretag",
+            "a5405959f5b1665f14dc4ac30a09ffdb1499a3e95ab7fd378220cf069087dd2b",
+            ["source-addresses.json", "state-", "gap-seen.json"].as_slice(),
+            11,
+        ),
+    ] {
+        let dir = root.join(dir);
+        let manifest = checked_bytes(&dir.join("SHA256SUMS"), digest);
+        let mut checked = 0;
+        for line in std::str::from_utf8(&manifest).unwrap().lines() {
+            let (digest, name) = line.split_once("  ").unwrap();
+            if prefixes.iter().any(|prefix| name.starts_with(prefix)) {
+                checked_bytes(&dir.join(name), digest);
+                checked += 1;
+            }
+        }
+        assert_eq!(checked, count);
+    }
+}
+
+#[test]
 fn pins_match_published_checksums() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures");
     for pin in PINS
@@ -4284,6 +4605,7 @@ fn pins_match_published_checksums() {
         .chain(service_connections::PINS)
         .chain(approvals_and_vault::PINS)
         .chain(chat::PINS)
+        .chain(device_removal::PINS)
     {
         let dir = root.join(pin.dir);
         for &(name, digest) in pin.manifests {

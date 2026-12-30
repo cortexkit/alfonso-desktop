@@ -22,6 +22,54 @@ use crate::state::App;
 mod send;
 mod sent;
 
+#[test]
+fn chat_listed_retry_uses_the_live_offer_or_the_older_text_path() {
+    use serde_json::json;
+
+    let (mut rt, agent) = chat();
+    let key = chat_key();
+    rt.update(|s, _| {
+        let selection =
+            serde_json::from_value(json!({"provider":"sample", "model":"green"})).unwrap();
+        let details = alfonso_core::wire::details::Details {
+            head: Some((HARNESS.into(), selection)),
+            ..Default::default()
+        };
+        s.data.details.apply(agent.clone(), Ok((details, vec![])));
+
+        let list = json!({"log":"listed-retry", "asOf":4,"stretches":[{}],"entries":[
+                {"id":"chat","kind":"chat","simple":true,"rev":1,"place":"~",
+                    "content":{}},
+                {"id":"text","kind":"person","state":"refused","simple":true,"rev":2,
+                    "place":"~001797940800000","content":{"state":"unsent","reason":"error",
+                        "runnerCode":"account_limit_exhausted","text":"Hello","parts":[]}},
+                {"id":"files","kind":"person","state":"refused","simple":true,"rev":3,
+                    "place":"~001797940800001","content":{"state":"unsent","reason":"error",
+                        "runnerCode":"account_limit_exhausted","text":"Hello",
+                        "parts":[{"type":"file","filename":"example.png",
+                            "sha256":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}]}},
+                {"id":"older-failure","kind":"person","state":"refused","simple":true,"rev":4,
+                    "place":"~001797940800002","content":{"state":"unsent","reason":"error",
+                        "text":"Try once more","parts":[]}}
+        ]});
+        s.data
+            .hold_chat_as(&key, &serde_json::from_value(list).unwrap(), s.clock.now());
+        for (sender, guarded, text) in [
+            (json!({"retryUnsent":true}), true, true),
+            (json!({"steer":true}), false, true),
+            (json!({"retryUnsent":false}), false, false),
+        ] {
+            s.data.chat_stands_now(&key, json!({"sender":sender}));
+            assert_eq!(super::offers_listed_retry(&s.data, &agent, &key), guarded);
+            let offers = |id| super::can_send_listed(&s.data, &agent, &key, id, s.clock.now());
+            assert_eq!(offers("text"), text);
+            assert_eq!(offers("files"), guarded);
+            assert_eq!(offers("older-failure"), text);
+        }
+        assert!(s.chat_sends.as_ref().unwrap().is_empty());
+    });
+}
+
 const HARNESS: &str = "broca";
 const SESSION: &str = "ses_checked_chat";
 const WORDS: &str = "Private words for the chat";

@@ -677,6 +677,21 @@ pub fn pane(s: &InWindow, pane: u64) -> Option<Drawn> {
     }
     let picked = s.data.selected_room(held);
     if let Some(note) = rules::before_room(&s.data.rooms, picked.is_some()) {
+        if let Some(body) = super::first_picture::pane_body(s, pane, Component::Room, None) {
+            return Some(Drawn {
+                body,
+                bare: true,
+                recessed: true,
+                ..super::notice_headed(s, pane, Component::Room, note, true)
+            });
+        }
+        if !s.data.rooms.read && s.data.rooms.failed.is_none() {
+            // Until the list answers there is no room to put a title over.
+            return Some(Drawn {
+                bare: true,
+                ..super::notice_headed(s, pane, Component::Room, note, true)
+            });
+        }
         return Some(notice(s, pane, Component::Room, note));
     }
     let picked = picked?;
@@ -767,7 +782,11 @@ pub(crate) fn room_body(
     } else {
         rules::history_notice(feed, history.as_ref().is_some_and(|h| !h.rows.is_empty()))
     };
-    let body = match (history, note) {
+    let waiting = opened
+        .is_none()
+        .then(|| super::first_picture::pane_body(s, pane, Component::Room, None))
+        .flatten();
+    let body = waiting.unwrap_or_else(|| match (history, note) {
         // A room whose posts have been read and hold none, between the
         // room's header and its message box.
         (_, Some(rules::NOTHING_POSTED)) => {
@@ -859,7 +878,7 @@ pub(crate) fn room_body(
             }
         }
         (None, None) => unreachable!("an answered nonempty room has history"),
-    };
+    });
     let mut chrome = rules::chrome(picked);
     if opened.is_some()
         && let rules::Footer::Closed { join, .. } = &mut chrome.footer

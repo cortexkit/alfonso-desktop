@@ -56,24 +56,7 @@ impl Request {
     /// How long the request may take: longer for one that waits on the
     /// person passing a computer's check.
     pub fn options(&self) -> CallOptions {
-        if matches!(
-            self.op,
-            Op::AgentRename
-                | Op::AgentSetAvatar
-                | Op::AgentDispose
-                | Op::PluginAccessGrant
-                | Op::PluginAccessRevoke
-                | Op::CoreAgentSetSupervisor
-                | Op::AgentMove
-                | Op::AgentMoveAbort
-                | Op::AbilityAccessChoices
-                | Op::AbilityAccessGrant
-        ) {
-            // Reading an ability's choices can take as long as a check
-            // while this computer sets up the ability.
-            return super::confirmation_options();
-        }
-        super::call_options()
+        super::operation_options(self.op, super::call_options(), None)
     }
 
     pub async fn call(&self, consumer: &SubcConsumer) -> Result<Vec<u8>, CallError> {

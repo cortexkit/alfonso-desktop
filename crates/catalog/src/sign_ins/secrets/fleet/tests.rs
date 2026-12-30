@@ -49,6 +49,46 @@ fn press(state: &State, revoke: &Revoke, gate: &mut Gate) -> Option<Request> {
 }
 
 #[test]
+fn a_report_receipt_marks_only_that_permission_until_the_vault_list_replaces_it() {
+    let records: Value = serde_json::from_str(fixture!("shown-grants-v1/routes.json")).unwrap();
+    let read = |reply: &Value| secrets::decode_list(&serde_json::to_vec(reply).unwrap());
+    let mut state = state(read(&records["desktop"]["list"]["desktop"]).unwrap());
+    let visible = |state: &State| state.reports("", |_| Some("Studio"), |_| None).remove(0).2;
+    let initial = visible(&state);
+    assert_eq!(waiting_note(&initial), None);
+    let reviewed = &initial[0].report;
+    let mut superseded = reviewed.clone();
+    superseded.grant.record_digest = Some("b".repeat(64));
+    state.took_report_revoke(&superseded);
+    assert_eq!(visible(&state), initial);
+
+    state.took_report_revoke(reviewed);
+    let pending = visible(&state);
+    assert_eq!(pending[1..], initial[1..]);
+    assert!(!pending[0].report.can_revoke);
+    let (shown, spoken) = pending[0].removing_words(crate::clock::Zone::Utc).unwrap();
+    assert_eq!(shown, "Revoked · Not confirmed yet");
+    assert_eq!(spoken, "Revoked, not confirmed yet.");
+    assert_eq!(
+        waiting_note(&pending).as_deref(),
+        Some("Until Studio confirms a revocation, access may still work there.")
+    );
+    let local = state.entry("deploy-key").unwrap();
+    assert_eq!(state.own_grants(local).unwrap().len(), 0);
+
+    let pages = &records["desktop_checked_revoke"];
+    state.set_list(read(&pages["restarted_page"]));
+    let (shown, spoken) = visible(&state)[0]
+        .removing_words(crate::clock::Zone::Utc)
+        .unwrap();
+    assert_eq!(shown, "Revoked 14 Nov, 22:13 · Not confirmed yet");
+    assert_eq!(spoken, "Revoked 14 Nov, 22:13, not confirmed yet.");
+    state.set_list(read(&pages["confirmed_page"]));
+    assert!(!state.has_reports());
+    assert!(state.reports("", |_| Some("Studio"), |_| None).is_empty());
+}
+
+#[test]
 fn a_forwarded_list_has_no_fleet_members_and_keeps_todays_words() {
     let list = listing("forwarded");
     assert_eq!(list.fleet, None);

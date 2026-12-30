@@ -15,6 +15,10 @@ pub fn picture_scenes() -> &'static [Scene] {
         approvals_panel::scenes::SCENES,
         dialog::usage_account::scenes::SCENES,
         dialog::connection_rules::scenes::SCENES,
+        &[
+            ("persona-tools-set-up-approvals", persona_set_up),
+            ("permissions-confirm-set-up-approvals", permissions_set_up),
+        ],
         panes::settings::STORY_SCENES,
         panes::settings::CAPY_SCENES,
         panes::settings::BROWSER_SCENES,
@@ -29,6 +33,7 @@ pub fn picture_scenes() -> &'static [Scene] {
         panes::settings::ROUTING_PAGE_SCENES,
         panes::settings::computer_permissions::scenes::SCENES,
         panes::computers::DEVICE_ACCESS_SCENES,
+        panes::computers::ACCOUNT_ONLY_SCENES,
         panes::computers::PAIRING_SCENES,
         panes::computers::UNPAIR_SCENES,
         panes::computers::ONWARD_SCENES,
@@ -36,6 +41,7 @@ pub fn picture_scenes() -> &'static [Scene] {
         panes::computers::main_computer::scenes::SCENES,
         panes::computers::hub_move::scenes::SCENES,
         panes::computers::identity::scenes::SCENES,
+        panes::computers::shared_permissions::scenes::SCENES,
         panes::computers::INTRODUCTION_SCENES,
         panes::computers::LOCAL_NETWORK_SCENES,
         panes::computers::RENAME_SCENES,
@@ -44,6 +50,7 @@ pub fn picture_scenes() -> &'static [Scene] {
         panes::computers::ADD_HERE_SCENES,
         panes::computers::one_step::scenes::SCENES,
         panes::computers::APPROVAL_SCENES,
+        panes::computers::APPROVER_LIST_SCENES,
         panes::permissions::scenes::SCENES,
         panes::permissions::everywhere_scenes::SCENES,
         panes::permissions::elsewhere_scenes::SCENES,
@@ -77,6 +84,7 @@ pub fn picture_scenes() -> &'static [Scene] {
         analytics_scenes::SCENES,
         dialog::call::scenes::FOLD_SCENES,
         dialog::call::scenes::FILE_SCENES,
+        dialog::call::scenes::OPEN_FILE_SCENES,
         dialog::call::scenes::TWIN_SCENES,
         notices_panel::scenes::SCENES,
         dialog::restore::scenes::SCENES,
@@ -86,8 +94,10 @@ pub fn picture_scenes() -> &'static [Scene] {
         panes::ask_dialog::picks_scenes::SCENES,
         panes::ask_dialog::vault_access_scenes::SCENES,
         panes::ask_dialog::fleet_scenes::SCENES,
+        panes::ask_dialog::recovery_transfer_scenes::SCENES,
         panes::ask_dialog::choice_scenes::SCENES,
         panes::ask_dialog::paired_fleet_scenes::SCENES,
+        panes::ask_dialog::program_input_scenes::SCENES,
         panes::ask_dialog::settings_card_scenes::SCENES,
         panes::ask_dialog::connect_scenes::SCENES,
         panes::ask_dialog::email_scenes::SCENES,
@@ -133,6 +143,7 @@ pub fn picture_scenes() -> &'static [Scene] {
         crate::ui::tables::scenes::SCENES,
         chat::scenes::say_video::SCENES,
         panes::projects::PACK_SCENES,
+        panes::projects::removal::SCENES,
         panes::projects::KIND_SCENES,
         panes::projects::NO_FOLDER_SCENES,
         panes::projects::HEADS_SCENES,
@@ -158,6 +169,7 @@ pub fn picture_scenes() -> &'static [Scene] {
         crate::rail_scenes::LIST_SCENES,
         crate::rail::quick_scenes::SCENES,
         crate::rail_scenes::SESSION_SCENES,
+        crate::rail_scenes::PAUSE_SCENES,
         dialog::stack_scenes::SCENES,
         dialog::details::scenes::harness::SCENES,
         dialog::details::scenes::computer::SCENES,
@@ -181,10 +193,31 @@ pub fn picture_scenes() -> &'static [Scene] {
         dialog::setup::scenes::RECOVERY,
         dialog::setup::getting_started_scenes::SCENES,
         dialog::update::scenes::SCENES,
+        dialog::update::DRAIN_SCENES,
         dialog::harness_program::scenes::SCENES,
         dialog::speech_model::scenes::SCENES,
         crate::reference_scenes::SCENES,
     ];
     let areas = area::table().scenes.iter().copied();
     dialog::details::scenes::with_base(before.into_iter().chain(areas).chain(after))
+}
+
+fn setup_on(s: &mut crate::state::App, scene: &str) {
+    let (_, confirm) = picture_scenes()
+        .iter()
+        .find(|(name, _)| *name == scene)
+        .expect("the permission confirmation scene");
+    confirm(s);
+    crate::source::approval_key::local_setup::scene(
+        s,
+        alfonso_core::approval_registration::LocalState::Off,
+    );
+}
+
+fn persona_set_up(s: &mut crate::state::App) {
+    setup_on(s, "details-window-abilities-confirm");
+}
+
+fn permissions_set_up(s: &mut crate::state::App) {
+    setup_on(s, "permission-everywhere-confirm");
 }

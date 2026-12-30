@@ -48,7 +48,7 @@ fn writes(rt: &Runtime<App>) -> Vec<rules::Request> {
         .unwrap()
         .iter()
         .filter_map(|call| match call {
-            Call::Write(request) => Some(request.clone()),
+            Call::Write(request) | Call::ProgramWrite(request) => Some(request.clone()),
             _ => None,
         })
         .collect()
@@ -110,6 +110,351 @@ fn shows(rt: &Runtime<App>, key: &str) -> bool {
     rt.elements()
         .iter()
         .any(|e| !e.exiting && e.key.as_deref() == Some(key))
+}
+
+fn waiting_programs(rt: &mut Runtime<App>, reply: &serde_json::Value) {
+    let plan = decode_plan(reply.to_string().as_bytes()).unwrap();
+    rt.update(|s, _| {
+        crate::shown::Shown::apply(&mut s.data.settings_waiting, |inbox| {
+            inbox.waiting.recheck();
+            let serial = inbox.waiting.begin_read().unwrap();
+            inbox
+                .waiting
+                .read_answered(serial, Read::Plan(Box::new(plan)))
+        });
+        s.settings_waiting.calls.as_mut().unwrap().clear();
+    });
+}
+
+fn program_review(rt: &mut Runtime<App>, reply: &serde_json::Value) {
+    waiting_programs(rt, reply);
+    rt.update(file_change::open);
+    wait_for(rt, |rt| shows(rt, "settings-change-body"));
+    let serial = opening_read(rt);
+    let plan = decode_plan(reply.to_string().as_bytes()).unwrap();
+    rt.update(|s, _| take_read(&mut s.data, serial, Read::Plan(Box::new(plan))));
+}
+
+#[track_caller]
+fn wait_for_program_frame(rt: &mut Runtime<App>, ready: impl Fn(&Runtime<App>) -> bool) {
+    wait_for(rt, |rt| {
+        // Headless Rune lays the window out but doesn't run its native
+        // frame-drawn hook. Pass along the geometry the frame just drew.
+        crate::windows::frame_drawn(rt);
+        ready(rt)
+    });
+}
+
+#[test]
+fn settings_file_change_draws_each_program_recording() {
+    for (name, title, words, approve) in [
+        (
+            "added",
+            "A program was added outside Alfonso",
+            "/home/me/tools/weather",
+            true,
+        ),
+        (
+            "path-changed",
+            "A program was changed outside Alfonso",
+            "/home/me/tools/weather-new",
+            true,
+        ),
+        (
+            "file-changed",
+            "A program’s file was replaced outside Alfonso",
+            "The same path, another file",
+            true,
+        ),
+        (
+            "options-changed",
+            "A program was changed outside Alfonso",
+            "Variables",
+            true,
+        ),
+        (
+            "removed",
+            "A program was removed outside Alfonso",
+            "Stops as soon as you approve",
+            true,
+        ),
+        (
+            "switched-off",
+            "A program was changed outside Alfonso",
+            "Switched off",
+            true,
+        ),
+        (
+            "release-replaced-by-hand",
+            "A program’s file was replaced outside Alfonso",
+            "/home/me/bin/ck-basal",
+            true,
+        ),
+        (
+            "reserved-capabilities-changed",
+            "CortexKit’s own settings were changed outside Alfonso",
+            "Other settings of CortexKit",
+            true,
+        ),
+        (
+            "two-at-once",
+            "2 programs were changed outside Alfonso",
+            "/home/me/bin/ck-basal",
+            true,
+        ),
+        (
+            "incomplete",
+            "Settings were changed outside Alfonso",
+            "Alfonso can’t show all of this change",
+            false,
+        ),
+    ] {
+        let mut rt = waiting_window();
+        let reply = super::super::scenes::program_recording(name);
+        program_review(&mut rt, &reply);
+        wait_for(&mut rt, |rt| {
+            rt.accessibility_json().to_string().contains(words)
+        });
+        let spoken = rt.accessibility_json().to_string();
+        assert!(spoken.contains(title), "{name}: {spoken}");
+        assert_eq!(shows(&rt, file_change::APPROVE), approve, "{name}");
+        assert!(!shows(&rt, file_change::UNDO), "{name}");
+        assert!(shows(&rt, "settings-program-close"), "{name}");
+        if matches!(name, "removed" | "switched-off") {
+            assert!(!spoken.contains("with your rights"));
+        }
+    }
+}
+
+#[test]
+fn settings_file_change_hidden_values_have_individual_spoken_show_buttons() {
+    use serde_json::json;
+    let mut rt = waiting_window();
+    let mut reply = super::super::scenes::program_recording("options-changed");
+    let changes = &mut reply["view"]["plan"]["changeset"];
+    const KEY: &str = "example_key_ed3a1cbe10d2a35a48900d44e213";
+    const PLAIN: &str = "lemon curd";
+    const ARG: &str = "concealed-argument";
+    let entry = &mut changes["launch_manifests"]["my-weather"]["entry"]["new"]["value"];
+    entry["args"] = json!(["--forecast", format!("--token={ARG}")]);
+    entry["env"] = json!({"API_KEY":KEY,"UNITS":PLAIN});
+    let entry = entry.clone();
+    changes["policy_changes"][0]["new"]["value"]["modules"]["my-weather"] = entry;
+    program_review(&mut rt, &reply);
+    wait_for(&mut rt, |rt| {
+        rt.accessibility_json()
+            .to_string()
+            .contains("Show Option 2, after")
+    });
+    let spoken = rt.accessibility_json().to_string();
+    for hidden in [KEY, PLAIN, ARG] {
+        assert!(!spoken.contains(hidden));
+        assert!(
+            !rt.selected_text()
+                .as_deref()
+                .is_some_and(|text| text.contains(hidden))
+        );
+    }
+    assert!(spoken.contains("Show API_KEY, after"));
+    let clipboard = rune::clipboard::memory();
+    rt.use_clipboard(&clipboard);
+    let path = rt
+        .elements()
+        .into_iter()
+        .find(|element| {
+            element.text.as_deref() == Some("/home/me/tools/weather") && !element.exiting
+        })
+        .unwrap()
+        .rect;
+    let [x, y, w, h] = path;
+    rt.pointer_move(x + 1., y + h / 2.);
+    rt.pointer_down(x + 1., y + h / 2.);
+    rt.frame(0.);
+    rt.pointer_move(x + w - 1., y + h / 2.);
+    rt.frame(0.);
+    rt.pointer_up(x + w - 1., y + h / 2.);
+    rt.frame(0.);
+    press(
+        &mut rt,
+        Key::Command('c'),
+        Mods {
+            cmd: true,
+            ctrl: !cfg!(target_os = "macos"),
+            logo: cfg!(target_os = "macos"),
+            ..Mods::default()
+        },
+    );
+    let copied = clipboard
+        .content()
+        .expect("the readable program path can be copied");
+    assert!(copied.text().contains("tools/weather"));
+    for hidden in [KEY, PLAIN, ARG] {
+        assert!(!copied.text().contains(hidden));
+    }
+    let list = rt
+        .state
+        .data
+        .settings_waiting
+        .waiting
+        .review(&Default::default(), &Default::default(), &|_| None)
+        .unwrap()
+        .list;
+    enter(&mut rt, &format!("program-value-{list}-0-2-1-true"));
+    wait_for(&mut rt, |rt| {
+        rt.accessibility_json().to_string().contains(PLAIN)
+    });
+    let spoken = rt.accessibility_json().to_string();
+    assert!(!spoken.contains(KEY));
+    assert!(!spoken.contains(ARG));
+    assert!(spoken.contains("Hide UNITS, after"));
+}
+
+#[test]
+fn settings_file_change_keyboard_reads_a_long_program_review_before_approval() {
+    use serde_json::{Map, Value, json};
+    let mut rt = waiting_window();
+    let mut reply = super::super::scenes::program_recording("added");
+    let changes = &mut reply["view"]["plan"]["changeset"];
+    let template = changes["launch_manifests"]["my-weather"].clone();
+    let mut modules = Map::new();
+    let mut manifest = Map::new();
+    let long = "forecast ".repeat(444) + "once";
+    assert_eq!(long.len(), 4000);
+    for at in 0..40 {
+        let name = format!("weather-{at:02}");
+        let mut item = template.clone();
+        if at == 0 {
+            item["entry"]["new"]["value"]["args"] = json!([long]);
+        }
+        modules.insert(name.clone(), item["entry"]["new"]["value"].clone());
+        manifest.insert(name, item);
+    }
+    changes["launch_manifests"] = Value::Object(manifest);
+    changes["policy_changes"][0]["new"]["value"]["modules"] = Value::Object(modules);
+    program_review(&mut rt, &reply);
+    wait_for_program_frame(&mut rt, |rt| {
+        rt.accessibility_json()
+            .to_string()
+            .contains("Scroll to the end to approve")
+    });
+    let last_program = |rt: &Runtime<App>| top_of(rt, "weather-39").is_some();
+    assert!(!last_program(&rt));
+    settled(&mut rt);
+    let cmd = Mods {
+        cmd: true,
+        ..Mods::default()
+    };
+    press(&mut rt, Key::Enter, cmd);
+    assert!(writes(&rt).is_empty());
+    push(&mut rt, Key::End);
+    wait_for_program_frame(&mut rt, |rt| {
+        rt.state
+            .data
+            .settings_waiting
+            .waiting
+            .operation(Act::Approve)
+            .is_some()
+    });
+    assert!(last_program(&rt));
+    press(&mut rt, Key::Enter, cmd);
+    assert_eq!(writes(&rt).len(), 1);
+}
+
+#[test]
+fn settings_file_change_withdraws_program_approval_on_a_replacement_or_late_refusal() {
+    use serde_json::json;
+    let initial = super::super::scenes::program_recording("added");
+    let replacement = super::super::scenes::program_recording("path-changed");
+    for refused in [
+        None,
+        Some("config_changed_since_review"),
+        Some("plan_stale"),
+    ] {
+        let mut rt = waiting_window();
+        program_review(&mut rt, &initial);
+        wait_for_program_frame(&mut rt, |rt| {
+            rt.state
+                .data
+                .settings_waiting
+                .waiting
+                .operation(Act::Approve)
+                .is_some()
+        });
+        settled(&mut rt);
+        if let Some(code) = refused {
+            enter(&mut rt, file_change::APPROVE);
+            let [sent] = writes(&rt).try_into().ok().unwrap();
+            let mut reply = super::super::scenes::program_recording("apply-after-file-changed");
+            reply["code"] = json!(code);
+            let error = subc_client_rs::CallError::Module(serde_json::from_value(reply).unwrap());
+            let answer = rules::program_apply_answer(Err(&error));
+            rt.update(|s, _| take_answer(&mut s.data, &sent, answer));
+        }
+        // The fixture uses the same fixed digest for both plans; different
+        // executable evidence cannot count as the same review.
+        let plan = decode_plan(replacement.to_string().as_bytes()).unwrap();
+        rt.update(|s, _| {
+            crate::shown::Shown::apply(&mut s.data.settings_waiting, |inbox| {
+                inbox.waiting.recheck();
+                let serial = inbox.waiting.begin_read().unwrap();
+                inbox
+                    .waiting
+                    .read_answered(serial, Read::Plan(Box::new(plan)))
+            });
+        });
+        wait_for(&mut rt, |rt| {
+            rt.accessibility_json()
+                .to_string()
+                .contains("This change has changed. Read it again.")
+        });
+        assert!(!shows(&rt, file_change::APPROVE));
+        assert_eq!(writes(&rt).len(), usize::from(refused.is_some()));
+    }
+}
+
+#[test]
+fn settings_file_change_program_card_and_settings_open_one_program_review() {
+    use serde_json::json;
+    let mut rt = waiting_window();
+    let mut card = waiting_card(&rt);
+    let reply = super::super::scenes::program_recording("added");
+    waiting_programs(&mut rt, &reply);
+    card["configPlan"]["plan_digest"] = reply["view"]["digest"].clone();
+    card["configPlan"]["base_revision"] = json!("1");
+    // The card itself can't approve this plan; it is still the one entry
+    // that links to the full file review.
+    card["configPlan"]["program_change"] = json!(true);
+    file_card(&mut rt, Some(&card));
+    assert_eq!(crate::approvals_panel::ordered(&rt.state).len(), 1);
+    assert!(matches!(
+        crate::source::settings_waiting::decision(&rt.state),
+        Some(rules::Decision::Card(_))
+    ));
+    rt.update(|s, tx| crate::approvals_panel::toggle(s, true, tx));
+    push(&mut rt, Key::Enter);
+    wait_for(&mut rt, |rt| {
+        matches!(
+            &*rt.state.windows.first().dialog,
+            Some(Dialog::SettingsChange)
+        )
+    });
+    assert!(
+        rt.state
+            .view_of(rt.window_key())
+            .root
+            .panes()
+            .iter()
+            .any(|(_, component)| *component == Component::Settings)
+    );
+    rt.update(|s, tx| s.close_dialog(tx.window_key()));
+    rt.update(file_change::open);
+    wait_for(&mut rt, |rt| {
+        matches!(
+            &*rt.state.windows.first().dialog,
+            Some(Dialog::SettingsChange)
+        )
+    });
+    assert!(writes(&rt).is_empty());
 }
 
 #[test]

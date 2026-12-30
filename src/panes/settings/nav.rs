@@ -38,10 +38,10 @@ pub(super) fn glyph(s: &App, page: &Page) -> Option<&'static Icon> {
             if id == "daemon" {
                 return Some(icons::module_icon(Some("server-cog")));
             }
-            let name = s.data.module_names.icon_name(id)?;
+            let name = rules::displayed_module(&s.data.settings, &s.data.module_names, id)?.icon?;
             // The lookup falls back to a generic mark for a name it doesn't
             // have; only the named icon itself is wanted here.
-            Some(icons::module_icon(Some(name))).filter(|glyph| glyph.name == name)
+            Some(icons::module_icon(Some(&name))).filter(|glyph| glyph.name == name)
         }
         Page::Setup => Some(&icons::PACKAGE_CHECK),
         Page::ComputerPermissions => Some(icons::module_icon(Some("laptop-minimal-check"))),
@@ -89,7 +89,16 @@ pub(super) fn list(s: &InWindow, pane: u64) -> El {
     }
     // Until the modules are read, or when they can't be, the list says so
     // under its heading.
-    if let Err(why) = rules::module_list(&s.data.settings) {
+    let problem = if Driver::listing_warming(&s.data) {
+        Some(rules::MODULES_READING)
+    } else if Driver::listing_in_file(&s.data).is_none() {
+        rules::module_list(&s.data.settings)
+            .err()
+            .filter(|why| *why != rules::MODULES_READING || !Driver::manages_listing(&s.data))
+    } else {
+        None
+    };
+    if let Some(why) = problem {
         if !pages.iter().any(|item| item.heading.is_some()) {
             entries.push(caps(rules::MODULES_HEADING, p));
         }
@@ -102,7 +111,7 @@ pub(super) fn list(s: &InWindow, pane: u64) -> El {
     }
     // While Magic Context 0.49 left something not yet imported, or an
     // import runs, the way to the import sheet follows the modules.
-    if crate::dialog::import049::offered(s) {
+    if super::import_listed(s) {
         entries.push(import_entry(s, pane));
     }
     entries.extend(last);

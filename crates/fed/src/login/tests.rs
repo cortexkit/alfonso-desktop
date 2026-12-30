@@ -24,6 +24,7 @@ struct Request {
     method: String,
     path: String,
     body: Option<String>,
+    accept_language: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -50,6 +51,7 @@ async fn replay(vector: Vector) -> (LoginClient, JoinHandle<()>) {
             let method = request_line.next().unwrap().to_owned();
             let path = request_line.next().unwrap().to_owned();
             let mut length = 0;
+            let mut accept_language = None;
             loop {
                 line.clear();
                 assert_ne!(socket.read_line(&mut line).await.unwrap(), 0);
@@ -60,12 +62,20 @@ async fn replay(vector: Vector) -> (LoginClient, JoinHandle<()>) {
                 if key.eq_ignore_ascii_case("content-length") {
                     length = value.trim().parse().unwrap();
                 }
+                if key.eq_ignore_ascii_case("accept-language") {
+                    assert!(accept_language.replace(value.trim().to_owned()).is_none());
+                }
             }
             let mut body = vec![0; length];
             socket.read_exact(&mut body).await.unwrap();
             let body = (!body.is_empty()).then(|| String::from_utf8(body).unwrap());
             assert_eq!(
-                Request { method, path, body },
+                Request {
+                    method,
+                    path,
+                    body,
+                    accept_language,
+                },
                 vector.request,
                 "{}",
                 vector.name
@@ -87,7 +97,9 @@ async fn replay(vector: Vector) -> (LoginClient, JoinHandle<()>) {
         .await
         .expect("the client must send one request");
     });
-    (LoginClient::with_origin(origin).unwrap(), server)
+    let mut client = LoginClient::with_origin(origin).unwrap();
+    client.start_language = || accept_language(std::iter::empty::<&str>());
+    (client, server)
 }
 
 fn assert_credentials(signin: &SignIn) {
@@ -309,11 +321,119 @@ fn post_reply(path: &str, request_body: &str, status: u16, body: &str) -> Vector
             method: "POST".into(),
             path: path.into(),
             body: Some(request_body.into()),
+            accept_language: None,
         },
         status,
         headers: BTreeMap::from([("content-type".into(), "application/json".into())]),
         body: body.into(),
     }
+}
+
+#[test]
+fn language_header_uses_up_to_five_distinct_valid_tags_in_order() {
+    for (languages, expected) in [
+        (&["tr-TR"][..], Some("tr-TR")),
+        (
+            &["tr-TR", "tr", "en-US", "en"],
+            Some("tr-TR,tr;q=0.9,en-US;q=0.8,en;q=0.7"),
+        ),
+        (&["en-US", "EN-us", "fr", "fr"], Some("en-US,fr;q=0.9")),
+        (
+            &["fr", "en", "de", "es", "tr", "it"],
+            Some("fr,en;q=0.9,de;q=0.8,es;q=0.7,tr;q=0.6"),
+        ),
+        (
+            &["en--US", "tr;q=0.9", "it\r\nX: y", "zh-Hant-TW", "fr"],
+            Some("zh-Hant-TW,fr;q=0.9"),
+        ),
+        (&["C", "C-UTF-8", "POSIX"], None),
+        (&[], None),
+    ] {
+        let value = accept_language(languages.iter().copied());
+        assert_eq!(
+            value.as_ref().map(|value| value.to_str().unwrap()),
+            expected,
+            "{languages:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn every_start_sends_preferred_languages_for_sign_in_and_deletion() {
+    for intent in [None, Some(crate::deletion::ACCOUNT_DELETE_INTENT)] {
+        for (path, mut body) in [
+            ("/v1/login/start", serde_json::json!({ "method": "github" })),
+            (
+                "/v1/login/email/start",
+                serde_json::json!({ "email": EMAIL }),
+            ),
+            ("/v1/login/apple/start", serde_json::json!({})),
+            (
+                "/v1/login/passkey/prepare",
+                serde_json::json!({ "mode": "authenticate" }),
+            ),
+        ] {
+            if let Some(intent) = intent {
+                body["intent"] = intent.into();
+            }
+            let mut vector = post_reply(path, &body.to_string(), 400, r#"{"error":"bad_request"}"#);
+            if path == "/v1/login/apple/start" && intent.is_none() {
+                vector.request.body = None;
+            }
+            vector.request.accept_language = Some("tr-TR,tr;q=0.9,en-US;q=0.8,en;q=0.7".into());
+            let (mut client, server) = replay(vector).await;
+            client.intent = intent;
+            client.start_language = || accept_language(["tr-TR", "tr", "en-US", "en"]);
+            match path {
+                "/v1/login/start" => assert_refusal(
+                    client.start_device(DeviceProvider::GitHub).await,
+                    400,
+                    "bad_request",
+                ),
+                "/v1/login/email/start" => {
+                    assert_refusal(client.start_email(EMAIL).await, 400, "bad_request")
+                }
+                "/v1/login/apple/start" => {
+                    assert_refusal(client.start_apple().await, 400, "bad_request")
+                }
+                "/v1/login/passkey/prepare" => assert_refusal(
+                    client.start_passkey_authentication().await,
+                    400,
+                    "bad_request",
+                ),
+                _ => unreachable!(),
+            }
+            server.await.unwrap();
+        }
+    }
+}
+
+#[tokio::test]
+async fn finishing_sign_in_does_not_read_or_send_preferred_languages() {
+    let (mut client, server) = replay(post_reply(
+        "/v1/login/poll",
+        r#"{"login_handle":"<login_handle>"}"#,
+        200,
+        r#"{"status":"pending"}"#,
+    ))
+    .await;
+    client.start_language = || panic!("poll must not read preferred languages");
+    client.poll(HANDLE, SecondAccount::No).await.unwrap();
+    server.await.unwrap();
+
+    let (mut client, server) = replay(post_reply(
+        "/v1/login/verify",
+        r#"{"login_handle":"<login_handle>","code":"<email_code>"}"#,
+        200,
+        r#"{"status":"pending"}"#,
+    ))
+    .await;
+    client.start_language = || panic!("verify must not read preferred languages");
+    client
+        .verify(HANDLE, CODE, SecondAccount::No)
+        .await
+        .unwrap();
+    server.await.unwrap();
 }
 
 #[tokio::test]

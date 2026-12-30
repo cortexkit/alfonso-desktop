@@ -177,6 +177,17 @@ fn show(s: &mut App, card: Card) {
     begin_study(opened, Chosen::default());
 }
 
+pub(in crate::panes::ask_dialog) fn show_case(s: &mut App, case: &str, details: bool) {
+    let reply = serde_json::to_vec(&served(case)).unwrap();
+    show(
+        s,
+        consent::card_from_bytes(&reply).expect("the served permission card"),
+    );
+    if let Some(Dialog::Ask(opened)) = &mut *s.windows.first_mut().dialog {
+        opened.approval_folds.details = Some(details);
+    }
+}
+
 fn keyed(rt: &Runtime<App>, key: &str) -> ElementInfo {
     rt.elements()
         .into_iter()

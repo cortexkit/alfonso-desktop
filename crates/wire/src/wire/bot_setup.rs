@@ -33,6 +33,8 @@ use serde_json::Value;
 
 use crate::account_login::{Secret, name_for_log};
 
+pub mod relay_retry;
+
 const CREATE_PREFIX: &str = "http://127.0.0.1:";
 const CREATE_PATH: &str = "/start";
 const GITHUB_ORIGIN: &str = "https://github.com";
@@ -459,10 +461,9 @@ pub(super) fn valid_slug(slug: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
-/// Applies the rules in `fixtures/github-bot-create-json-v1/README.md`
-/// for what a `refused` line means for the bot: `github_app_unsaved` first,
-/// then `not_found`, then a `slug` on the line, then an earlier `open` for
-/// `create`, and otherwise no GitHub page opened to create a bot.
+/// Applies the producer's first matching rule for a refusal. Only `Saved`
+/// authorizes offering Continue: a slug on a refusal that says the bot is
+/// unsaved or was removed does not name a bot the vault can continue.
 pub fn bot_state(refusal: &Refusal, progress: Progress) -> BotState {
     if refusal.code == "github_app_unsaved" {
         return BotState::UnsavedAtGithub {

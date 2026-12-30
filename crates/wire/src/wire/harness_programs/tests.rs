@@ -347,7 +347,7 @@ fn a_rows_can_install_decides_where_it_is_there() {
 #[test]
 fn every_body_of_the_newest_set_is_read() {
     let set = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../fixtures/thalamus-harness-install-v1.5-pretag");
+        .join("../../fixtures/thalamus-harness-install-v1.5");
     let (mut statuses, mut answers, mut refusals) = (0, 0, 0);
     for entry in std::fs::read_dir(&set).unwrap() {
         let path = entry.unwrap().path();

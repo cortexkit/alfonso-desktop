@@ -17,6 +17,7 @@
 //! pass through a step: the app holds them apart, and a refusal says which
 //! of them to wipe ([`Wipe`]).
 
+pub mod transfer;
 pub mod words;
 
 #[cfg(test)]

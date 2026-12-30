@@ -79,6 +79,7 @@ pub(crate) enum Purpose {
     /// A read of the key's state after the import's answer was lost, which
     /// tells whether the vault took the key.
     ImportCheck(WindowId, u64),
+    Transfer(super::transfer::CallFor),
     Choice(WindowId, u64, recovery_choice::Reply),
 }
 
@@ -218,6 +219,9 @@ pub(crate) fn poll(s: &mut App, showing: bool, tx: &mut Tx) -> bool {
     if disconnected {
         changed |= link_lost(s, epoch.is_some(), &mut refresh_page, tx);
     }
+    if reconnected {
+        super::transfer::link_changed(s);
+    }
     // An import check also refreshes the page. A separate read could arrive
     // later and replace the status that just settled the import.
     if refresh_page {
@@ -235,8 +239,9 @@ pub(crate) fn poll(s: &mut App, showing: bool, tx: &mut Tx) -> bool {
         .and_then(|(_, inbox)| inbox.try_recv().ok())
     {
         receive(s, purpose, answer, tx);
-        changed = true;
+        changed |= !matches!(purpose, Purpose::Transfer(_));
     }
+    super::transfer::poll(s, showing, opened || reconnected, tx);
     changed
 }
 
@@ -293,6 +298,7 @@ pub(crate) fn receive(s: &mut App, purpose: Purpose, answer: Answer, tx: &mut Tx
         }
     };
     match purpose {
+        Purpose::Transfer(for_what) => super::transfer::receive(s, for_what, vault(answer), tx),
         Purpose::Status => {
             let driver = &mut Shown::quiet(&mut s.panes.sign_ins).recovery.driver;
             driver.reading = false;
@@ -695,7 +701,7 @@ pub(crate) fn send_after(s: &mut App, call: Call, purpose: Purpose, pause: Durat
                 _,
                 recovery_choice::Reply::Status | recovery_choice::Reply::Settle(_)
             )
-    );
+    ) || matches!(purpose, Purpose::Transfer(for_what) if for_what.read());
     // A window that only looks sends no change; its gate lets no press
     // through, and this holds even for a caller that forgot to ask it.
     if !read && s.windows.get(tx.window_key()).gate.looks_only() {
@@ -745,7 +751,7 @@ pub(crate) fn send_after(s: &mut App, call: Call, purpose: Purpose, pause: Durat
                     &consumer,
                     epoch,
                     WriteBody::Key(request),
-                    core_wire::confirmation_options(),
+                    plain_options(purpose),
                 )
                 .await,
             ),
@@ -765,18 +771,21 @@ pub(crate) fn send_after(s: &mut App, call: Call, purpose: Purpose, pause: Durat
 /// How long a request without a secret waits: the vault asks the person at
 /// this computer before it makes, keeps or throws away a recovery key.
 pub(super) fn plain_options(purpose: Purpose) -> CallOptions {
-    match purpose {
-        Purpose::Prepare(_)
-        | Purpose::Confirm { .. }
-        | Purpose::Discard(_)
-        | Purpose::PasskeySeal(..)
-        | Purpose::Choice(
-            _,
-            _,
-            recovery_choice::Reply::Prepare | recovery_choice::Reply::Confirm,
-        ) => core_wire::confirmation_options(),
-        _ => core_wire::call_options(),
-    }
+    use core_wire::Op;
+    use recovery_choice::Reply;
+    let op = match purpose {
+        Purpose::Prepare(_) | Purpose::Choice(_, _, Reply::Prepare) => Op::VaultRecoveryPrepare,
+        Purpose::Confirm { .. } | Purpose::Choice(_, _, Reply::Confirm) => Op::VaultRecoveryConfirm,
+        Purpose::Discard(_) => Op::VaultRecoveryDiscard,
+        Purpose::PasskeySeal(..) | Purpose::Choice(_, _, Reply::PasskeySeal) => {
+            Op::VaultRecoveryPasskeySeal
+        }
+        Purpose::Choice(_, _, Reply::Password) => Op::VaultRecoveryPasswordFileCreate,
+        Purpose::Import(..) => Op::VaultRecoveryImport,
+        Purpose::Transfer(super::transfer::CallFor::Start(_)) => Op::VaultRecoveryTransferStart,
+        _ => return core_wire::call_options(),
+    };
+    core_wire::operation_options(op, core_wire::call_options(), None)
 }
 
 fn clear_reading(s: &mut App, purpose: Purpose) {

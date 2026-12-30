@@ -80,14 +80,14 @@ pub(crate) const SCENES: &[crate::Scene] = &[
     ("harness-install-proxy", |s| {
         dialog(
             s,
-            reply!("thalamus-harness-install-v1.6-pretag/failed-proxy-refused"),
+            reply!("thalamus-harness-install-v1.6/failed-proxy-refused"),
             beside(CLAUDE_CODE, true),
         )
     }),
     ("harness-chat-off", |s| {
         chat(
             s,
-            reply!("thalamus-harness-switched-off-v1-pretag/ready"),
+            reply!("thalamus-harness-switched-off-v1/ready"),
             "claude-code",
             None,
             true,

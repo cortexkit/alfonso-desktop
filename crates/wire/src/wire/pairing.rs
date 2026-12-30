@@ -38,6 +38,7 @@ use super::{Op, call_options, request};
 /// How long "They match" waits for callosum's reply. Callosum first asks
 /// the daemon to confirm with the person, and its contract gives that
 /// confirmation up to 290 seconds, so the reply may take as long.
+#[cfg(test)]
 pub(super) const CONFIRM_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// What a pairing says when there is no link to the daemon to send it on.
@@ -49,8 +50,12 @@ pub enum Step {
     /// The window is being opened.
     Opening,
     /// Nothing to reach yet, or waiting for the other computer to call.
-    Waiting,
-    Connecting,
+    Waiting {
+        peer_still_paired: bool,
+    },
+    Connecting {
+        peer_still_paired: bool,
+    },
     /// Compare `code` with the other computer's; answer by `confirm_by`.
     Code {
         code: String,
@@ -258,6 +263,8 @@ pub struct Window {
 #[derive(Deserialize)]
 struct Event {
     state: String,
+    // An unreadable hint must not hide the rest of the event.
+    peer_still_paired: Option<Value>,
     code: Option<String>,
     confirm_by_ms: Option<i64>,
     name: Option<String>,
@@ -318,9 +325,10 @@ fn event_step(event: Event) -> Result<Option<Step>, String> {
         _ => Err("a code without its deadline".to_string()),
     };
     let here = event.by.as_deref() == Some("here");
+    let peer_still_paired = event.peer_still_paired == Some(Value::Bool(true));
     Ok(match event.state.as_str() {
-        "waiting_for_device" => Some(Step::Waiting),
-        "connecting" => Some(Step::Connecting),
+        "waiting_for_device" => Some(Step::Waiting { peer_still_paired }),
+        "connecting" => Some(Step::Connecting { peer_still_paired }),
         "code" => return code(false),
         "peer_confirmed" => return code(true),
         "paired" => Some(Step::Paired {
@@ -530,8 +538,7 @@ pub struct Unconfirmed {
 
 /// Answers window `window`'s code: `matches` when the person sees the same
 /// code on both computers, with all that this answer `allows`. "They match"
-/// waits for the daemon's confirmation, up to
-/// [`CONFIRM_TIMEOUT`].
+/// waits for the daemon's confirmation.
 pub async fn send_confirm(
     consumer: &SubcConsumer,
     window: u64,
@@ -567,14 +574,7 @@ pub async fn send_confirm_using(
     }
     params.insert("match".into(), matches.into());
     params.insert("window_id".into(), window.into());
-    let options = if matches {
-        CallOptions {
-            timeout: CONFIRM_TIMEOUT,
-            ..Default::default()
-        }
-    } else {
-        call_options()
-    };
+    let options = super::operation_options(Op::CallosumPairConfirm, call_options(), Some(matches));
     call(Op::CallosumPairConfirm, params.into(), options)
         .await
         .map(|_| ())
@@ -618,6 +618,14 @@ pub mod fixtures;
 mod tests {
     use super::*;
     use fixtures::{answer, case, error};
+    use serde_json::json;
+
+    const WAITING: Step = Step::Waiting {
+        peer_still_paired: false,
+    };
+    const CONNECTING: Step = Step::Connecting {
+        peer_still_paired: false,
+    };
 
     fn steps(id: &str) -> Vec<Step> {
         case(id)["events"]
@@ -653,8 +661,8 @@ mod tests {
         assert_eq!(
             steps("watch_live_to_paired"),
             [
-                Step::Waiting,
-                Step::Connecting,
+                WAITING,
+                CONNECTING,
                 code(false),
                 code(true),
                 Step::Paired {
@@ -674,6 +682,84 @@ mod tests {
         );
     }
 
+    #[test]
+    fn pairing_watch_applies_changes_to_peer_still_paired_within_a_step() {
+        let recording: Value =
+            serde_json::from_str(fixture!("computer-pairing-ops-v16-pretag/cases.json")).unwrap();
+        let recorded = recording["cases"].as_array().unwrap().last().unwrap();
+        assert_eq!(recorded["id"], "watch_peer_still_paired");
+        let events = recorded["events"].as_array().unwrap();
+        let expected = [
+            WAITING,
+            Step::Waiting {
+                peer_still_paired: true,
+            },
+            Step::Connecting {
+                peer_still_paired: true,
+            },
+            CONNECTING,
+            Step::Expired { here: true },
+        ];
+        assert_eq!(events.len(), expected.len());
+
+        let mut pairing = Pairing::default();
+        let generation = pairing.begin("box", "Build box");
+        for (event, expected) in events.iter().zip(expected) {
+            let notice = notice(&serde_json::to_vec(event).unwrap())
+                .unwrap()
+                .unwrap();
+            assert_eq!(notice.step, expected);
+            assert!(pairing.apply_notice(generation, Ok(notice.clone())));
+            assert!(!pairing.apply_notice(generation, Ok(notice)));
+            assert_eq!(pairing.session.as_ref().unwrap().step, expected);
+        }
+    }
+
+    #[test]
+    fn pairing_watch_only_takes_a_boolean_true_hint_while_waiting_or_connecting() {
+        let read = |event| step(&serde_json::to_vec(&event).unwrap()).unwrap();
+        for (state, expected) in [("waiting_for_device", WAITING), ("connecting", CONNECTING)] {
+            for value in [
+                json!(false),
+                json!(null),
+                json!("true"),
+                json!(1),
+                json!({}),
+            ] {
+                assert_eq!(
+                    read(json!({"result": {"state": state, "peer_still_paired": value}})),
+                    Some(expected.clone())
+                );
+            }
+        }
+        assert_eq!(
+            read(
+                json!({"result": {"state": "connecting", "peer_still_paired": true, "future": {}}})
+            ),
+            Some(Step::Connecting {
+                peer_still_paired: true
+            })
+        );
+        assert_eq!(
+            read(
+                json!({"state": "code", "code": "082 917", "confirm_by_ms": 123, "peer_still_paired": true})
+            ),
+            Some(Step::Code {
+                code: "082 917".into(),
+                confirm_by: 123,
+                peer_confirmed: false
+            })
+        );
+        assert_eq!(
+            read(json!({"state": "expired", "by": "here", "peer_still_paired": true})),
+            Some(Step::Expired { here: true })
+        );
+        assert_eq!(
+            read(json!({"state": "future", "peer_still_paired": true})),
+            None
+        );
+    }
+
     /// The watch advances the pairing until it ends; an end stays, a
     /// watch of a pairing that has been replaced changes nothing, and a
     /// watch that can't be followed ends the pairing with why.
@@ -683,14 +769,11 @@ mod tests {
         let old = pairing.begin("02d449a31fbb267c8f352e9968a79e3e", "Build box");
         let new = pairing.begin("02d449a31fbb267c8f352e9968a79e3e", "Build box");
         assert!(
-            !pairing.apply(old, Ok(Step::Waiting)),
+            !pairing.apply(old, Ok(WAITING)),
             "a replaced pairing's step"
         );
-        assert!(pairing.apply(new, Ok(Step::Waiting)));
-        assert!(
-            !pairing.apply(new, Ok(Step::Waiting)),
-            "the same step again"
-        );
+        assert!(pairing.apply(new, Ok(WAITING)));
+        assert!(!pairing.apply(new, Ok(WAITING)), "the same step again");
         for step in steps("watch_declined_peer") {
             assert!(pairing.apply(new, Ok(step)));
         }
@@ -841,7 +924,7 @@ mod tests {
     #[tokio::test]
     async fn one_answer_carries_the_app_and_introductions() {
         let cases: Value =
-            serde_json::from_str(fixture!("computer-pairing-ops-v14-pretag/cases.json")).unwrap();
+            serde_json::from_str(fixture!("computer-pairing-ops-v14/cases.json")).unwrap();
         let case = |id: &str| {
             let cases = cases["cases"].as_array().unwrap();
             cases.iter().find(|case| case["id"] == id).unwrap().clone()

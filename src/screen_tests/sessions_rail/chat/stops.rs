@@ -106,7 +106,7 @@ fn stop_offered_by_the_details_sends_the_recorded_stop_after_a_whole_hold() {
 /// no physical code behind it can come from a program: the person confirms
 /// that first, and the same key held once more stops the turn.
 #[test]
-fn a_pointers_hold_asks_nothing_and_a_programs_key_asks_first() {
+fn screen_reader_stop_keeps_focus_when_the_computer_asks_for_another_press() {
     use crate::source::screen_reader::played;
 
     let enter = || KeyEvent {
@@ -141,8 +141,16 @@ fn a_pointers_hold_asks_nothing_and_a_programs_key_asks_first() {
             held(&mut rig);
             assert_eq!(played::questions(&rig.rt), ["Stop the reply"]);
             assert!(writes(&a).is_empty(), "nothing goes before the answer");
+            // A system prompt may take the keyboard off the pressed control.
+            rig.rt.update(|_, tx| tx.blur());
             played::answer(&mut rig.rt, true);
             assert!(played::says_to_press_again(&rig.rt));
+            assert!(
+                rig.rt
+                    .elements()
+                    .iter()
+                    .any(|el| el.focused && el.key.as_deref() == Some(STOP))
+            );
             let line = "Confirmed. Press it again.";
             assert!(drawn_text(&rig.rt, line), "said to a screen reader alone");
             held(&mut rig);
@@ -265,6 +273,7 @@ fn no_stop_without_the_details_grant() {
                     modes: vec!["idle_start".into()],
                     promote: false,
                     take_back: false,
+                    retry_unsent: None,
                 }),
                 attachments: None,
             },
