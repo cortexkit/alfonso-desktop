@@ -335,7 +335,10 @@ pub(super) fn pane_body(
     component: Component,
     agent: Option<&str>,
 ) -> Option<El> {
-    let key = Key::for_pane(&s.view().id, component, agent)?;
+    // Quietly: a pane keeps its page for as long as it stands, and a change of
+    // the page's layout must not build every pane on it again.
+    let page = &Shown::peek(&s.window().view).id;
+    let key = Key::for_pane(page, component, agent)?;
     if !decides(s, &key) {
         return None;
     }

@@ -78,13 +78,15 @@ fn take_from(rt: &Runtime<App>, include: impl Fn(&[&str]) -> bool) -> Picture {
         if element.exiting || element.visible[2] <= 0. || element.visible[3] <= 0. {
             continue;
         }
-        // Compare the open page and its dialog, not the shared rail or status bar.
+        // Compare the open page and its dialog, not the shared rail, the status
+        // bar or the buttons that Windows' title bar has.
         let parts: Vec<_> = element.path.split('/').collect();
         if !include(&parts)
             || parts.iter().any(|key| {
                 matches!(*key, "rail" | "status" | "title-bar") || key.starts_with("creature-")
             })
             || element.role == "progressbar"
+            || (element.key.as_deref()).is_some_and(|key| key.starts_with("rune-caption-"))
         {
             continue;
         }

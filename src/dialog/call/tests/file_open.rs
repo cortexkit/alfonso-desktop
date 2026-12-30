@@ -13,7 +13,9 @@ fn search(bytes: Option<Vec<u8>>) -> Runtime<App> {
     let mut rt = window_of((1440., 900.));
     rt.update(move |s, _| {
         sample::search(s);
-        let path = std::path::Path::new(sample::ROOT).join(sample::RAW);
+        // Spelled as the app does it, with the system's own separator.
+        let below: std::path::PathBuf = sample::RAW.split('/').collect();
+        let path = std::path::Path::new(sample::ROOT).join(below);
         let path = path.to_str().unwrap();
         if let Some(bytes) = bytes {
             crate::panes::document::scenes::sample_call_file(s, path, bytes);

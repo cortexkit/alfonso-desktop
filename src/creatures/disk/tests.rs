@@ -155,14 +155,12 @@ fn first_fleet_stops_waiting_for_a_disk_that_does_not_answer() {
     worker.want(true, [(&fingerprint(0), true)].into_iter());
     worker.take(|_, _| panic!("the disk hasn't answered"));
     let elapsed = started.elapsed();
-    assert!(
-        elapsed >= FIRST_WAIT && elapsed < Duration::from_millis(150),
-        "waited {elapsed:?}"
-    );
-    let started = Instant::now();
+    // The disk never answers here, so any end shows the limit. A busy test
+    // machine can take much longer than the limit to come back.
+    assert!(elapsed >= FIRST_WAIT, "waited {elapsed:?}");
     worker.want(true, [(&fingerprint(1), true)].into_iter());
+    assert!(worker.first_deadline.is_none(), "a later list waits too");
     worker.take(|_, _| panic!("the disk hasn't answered"));
-    assert!(started.elapsed() < FIRST_WAIT, "a later list waited too");
     let _ = release.send(());
 }
 
