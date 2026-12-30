@@ -23,7 +23,9 @@ packages=(
 mirrors=/etc/apt/apt-mirrors.txt
 
 if [[ -e "$kept/complete" ]]; then
-    sudo dpkg --install "$kept"/*.deb
+    # One package can break the older version of another that the image already
+    # has, until that one is installed too, a few packages later.
+    sudo dpkg --install --auto-deconfigure "$kept"/*.deb
     exit
 fi
 
