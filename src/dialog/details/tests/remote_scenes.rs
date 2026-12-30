@@ -289,7 +289,7 @@ fn retire_counts_studios_open_work_and_offers_archive_instead_only_when_studio_c
             "7 pieces of delegated work are open",
             "3 asks wait on you",
             "1 chat is open",
-            "Its messages, summaries and notes stay on Studio. Project memories and project notes stay with the project.",
+            "Its messages, summaries and notes are deleted on Studio. The project memories and smart notes it wrote stay with the project.",
         ] {
             assert!(text(&rt, words), "{what}: {words:?}");
         }
