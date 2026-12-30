@@ -138,7 +138,10 @@ pub fn consequences(plan: &Plan) -> Vec<String> {
             | Code::WorkspaceKept
             | Code::WorkspaceRemoved
             | Code::ProjectsUnplaced
-            | Code::WorkspaceFolderKept => continue,
+            | Code::WorkspaceFolderKept
+            // Only the names of retired Fonsos stay listed. Their chats were
+            // deleted when they were retired.
+            | Code::RetiredAlfonsosKept => continue,
             Code::ProjectKindCleared => "The project’s kind is cleared.".into(),
             Code::MemoryPackCleared => "The project’s memory pack selection is cleared.".into(),
             Code::CatalogUsesRemoved => format!(
@@ -152,10 +155,6 @@ pub fn consequences(plan: &Plan) -> Vec<String> {
             Code::ProjectExpertiseCleared => {
                 "Your expertise setting for this project is cleared.".into()
             }
-            Code::RetiredAlfonsosKept => format!(
-                "History stays available for {}.",
-                number(count, "retired Fonso", "retired Fonsos")
-            ),
             Code::WorkspaceFolderApprovalRemoved => {
                 "The workspace folder’s approval is cleared.".into()
             }
