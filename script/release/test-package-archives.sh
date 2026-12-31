@@ -34,6 +34,19 @@ if args != [directory + 'alfonso-desktop', directory + 'alfonso-setup']:
     sys.exit('Prepare the Mac installer from the release executable for the same target')
 if '--setup-ck target/setup-ck/ck "$SOURCE/alfonso-setup"' not in workflow:
     sys.exit('Sign the Mac installer with its own executable')
+upload, = [i for i, step in enumerate(steps) if 'id: upload-archives' in step]
+for name in (
+    'Keep the verified Intel Setup decision with the archives',
+    'Check that the app can read its license texts',
+    'Check the license texts inside the finished archive',
+    'Check the license texts inside the finished Alfonso Setup archive',
+    'Verify the bootstrap program and its license texts inside Setup',
+):
+    position, = [i for i, step in enumerate(steps) if step.startswith('name: ' + name + '\n')]
+    if (position < upload) != name.startswith('Keep'):
+        sys.exit(f'Wrong position relative to archive upload: {name}')
+if 'status=success' not in workflow.split('  publish:\n', 1)[1]:
+    sys.exit('Publish must select a successful archive workflow run')
 PY
 fixture=$(mktemp -d)
 trap 'rm -rf "$fixture"' EXIT

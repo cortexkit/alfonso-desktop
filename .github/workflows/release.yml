@@ -158,6 +158,13 @@ jobs:
               sys.exit("Missing release target: alfonso-page-view must provide the alfonso-desktop-page-view binary")
           '
 
+      # Only the dedicated warmer on master can write this dependency cache.
+      # Pull requests cannot seed the compiled code that this job links.
+      - uses: ./.github/actions/dependency-cache
+        with:
+          kind: package
+          target: ${{ matrix.target }}
+
       - name: Build Alfonso with its default features
         env:
           ALFONSO_BUILD_LABEL: ${{ steps.version.outputs.label }}
@@ -208,12 +215,6 @@ jobs:
           program-name: Alfonso
           msvc-runtime: ${{ matrix.msvc-runtime }}
           output: target/${{ matrix.target }}/release/THIRD-PARTY-NOTICES.md
-
-      # The app shows this file in Settings. A list it can't read stops the
-      # release here, not on a person's Licenses page.
-      - name: Check that the app can read its license texts
-        # Not in bash: on Windows its own `link` stands before Microsoft's linker.
-        run: cargo run --locked -p alfonso-core --example licenses_file -- target/${{ matrix.target }}/release/THIRD-PARTY-NOTICES.md
 
       - name: Package Linux executables and measure the glibc floor
         if: runner.os == 'Linux'
@@ -337,9 +338,33 @@ jobs:
         if: runner.os == 'Windows'
         run: ./script/release/package-windows-archives.ps1 -SourceDirectory target/${{ matrix.target }}/release -DistDirectory dist -Arch ${{ matrix.arch }} -SetupCk target/setup-ck/ck.exe
 
+      - name: Keep the verified Intel Setup decision with the archives
+        if: matrix.platform == 'darwin-x64'
+        run: cp target/setup-ck/setup-availability-darwin-x64.txt dist/
+
+      # Testers can fetch the files while the final checks run. Publication
+      # still takes artifacts only from a successful release workflow run.
+      - uses: actions/upload-artifact@v4
+        id: upload-archives
+        with:
+          name: alfonso-desktop-${{ steps.version.outputs.label }}-${{ matrix.platform }}
+          path: dist/
+          if-no-files-found: error
+          compression-level: 0
+          # A release's files wait for their tag.
+          retention-days: ${{ github.event_name == 'push' && 30 || 7 }}
+          overwrite: true
+
+      # Use the app's parser, which reads the notices shown in Settings.
+      # Not in Bash: on Windows its own `link` stands before Microsoft's linker.
+      - name: Check that the app can read its license texts
+        if: ${{ !cancelled() && steps.upload-archives.outcome != 'skipped' }}
+        run: cargo run --locked -p alfonso-core --example licenses_file -- target/${{ matrix.target }}/release/THIRD-PARTY-NOTICES.md
+
       # Writes the list again and compares it with the one inside the finished
-      # ZIP, so an archive without it, or with a changed one, is never uploaded.
+      # ZIP, so an archive without it, or with a changed one, is never published.
       - name: Check the license texts inside the finished archive
+        if: ${{ !cancelled() && steps.upload-archives.outcome != 'skipped' }}
         uses: *third-party-notices
         with:
           mode: check
@@ -352,7 +377,7 @@ jobs:
       # Check that file against ck, not against Alfonso's system linker.
       # The next step compares both with the signed release's originals.
       - name: Check the license texts inside the finished Alfonso Setup archive
-        if: steps.ck.outputs.setup_available == 'true'
+        if: ${{ !cancelled() && steps.upload-archives.outcome != 'skipped' && steps.ck.outputs.setup_available == 'true' }}
         uses: *third-party-notices
         with:
           mode: check
@@ -364,22 +389,8 @@ jobs:
           programs-with-own-notices: ${{ matrix.ck-notices }}
 
       - name: Verify the bootstrap program and its license texts inside Setup
-        if: steps.ck.outputs.setup_available == 'true'
+        if: ${{ !cancelled() && steps.upload-archives.outcome != 'skipped' && steps.ck.outputs.setup_available == 'true' }}
         run: python script/first-install/check-setup.py ${{ matrix.platform }} target/setup-ck dist
-
-      - name: Keep the verified Intel Setup decision with the archives
-        if: matrix.platform == 'darwin-x64'
-        run: cp target/setup-ck/setup-availability-darwin-x64.txt dist/
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: alfonso-desktop-${{ steps.version.outputs.label }}-${{ matrix.platform }}
-          path: dist/
-          if-no-files-found: error
-          compression-level: 0
-          # A release's files wait for their tag.
-          retention-days: ${{ github.event_name == 'push' && 30 || 7 }}
-          overwrite: true
 
   intel-start:
     name: Start the finished Intel Mac package

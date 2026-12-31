@@ -22,6 +22,7 @@ env:
   # crates built with and without it can't be shared.
   CARGO_PROFILE_DEV_DEBUG: '0'
   CARGO_PROFILE_TEST_DEBUG: '0'
+  CARGO_INCREMENTAL: '0'
 
 defaults:
   run:
@@ -77,6 +78,9 @@ jobs:
           python3 script/release/test-mac-setup-program.py
           python3 script/release/test-first-install-macos.py
           bash script/release/test-publish.sh
+      - name: Check that only the default branch warmer can save caches
+        if: ${{ !cancelled() }}
+        run: python3 script/release/test-workflow-caches.py
 
   clippy:
     name: Clippy (${{ matrix.os }})
@@ -98,8 +102,6 @@ jobs:
           persist-credentials: false
 
       - uses: ./.github/actions/build-setup
-        with:
-          cache: clippy
 
       - name: Clippy
         run: cargo clippy --all-targets -- -D warnings
@@ -131,20 +133,25 @@ jobs:
       - *checkout
 
       - uses: ./.github/actions/build-setup
-        with:
-          cache: crates
 
-      # A cache is written at the end of a job that passes. This one is whole
-      # once everything is built, so a test that fails later must not lose it:
-      # every run would then compile all dependencies again until the test is
-      # mended. The name is rust-cache's own.
+      # On Intel even the crate tests can spend most of the job compiling
+      # dependencies. The window cache includes the crate-test feature set.
+      - uses: actions/setup-python@v6
+        if: matrix.os == 'macOS Intel'
+        with:
+          python-version: '3.12'
+
+      - uses: ./.github/actions/dependency-cache
+        if: matrix.os == 'macOS Intel'
+        with:
+          kind: window
+
       - name: Build
         run: |
           # These crates don't build the app, but one of their tests asks Cargo, without
           # the network, which libraries the app uses.
           cargo fetch --locked
           cargo test --locked --no-run --workspace --exclude alfonso-desktop --exclude alfonso-program --exclude 'alfonso-ui-*'
-          echo CACHE_ON_FAILURE=true >> "$GITHUB_ENV"
 
       - name: Test
         run: cargo test --locked --no-fail-fast --workspace --exclude alfonso-desktop --exclude alfonso-program --exclude 'alfonso-ui-*'
@@ -184,17 +191,18 @@ jobs:
     steps: &window-steps
       - *checkout
 
-      # All of them build the same dependencies. The one that also builds the PDF
-      # renderer has the most to keep.
       - uses: ./.github/actions/build-setup
+
+      - uses: actions/setup-python@v6
         with:
-          cache: window
-          save-cache: ${{ matrix.renderer || false }}
+          python-version: '3.12'
+
+      - uses: ./.github/actions/dependency-cache
+        with:
+          kind: window
 
       - name: Build
-        run: |
-          script/window-tests --list ${{ matrix.part }} "$RUNNER_TEMP/window-tests"
-          echo CACHE_ON_FAILURE=true >> "$GITHUB_ENV"
+        run: script/window-tests --list ${{ matrix.part }} "$RUNNER_TEMP/window-tests"
 
       # On a virtual Mac a sleep lasts about four times as long as asked, so
       # there the tests that talk to a stand-in service mostly wait. Some that
@@ -229,7 +237,8 @@ jobs:
           cargo test --locked -p alfonso-desktop --lib -- --ignored panes::pdf::tests::real_renderer | tee "$RUNNER_TEMP/renderer-tests"
           grep -Eq '^test result: ok\. ([3-9]|[1-9][0-9]+) passed' "$RUNNER_TEMP/renderer-tests"
 
-  # The same Mac window parts on Intel, for releases only.
+  # Intel runs the same tests as Apple silicon. The slower host splits the
+  # long parts further and runs the PDF checks beside the shortest part.
   intel-window:
     name: Window tests ${{ matrix.part }} (${{ matrix.os }})
     if: startsWith(github.ref, 'refs/heads/release/v')
@@ -241,10 +250,13 @@ jobs:
           - os: macOS Intel
             part: '1'
             areas: none
-          - os: macOS Intel
-            part: 2-5
-            areas: none
             renderer: true
+          - os: macOS Intel
+            part: 2-3
+            areas: none
+          - os: macOS Intel
+            part: 4-5
+            areas: none
     env: *window-env
     steps: *window-steps
 
@@ -271,7 +283,15 @@ jobs:
           if [[ "$INTEL_WINDOW_RESULT" != skipped ]]; then systems+=('macOS Intel'); fi
           for system in "${systems[@]}"; do
             mkdir "$RUNNER_TEMP/$system"
-            cp "$RUNNER_TEMP/window-tests/window-tests-$system"-*/* "$RUNNER_TEMP/$system"
+            case "$system" in
+              macOS) parts=(1 2-5) ;;
+              'macOS Intel') parts=(1 2-3 4-5) ;;
+              *) parts=(1 2 3 4 5 6) ;;
+            esac
+            for part in "${parts[@]}"; do
+              lists="$RUNNER_TEMP/window-tests/window-tests-$system-$part"
+              cp "$lists/$part.built" "$lists/$part.chosen" "$RUNNER_TEMP/$system"
+            done
             echo "$system:"
             script/window-tests --check "$RUNNER_TEMP/$system"
           done
@@ -283,8 +303,14 @@ jobs:
       - *checkout
 
       - uses: ./.github/actions/build-setup
+
+      - uses: actions/setup-python@v6
         with:
-          cache: release
+          python-version: '3.12'
+
+      - uses: ./.github/actions/dependency-cache
+        with:
+          kind: mac-release-check
 
       # A build that rewrites tracked files is a defect that hides until
       # someone commits the churn. Snapshot before and after and diff, rather

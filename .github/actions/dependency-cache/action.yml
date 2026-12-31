@@ -1,0 +1,50 @@
+name: Restore compiled dependencies
+description: Reads the compiled dependencies warmed on master, without ever saving a cache.
+inputs:
+  kind:
+    description: Which build the dependencies belong to.
+    required: true
+  target:
+    description: Explicit Rust target, or empty for a build without --target.
+    default: ''
+  lookup-only:
+    description: Check for an existing exact cache without downloading it.
+    default: 'false'
+outputs:
+  key:
+    description: Exact key for this build.
+    value: ${{ steps.key.outputs.exact }}
+  cache-hit:
+    description: Whether the exact key already exists.
+    value: ${{ steps.restore.outputs.cache-hit }}
+runs:
+  using: composite
+  steps:
+    - name: Name this target and compiler
+      id: key
+      shell: bash
+      env:
+        CACHE_KIND: ${{ inputs.kind }}
+        CACHE_TARGET: ${{ inputs.target }}
+        CACHE_INPUTS: ${{ hashFiles('Cargo.lock', '**/Cargo.toml', '.cargo/config.toml', 'script/github-build-cache.py', '.github/workflows/warm-caches.yml') }}
+      run: |
+        version=$(rustc -vV | tr -d '\r')
+        host=$(awk '/^host: / {print $2}' <<< "$version")
+        compiler=$(awk '/^commit-hash: / {print $2}' <<< "$version")
+        test -n "$host" && test -n "$compiler"
+        prefix="alfonso-deps-v2-$CACHE_KIND-$ImageOS-$host-${CACHE_TARGET:-native}-$compiler-"
+        echo "prefix=$prefix" >> "$GITHUB_OUTPUT"
+        echo "exact=$prefix$CACHE_INPUTS" >> "$GITHUB_OUTPUT"
+
+    - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      id: restore
+      with:
+        path: ${{ runner.temp }}/alfonso-deps.tar.zst
+        key: ${{ steps.key.outputs.exact }}
+        restore-keys: ${{ inputs.lookup-only != 'true' && steps.key.outputs.prefix || '' }}
+        lookup-only: ${{ inputs.lookup-only }}
+
+    - name: Unpack dependencies
+      if: inputs.lookup-only != 'true' && steps.restore.outputs.cache-matched-key != ''
+      shell: bash
+      run: python script/github-build-cache.py restore "$RUNNER_TEMP/alfonso-deps.tar.zst"
