@@ -39,7 +39,11 @@ def pack(archive, kind, target, limit, compare=None):
 
     try:
         with archive.open("wb") as output:
-            with subprocess.Popen(["zstd", "-q", "-3", "-T2"], stdin=subprocess.PIPE, stdout=output) as zstd:
+            # A crate's .rmeta file is also inside its .rlib. The long window
+            # finds such copies, which nearly halves the archive. 27 is the
+            # largest one that zstd unpacks without being told.
+            zstd = ["zstd", "-q", "-6", "--long=27", "-T0"]
+            with subprocess.Popen(zstd, stdin=subprocess.PIPE, stdout=output) as zstd:
                 assert zstd.stdin is not None
                 with tarfile.open(fileobj=zstd.stdin, mode="w|") as tar:
                     for entry in paths:
