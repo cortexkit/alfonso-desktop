@@ -958,7 +958,7 @@ fn projects_view_project_takes_only_the_project_of_the_jobs_id_in_its_workspace(
             )),
         ),
         (
-            "the project's id in another workspace",
+            "the project’s id in another workspace",
             Some(listed(
                 "pj-notes",
                 "notes",

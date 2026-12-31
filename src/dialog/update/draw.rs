@@ -25,6 +25,7 @@ const WIDTH: f32 = 560.;
 pub(super) const PARTS: &str = "update-parts";
 /// The most of the window's height the list takes.
 const PARTS_SHARE: f32 = 0.45;
+const PARTS_FADE: f32 = 24.;
 const TEXT: f32 = 13.;
 /// The group of the parts that stay as they are.
 pub(super) const STAYS: &str = "update-stays";
@@ -235,14 +236,16 @@ fn list(rows: impl Iterator<Item = El>, height: f32) -> Option<El> {
         .map(|(at, row)| row.px(0.).key(part_key(at)))
         .collect();
     (!rows.is_empty()).then(|| {
-        col()
+        let list = col()
             .key(PARTS)
             .role("list")
             .w_full()
             .min_w(0.)
             .max_h(height)
             .scroll(ScrollSpec::default())
-            .children(rows)
+            .children(rows);
+        // Without the fade a list that ends on a whole row looks complete.
+        crate::ui::scroll_edge_fade(list, PARTS_FADE)
     })
 }
 

@@ -112,7 +112,7 @@ impl HereLink for ThisComputer {
 
 /// Nothing went out: the connection changed before the call could go.
 fn not_sent() -> CallError {
-    withheld("this computer's connection changed")
+    withheld("this computer’s connection changed")
 }
 
 impl Live {

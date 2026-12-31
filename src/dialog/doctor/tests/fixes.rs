@@ -52,7 +52,7 @@ fn doctor_fix_scene_words_follow_the_stream() {
             "waiting",
             &[
                 "Waiting for you to verify it\u{2019}s you.",
-                "If you don't see the prompt, look for it behind this window.",
+                "If you don’t see the prompt, look for it behind this window.",
                 "Cancel",
             ],
         ),

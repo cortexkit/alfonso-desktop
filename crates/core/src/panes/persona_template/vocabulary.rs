@@ -46,7 +46,7 @@ pub const CHECKS_FIRST: &str = "The template checks before using this value.";
 pub const LEAVE_SENTENCE: &str = "Leave out the whole sentence";
 pub const LEAVE_VALUE: &str = "Leave out only this value";
 /// Said in place of the inputs while no preview has served them.
-pub const NOT_READ: &str = "Template inputs haven't been read yet.";
+pub const NOT_READ: &str = "Template inputs haven’t been read yet.";
 /// The list of template inputs: the line over it, the note under it and
 /// its button.
 pub const INPUTS_INTRO: &str =

@@ -21,8 +21,21 @@ impl Folder {
             "alfonso-app-icon-{}",
             alfonso_core::wire::outbox::new_id()
         ));
-        fs::create_dir(&path).unwrap();
+        fs::create_dir_all(path.join("Alfonso")).unwrap();
         Self(path)
+    }
+
+    /// The folder that setup makes for the app.
+    fn own(&self) -> PathBuf {
+        self.0.join("Alfonso")
+    }
+}
+
+/// The file in setup's own folder.
+fn own(folder: PathBuf) -> Place {
+    Place {
+        path: folder.join(NAME),
+        replaces_only: false,
     }
 }
 
@@ -39,7 +52,7 @@ fn live() -> Run {
 #[test]
 fn a_color_replaces_the_setup_icon_and_automatic_restores_it() {
     let folder = Folder::new();
-    let path = folder.0.join(NAME);
+    let path = folder.own().join(NAME);
     fs::write(&path, NORMAL).unwrap();
     for (pick, expected) in [(AppIcon::Plum, PLUM), (AppIcon::Automatic, NORMAL)] {
         let mut refreshed = false;
@@ -48,11 +61,11 @@ fn a_color_replaces_the_setup_icon_and_automatic_restores_it() {
             pick,
             || Some(folder.0.clone()),
             |icon| assert_eq!(icon, pick),
-            || refreshed = true,
+            |_| refreshed = true,
         );
         assert!(refreshed);
         assert_eq!(fs::read(&path).unwrap(), expected);
-        assert_eq!(fs::read_dir(&folder.0).unwrap().count(), 1);
+        assert_eq!(fs::read_dir(folder.own()).unwrap().count(), 1);
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt as _;
@@ -64,7 +77,7 @@ fn a_color_replaces_the_setup_icon_and_automatic_restores_it() {
 #[test]
 fn an_unchanged_pick_neither_writes_nor_refreshes_the_menu() {
     let folder = Folder::new();
-    let path = folder.0.join(NAME);
+    let path = folder.own().join(NAME);
     fs::write(&path, PLUM).unwrap();
     File::options()
         .write(true)
@@ -81,7 +94,7 @@ fn an_unchanged_pick_neither_writes_nor_refreshes_the_menu() {
         AppIcon::Plum,
         || Some(folder.0.clone()),
         |_| (),
-        || panic!("the icon did not change"),
+        |_| panic!("the icon did not change"),
     );
     assert_eq!(path.metadata().unwrap().modified().unwrap(), before);
 }
@@ -89,39 +102,72 @@ fn an_unchanged_pick_neither_writes_nor_refreshes_the_menu() {
 #[test]
 fn a_pick_can_fill_an_existing_folder_but_does_not_create_one() {
     let folder = Folder::new();
-    let absent = folder.0.join("Alfonso");
-    assert!(!update(&absent, PLUM).unwrap());
+    let absent = folder.0.join("absent");
+    assert!(!update(&own(absent.clone()), PLUM).unwrap());
     assert!(!absent.exists());
     fs::create_dir(&absent).unwrap();
-    assert!(update(&absent, PLUM).unwrap());
+    assert!(update(&own(absent.clone()), PLUM).unwrap());
     assert_eq!(fs::read(absent.join(NAME)).unwrap(), PLUM);
+}
+
+/// The desktop entry names an icon of the person's theme. Only setup puts it
+/// there, because only setup takes it away again.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_pick_replaces_the_themes_picture_only_where_setup_put_one() {
+    let folder = Folder::new();
+    let apps = folder.0.join("icons/hicolor/256x256/apps");
+    fs::create_dir_all(&apps).unwrap();
+    let themed = apps.join("io.cortexkit.alfonso-desktop.png");
+    let pick = |icon| {
+        show_with(
+            live(),
+            icon,
+            || Some(folder.0.clone()),
+            |_| (),
+            refresh_menu,
+        );
+    };
+    pick(AppIcon::Plum);
+    assert!(!themed.exists());
+
+    fs::write(&themed, NORMAL).unwrap();
+    let theme = File::open(folder.0.join("icons/hicolor")).unwrap();
+    let long_ago = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+    theme.set_modified(long_ago).unwrap();
+    pick(AppIcon::Plum);
+    assert_eq!(fs::read(&themed).unwrap(), PLUM);
+    assert_eq!(fs::read(folder.own().join(NAME)).unwrap(), PLUM);
+    assert!(theme.metadata().unwrap().modified().unwrap() > long_ago);
+    pick(AppIcon::Automatic);
+    assert_eq!(fs::read(&themed).unwrap(), NORMAL);
 }
 
 #[test]
 fn an_obstructed_write_leaves_the_obstruction_and_does_not_refresh() {
     let folder = Folder::new();
-    let path = folder.0.join(NAME);
+    let path = folder.own().join(NAME);
     fs::create_dir(&path).unwrap();
     let occupant = path.join("keep");
     fs::write(&occupant, b"not the icon").unwrap();
-    assert!(update(&folder.0, PLUM).is_err());
+    assert!(update(&own(folder.own()), PLUM).is_err());
     let mut shown = false;
     show_with(
         live(),
         AppIcon::Plum,
         || Some(folder.0.clone()),
         |_| shown = true,
-        || panic!("the file was not replaced"),
+        |_| panic!("the file was not replaced"),
     );
     assert!(shown, "the window still gets the pick");
     assert_eq!(fs::read(&occupant).unwrap(), b"not the icon");
-    assert_eq!(fs::read_dir(&folder.0).unwrap().count(), 1);
+    assert_eq!(fs::read_dir(folder.own()).unwrap().count(), 1);
 }
 
 #[test]
 fn non_desktop_runs_do_not_touch_the_pick_or_its_file() {
     let folder = Folder::new();
-    let path = folder.0.join(NAME);
+    let path = folder.own().join(NAME);
     fs::write(&path, NORMAL).unwrap();
     for run in [
         Run::classify(false, true, false, false, false),
@@ -134,7 +180,7 @@ fn non_desktop_runs_do_not_touch_the_pick_or_its_file() {
             AppIcon::Plum,
             || Some(folder.0.clone()),
             |_| panic!("not a live icon pick"),
-            || panic!("the menu must not change"),
+            |_| panic!("the menu must not change"),
         );
         assert_eq!(fs::read(&path).unwrap(), NORMAL);
     }

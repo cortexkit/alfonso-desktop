@@ -826,7 +826,7 @@ fn a_failed_read_keeps_the_levels_already_shown() {
 /// must read the settings again, not say that it failed.
 #[test]
 fn an_apply_that_may_have_arrived_is_lost_and_one_that_never_left_failed() {
-    let unproven = CallError::NotSent("the answer couldn't be read".into());
+    let unproven = CallError::NotSent("the answer couldn’t be read".into());
     assert!(matches!(apply_answer(Err(&unproven)), Answer::Lost));
     let never = crate::wire::no_link();
     assert!(matches!(apply_answer(Err(&never)), Answer::Failed(_)));

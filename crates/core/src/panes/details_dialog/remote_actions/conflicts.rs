@@ -86,7 +86,7 @@ fn repeats_stop_or_cancel(held: Action, action: Action) -> bool {
 /// settles it, so a dialog that closed or moved on can neither release nor
 /// retarget it.
 #[derive(Debug)]
-#[must_use = "a lock is settled by the attempt's outcome"]
+#[must_use = "a lock is settled by the attempt’s outcome"]
 pub struct Lock {
     key: ConflictKey,
     attempt: String,

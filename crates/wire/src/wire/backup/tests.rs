@@ -488,11 +488,47 @@ fn backup_computers_decode() {
             state: Some(ComputerState::UpToDate),
             // Recorded as null: engram can't tie the computer to the fleet.
             machine: None,
+            leaves_with_account: None,
+            fingerprint: None,
             removed: false,
             key_change_owed: false,
             replaced_by: None,
         }]
     );
+}
+
+#[test]
+fn backup_computers_decode_account_removal_members() {
+    // The pinned v5 reply predates these two members; add the members that
+    // engram 0.1.6 sends to its existing computer row.
+    let (_, _, mut reply) = sample_of(COMPUTERS_SET, "computers");
+    let row = &mut reply["result"]["items"][0];
+    row["leavesWithAccount"] = json!(true);
+    row["fingerprint"] = json!("0123456789abcdef0123456789abcdef");
+    for wrapped in [true, false] {
+        let body = if wrapped {
+            reply.clone()
+        } else {
+            reply["result"].clone()
+        };
+        let read: Page<Computer> =
+            page(Ok(serde_json::to_vec(&body).unwrap()), "computer").unwrap();
+        assert_eq!(read.items[0].leaves_with_account, Some(true));
+        assert_eq!(
+            read.items[0].fingerprint.as_deref(),
+            Some("0123456789abcdef0123456789abcdef")
+        );
+    }
+    for invalid in [
+        "abc",
+        "0123456789abcdef0123456789abcdeg",
+        "0123456789abcdef0123456789abcdef0",
+    ] {
+        reply["result"]["items"][0]["fingerprint"] = json!(invalid);
+        let read: Page<Computer> =
+            page(Ok(serde_json::to_vec(&reply).unwrap()), "computer").unwrap();
+        assert_eq!(read.items[0].fingerprint, None);
+    }
 }
 
 #[test]
@@ -549,6 +585,8 @@ fn backup_computers_with_names_decode() {
                 restore_points: Some(2),
                 state: Some(ComputerState::UpToDate),
                 machine: None,
+                leaves_with_account: None,
+                fingerprint: None,
                 removed: false,
                 key_change_owed: false,
                 replaced_by: None,
@@ -563,6 +601,8 @@ fn backup_computers_with_names_decode() {
                 restore_points: Some(0),
                 state: Some(ComputerState::Behind),
                 machine: Some("0123456789abcdef0123456789abcdef".into()),
+                leaves_with_account: None,
+                fingerprint: None,
                 removed: false,
                 key_change_owed: false,
                 replaced_by: None,

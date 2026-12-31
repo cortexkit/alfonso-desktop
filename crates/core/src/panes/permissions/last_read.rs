@@ -50,10 +50,17 @@ pub(super) fn missing_line(
         .unwrap_or_default();
     let at = Time::of(kept.read_at_ms, now, shown).at();
     let held = if has_rows(inventory, &missing.module, shown) {
+        if inventory.module_omitted(&missing.module) {
+            return Some(format!(
+                "{name} can’t be reached{on} right now. These are its permissions as read {at}."
+            ));
+        }
         format!(
             "These are its permissions as read {at}. What you revoke now takes effect when \
              it\u{2019}s back."
         )
+    } else if inventory.module_omitted(&missing.module) {
+        return None;
     } else if shown.alfonso.is_none() {
         format!("It had no permissions when it was read {at}.")
     } else if bare {

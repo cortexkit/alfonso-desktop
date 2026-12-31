@@ -26,6 +26,7 @@ mod fleet_ready;
 pub(crate) mod grant;
 mod here;
 mod here_vault;
+pub(crate) mod keyboard;
 pub(crate) mod lasting;
 mod lasting_ready;
 mod live_routes;

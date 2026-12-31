@@ -96,3 +96,115 @@ fn the_review_remains_visible_and_can_still_be_cancelled_after_the_offer_goes_aw
     ));
     assert!(movement(&rt.state, shown, Action::Confirm).is_none());
 }
+
+#[test]
+fn removal_backup_answer_is_chosen_only_when_question_opens() {
+    let mut rt = window();
+    let pane = rt
+        .state
+        .shown_panes(rt.state.windows.first_id())
+        .into_iter()
+        .find(|(_, component)| *component == crate::views::Component::Computers)
+        .unwrap()
+        .0;
+    rt.update(|_, tx| tx.focus(super::super::pane_key(pane), false));
+    press_key(&mut rt, Key::Text(rules::KEY.into()));
+    let button = |rt: &Runtime<App>| {
+        rt.elements()
+            .iter()
+            .find(|el| el.key.as_deref() == Some(START))
+            .unwrap()
+            .rect
+    };
+    let before = button(&rt);
+    let computer = serde_json::from_value(serde_json::json!({
+        "computer": "backup-entry", "thisComputer": false,
+        "fingerprint": scenes::LAPTOP, "leavesWithAccount": true
+    }))
+    .unwrap();
+    rt.update(|s, _| {
+        crate::source::backup::deliver_for_test(
+            s,
+            crate::source::backup::Event::Computers(Ok(alfonso_core::wire::backup::Page {
+                items: vec![computer],
+                next: None,
+            })),
+        );
+        crate::source::backup::poll(s, Default::default(), 0.);
+    });
+    let mut arrived = false;
+    for _ in 0..60 {
+        rt.frame(1. / 60.);
+        if rt.state.data.backup.computers.is_some() {
+            assert_eq!(button(&rt), before);
+            assert!(top_of(&rt, "Its place in your cloud backup").is_none());
+            arrived = true;
+            break;
+        }
+    }
+    assert!(arrived, "backup answer was not drawn");
+    press_key(&mut rt, Key::Escape);
+    rt.update(|_, tx| tx.focus(super::super::pane_key(pane), false));
+    press_key(&mut rt, Key::Text(rules::KEY.into()));
+    assert!(top_of(&rt, "Its place in your cloud backup").is_some());
+    let before_failure = button(&rt);
+    rt.update(|s, _| {
+        crate::source::backup::deliver_for_test(
+            s,
+            crate::source::backup::Event::Computers(Err(
+                alfonso_core::wire::backup::Failure::Unreadable,
+            )),
+        );
+        crate::source::backup::poll(s, Default::default(), 0.);
+    });
+    for _ in 0..60 {
+        rt.frame(1. / 60.);
+        if rt.state.data.backup.computers_failed {
+            assert!(rt.state.data.backup.computers.is_some());
+            assert_eq!(button(&rt), before_failure);
+            assert!(top_of(&rt, "Its place in your cloud backup").is_some());
+            arrived = false;
+            break;
+        }
+    }
+    assert!(!arrived, "backup failure was not applied");
+    press_key(&mut rt, Key::Escape);
+    rt.update(|_, tx| tx.focus(super::super::pane_key(pane), false));
+    press_key(&mut rt, Key::Text(rules::KEY.into()));
+    assert!(top_of(&rt, "Its place in your cloud backup").is_none());
+}
+
+#[test]
+fn removal_backup_list_is_read_once_while_computers_is_shown() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    let mut rt = window();
+    let count = Arc::new(AtomicUsize::new(0));
+    let calls = count.clone();
+    rt.update(|s, _| {
+        crate::source::backup::stand_in(
+            s,
+            Arc::new(move |op, _| {
+                assert_eq!(op, alfonso_core::wire::Op::BackupComputers);
+                calls.fetch_add(1, Ordering::SeqCst);
+                Ok(br#"{"result":{"items":[]}}"#.to_vec())
+            }),
+        );
+        s.wake_for_poll();
+    });
+    for _ in 0..60 {
+        rt.frame(1. / 60.);
+        if count.load(Ordering::SeqCst) != 0 {
+            break;
+        }
+    }
+    assert_eq!(count.load(Ordering::SeqCst), 1);
+    rt.update(|s, _| {
+        crate::source::backup::poll(s, Default::default(), 0.);
+    });
+    settle(&mut rt, 3);
+    assert!(rt.state.data.backup.computers.is_some());
+    assert_eq!(count.load(Ordering::SeqCst), 1);
+}

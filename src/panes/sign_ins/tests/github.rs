@@ -87,7 +87,7 @@ fn connect_github_disconnect_asks_in_place_and_keep_restores_the_actions() {
     });
     assert!(words(
         &rt,
-        "Your Fonsos won't hear from GitHub any more, unless a key or a bot watches there."
+        "Your Fonsos won’t hear from GitHub any more, unless a key or a bot watches there."
     ));
     assert!(rect_of(&rt, CHOOSE).is_none());
     rt.update(|_, tx| crate::ui::focus(tx, KEEP));

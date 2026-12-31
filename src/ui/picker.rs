@@ -80,9 +80,8 @@ pub(crate) struct Row {
     /// The choice's own name. Search and speech also use its parent's name.
     pub label: String,
     pub lead: Lead,
-    /// Why the row can't be picked, such as "In use": shown quietly under
-    /// its words and spoken after them. A marked row takes no press, and
-    /// the arrows pass over it. None for a row that can be picked.
+    /// An explanation shown and spoken under the name. A marked row is
+    /// unavailable unless the address picker gives it an enabled end.
     pub mark: Option<String>,
     /// A quiet line under the words of a row that can be picked, which tells
     /// it from another with the same name.
@@ -228,7 +227,9 @@ impl Opened {
     }
 
     fn disabled(&self, index: usize) -> bool {
-        self.rows[index].mark.is_some() || self.ends.get(index).is_some_and(|end| end.disabled)
+        self.ends
+            .get(index)
+            .map_or_else(|| self.rows[index].mark.is_some(), |end| end.disabled)
     }
 
     fn reason(&self, index: usize) -> Option<&str> {
@@ -386,7 +387,7 @@ fn close(s: &mut App, tx: &mut Tx, give_back: bool) {
 }
 
 fn choose(s: &mut App, row: usize, tx: &mut Tx) {
-    // A marked row is never picked, whatever reached it.
+    // An unavailable row is never picked, whatever reached it.
     let Some((pick, stay)) = s
         .windows
         .get(tx.window_key())
@@ -487,7 +488,11 @@ fn row_key(row: usize) -> String {
 }
 
 /// How high `row` stands in the list: taller with a line under its words.
-fn row_height(row: &Row) -> f32 {
+fn row_height(opened: &Opened, index: usize) -> f32 {
+    let row = &opened.rows[index];
+    if row.mark.is_some() && !opened.disabled(index) {
+        return MARKED_ROW + MARK_TEXT * 1.25;
+    }
     if row.mark.is_some() || row.line.is_some() {
         MARKED_ROW
     } else {
@@ -641,7 +646,7 @@ pub(crate) fn draw(s: &App, window: WindowId, cx: &Cx<App>, layer: &mut Vec<El>)
         .shown
         .iter()
         .take(ROWS_SHOWN)
-        .map(|&row| row_height(&opened.rows[row]))
+        .map(|&row| row_height(opened, row))
         .sum();
     let list = if rules::none_match(&held.edit.text, &opened.shown) {
         label(words.none, 13., REGULAR, p.ink_3)
@@ -829,7 +834,7 @@ fn draw_row(s: &App, window: WindowId, at: usize) -> El {
         .preserve_focus_on_press(true)
         .focus_selected(highlighted)
         .w_full()
-        .min_h(row_height(choice))
+        .min_h(row_height(opened, index))
         .px(S8)
         .gap(S10)
         .center_y()
@@ -850,7 +855,7 @@ fn draw_row(s: &App, window: WindowId, at: usize) -> El {
     let base = if grouped {
         base.py(S8)
     } else {
-        base.h(row_height(choice))
+        base.h(row_height(opened, index))
     };
     let name = |colour| {
         let words = label(visible, 13., REGULAR, colour).min_w(0.).shrink();
@@ -886,7 +891,9 @@ fn draw_row(s: &App, window: WindowId, at: usize) -> El {
             row
         }
     };
-    if let Some(mark) = &choice.mark {
+    if let Some(mark) = &choice.mark
+        && disabled
+    {
         // A row that can't be picked reads as unavailable everywhere: its
         // name is in the mark's quiet ink with the mark under it, the
         // pointer neither highlights nor presses it, and a screen reader
@@ -910,6 +917,11 @@ fn draw_row(s: &App, window: WindowId, at: usize) -> El {
             ),
         );
     }
+    let base = if let Some(mark) = &choice.mark {
+        base.description(mark)
+    } else {
+        base
+    };
     // A row press can arrive after a refresh reused this index. It must
     // never select the new row through the replacement picker's callback.
     let drawn = Rc::clone(&opened.pick);
@@ -950,13 +962,17 @@ fn draw_row(s: &App, window: WindowId, at: usize) -> El {
                 choose(s, index, tx);
             }
         })
-        .child(match &choice.line {
-            Some(line) => col().grow(1.).min_w(0.).shrink().child(name(p.ink)).child(
-                label(line, MARK_TEXT, REGULAR, p.ink_3)
-                    .min_w(0.)
-                    .shrink()
-                    .truncate(),
-            ),
+        .child(match choice.mark.as_ref().or(choice.line.as_ref()) {
+            Some(line) => {
+                let words = label(line, MARK_TEXT, REGULAR, p.ink_3).min_w(0.).shrink();
+                col().grow(1.).min_w(0.).shrink().child(name(p.ink)).child(
+                    if choice.mark.is_some() {
+                        words.wrap_anywhere()
+                    } else {
+                        words.truncate()
+                    },
+                )
+            }
             None => name(if dim { p.ink_3 } else { p.ink }).grow(1.),
         })
         .children(

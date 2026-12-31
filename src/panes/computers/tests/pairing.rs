@@ -17,6 +17,8 @@ use subc_client_rs::CallError;
 use super::*;
 use crate::source::computer_pairing;
 
+mod replacement;
+
 /// Build box's pairing id, as Callosum's recorded list of computers has it.
 const BOX: &str = "02d449a31fbb267c8f352e9968a79e3e";
 /// The pairing window Callosum's recorded open reply names.
@@ -116,14 +118,16 @@ fn shown(rt: &mut Runtime<App>, words: &str) {
 /// Hands the window one notice of the pairing's watch, as Callosum
 /// recorded it, the way the live watch does.
 fn notice(rt: &mut Runtime<App>, event: &Value) {
-    rt.update(|s, _| {
-        let generation = s.data.computer_pairing.generation();
-        let notice = wire::notice(&serde_json::to_vec(event).unwrap())
-            .unwrap()
-            .expect("a notice this app knows");
-        computer_pairing::arrive_notice(&mut s.data, generation, Ok(notice));
-    });
+    rt.update(|s, _| receive_notice(s, event));
     settle(rt, 2);
+}
+
+fn receive_notice(s: &mut App, event: &Value) {
+    let generation = s.data.computer_pairing.generation();
+    let notice = wire::notice(&serde_json::to_vec(event).unwrap())
+        .unwrap()
+        .expect("a notice this app knows");
+    computer_pairing::arrive_notice(&mut s.data, generation, Ok(notice));
 }
 
 fn operation(kind: &'static str, target: &str, choice: &str) -> Operation {
@@ -143,12 +147,7 @@ fn here(rt: &Runtime<App>) -> String {
 fn pairing_shows_peer_still_paired_until_the_watch_clears_it() {
     const WORDS: &str = "Build box still has this computer as paired. \
                          Unpair this computer there, then pair again there.";
-    let recording: Value = serde_json::from_str(include_str!(
-        "../../../../fixtures/computer-pairing-ops-v16-pretag/cases.json"
-    ))
-    .unwrap();
-    let case = recording["cases"].as_array().unwrap().last().unwrap();
-    assert_eq!(case["id"], "watch_peer_still_paired");
+    let case = wire::fixtures::v17_case("watch_peer_still_paired");
     let events = case["events"].as_array().unwrap();
 
     let live_lines = |rt: &Runtime<App>| {
@@ -270,14 +269,21 @@ fn they_match_takes_one_press_and_the_row_then_waits_for_the_prompt() {
     notice(&mut rt, &events[2]);
     shown(&mut rt, "Do both computers show this code?");
     shown(&mut rt, "082 917");
-    shown(
-        &mut rt,
-        "Compare it with the code on Build box. Answer within 1:52.",
-    );
+    shown(&mut rt, "Compare it with the code on Build box.");
+    shown(&mut rt, "Answer within 1:52.");
+    let buttons = |rt: &Runtime<App>| {
+        ["They match", "They don’t match", "Cancel"].map(|label| labelled(rt, label))
+    };
+    let before = buttons(&rt);
+    assert!(before.iter().all(Option::is_some));
     notice(&mut rt, &events[3]);
     shown(&mut rt, "Build box says they match.");
     shown(&mut rt, "Answer within 1:52.");
-    assert!(labelled(&rt, "They match").is_some());
+    assert_eq!(
+        buttons(&rt),
+        before,
+        "the answer there moves no button here"
+    );
     crate::gate::take_authorized();
     key(&mut rt, "m");
     assert_eq!(ops(&seen), [Op::CallosumPairOpen, Op::CallosumPairConfirm]);

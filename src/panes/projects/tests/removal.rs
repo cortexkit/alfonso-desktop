@@ -37,7 +37,17 @@ fn opened(calls: &Calls, workspace: bool, answer: Value) -> Runtime<App> {
 }
 
 fn request_preview(calls: &Calls, workspace: bool, answer: Value, delay: bool) -> Runtime<App> {
-    let mut rt = window((980., 640.), calls, move |op, p| match op {
+    request_preview_at((980., 640.), calls, workspace, answer, delay)
+}
+
+fn request_preview_at(
+    size: (f32, f32),
+    calls: &Calls,
+    workspace: bool,
+    answer: Value,
+    delay: bool,
+) -> Runtime<App> {
+    let mut rt = window(size, calls, move |op, p| match op {
         Op::WorkspaceRemovePreview if workspace => {
             assert_eq!(p, json!({"workspace_id":"wk-studio"}));
             Some(answer.clone())
@@ -87,6 +97,55 @@ fn request_preview(calls: &Calls, workspace: bool, answer: Value, delay: bool) -
     rt
 }
 
+#[test]
+fn verification_words_project_removal_always_announces_its_question() {
+    let calls = Calls::default();
+    let mut rt = opened(&calls, false, preview(false));
+    let spoken = format!(
+        "Remove project. {}",
+        alfonso_core::panes::projects::removal::VERIFY
+    );
+    for setting in ["app_only", "prompt"] {
+        rt.update(|s, _| crate::source::verification_words::pictured(&mut s.data, setting));
+        settle(&mut rt, 1);
+        assert!(
+            rt.accessibility_tree()
+                .nodes
+                .iter()
+                .any(|(_, node)| node.label() == Some(spoken.as_str())),
+            "{setting}: the service asks without an operation name"
+        );
+    }
+    assert!(calls.writes().is_empty());
+}
+
+#[test]
+fn registration_removal_has_a_quiet_paragraph_but_no_records_section() {
+    for (width, height) in [(1440, 900), (640, 650)] {
+        let calls = Calls::default();
+        let mut reply = preview(false);
+        reply["result"]["effects"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"code": "folder_approvals_removed", "count": 1}));
+        let mut rt = request_preview_at((width as f32, height as f32), &calls, false, reply, false);
+        until(&mut rt, |rt| rect_of(rt, CONFIRM).is_some());
+        assert!(top_of(&rt, "One folder approval on this computer ends. Future backups no longer include these folders as part of this project. Its memories, notes and chat summaries stay where they are. No Fonso uses them any more.").is_some());
+        assert!(top_of(&rt, "Also delete").is_none());
+        assert!(top_of(&rt, "What stays").is_none());
+        assert!(calls.writes().is_empty());
+
+        if let Some(folder) = std::env::var_os("ALFONSO_REMOVAL_PICTURES") {
+            rt.update(|s, _| s.windows.first_mut().gate.look_only());
+            let pixels = crate::screen_tests::gpu::Pictures::sized(width, height).capture(&mut rt);
+            let path = std::path::Path::new(&folder).join(format!(
+                "projects-removal-registration-{width}x{height}.png"
+            ));
+            rune::render::write_png(&path, width, height, &pixels).unwrap();
+        }
+    }
+}
+
 /// Only once Magic Context said that it lists its projects.
 #[test]
 fn the_review_says_where_what_stays_is_found() {
@@ -120,7 +179,7 @@ fn the_review_says_where_what_stays_is_found() {
         }
         let stays = rt.elements().into_iter().find_map(|e| {
             e.text
-                .filter(|words| words.starts_with("Its memories, notes and chat summaries stay"))
+                .filter(|words| words.contains("Its memories, notes and chat summaries stay"))
         });
         let says = stays.expect("what stays").ends_with(FOUND_UNDER);
         assert_eq!(says, listed);
@@ -146,7 +205,7 @@ fn project_and_workspace_have_different_confirmed_effects_and_targets() {
                 "pj-notes",
                 "project_id",
                 "a",
-                "Workshop · 1 folder",
+                "This removes the project from CortexKit on all your computers. Its folders and files stay on disk.",
             )
         };
         assert!(top_of(&rt, words).is_some());
@@ -157,9 +216,22 @@ fn project_and_workspace_have_different_confirmed_effects_and_targets() {
             )));
         let says_what_stays = rt.elements().iter().any(|e| {
             let words = e.text.as_deref().unwrap_or_default();
-            !e.exiting && words.starts_with("Its memories, notes and chat summaries stay")
+            !e.exiting && words.contains("Its memories, notes and chat summaries stay")
         });
         assert_eq!(says_what_stays, !workspace);
+        assert!(top_of(&rt, "What stays").is_none());
+        if !workspace {
+            let elements = rt.elements();
+            let button = elements
+                .iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some(CONFIRM))
+                .unwrap();
+            assert_eq!(
+                button.label.as_deref(),
+                Some("Remove project. This computer asks you to verify it’s you.")
+            );
+            assert!(top_of(&rt, "This computer asks you to verify it’s you.").is_none());
+        }
         // Opening a project page checks its own list; the workspace page
         // doesn't. In either case removal itself refreshes the list once.
         let lists = || {
@@ -221,7 +293,7 @@ fn the_review_only_mentions_backups_for_computers_with_project_folders() {
     drop(rt);
     let calls = Calls::default();
     let rt = opened(&calls, false, preview(false));
-    assert!(top_of(&rt, "Workshop · 1 folder").is_some());
+    assert!(top_of(&rt, "Workshop · 1 folder").is_none());
     assert!(rt.elements().iter().any(|e| {
         !e.exiting
             && e.text
@@ -232,7 +304,7 @@ fn the_review_only_mentions_backups_for_computers_with_project_folders() {
 }
 
 #[test]
-fn the_paired_folder_uses_its_computer_name_when_the_preview_omits_it() {
+fn the_shared_registration_preview_does_not_read_the_folder_list_as_membership() {
     use super::computers::{
         FLEET, WORKSHOP, WORKSHOP_BOX, computer, pairing, place, workshop_listing,
     };
@@ -265,14 +337,17 @@ fn the_paired_folder_uses_its_computer_name_when_the_preview_omits_it() {
         top_of(rt, "Remove project…").is_some()
     });
     press(&mut w.rt, "menu-item-2");
-    w.until("the paired computer's folder count", |rt| {
-        rect_of(rt, CONFIRM).is_some() && top_of(rt, "Workshop · 1 folder").is_some()
+    w.until("the shared registration review", |rt| {
+        rect_of(rt, CONFIRM).is_some()
+            && top_of(rt, "This removes the project from CortexKit on all your computers. Its folders and files stay on disk.").is_some()
     });
     assert!(!w.rt.elements().iter().any(|e| {
         !e.exiting
-            && e.text
-                .as_deref()
-                .is_some_and(|text| text.contains("0 folders") || text.contains(WORKSHOP_BOX))
+            && e.text.as_deref().is_some_and(|text| {
+                text.contains("0 folders")
+                    || text.contains("Workshop · 1 folder")
+                    || text.contains(WORKSHOP_BOX)
+            })
     }));
     key(&mut w.rt, Key::Escape);
     assert!(w.calls.writes().is_empty());

@@ -859,6 +859,32 @@ fn backup_reads_that_failed_go_at_once_when_the_overview_comes_back() {
     );
 }
 
+#[test]
+fn backup_damaged_overview_keeps_the_page_and_clears_on_the_next_overview() {
+    let mut rt = scene("rest");
+    rt.update(|s, _| {
+        let damage = alfonso_core::wire::DamagedRead::from_refusal(
+            "engram",
+            "store_damaged",
+            "The backup records can't be read.",
+        )
+        .unwrap();
+        deliver_for_test(s, Event::OverviewDamaged(damage));
+    });
+    let words = "The backup records can't be read.";
+    until(&mut rt, |rt| shows(rt, words));
+    assert!(shows(&rt, "Call the doctor"));
+    assert!(rt.state.data.backup.overview.is_some());
+    rt.update(|s, _| {
+        let overview = s.data.backup.overview.clone().unwrap();
+        // The page doesn't wait for figures that a damaged database can't give.
+        s.data.backup.overview = None;
+        assert!(opening_ready(s, s.windows.first_id()));
+        deliver_for_test(s, Event::Overview(overview));
+    });
+    until(&mut rt, |rt| !shows(rt, words));
+}
+
 /// A new link to engram ends the pause.
 #[test]
 fn backup_a_refused_next_page_goes_at_once_over_a_new_link() {

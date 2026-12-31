@@ -214,11 +214,9 @@ fn target(status: &Status) -> Target {
 }
 
 pub(super) fn transfer_recording(case: &str) -> Vec<u8> {
-    let rows: Vec<Value> = serde_json::from_str(sample!(
-        "recovery-transfer-v1-pretag",
-        "desktop-replies.json"
-    ))
-    .expect("pinned transfer recordings");
+    let rows: Vec<Value> =
+        serde_json::from_str(sample!("recovery-transfer-v1", "desktop-replies.json"))
+            .expect("pinned transfer recordings");
     let row = rows.iter().find(|row| row["case"] == case).expect(case);
     serde_json::to_vec(&row["reply"]).expect("the reply encodes")
 }
@@ -260,6 +258,8 @@ fn transfer_scene(s: &mut App, case: &str, dialog_open: bool) {
             origin: Some(wire::Origin::Sender),
             prompt_shown: Some(false),
             retry_at_ms: None,
+            reason: None,
+            retry_after_ms: None,
         };
         s.panes.sign_ins.recovery.transfer.result =
             Some(rules::refusal_face(&refusal, "Studio", false));

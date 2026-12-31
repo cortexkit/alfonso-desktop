@@ -166,7 +166,7 @@ const NEEDS: &str = "Studio \u{b7} This computer: Needs approval";
 /// own key, says it was saved, and what's installed is read again.
 /// Returns the approval's key once its receipt is ready.
 fn approve_from_the_result(rt: &mut Runtime<App>, here: &Here) -> String {
-    until(rt, "this computer's Review\u{2026}", |rt| {
+    until(rt, "this computer’s Review\u{2026}", |rt| {
         super::super::control(rt, &review_key(0)).is_some_and(|e| !e.disabled)
     });
     press(rt, &review_key(0));

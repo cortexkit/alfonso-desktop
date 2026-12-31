@@ -13,7 +13,7 @@ pub(super) const PINS: &[Pin] = &[
         )],
     },
     Pin {
-        dir: "secret-copies-v1-pretag",
+        dir: "secret-copies-v1",
         manifests: &[(
             "SHA256SUMS",
             "09994d75ad152c2ade346ce9fa7624efadbb61f991ccd47c4f3ab37b0e5540e7",

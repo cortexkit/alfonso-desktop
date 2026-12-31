@@ -343,7 +343,7 @@ pub(super) fn long(s: &mut App) {
         s,
         json!({"labels": {"type": "object",
             "title": "Labels shown beside conversations that scheduled automations start in a shared workspace",
-            "description": "Each automation's conversations carry its label in every window's list, so the people who share the workspace can tell at a glance which automation started which conversation, even when several run at the same hour.",
+            "description": "Each automation’s conversations carry its label in every window’s list, so the people who share the workspace can tell at a glance which automation started which conversation, even when several run at the same hour.",
             "additionalProperties": {"type": "string",
                 "title": "Label shown beside each conversation this automation starts",
                 "maxLength": 24}}}),
@@ -383,7 +383,7 @@ const DIVISORS: &str = "/divisors";
 /// A number for each provider, more than 0.
 fn divisors() -> Value {
     json!({"divisors": {"type": "object", "title": "Subscription cost divisors",
-        "description": "Divide a provider's estimated subscription cost by a number greater than 0.",
+        "description": "Divide a provider’s estimated subscription cost by a number greater than 0.",
         "additionalProperties": {"type": "number", "title": "Divisor",
             "exclusiveMinimum": 0}}})
 }

@@ -1029,7 +1029,7 @@ fn a_rejected_shared_invitation_does_not_draw_the_done_sentence() {
         top_of(&rt, &rooms::added(&name)).is_none(),
         "the rejected invitation was not done"
     );
-    assert!(top_of(&rt, &format!("{name} couldn't be added.")).is_some());
+    assert!(top_of(&rt, &format!("{name} couldn’t be added.")).is_some());
     assert!(top_of(&rt, "The room has closed.").is_some());
 }
 

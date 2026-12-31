@@ -718,6 +718,12 @@ fn window_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         {
             return true;
         }
+        if !mods.shift
+            && let Some((pane, component)) = current.map(|at| panes[at])
+            && panes::damaged_tab(s, component, pane, tx)
+        {
+            return true;
+        }
         // The key an automation waits for is added in its details, whose
         // form Tab moves through before it goes on to the next pane.
         if let Some((pane, views::Component::FlowDetails)) = current.map(|at| panes[at])
@@ -2014,6 +2020,10 @@ const SCENES: &[Scene] = &[
         dialog::doctor::scenes::show(s, "doctor-found")
     }),
     #[cfg(any(feature = "tooling", test))]
+    ("doctor-advice", |s| {
+        dialog::doctor::scenes::show(s, "doctor-advice")
+    }),
+    #[cfg(any(feature = "tooling", test))]
     ("doctor-explains", |s| {
         dialog::doctor::scenes::show(s, "doctor-explains")
     }),
@@ -2315,7 +2325,7 @@ const SCENES: &[Scene] = &[
         room_actions_scene(s);
         dialog::new_room::scene(
             s,
-            "Friday rehearsal for everyone working on the neighbourhood page and anyone who is helping arrange next week's rehearsal at the new hall",
+            "Friday rehearsal for everyone working on the neighbourhood page and anyone who is helping arrange next week’s rehearsal at the new hall",
             Some("A room title can be at most 120 characters."),
         );
     }),
@@ -2665,6 +2675,8 @@ const SCENES: &[Scene] = &[
     ("computers-unpaired", panes::computers::unpaired_scene),
     panes::computers::start_anew::scenes::CARD,
     panes::computers::start_anew::scenes::QUESTION,
+    panes::computers::start_anew::scenes::QUESTION_APP_ONLY,
+    panes::computers::start_anew::scenes::QUESTION_PROMPT,
     panes::computers::start_anew::scenes::AFTER,
     ("computers-live", |s| {
         live_device_approval_readings(s);
@@ -3113,7 +3125,7 @@ const SCENES: &[Scene] = &[
     ("pane-room-draft", |s| {
         live_room_posts_readings(s);
         pane_alone(s, Component::Room);
-        panes::room_posts::write_draft(s, "Thanks, I'll read it this afternoon.");
+        panes::room_posts::write_draft(s, "Thanks, I’ll read it this afternoon.");
     }),
     ("pane-room-urgent", |s| {
         live_room_posts_readings(s);
@@ -3541,6 +3553,7 @@ fn app_with_state(size: (f32, f32), min_size: (f32, f32), init: fn() -> App) -> 
         // forward reaches a control.
         .on_focus(windows::focus)
         .on_key_capture(windows::capture_key)
+        .on_key_up_capture(source::approval_key::keyboard::released)
         .on_ime(chat::after_click::composed)
         .macos_window(MacWindowOptions::default().accepts_first_mouse(false))
         // Turn off font smoothing on macOS to avoid thickening the text.

@@ -886,7 +886,7 @@ mod tests {
                 include_str!(
                     "../../fixtures/rooms-operator-v1.18/lifecycle/committed-leave-after-leaving.json"
                 ),
-                "You're no longer in this room.",
+                "You’re no longer in this room.",
                 false,
             ),
         ] {

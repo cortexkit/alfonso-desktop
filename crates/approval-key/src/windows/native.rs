@@ -26,7 +26,9 @@ use super::{ApprovalPublic, KeyError, KeyKind, System};
 mod hello_bindings;
 use hello_bindings::{IKeyCredentialManagerCreateWithWindowStatics, IKeyCredentialWithWindow};
 
-pub(super) struct Windows;
+pub(super) struct Windows {
+    pub(super) before_create: fn(),
+}
 
 // Windows Hello rejects a slash in a credential name before it even
 // checks whether the key exists. Credential Manager is a separate store.
@@ -51,6 +53,7 @@ impl System for Windows {
     fn create_approval(&self, name: &str, window: WindowId) -> Result<ApprovalPublic, KeyError> {
         open_components()?;
         let name = approval_name(name);
+        (self.before_create)();
         let result = create_for_window(window, &name).map_err(hello_error)?;
         let credential = retrieve(result, false)?;
         match public_half(&credential) {

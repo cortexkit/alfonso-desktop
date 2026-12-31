@@ -15,16 +15,8 @@ default-run = "alfonso-desktop"
 name = "alfonso-desktop"
 path = "src/main.rs"
 
-# macOS attributes local network prompts by the linked executable’s UUID
-# as well as its bundle ID. Only the Mac packaging job needs this link.
-[[bin]]
-name = "alfonso-setup"
-path = "src/setup.rs"
-required-features = ["mac-setup"]
-
 [features]
 default = ["tooling"]
-mac-setup = []
 tooling = ["alfonso-desktop/tooling", "alfonso-ui-backup/tooling"]
 chat-probe = ["alfonso-desktop/chat-probe"]
 

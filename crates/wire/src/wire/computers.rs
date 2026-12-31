@@ -272,11 +272,61 @@ pub struct Device {
     /// itself: never decide anything by it. None when Callosum doesn't send
     /// it or sends a malformed member, which never costs the device its row.
     pub app_version: Option<AppVersion>,
+    /// The Alfonso on that computer signs with a key that counts here: a
+    /// permission given in it for both computers is taken here, without that
+    /// Alfonso being paired with this computer. Only ever said of a computer,
+    /// and only while it holds.
+    pub own_app_counts: bool,
+    /// The other way round: what that computer said of the key it was offered
+    /// for the Alfonso on this one. None while it isn't known, as with an
+    /// older Connected Devices or before the two have connected.
+    pub our_app: Option<OurApp>,
+    /// Which devices that computer lets this one add there, by their class.
+    /// None while it isn't known: a try finds out.
+    pub lets_us_add: Option<Vec<String>>,
     /// Why pairing a phone or an app with all computers at once leaves this
     /// one out: "older_version" or "too_many"; open. Callosum omits it for a
     /// computer that takes part and for one that isn't connected, and older
     /// builds never send it.
     pub batch_left_out: Option<String>,
+}
+
+/// What another computer said of the approval key it was offered for an
+/// Alfonso on this computer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OurApp {
+    /// It takes what this key signs, by the key's fingerprint. Two Alfonsos
+    /// on one computer have a key each, so compare before you rely on it.
+    Kept(String),
+    /// It doesn't let this computer add apps.
+    Refused,
+    /// No key has been offered to it yet.
+    NoKey,
+}
+
+impl Device {
+    /// Whether that computer said that it takes no devices of this kind from
+    /// this one, so that a try would be refused.
+    pub fn refuses_to_add(&self, class: super::remote_pairing::Class) -> bool {
+        self.lets_us_add
+            .as_ref()
+            .is_some_and(|may| !may.iter().any(|one| one == class.word()))
+    }
+}
+
+impl OurApp {
+    fn read(device: &Value) -> Option<Self> {
+        let said = device.get("our_app")?;
+        match said.get("state")?.as_str()? {
+            "kept" => said
+                .get("approval_key_fingerprint")?
+                .as_str()
+                .map(|key| Self::Kept(key.into())),
+            "refused" => Some(Self::Refused),
+            "none" => Some(Self::NoKey),
+            _ => None,
+        }
+    }
 }
 
 /// The version a paired phone, app or computer says it runs, from the optional
@@ -457,6 +507,13 @@ pub fn inventory(bytes: &[u8]) -> Result<(Inventory, Vec<String>), String> {
                     .get("introduced_by")
                     .and_then(|value| IntroducedBy::deserialize(value).ok()),
                 app_version: app_version(device),
+                own_app_counts: device
+                    .pointer("/own_app/approval_key_fingerprint")
+                    .is_some_and(Value::is_string),
+                our_app: OurApp::read(device),
+                lets_us_add: device
+                    .get("lets_us_add")
+                    .and_then(|value| Vec::deserialize(value).ok()),
                 batch_left_out: text(Some(device), "batch_left_out"),
             }),
             _ => {
@@ -1839,10 +1896,70 @@ mod tests {
         assert!(rows > 0, "the samples list devices");
     }
 
+    /// Recorded for Connected Devices 0.1.16. What isn't said stays unknown,
+    /// which must not read as a no.
+    #[test]
+    fn a_computer_says_what_it_takes_from_this_one() {
+        use super::super::remote_pairing::Class;
+        use serde_json::json;
+
+        let sample: Value =
+            serde_json::from_str(fixture!("devices-lets-us-add-v1/cases.json")).unwrap();
+        let said: Vec<_> = sample["cases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|case| {
+                let (inventory, unreadable) =
+                    inventory(&serde_json::to_vec(&case["reply"]).unwrap()).unwrap();
+                assert!(unreadable.is_empty(), "{unreadable:?}");
+                let device = &inventory.devices[0];
+                (
+                    case["name"].as_str().unwrap(),
+                    device.refuses_to_add(Class::App),
+                    device.refuses_to_add(Class::Phone),
+                    device.lets_us_add.is_some(),
+                    device.our_app.clone(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            said,
+            [
+                ("known", false, false, true, None),
+                ("empty", true, true, true, None),
+                ("unknown", false, false, false, None),
+                (
+                    "our_app_kept",
+                    false,
+                    false,
+                    true,
+                    Some(OurApp::Kept("a1".repeat(32)))
+                ),
+                ("our_app_refused", false, false, true, Some(OurApp::Refused)),
+                ("our_app_none", false, false, true, Some(OurApp::NoKey)),
+                ("our_app_unknown", false, false, true, None),
+            ]
+        );
+        for odd in [
+            json!({"state": "kept"}),
+            json!({"state": "later"}),
+            json!("kept"),
+        ] {
+            assert_eq!(OurApp::read(&json!({"our_app": odd})), None, "{odd}");
+        }
+        let only_phones = Device {
+            lets_us_add: Some(vec!["phone".into(), "tablet".into()]),
+            ..Device::default()
+        };
+        assert!(only_phones.refuses_to_add(Class::App));
+        assert!(!only_phones.refuses_to_add(Class::Phone));
+    }
+
     #[test]
     fn own_app_key_devices_read_keeps_the_device() {
         let sample: Value =
-            serde_json::from_str(fixture!("own-app-key-v1-pretag/devices-read.json")).unwrap();
+            serde_json::from_str(fixture!("own-app-key-v1/devices-read.json")).unwrap();
         let reply = &sample["reply"];
         assert!(reply["devices"][0]["own_app"].is_object());
         for body in [reply.clone(), serde_json::json!({"result": reply})] {
@@ -1853,6 +1970,7 @@ mod tests {
                 inventory.devices[0].fingerprint,
                 "648aa5c579fb30f38af744d97d6ec840"
             );
+            assert!(inventory.devices[0].own_app_counts);
         }
     }
 

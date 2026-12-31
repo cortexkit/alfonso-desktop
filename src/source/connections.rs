@@ -47,7 +47,7 @@ use crate::views::Component;
 
 pub(crate) enum Event {
     /// What a read of the overview came to, with when it was sent.
-    Overview(Stamp, Result<(Overview, ToolTargets), String>),
+    Overview(Stamp, Result<(Overview, ToolTargets), OverviewFailure>),
     /// A frame of the watch numbered first, naming the overview's digest now.
     Frame(u64, String),
     /// The watch numbered first works again after it ended: its first frame
@@ -90,6 +90,22 @@ pub(crate) enum Event {
     Program(add_server::stdio::Event),
 }
 
+pub(crate) enum OverviewFailure {
+    Damaged(alfonso_core::wire::DamagedRead),
+    Other(String),
+}
+
+fn overview_reply(
+    reply: Result<Vec<u8>, CallError>,
+) -> Result<(Overview, ToolTargets), OverviewFailure> {
+    if let Err(error) = &reply
+        && let Some(damage) = alfonso_core::wire::DamagedRead::from_call(wire::MODULE_ID, error)
+    {
+        return Err(OverviewFailure::Damaged(damage));
+    }
+    wire::overview_and_targets(reply).map_err(OverviewFailure::Other)
+}
+
 /// What Service Connections said, shared by every window.
 #[derive(Default)]
 pub(crate) struct Held {
@@ -101,6 +117,7 @@ pub(crate) struct Held {
     /// The last read failed. With no overview held, Sign-ins & keys says
     /// Service Connections can't be read.
     pub failed: bool,
+    pub damage: Option<alfonso_core::wire::DamagedRead>,
     follow: Follow,
     /// Reads that failed in a row, which set the pause before the next.
     failures: u32,
@@ -366,7 +383,7 @@ fn read(s: &mut App, after: Duration) {
         call_options(),
         paused.then_some(stopped),
         false,
-        move |reply| Event::Overview(sent, wire::overview_and_targets(reply)),
+        move |reply| Event::Overview(sent, overview_reply(reply)),
     ) {
         // No read went: the next poll that can read starts over.
         let held = Shown::quiet(&mut s.data.connections);
@@ -848,6 +865,7 @@ fn arrivals(s: &mut App) -> bool {
                                         && old.connections_complete == overview.connections_complete
                                 });
                             held.failed = false;
+                            held.damage = None;
                             held.overview = Some(overview);
                             if differs && unshown && !changed_preferences {
                                 held.unshown = true;
@@ -858,10 +876,20 @@ fn arrivals(s: &mut App) -> bool {
                         }
                         // A failed read keeps the last good overview.
                         Err(reason) => {
-                            alfonso_core::log_line!("connections.overview: {reason}");
+                            let damage = match reason {
+                                OverviewFailure::Damaged(damage) => {
+                                    alfonso_core::log_line!("connections.overview: store damaged");
+                                    Some(damage)
+                                }
+                                OverviewFailure::Other(reason) => {
+                                    alfonso_core::log_line!("connections.overview: {reason}");
+                                    None
+                                }
+                            };
                             held.failures = held.failures.saturating_add(1);
-                            let differs = !held.failed;
+                            let differs = !held.failed || held.damage != damage;
                             held.failed = true;
+                            held.damage = damage;
                             if held.visible && !start && held.follow.read() {
                                 start = true;
                                 pause = retry_wait(held.failures);

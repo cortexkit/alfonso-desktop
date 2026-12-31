@@ -4,7 +4,7 @@ use super::*;
 
 /// What the service (subc-daemon 0.70.0) sends for a released copy it doesn't
 /// accept.
-const RELEASED: &str = "CortexKit doesn't accept this copy of Alfonso: it is older than version 0.2.0, or it was changed after it was signed. Install Alfonso again with `ck setup alfonso-desktop`.";
+const RELEASED: &str = "CortexKit doesn’t accept this copy of Alfonso: it is older than version 0.2.0, or it was changed after it was signed. Install Alfonso again with `ck setup alfonso-desktop`.";
 
 fn module(id: &str) -> RouteTarget {
     RouteTarget::ManagementSurface {
@@ -56,12 +56,12 @@ fn the_title_goes_only_where_the_sentence_repeats_all_of_it() {
             "Its signature is broken.",
         ),
         (
-            "CortexKit doesn't accept this copy of Alfonso. Install it again.",
+            "CortexKit doesn’t accept this copy of Alfonso. Install it again.",
             "Install it again.",
         ),
         (
-            "CortexKit doesn't accept this copy of Alfonso because it is too old.",
-            "CortexKit doesn't accept this copy of Alfonso because it is too old.",
+            "CortexKit doesn’t accept this copy of Alfonso because it is too old.",
+            "CortexKit doesn’t accept this copy of Alfonso because it is too old.",
         ),
         (
             "CortexKit doesn't accept this copy.",
@@ -77,8 +77,8 @@ fn a_missing_message_says_to_install_again() {
     for message in [
         "",
         " \n\u{7}\u{202e} ",
-        "CortexKit doesn't accept this copy of Alfonso",
-        "CortexKit doesn't accept this copy of Alfonso.",
+        "CortexKit doesn’t accept this copy of Alfonso",
+        "CortexKit doesn’t accept this copy of Alfonso.",
     ] {
         let refusal = Refusal::read(message);
         let notice = refusal.notice(false);
@@ -243,6 +243,6 @@ fn a_page_beside_the_notice_says_the_same() {
     assert_eq!(said(words.into(), false), words);
     assert_eq!(
         said(words.into(), true),
-        "CortexKit doesn't accept this copy of Alfonso."
+        "CortexKit doesn’t accept this copy of Alfonso."
     );
 }

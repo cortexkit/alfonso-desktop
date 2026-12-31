@@ -61,7 +61,7 @@ pub(crate) fn google() -> Value {
     let mut record = filed["apps"]["local_desktop"]["get"]["reply"]["result"].clone();
     record["title"] = json!("Google Workspace needs more access");
     record["prompt"] = json!(format!(
-        "{ASKER} wants to use “Send an email”. The sign-in at Google Workspace doesn't allow it yet."
+        "{ASKER} wants to use “Send an email”. The sign-in at Google Workspace doesn’t allow it yet."
     ));
     record["subject"] = json!({"agentId": ASKER, "label": ASKER});
     record["facts"] = json!([
@@ -78,7 +78,7 @@ pub(crate) fn gmail() -> Value {
     let mut record = google();
     record["title"] = json!("Gmail needs permission at Google");
     record["prompt"] = json!(format!(
-        "{ASKER} wants to use “Send message” in Gmail. Your Google sign-in doesn't allow that yet. You decide on Google's own page, and only there a permission is added."
+        "{ASKER} wants to use “Send message” in Gmail. Your Google sign-in doesn’t allow that yet. You decide on Google’s own page, and only there a permission is added."
     ));
     record["facts"] = json!([
         {"label": "Missing", "value": "Read and change your email, and send email\nSee and change your email settings and filters"},
@@ -96,7 +96,7 @@ fn long() -> Value {
     let mut record = cloudflare();
     record["title"] = json!(format!("{service} needs more access"));
     record["prompt"] = json!(format!(
-        "Cedar wants to use “Execute”. The sign-in at {service} doesn't allow it yet."
+        "Cedar wants to use “Execute”. The sign-in at {service} doesn’t allow it yet."
     ));
     record["facts"][0]["value"] = json!("harvest-calendar:write-every-shared-bed".repeat(3));
     record["target"]["label"] = json!(service);

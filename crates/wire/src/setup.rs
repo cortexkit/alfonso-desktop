@@ -309,6 +309,9 @@ pub enum Event {
     WaitingOver {
         module_id: String,
     },
+    /// Says only what every line may carry ([`Line::can_stop`]): whether the
+    /// update can still be stopped changed between two other lines.
+    CanStop,
     Question(Question),
     /// A system prompt `ck` itself raises is about to show.
     Prompt {
@@ -320,6 +323,9 @@ pub enum Event {
         phase: Phase,
         /// What the stage does, as a sentence the person reads.
         text: String,
+        /// How much of the stage is through, and how much there is. Only a
+        /// backup says it, from CortexKit 0.25.69 on.
+        bytes: Option<(u64, u64)>,
     },
     SecretNeeded(SecretRequest),
     Notice {
@@ -375,6 +381,7 @@ pub(crate) fn event(kind: String, mut fields: Fields) -> serde_json::Result<Even
         "waiting_over" => Event::WaitingOver {
             module_id: fields.take("module_id")?,
         },
+        "can_stop" => Event::CanStop,
         "question" => Event::Question(fields.decode()?),
         "prompt" => Event::Prompt {
             sentence: fields.take("sentence")?,
@@ -383,6 +390,10 @@ pub(crate) fn event(kind: String, mut fields: Fields) -> serde_json::Result<Even
         "phase" => Event::Phase {
             phase: fields.take("phase")?,
             text: fields.take("text")?,
+            bytes: fields
+                .optional::<u64>("done_bytes")?
+                .zip(fields.optional::<u64>("total_bytes")?)
+                .filter(|(done, total)| *total > 0 && done <= total),
         },
         "secret_needed" => Event::SecretNeeded(fields.decode()?),
         "notice" => Event::Notice {

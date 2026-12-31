@@ -295,14 +295,14 @@ fn catalog(look: Look) -> Value {
 /// What the vault says before a sign-in with a Claude plan, as the scenes
 /// show it.
 fn warning(look: Look) -> Option<Value> {
-    let text = "Anthropic doesn't allow using a Claude plan in other companies' apps, and it can \
+    let text = "Anthropic doesn’t allow using a Claude plan in other companies’ apps, and it can \
         block your Claude account without notice. This also counts for reading your usage \
-        limits. With an API key you're on the safe side.";
+        limits. With an API key you’re on the safe side.";
     let rules = "https://code.claude.com/docs/en/legal-and-compliance";
     Some(match look {
         Look::Warning => json!({
             "text": text,
-            "rules": {"title": "Anthropic's rules", "url": rules},
+            "rules": {"title": "Anthropic’s rules", "url": rules},
             "instead": "apikey:anthropic",
         }),
         Look::WarningLong => json!({

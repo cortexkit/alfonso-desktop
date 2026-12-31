@@ -33,8 +33,8 @@ pub(crate) fn storyboard(s: &mut App, which: Storyboard) {
 
     const REMOTE: &str = "51c309aa7e42d1b86f03c4d72a90e6f5";
     let shares = [
-        ("subc", "hub", "Sign up for this computer's hub"),
-        ("ckcred", "vault", "Use this computer's vault"),
+        ("subc", "hub", "Sign up for this computer’s hub"),
+        ("ckcred", "vault", "Use this computer’s vault"),
         (
             "ento",
             "hub_move",

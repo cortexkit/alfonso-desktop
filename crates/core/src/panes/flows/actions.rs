@@ -29,7 +29,11 @@ pub struct ToggleControl {
 }
 
 pub fn toggle_control(held: &Flows, flow: &Flow) -> Option<ToggleControl> {
-    if !flow.stored() || flow.first_attempt().is_some() || flow.state == "removed" {
+    if !flow.stored()
+        || flow.first_attempt().is_some()
+        || flow.state == "removed"
+        || flow.restore.is_some()
+    {
         return None;
     }
     let pending = held.toggling(&flow.id);

@@ -559,7 +559,10 @@ impl Run {
                 |(done, total)| format!("Downloading, {} of {}", size(done), size(total)),
             ),
             Some(Phase::Install) => counted("Installing"),
-            Some(Phase::Backup) => "Backing up".into(),
+            Some(Phase::Backup) => self.state.phase_bytes.map_or_else(
+                || "Backing up".into(),
+                |(done, total)| format!("Backing up, {} of {}", size(done), size(total)),
+            ),
             Some(Phase::Restart) => "Restarting".into(),
             Some(Phase::Check) => "Checking".into(),
             Some(Phase::Sharing | Phase::Other(_)) => "Updating".into(),
@@ -849,13 +852,18 @@ fn named(parts: &[Named], one: &str, many: &str) -> Vec<String> {
 }
 
 /// The quiet notes on an ended page under its parts: `ck`'s notices, what is
-/// still true of a module that doesn't run, and the settings-protection
-/// sentence when this run turned it on. Nothing here is a failure, and what a
+/// still true of a module that doesn't run, what the update left to do, and the
+/// settings-protection sentence when this run turned it on. Nothing here is a failure, and what a
 /// part's own row says already isn't said again.
 pub fn end_notes(run: &Run) -> Vec<String> {
     let ended = (run.lost == Lost::No).then(|| run.ended()).flatten();
     let not_running = ended.map_or(&[][..], |ended| ended.not_running.as_slice());
-    let told = |sentence: &str| not_running.iter().any(|entry| entry.sentence == sentence);
+    let left = ended.map_or(&[][..], |ended| ended.still_to_do.as_slice());
+    let told = |sentence: &str| {
+        let later = not_running.iter().map(|entry| &entry.sentence);
+        let mut later = later.chain(left.iter().map(|entry| &entry.sentence));
+        later.any(|own| own == sentence)
+    };
     let notices = run.state.notices.iter().filter(|notice| !told(notice));
     let mut lines: Vec<String> = notices.cloned().collect();
     // Such a part's row ends "it isn't running, as before the update".
@@ -872,6 +880,7 @@ pub fn end_notes(run: &Run) -> Vec<String> {
         .iter()
         .filter(|entry| !in_its_row(&entry.module_id));
     lines.extend(rest.map(|entry| entry.sentence.clone()));
+    lines.extend(left.iter().map(|entry| entry.sentence.clone()));
     if let Some(protection @ Protection::On) =
         ended.and_then(|ended| ended.settings_protection.as_ref())
     {

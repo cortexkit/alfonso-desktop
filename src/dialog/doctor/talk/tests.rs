@@ -121,12 +121,12 @@ fn draft(rt: &Runtime<App>) -> &str {
 #[test]
 fn doctor_talk_scenes_show_the_recorded_words_at_both_widths() {
     let expected = [
-        "The doctor's assistant isn't set up yet",
+        "The doctor’s assistant isn’t set up yet",
         "Downloading… 12 of 48 MB",
         "The assistant needs a sign-in of its own",
         "Pi did not accept that API key.",
         "Before the talk starts",
-        "The talk didn't start. Nothing was sent.",
+        "The talk didn’t start. Nothing was sent.",
         "What is wrong with this computer?",
         "Running…",
         "Waiting for you to verify it\u{2019}s you",
@@ -534,7 +534,7 @@ fn doctor_talk_command_names_confirmation_until_the_computer_answers() {
     };
     assert!(words(&rt, "Waiting for you to verify it\u{2019}s you"));
     assert!(command_label(&rt).ends_with(
-        ": Waiting for you to verify it\u{2019}s you. If you don't see the prompt, look for it behind this window."
+        ": Waiting for you to verify it\u{2019}s you. If you don’t see the prompt, look for it behind this window."
     ));
     let lines: Vec<_> = scenes::QUESTION.lines().collect();
     output(&mut rt, lines[10]);

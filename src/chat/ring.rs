@@ -250,8 +250,7 @@ impl Offers<'_> {
                     }
                 }
                 add(format!("user-{}", user.id), Kind::Message, Press::None);
-                if alfonso
-                    && row.show_standing
+                if row.show_standing
                     && let Some(sending) = &user.sending
                 {
                     for does in sending.actions.iter().filter_map(|action| action.does) {

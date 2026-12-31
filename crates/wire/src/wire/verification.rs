@@ -1,5 +1,7 @@
 //! Reply deadlines for calls that can wait for the computer's identity check.
 
+use serde_json::Value;
+
 use super::{CONFIRMATION_TIMEOUT, CallOptions, Op};
 
 enum Verification {
@@ -424,6 +426,8 @@ impl Op {
             | Op::BasalFlowDisable
             | Op::BasalFlowEnable
             | Op::BasalFlowTemplates
+            | Op::BasalFlowRestoreStatus
+            | Op::BasalFlowRestoreResume
             | Op::CallosumPairOpen
             | Op::CallosumPairWatch
             | Op::CallosumPairCancel
@@ -508,6 +512,7 @@ impl Op {
             | Op::McProjectRemovalReview
             | Op::McProjectRemovalStatus
             | Op::ColliculusEngines
+            | Op::ColliculusPrepare
             | Op::ColliculusContextForAgent
             | Op::ColliculusUploadBegin
             | Op::ColliculusUploadAppend
@@ -742,4 +747,64 @@ mod tests {
             }
         }
     }
+}
+/// Whether the daemon asks after a press on a recognized Alfonso route.
+/// This describes the announcement, not permission to send a request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OperationPrompt {
+    Asked,
+    NotAsked,
+    Unknown,
+}
+
+impl OperationPrompt {
+    pub fn announces(self) -> bool {
+        self != Self::NotAsked
+    }
+}
+
+/// Use the asking module's catalog row and the exact operation name it puts
+/// in its question. `None` means the input hasn't been read or declared;
+/// a null setting means the read succeeded but the key was absent.
+/// Use this for operations the service lists in `confirm_operations`; an
+/// operation the service leaves out of that list always asks.
+pub fn operation_prompt(
+    operation: &str,
+    confirm_operations: Option<&[String]>,
+    routine_actions: Option<&Value>,
+) -> OperationPrompt {
+    match (confirm_operations, routine_actions) {
+        (Some(operations), Some(setting)) => {
+            if setting.as_str() != Some("prompt") && operations.iter().any(|op| op == operation) {
+                OperationPrompt::NotAsked
+            } else {
+                OperationPrompt::Asked
+            }
+        }
+        _ => OperationPrompt::Unknown,
+    }
+}
+
+#[test]
+fn operation_prompt_uses_the_declaration_and_effective_setting() {
+    use OperationPrompt::{Asked, NotAsked, Unknown};
+    use serde_json::json;
+
+    let listed = ["change".to_owned()];
+    let app_only = json!("app_only");
+    for (operations, setting, expected) in [
+        (Some(&listed[..]), Some(&app_only), NotAsked),
+        (Some(&listed[..]), Some(&json!("no_prompt")), NotAsked),
+        (Some(&listed[..]), Some(&Value::Null), NotAsked),
+        (Some(&listed[..]), Some(&json!("prompt")), Asked),
+        (Some(&[][..]), Some(&app_only), Asked),
+        (None, Some(&app_only), Unknown),
+        (Some(&listed[..]), None, Unknown),
+    ] {
+        assert_eq!(operation_prompt("change", operations, setting), expected);
+    }
+    assert_eq!(
+        operation_prompt("other", Some(&listed), Some(&app_only)),
+        Asked
+    );
 }

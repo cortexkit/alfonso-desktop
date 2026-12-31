@@ -750,10 +750,8 @@ fn other_computers_replacement_shows_the_number_of_automations_kept() {
 fn a_recorded_key_replacement_says_the_automation_goes_on() {
     use crate::sign_ins::rows::RowAction;
 
-    let sample: Value = serde_json::from_str(fixture!(
-        "key-replace-kept-v1-pretag/login-replacement.json"
-    ))
-    .unwrap();
+    let sample: Value =
+        serde_json::from_str(fixture!("key-replace-kept-v1/login-replacement.json")).unwrap();
     let credential = "apikey:openai:work";
     let mut existing = row(credential, "key_refused");
     existing["kind"] = json!("api_key");
@@ -1952,7 +1950,7 @@ fn a_removal_that_may_have_arrived_asks_for_a_look_at_the_list() {
     for (error, uncertain) in [
         (CallError::OutcomeUnknown("timed out".into()), true),
         (
-            CallError::NotSent("the answer couldn't be read".into()),
+            CallError::NotSent("the answer couldn’t be read".into()),
             true,
         ),
         (crate::wire::no_link(), false),

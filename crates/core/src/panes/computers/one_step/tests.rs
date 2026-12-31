@@ -48,13 +48,19 @@ fn this_app_at_rest_and_confirming() {
     let rest = card(
         HERE,
         Who::ThisApp,
-        &Step::Rest { others: 3 },
+        &Step::Rest {
+            others: 3,
+            name: None,
+        },
         &[],
         &[],
         false,
         None,
     );
-    assert_eq!(rest.title, "This app shows only the Fonsos on mac-garden.");
+    assert_eq!(
+        rest.title,
+        "This app can’t open the chats on your other computers yet."
+    );
     assert_eq!(
         rest.words.as_deref(),
         Some(
@@ -64,6 +70,30 @@ fn this_app_at_rest_and_confirming() {
     );
     assert_eq!(labels(&rest), [("Pair with your computers", "p")]);
     assert!(rest.buttons[0].chip);
+
+    let one = card(
+        HERE,
+        Who::ThisApp,
+        &Step::Rest {
+            others: 1,
+            name: Some("Garden shed".into()),
+        },
+        &[],
+        &[],
+        false,
+        None,
+    );
+    assert_eq!(
+        one.title,
+        "This app can’t open the chats on Garden shed yet."
+    );
+    assert_eq!(
+        one.words.as_deref(),
+        Some(
+            "Pair it with your other computer to see its chats, permissions and settings too. \
+             mac-garden confirms it for you."
+        )
+    );
 
     let waiting = three([Standing::Waiting, Standing::Waiting, Standing::Waiting]);
     let asking = card(
@@ -300,7 +330,10 @@ fn a_phones_row_card_through_its_steps() {
     let rest = card(
         HERE,
         PHONE,
-        &Step::Rest { others: 2 },
+        &Step::Rest {
+            others: 2,
+            name: None,
+        },
         &[],
         &[],
         false,
@@ -522,7 +555,10 @@ fn a_computer_that_is_left_out_stands_below_with_its_reason() {
     let rest = card(
         HERE,
         PHONE,
-        &Step::Rest { others: 1 },
+        &Step::Rest {
+            others: 1,
+            name: None,
+        },
         &[],
         &out,
         false,
@@ -544,7 +580,10 @@ fn a_computer_that_is_left_out_stands_below_with_its_reason() {
     let none = card(
         HERE,
         PHONE,
-        &Step::Rest { others: 0 },
+        &Step::Rest {
+            others: 0,
+            name: None,
+        },
         &[],
         &out,
         false,

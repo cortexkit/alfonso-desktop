@@ -180,7 +180,7 @@ fn only_known_module_errors_or_proven_non_delivery_are_definite() {
         CallError::Module(ErrorBody::new("record_conflict", "unknown module code")),
         CallError::NotSent("reply channel closed".into()),
         CallError::NotSent(
-            std::io::Error::other("the shared setting's connection changed before dispatch").into(),
+            std::io::Error::other("the shared setting’s connection changed before dispatch").into(),
         ),
         CallError::RouteDead(Box::new(ErrorBody::new("unknown_channel", "route closed"))),
     ] {

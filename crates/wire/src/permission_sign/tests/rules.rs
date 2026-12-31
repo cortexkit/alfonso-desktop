@@ -282,7 +282,7 @@ fn rows(grants: Value) -> Vec<Grant> {
     let (read, _) = list_outcome(Ok(serde_json::to_vec(&reply).unwrap())).unwrap();
     match read {
         InventoryRead::Full(inventory) => inventory.grants,
-        InventoryRead::Unchanged(_) => panic!("a list"),
+        InventoryRead::Unchanged { .. } => panic!("a list"),
     }
 }
 

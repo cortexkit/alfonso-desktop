@@ -17,7 +17,7 @@ pub const KEY_PLACEHOLDER: &str = "Paste the key";
 pub const TERMINAL: &str =
     "With a Claude, ChatGPT or Copilot subscription, sign in once in a terminal:";
 pub const KEY_LEAD: &str = "Or give it an API key:";
-pub const PREVIEW_FAILURE: &str = "The text can't be shown.";
+pub const PREVIEW_FAILURE: &str = "The text can’t be shown.";
 pub const PREVIEW_LIMIT: u64 = 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -139,10 +139,10 @@ pub struct Progress {
 impl Card {
     pub const fn title(&self) -> &'static str {
         match self {
-            Self::Setup { .. } => "The doctor's assistant isn't set up yet",
+            Self::Setup { .. } => "The doctor’s assistant isn’t set up yet",
             Self::Signin { .. } => "The assistant needs a sign-in of its own",
             Self::Consent { .. } => "Before the talk starts",
-            Self::Ended { declined: true } => "The talk didn't start. Nothing was sent.",
+            Self::Ended { declined: true } => "The talk didn’t start. Nothing was sent.",
             Self::Ended { declined: false } => "The talk ended.",
         }
     }
@@ -150,14 +150,14 @@ impl Card {
     pub const fn sentences(&self) -> &'static [&'static str] {
         match self {
             Self::Setup { .. } => &[
-                "It is a small separate program, so it still works when CortexKit doesn't.",
-                "Setting it up downloads it once, into CortexKit's own folder.",
+                "It is a small separate program, so it still works when CortexKit doesn’t.",
+                "Setting it up downloads it once, into CortexKit’s own folder.",
             ],
             Self::Signin { .. } => &[
-                "It keeps this sign-in for itself, apart from your Fonsos' accounts, so it still works when they can't.",
+                "It keeps this sign-in for itself, apart from your Fonsos’ accounts, so it still works when they can’t.",
             ],
             Self::Consent { .. } => &[
-                "The assistant reads this computer's report: what the doctor found, and the last lines of CortexKit's logs. Those lines can hold names of your files and Fonsos.",
+                "The assistant reads this computer’s report: what the doctor found, and the last lines of CortexKit’s logs. Those lines can hold names of your files and Fonsos.",
             ],
             Self::Ended { .. } => &[],
         }
@@ -207,7 +207,7 @@ impl Entry {
             // Keep the name stable as new words arrive. The text itself is read from
             // the formatted reply, without re-announcing its live status per word.
             Self::Text { writing: true, .. } => "The doctor is writing".into(),
-            Self::Text { .. } => "The doctor's answer".into(),
+            Self::Text { .. } => "The doctor’s answer".into(),
             Self::Command { command, ending } => format!("{command}: {}", ending.spoken()),
             Self::Error(words) => format!("Error: {words}"),
             Self::Card(card) => card.title().into(),
@@ -236,7 +236,7 @@ impl Ending {
     const fn spoken(self) -> &'static str {
         match self {
             Self::Confirming => {
-                "Waiting for you to verify it\u{2019}s you. If you don't see the prompt, look for it behind this window."
+                "Waiting for you to verify it\u{2019}s you. If you don’t see the prompt, look for it behind this window."
             }
             _ => self.words(),
         }
@@ -255,7 +255,7 @@ pub enum SendState {
 impl SendState {
     pub const fn reason(self) -> Option<&'static str> {
         match self {
-            Self::Off => Some("The talk isn't ready for a question."),
+            Self::Off => Some("The talk isn’t ready for a question."),
             Self::Empty => Some("Type a question first."),
             Self::Held => Some("The doctor is still answering."),
             Self::TooLong => Some("The question is too long."),
@@ -336,8 +336,8 @@ impl Column {
             CalledFrom::RefusedMessage { alfonso, .. } => {
                 questions.push(format!("Why was my message to {alfonso} refused?"));
             }
-            CalledFrom::CantReach => questions.push("Why can't Alfonso reach CortexKit?".into()),
-            CalledFrom::CommandList => (),
+            CalledFrom::CantReach => questions.push("Why can’t Alfonso reach CortexKit?".into()),
+            CalledFrom::CommandList | CalledFrom::DamagedRead { .. } => (),
         }
         questions
     }

@@ -36,7 +36,7 @@ pub const PICK_ANOTHER_TAG: &str = "Pick another tag, then Try again.";
 /// installing; nobody has to press anything.
 pub const INSTALLING_PERSONA: &str = "Installing its persona first";
 pub const WAITS: &str = "Waits its turn";
-pub const WAITS_KNOWLEDGE: &str = "Waits for the project's knowledge";
+pub const WAITS_KNOWLEDGE: &str = "Waits for the project’s knowledge";
 /// A hire's role while its supervisor's name can't be found.
 pub const HIRE: &str = "Hire";
 pub const HEAD_GONE: &str = "The project head was retired. Import this chat again.";
@@ -97,7 +97,7 @@ pub fn step_words(step: &str) -> (String, String) {
 pub fn reason(stopped: &Stopped) -> Option<String> {
     match stopped.code.as_str() {
         "already_imported" => Some("another Fonso already continues this chat".into()),
-        "unresolved_workspace" => Some("its project's workspace couldn't be found".into()),
+        "unresolved_workspace" => Some("its project’s workspace couldn’t be found".into()),
         // The chat was put into another folder than the one it was made in,
         // and its program doesn't start it there.
         "session_moving" => Some("the program it runs in still looks for its old folder".into()),
@@ -107,7 +107,7 @@ pub fn reason(stopped: &Stopped) -> Option<String> {
 
 /// A stop can have a code and a message without a reason this app can show.
 pub const NO_REASON: &str =
-    "Alfonso couldn't explain why the import stopped. See the Alfonso log for details.";
+    "Alfonso couldn’t explain why the import stopped. See the Alfonso log for details.";
 
 /// Under a row whose persona is from a publisher this computer doesn't trust.
 pub const UNTRUSTED_PERSONA: &str = "This computer doesn’t trust the publisher of its persona yet. You can decide that in the Catalog.";
@@ -175,7 +175,7 @@ fn why(row: &Row) -> Option<String> {
     if row.kind == RowKind::Chat && row.failed() == Some("history") && stop.code == "list_mismatch"
     {
         let mut why =
-            "The summaries don't match the messages in this chat. The original chat is unchanged."
+            "The summaries don’t match the messages in this chat. The original chat is unchanged."
                 .to_owned();
         if row.agent_id.as_deref().is_some_and(|id| !id.is_empty()) {
             why.push_str(" The Fonso stays.");
@@ -183,7 +183,7 @@ fn why(row: &Row) -> Option<String> {
         why.push_str(if offers_again(row) {
             " Try again continues from this step."
         } else {
-            " This version of Agent Coordination can't resume the import."
+            " This version of Agent Coordination can’t resume the import."
         });
         return Some(why);
     }
@@ -455,8 +455,8 @@ fn says(row: &Row, rows: &[Row], ended: bool, names: Supervisors) -> String {
                         row.name.as_deref().unwrap_or_default()
                     );
                 }
-                Some(INVALID_NAME) => return "This name isn't allowed.".into(),
-                Some(INVALID_TAG) => return "This tag isn't allowed.".into(),
+                Some(INVALID_NAME) => return "This name isn’t allowed.".into(),
+                Some(INVALID_TAG) => return "This tag isn’t allowed.".into(),
                 Some(SUPERVISOR_GONE) => {
                     return supervisor_last(row, rows, names).map_or_else(
                         || HEAD_GONE.into(),
@@ -467,8 +467,8 @@ fn says(row: &Row, rows: &[Row], ended: bool, names: Supervisors) -> String {
             }
             let (_, step) = step_words(row.failed().unwrap_or("create"));
             match row.stopped.as_ref().and_then(reason) {
-                Some(reason) => format!("Couldn't {step}: {reason}."),
-                None => format!("Couldn't {step}."),
+                Some(reason) => format!("Couldn’t {step}: {reason}."),
+                None => format!("Couldn’t {step}."),
             }
         }
         RowState::Waiting | RowState::Pending => match row
@@ -768,7 +768,7 @@ pub fn view(run: &Run, projects: &BTreeMap<String, String>, names: Supervisors) 
                     line.push_str(&format!(" \u{b7} {again} {needs} Try again"));
                 }
                 if lost > 0 {
-                    line.push_str(&format!(" \u{b7} {lost} couldn't come"));
+                    line.push_str(&format!(" \u{b7} {lost} couldn’t come"));
                 }
                 line
             }
@@ -829,14 +829,14 @@ pub fn retry_words(failure: &RetryFailure) -> &'static str {
         "import_in_progress" => {
             "An import is already running. Wait for it to finish, then try again."
         }
-        "import_not_found" => "This import couldn't be found.",
-        "row_not_found" => "This chat isn't in the import any more.",
-        "row_not_failed" => "That row hasn't stopped, so there's nothing to try again.",
-        "row_not_retryable" => "That row stopped for a reason trying again can't fix.",
-        "name_not_allowed" => "You can't change the name for this retry.",
-        "tag_not_allowed" => "You can't change the tag for this retry.",
+        "import_not_found" => "This import couldn’t be found.",
+        "row_not_found" => "This chat isn’t in the import any more.",
+        "row_not_failed" => "That row hasn’t stopped, so there’s nothing to try again.",
+        "row_not_retryable" => "That row stopped for a reason trying again can’t fix.",
+        "name_not_allowed" => "You can’t change the name for this retry.",
+        "tag_not_allowed" => "You can’t change the tag for this retry.",
         "operator_required" => "Only the desktop app on this computer can import chats.",
-        _ => "Try again didn't go through. Try again in a moment.",
+        _ => "Try again didn’t go through. Try again in a moment.",
     }
 }
 

@@ -136,7 +136,7 @@ pub(in crate::panes) fn list(
 /// radio button with its checked state.
 #[allow(
     clippy::too_many_arguments,
-    reason = "the option's own inputs, named once"
+    reason = "the option’s own inputs, named once"
 )]
 pub(in crate::panes) fn choice(
     s: &App,

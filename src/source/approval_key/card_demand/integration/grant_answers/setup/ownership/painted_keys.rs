@@ -73,7 +73,7 @@ fn number_key_1_on_check_again_reads_once_and_writes_nothing() {
     there.replace_reply_when(PAIRED, json!({}), &positive(&w.approval));
     settle_gate(&mut w);
     keyboard::physical_number(&mut w, '1');
-    w.until("a fresh Allow after the keyboard's Check again", allow);
+    w.until("a fresh Allow after the keyboard’s Check again", allow);
     idle(&mut w);
     assert_eq!(reads(&there), before + 1, "one status read");
     assert!(writes(&there).is_empty());

@@ -23,7 +23,7 @@ fn target(record: &Value) -> Target {
 }
 
 /// What a list declares while the app answers no fleet card, written out.
-const HIDING: [&str; 20] = [
+const HIDING: [&str; 21] = [
     "option-group",
     "secret-use-approval",
     "sandbox-escape-approval",
@@ -43,11 +43,12 @@ const HIDING: [&str; 20] = [
     "served-time",
     "secret-rule-port",
     "folder-choice",
+    "grant-card-batch-64",
     "option-grant",
 ];
 
 /// What a list declares while the app answers fleet cards, written out.
-const DECLARING: [&str; 26] = [
+const DECLARING: [&str; 27] = [
     "option-group",
     "secret-use-approval",
     "sandbox-escape-approval",
@@ -73,6 +74,7 @@ const DECLARING: [&str; 26] = [
     "secret-sign-in",
     "secret-program-input",
     "folder-choice",
+    "grant-card-batch-64",
     "option-grant",
 ];
 

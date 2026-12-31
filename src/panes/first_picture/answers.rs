@@ -4,7 +4,7 @@
 use alfonso_core::wire::{flows::Tab, quota::QuotaState, steps::FeedState};
 
 use super::Key;
-use crate::panes::{analytics, artifacts, catalog, flows, reader, settings};
+use crate::panes::{analytics, artifacts, catalog, computers, flows, reader, settings};
 use crate::state::{App, WindowId};
 use crate::views::Component;
 
@@ -16,11 +16,15 @@ pub(super) fn ready(s: &App, window: WindowId, key: &Key) -> bool {
         Key::Automations => flow(s, window),
         Key::Projects => projects(s),
         Key::Permissions => permissions(s),
+        Key::Computers => computer_sheets(s, window),
         Key::Vault => vault(s),
         Key::Usage => !matches!(s.data.quotas.state, QuotaState::Reading),
         Key::Catalog => catalog::opening_ready(s, window),
         Key::Analytics(tab) => analytics::opening_ready(s, window, *tab),
         Key::Settings(page) => settings::opening_ready(s, window, page),
+        Key::Area(component) => {
+            crate::area::opening_ready(*component).is_none_or(|ready| ready(s, window))
+        }
         Key::Board(agent) => board(s, agent),
         Key::Chat(agent) => chat(s, agent),
         Key::Cache(agent) => residence(s, agent),
@@ -120,6 +124,16 @@ fn permissions(s: &App) -> bool {
                 || s.data.computers.inventory.is_some()
                 || s.data.computers.ids.is_some()
                 || matches!(s.data.computers.read, Some(Err(_)))))
+}
+
+fn computer_sheets(s: &App, window: WindowId) -> bool {
+    s.shown_panes(window)
+        .iter()
+        .all(|(_, component)| match component {
+            Component::Computers => computers::opening_ready(s),
+            Component::DeviceApprovals => computers::approvals_answered(s),
+            _ => true,
+        })
 }
 
 fn vault(s: &App) -> bool {

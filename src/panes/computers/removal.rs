@@ -48,6 +48,7 @@ pub struct Opened {
     sample_messages: Vec<words::Notice>,
     checklist: Option<String>,
     unpair_phone: bool,
+    leaves_backup: bool,
 }
 
 impl Opened {
@@ -63,6 +64,7 @@ impl Opened {
             sample_messages: Vec::new(),
             checklist: None,
             unpair_phone: false,
+            leaves_backup: false,
         }
     }
 
@@ -291,15 +293,20 @@ fn open(s: &mut App, id: &str, return_to: Option<String>, tx: &mut Tx) {
             device
         }
     };
-    s.place_dialog(
-        here,
-        Dialog::AccountRemoval(Box::new(Opened::new(device, ways(s)[0], asks, return_to))),
-    );
+    let leaves_backup = leaves_backup(s, &device);
+    let mut opened = Opened::new(device, ways(s)[0], asks, return_to);
+    opened.leaves_backup = leaves_backup;
+    s.place_dialog(here, Dialog::AccountRemoval(Box::new(opened)));
     if asks {
         source::check_on_open(s, here, id);
         crate::ui::focus_when_shown(tx, CANCEL);
     }
     tx.instant();
+}
+
+fn leaves_backup(s: &App, device: &Device) -> bool {
+    !s.data.backup.computers_failed
+        && rules::leaves_backup(device, s.data.backup.computers.as_deref())
 }
 
 fn ways(s: &App) -> Vec<Way> {
@@ -418,8 +425,10 @@ fn press(s: &mut App, control: &'static str, action: Option<Action>, drawn: &Mov
             }
             source::forget(s, &target);
             source::check_on_open(s, window, &target);
+            let leaves_backup = leaves_backup(s, &device);
             if let Some(shown) = opened_mut(s, window) {
                 shown.asks = true;
+                shown.leaves_backup = leaves_backup;
             }
             crate::ui::focus_when_shown(tx, CANCEL);
         }
@@ -553,6 +562,13 @@ fn lost_messages(s: &App, target: &str) -> Vec<words::Notice> {
 }
 
 pub(super) fn poll(s: &mut App, tx: &mut Tx) -> bool {
+    let visible = offered(s)
+        && s.windows.ids().into_iter().any(|window| {
+            s.shown_panes(window)
+                .iter()
+                .any(|(_, component)| *component == crate::views::Component::Computers)
+        });
+    crate::source::backup::account_removal_visible(s, visible);
     let mut changed = source::poll(s, tx);
     let window = s.windows.id_of(tx.window_key());
     if let Some(shown) = opened(s, window) {

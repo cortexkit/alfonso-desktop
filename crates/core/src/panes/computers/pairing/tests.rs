@@ -85,6 +85,7 @@ fn code(peer_confirmed: bool) -> Step {
         code: "482 913".into(),
         confirm_by: 1_000_000 + 118_000,
         peer_confirmed,
+        takes_place_of: None,
     }
 }
 
@@ -105,6 +106,7 @@ fn words(parts: &[Part]) -> Vec<String> {
             Part::Title(words) => format!("# {words}"),
             Part::Code(words) => format!("code {words}"),
             Part::Line(words) | Part::PeerStillPaired(words) => words.clone(),
+            Part::Replacement { title, advice } => format!("# {title}\n{advice}"),
             Part::Tick { label, ticked } => {
                 format!("[{}] {label}", if *ticked { "x" } else { " " })
             }
@@ -197,14 +199,14 @@ fn an_idle_offline_computer_offers_only_a_note_until_reachable() {
     assert_eq!(
         note(&candidate).as_deref(),
         Some(
-            "This computer isn't connected. Turn it on and check that CortexKit runs there, then pair it here."
+            "This computer isn’t connected. Turn it on and check that CortexKit runs there, then pair it here."
         )
     );
     candidate.last_seen_ms = Some(now - 3_600_000);
     assert_eq!(
         note(&candidate).as_deref(),
         Some(
-            "This computer isn't connected, last seen 1 h ago. Turn it on and check that CortexKit runs there, then pair it here."
+            "This computer isn’t connected, last seen 1 h ago. Turn it on and check that CortexKit runs there, then pair it here."
         )
     );
     assert!(strip(&candidate, names(), &pairing, None, now).is_empty());
@@ -266,8 +268,8 @@ fn the_sentence_about_what_pairing_turns_on_follows_the_list() {
     );
 }
 
-/// A computer that was paired, removed from the account and is back says why
-/// it has to be paired once more, in place of only that it isn't.
+/// A pairing ended by an account removal says why it needs to be done again,
+/// without claiming to know which computer left the account.
 #[test]
 fn a_computer_that_is_back_in_the_account_says_why_it_has_to_be_paired_again() {
     let again = Names {
@@ -285,7 +287,7 @@ fn a_computer_that_is_back_in_the_account_says_why_it_has_to_be_paired_again() {
         words(&shown),
         [
             "# Build box has to be paired with mac-garden again.",
-            "It was removed from your account and has joined it again. That ended the pairing.",
+            "One of the two was removed from your account and has joined it again. That ended the pairing.",
             HOW,
             "[Pair with Build box (p) strong]",
         ]
@@ -322,7 +324,8 @@ fn pair_waits_for_an_available_computer_and_no_other_pairing() {
         &computer("paired"),
         &at(Step::Paired {
             name: "Build box".into(),
-            typed: false
+            typed: false,
+            took_place_of: None,
         })
     ));
 }
@@ -379,7 +382,8 @@ fn the_code_asks_whether_both_computers_show_it() {
         [
             "# Do both computers show this code?",
             "code 482 913",
-            "Compare it with the code on Build box. Answer within 1:58.",
+            "Compare it with the code on Build box.",
+            "Answer within 1:58.",
             "[They match (m) strong] [They don\u{2019}t match (n)] [Cancel (c)]",
         ]
     );
@@ -419,8 +423,11 @@ fn callosum_recordings_the_second_person_gets_the_new_pairing_deadline() {
         pairing.apply_notice(pairing.generation(), Ok(notice));
     }
     assert_eq!(
-        shown(&pairing)[2],
-        "Compare it with the code on Build box. Answer within 1:15."
+        shown(&pairing)[2..4],
+        [
+            "Compare it with the code on Build box.",
+            "Answer within 1:15."
+        ]
     );
     let peer = crate::wire::pairing::notice(&serde_json::to_vec(&events[3]).unwrap())
         .unwrap()
@@ -505,6 +512,7 @@ fn the_line_under_the_code_and_the_gate_name_what_goes_along() {
                 matches: false,
                 along: None,
                 also_pairs: Vec::new(),
+                take_place_of: None,
             })
         );
     }
@@ -526,6 +534,7 @@ fn the_box_about_adding_computers_is_part_of_they_match() {
     let under = |computers| UnderCode {
         also: None,
         computers,
+        replacement: None,
     };
     for (computers, line, named) in [
         (None, None, false),
@@ -583,6 +592,7 @@ fn they_match_sends_on_one_press_and_the_row_waits_for_the_prompt() {
             matches: true,
             along: None,
             also_pairs: Vec::new(),
+            take_place_of: None,
         })
     );
     let generation = pairing.generation();
@@ -626,6 +636,7 @@ fn after_its_own_yes_the_row_waits_for_the_other_computer() {
             code: "482 913".into(),
             confirm_by: 1_000_000 + 120_000,
             peer_confirmed: false,
+            takes_place_of: None,
         };
     });
     assert_eq!(
@@ -707,6 +718,7 @@ fn a_finished_pairing_leaves_its_place_to_what_follows() {
     let pairing = at(Step::Paired {
         name: "Build box".into(),
         typed: false,
+        took_place_of: None,
     });
     assert!(offers(&computer("paired"), &pairing).is_empty());
     assert!(parts(&pairing, None).is_empty());

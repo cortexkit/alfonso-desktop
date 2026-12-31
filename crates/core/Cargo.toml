@@ -10,8 +10,11 @@ sentences.workspace = true
 alfonso-analytics = { path = "../analytics" }
 alfonso-catalog = { path = "../catalog" }
 alfonso-chat.workspace = true
+automation-review.workspace = true
+restore-words.workspace = true
 alfonso-settings = { path = "../settings" }
 alfonso-wire = { path = "../wire" }
+card-words.workspace = true
 chrono.workspace = true
 dirs.workspace = true
 cortexkit-usage-steps.workspace = true

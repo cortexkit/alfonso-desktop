@@ -201,8 +201,8 @@ dependencies = [
 
 [[package]]
 name = "alfonso-chat"
-version = "0.45.0"
-source = "git+https://github.com/cortexkit/alfonso-rules?rev=fc52152ab173c75a41f5aec7ef9ba202d3cfab19#fc52152ab173c75a41f5aec7ef9ba202d3cfab19"
+version = "0.51.0"
+source = "git+https://github.com/cortexkit/alfonso-rules?rev=63385ae2d9e4357b4cacc74c2a1f94a896402f41#63385ae2d9e4357b4cacc74c2a1f94a896402f41"
 dependencies = [
  "alfonso-chat-facts",
  "alfonso-chat-rows",
@@ -218,8 +218,8 @@ dependencies = [
 
 [[package]]
 name = "alfonso-chat-facts"
-version = "0.45.0"
-source = "git+https://github.com/cortexkit/alfonso-rules?rev=fc52152ab173c75a41f5aec7ef9ba202d3cfab19#fc52152ab173c75a41f5aec7ef9ba202d3cfab19"
+version = "0.51.0"
+source = "git+https://github.com/cortexkit/alfonso-rules?rev=63385ae2d9e4357b4cacc74c2a1f94a896402f41#63385ae2d9e4357b4cacc74c2a1f94a896402f41"
 dependencies = [
  "cause-words",
  "chat-words",
@@ -235,8 +235,8 @@ dependencies = [
 
 [[package]]
 name = "alfonso-chat-rows"
-version = "0.45.0"
-source = "git+https://github.com/cortexkit/alfonso-rules?rev=fc52152ab173c75a41f5aec7ef9ba202d3cfab19#fc52152ab173c75a41f5aec7ef9ba202d3cfab19"
+version = "0.51.0"
+source = "git+https://github.com/cortexkit/alfonso-rules?rev=63385ae2d9e4357b4cacc74c2a1f94a896402f41#63385ae2d9e4357b4cacc74c2a1f94a896402f41"
 dependencies = [
  "alfonso-chat-facts",
  "chat-words",
@@ -253,7 +253,9 @@ dependencies = [
  "alfonso-chat",
  "alfonso-settings",
  "alfonso-wire",
+ "automation-review",
  "base64 0.22.1",
+ "card-words",
  "chrono",
  "cingulate-grant 0.2.0",
  "cingulate-grant 0.6.8",
@@ -274,6 +276,7 @@ dependencies = [
  "percent-encoding",
  "pulldown-cmark",
  "regex",
+ "restore-words",
  "sentences",
  "sentences-build",
  "serde",
@@ -300,7 +303,7 @@ dependencies = [
 
 [[package]]
 name = "alfonso-desktop"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "alfonso-approval-key",
  "alfonso-bus-helper",
@@ -699,13 +702,13 @@ dependencies = [
 
 [[package]]
 name = "approval-marks"
-version = "0.45.0"
-source = "git+https://github.com/cortexkit/alfonso-rules?rev=fc52152ab173c75a41f5aec7ef9ba202d3cfab19#fc52152ab173c75a41f5aec7ef9ba202d3cfab19"
+version = "0.51.0"
+source = "git+https://github.com/cortexkit/alfonso-rules?rev=63385ae2d9e4357b4cacc74c2a1f94a896402f41#63385ae2d9e4357b4cacc74c2a1f94a896402f41"
 
 [[package]]
 name = "approval-standing"
-version = "0.45.0"
-source = "git+https://github.com/cortexkit/alfonso-rules?rev=fc52152ab173c75a41f5aec7ef9ba202d3cfab19#fc52152ab173c75a41f5aec7ef9ba202d3cfab19"
+version = "0.51.0"
+source = "git+https://github.com/cortexkit/alfonso-rules?rev=63385ae2d9e4357b4cacc74c2a1f94a896402f41#63385ae2d9e4357b4cacc74c2a1f94a896402f41"
 dependencies = [
  "serde",
  "serde_json",
@@ -713,8 +716,8 @@ dependencies = [
 
 [[package]]
 name = "approval-words"
-version = "0.45.0"
-source = "git+https://github.com/cortexkit/alfonso-rules?rev=fc52152ab173c75a41f5aec7ef9ba202d3cfab19#fc52152ab173c75a41f5aec7ef9ba202d3cfab19"
+version = "0.51.0"
+source = "git+https://github.com/cortexkit/alfonso-rules?rev=63385ae2d9e4357b4cacc74c2a1f94a896402f41#63385ae2d9e4357b4cacc74c2a1f94a896402f41"
 dependencies = [
  "approval-standing",
  "card-words",
@@ -987,6 +990,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 
 [[package]]
+name = "automation-review"
+version = "0.51.0"
+source = "git+https://github.com/cortexkit/alfonso-rules?rev=63385ae2d9e4357b4cacc74c2a1f94a896402f41#63385ae2d9e4357b4cacc74c2a1f94a896402f41"
+dependencies = [
+ "serde_json",
+ "service-answers",
+]
+
+[[package]]
 name = "aws-lc-rs"
 version = "1.19.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1249,8 +1261,8 @@ dependencies = [
 
 [[package]]
 name = "card-words"
-version = "0.45.0"
-source = "git+https://github.com/cortexkit/alfonso-rules?rev=fc52152ab173c75a41f5aec7ef9ba202d3cfab19#fc52152ab173c75a41f5aec7ef9ba202d3cfab19"
+version = "0.51.0"
+source = "git+https://github.com/cortexkit/alfonso-rules?rev=63385ae2d9e4357b4cacc74c2a1f94a896402f41#63385ae2d9e4357b4cacc74c2a1f94a896402f41"
 dependencies = [
  "cause-words",
  "cortexkit-causes",
@@ -1262,8 +1274,8 @@ dependencies = [
 
 [[package]]
 name = "cause-words"
-version = "0.45.0"
-source = "git+https://github.com/cortexkit/alfonso-rules?rev=fc52152ab173c75a41f5aec7ef9ba202d3cfab19#fc52152ab173c75a41f5aec7ef9ba202d3cfab19"
+version = "0.51.0"
+source = "git+https://github.com/cortexkit/alfonso-rules?rev=63385ae2d9e4357b4cacc74c2a1f94a896402f41#63385ae2d9e4357b4cacc74c2a1f94a896402f41"
 dependencies = [
  "cortexkit-causes",
  "sentences",
@@ -1346,8 +1358,8 @@ dependencies = [
 
 [[package]]
 name = "chat-outbox"
-version = "0.45.0"
-source = "git+https://github.com/cortexkit/alfonso-rules?rev=fc52152ab173c75a41f5aec7ef9ba202d3cfab19#fc52152ab173c75a41f5aec7ef9ba202d3cfab19"
+version = "0.51.0"
+source = "git+https://github.com/cortexkit/alfonso-rules?rev=63385ae2d9e4357b4cacc74c2a1f94a896402f41#63385ae2d9e4357b4cacc74c2a1f94a896402f41"
 dependencies = [
  "serde",
  "serde_json",
@@ -1356,8 +1368,8 @@ dependencies = [
 
 [[package]]
 name = "chat-words"
-version = "0.45.0"
-source = "git+https://github.com/cortexkit/alfonso-rules?rev=fc52152ab173c75a41f5aec7ef9ba202d3cfab19#fc52152ab173c75a41f5aec7ef9ba202d3cfab19"
+version = "0.51.0"
+source = "git+https://github.com/cortexkit/alfonso-rules?rev=63385ae2d9e4357b4cacc74c2a1f94a896402f41#63385ae2d9e4357b4cacc74c2a1f94a896402f41"
 dependencies = [
  "sentences",
  "sentences-build",
@@ -4419,8 +4431,8 @@ dependencies = [
 
 [[package]]
 name = "model-change"
-version = "0.45.0"
-source = "git+https://github.com/cortexkit/alfonso-rules?rev=fc52152ab173c75a41f5aec7ef9ba202d3cfab19#fc52152ab173c75a41f5aec7ef9ba202d3cfab19"
+version = "0.51.0"
+source = "git+https://github.com/cortexkit/alfonso-rules?rev=63385ae2d9e4357b4cacc74c2a1f94a896402f41#63385ae2d9e4357b4cacc74c2a1f94a896402f41"
 dependencies = [
  "cause-words",
  "sentences",
@@ -4442,7 +4454,7 @@ dependencies = [
 [[package]]
 name = "naga"
 version = "30.0.1"
-source = "git+https://github.com/cortexkit/rune.git?rev=664f06b4fb5d410f4aaf55f715d013016fc50a2c#664f06b4fb5d410f4aaf55f715d013016fc50a2c"
+source = "git+https://github.com/cortexkit/rune.git?rev=18fe331d61b3429b316a3d20451a68e17357b45f#18fe331d61b3429b316a3d20451a68e17357b45f"
 dependencies = [
  "arrayvec",
  "bit-set",
@@ -5378,7 +5390,7 @@ checksum = "9c4482d912d7671a7cd2089794f90ef3bb5f5f8c738230fb0fcd50fa020f0ed3"
 [[package]]
 name = "parley_engine"
 version = "0.12.0"
-source = "git+https://github.com/cortexkit/rune.git?rev=664f06b4fb5d410f4aaf55f715d013016fc50a2c#664f06b4fb5d410f4aaf55f715d013016fc50a2c"
+source = "git+https://github.com/cortexkit/rune.git?rev=18fe331d61b3429b316a3d20451a68e17357b45f#18fe331d61b3429b316a3d20451a68e17357b45f"
 dependencies = [
  "fontique",
  "harfrust",
@@ -5640,8 +5652,8 @@ dependencies = [
 
 [[package]]
 name = "phone-approval"
-version = "0.45.0"
-source = "git+https://github.com/cortexkit/alfonso-rules?rev=fc52152ab173c75a41f5aec7ef9ba202d3cfab19#fc52152ab173c75a41f5aec7ef9ba202d3cfab19"
+version = "0.51.0"
+source = "git+https://github.com/cortexkit/alfonso-rules?rev=63385ae2d9e4357b4cacc74c2a1f94a896402f41#63385ae2d9e4357b4cacc74c2a1f94a896402f41"
 dependencies = [
  "approval-marks",
  "approval-standing",
@@ -5655,9 +5667,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "phone-restore"
+version = "0.51.0"
+source = "git+https://github.com/cortexkit/alfonso-rules?rev=63385ae2d9e4357b4cacc74c2a1f94a896402f41#63385ae2d9e4357b4cacc74c2a1f94a896402f41"
+dependencies = [
+ "serde",
+ "serde_json",
+ "service-answers",
+]
+
+[[package]]
 name = "phone-signed"
-version = "0.45.0"
-source = "git+https://github.com/cortexkit/alfonso-rules?rev=fc52152ab173c75a41f5aec7ef9ba202d3cfab19#fc52152ab173c75a41f5aec7ef9ba202d3cfab19"
+version = "0.51.0"
+source = "git+https://github.com/cortexkit/alfonso-rules?rev=63385ae2d9e4357b4cacc74c2a1f94a896402f41#63385ae2d9e4357b4cacc74c2a1f94a896402f41"
 dependencies = [
  "base64 0.22.1",
  "cingulate-grant 0.6.8",
@@ -5977,7 +5999,7 @@ dependencies = [
 [[package]]
 name = "procwatch"
 version = "0.1.0"
-source = "git+https://github.com/cortexkit/rune.git?rev=664f06b4fb5d410f4aaf55f715d013016fc50a2c#664f06b4fb5d410f4aaf55f715d013016fc50a2c"
+source = "git+https://github.com/cortexkit/rune.git?rev=18fe331d61b3429b316a3d20451a68e17357b45f#18fe331d61b3429b316a3d20451a68e17357b45f"
 dependencies = [
  "libc",
 ]
@@ -6381,6 +6403,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "restore-words"
+version = "0.51.0"
+source = "git+https://github.com/cortexkit/alfonso-rules?rev=63385ae2d9e4357b4cacc74c2a1f94a896402f41#63385ae2d9e4357b4cacc74c2a1f94a896402f41"
+dependencies = [
+ "automation-review",
+ "cause-words",
+ "phone-restore",
+ "sentences",
+ "sentences-build",
+ "serde_json",
+]
+
+[[package]]
 name = "resvg"
 version = "0.46.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6507,7 +6542,7 @@ dependencies = [
 [[package]]
 name = "rune"
 version = "0.0.1"
-source = "git+https://github.com/cortexkit/rune.git?rev=664f06b4fb5d410f4aaf55f715d013016fc50a2c#664f06b4fb5d410f4aaf55f715d013016fc50a2c"
+source = "git+https://github.com/cortexkit/rune.git?rev=18fe331d61b3429b316a3d20451a68e17357b45f#18fe331d61b3429b316a3d20451a68e17357b45f"
 dependencies = [
  "accesskit",
  "accesskit_android",
@@ -6586,7 +6621,7 @@ dependencies = [
 [[package]]
 name = "rune-accesskit-atspi-common"
 version = "0.21.1"
-source = "git+https://github.com/cortexkit/rune.git?rev=664f06b4fb5d410f4aaf55f715d013016fc50a2c#664f06b4fb5d410f4aaf55f715d013016fc50a2c"
+source = "git+https://github.com/cortexkit/rune.git?rev=18fe331d61b3429b316a3d20451a68e17357b45f#18fe331d61b3429b316a3d20451a68e17357b45f"
 dependencies = [
  "accesskit",
  "accesskit_consumer",
@@ -6599,7 +6634,7 @@ dependencies = [
 [[package]]
 name = "rune-accesskit-macos"
 version = "0.27.2"
-source = "git+https://github.com/cortexkit/rune.git?rev=664f06b4fb5d410f4aaf55f715d013016fc50a2c#664f06b4fb5d410f4aaf55f715d013016fc50a2c"
+source = "git+https://github.com/cortexkit/rune.git?rev=18fe331d61b3429b316a3d20451a68e17357b45f#18fe331d61b3429b316a3d20451a68e17357b45f"
 dependencies = [
  "accesskit",
  "accesskit_consumer",
@@ -6612,7 +6647,7 @@ dependencies = [
 [[package]]
 name = "rune-accesskit-unix"
 version = "0.24.1"
-source = "git+https://github.com/cortexkit/rune.git?rev=664f06b4fb5d410f4aaf55f715d013016fc50a2c#664f06b4fb5d410f4aaf55f715d013016fc50a2c"
+source = "git+https://github.com/cortexkit/rune.git?rev=18fe331d61b3429b316a3d20451a68e17357b45f#18fe331d61b3429b316a3d20451a68e17357b45f"
 dependencies = [
  "accesskit",
  "async-channel",
@@ -6629,7 +6664,7 @@ dependencies = [
 [[package]]
 name = "rune-accesskit-windows"
 version = "0.35.2"
-source = "git+https://github.com/cortexkit/rune.git?rev=664f06b4fb5d410f4aaf55f715d013016fc50a2c#664f06b4fb5d410f4aaf55f715d013016fc50a2c"
+source = "git+https://github.com/cortexkit/rune.git?rev=18fe331d61b3429b316a3d20451a68e17357b45f#18fe331d61b3429b316a3d20451a68e17357b45f"
 dependencies = [
  "accesskit",
  "accesskit_consumer",
@@ -6642,7 +6677,7 @@ dependencies = [
 [[package]]
 name = "rune-core"
 version = "0.0.1"
-source = "git+https://github.com/cortexkit/rune.git?rev=664f06b4fb5d410f4aaf55f715d013016fc50a2c#664f06b4fb5d410f4aaf55f715d013016fc50a2c"
+source = "git+https://github.com/cortexkit/rune.git?rev=18fe331d61b3429b316a3d20451a68e17357b45f#18fe331d61b3429b316a3d20451a68e17357b45f"
 dependencies = [
  "js-sys",
  "libc",
@@ -6661,7 +6696,7 @@ dependencies = [
 [[package]]
 name = "rune-edit"
 version = "0.0.1"
-source = "git+https://github.com/cortexkit/rune.git?rev=664f06b4fb5d410f4aaf55f715d013016fc50a2c#664f06b4fb5d410f4aaf55f715d013016fc50a2c"
+source = "git+https://github.com/cortexkit/rune.git?rev=18fe331d61b3429b316a3d20451a68e17357b45f#18fe331d61b3429b316a3d20451a68e17357b45f"
 dependencies = [
  "js-sys",
  "parley",
@@ -6675,7 +6710,7 @@ dependencies = [
 [[package]]
 name = "rune-gpu"
 version = "0.0.1"
-source = "git+https://github.com/cortexkit/rune.git?rev=664f06b4fb5d410f4aaf55f715d013016fc50a2c#664f06b4fb5d410f4aaf55f715d013016fc50a2c"
+source = "git+https://github.com/cortexkit/rune.git?rev=18fe331d61b3429b316a3d20451a68e17357b45f#18fe331d61b3429b316a3d20451a68e17357b45f"
 dependencies = [
  "blake3",
  "bytemuck",
@@ -6702,7 +6737,7 @@ dependencies = [
 [[package]]
 name = "rune-headless"
 version = "0.0.1"
-source = "git+https://github.com/cortexkit/rune.git?rev=664f06b4fb5d410f4aaf55f715d013016fc50a2c#664f06b4fb5d410f4aaf55f715d013016fc50a2c"
+source = "git+https://github.com/cortexkit/rune.git?rev=18fe331d61b3429b316a3d20451a68e17357b45f#18fe331d61b3429b316a3d20451a68e17357b45f"
 dependencies = [
  "rune",
 ]
@@ -6710,7 +6745,7 @@ dependencies = [
 [[package]]
 name = "rune-highlights"
 version = "0.0.1"
-source = "git+https://github.com/cortexkit/rune.git?rev=664f06b4fb5d410f4aaf55f715d013016fc50a2c#664f06b4fb5d410f4aaf55f715d013016fc50a2c"
+source = "git+https://github.com/cortexkit/rune.git?rev=18fe331d61b3429b316a3d20451a68e17357b45f#18fe331d61b3429b316a3d20451a68e17357b45f"
 dependencies = [
  "js-sys",
  "rustc-hash 2.1.3",
@@ -6724,7 +6759,7 @@ dependencies = [
 [[package]]
 name = "rune-image"
 version = "0.0.1"
-source = "git+https://github.com/cortexkit/rune.git?rev=664f06b4fb5d410f4aaf55f715d013016fc50a2c#664f06b4fb5d410f4aaf55f715d013016fc50a2c"
+source = "git+https://github.com/cortexkit/rune.git?rev=18fe331d61b3429b316a3d20451a68e17357b45f#18fe331d61b3429b316a3d20451a68e17357b45f"
 dependencies = [
  "blake3",
  "image",
@@ -6745,12 +6780,12 @@ dependencies = [
 [[package]]
 name = "rune-justify"
 version = "0.1.0"
-source = "git+https://github.com/cortexkit/rune.git?rev=664f06b4fb5d410f4aaf55f715d013016fc50a2c#664f06b4fb5d410f4aaf55f715d013016fc50a2c"
+source = "git+https://github.com/cortexkit/rune.git?rev=18fe331d61b3429b316a3d20451a68e17357b45f#18fe331d61b3429b316a3d20451a68e17357b45f"
 
 [[package]]
 name = "rune-kit"
 version = "0.0.1"
-source = "git+https://github.com/cortexkit/rune.git?rev=664f06b4fb5d410f4aaf55f715d013016fc50a2c#664f06b4fb5d410f4aaf55f715d013016fc50a2c"
+source = "git+https://github.com/cortexkit/rune.git?rev=18fe331d61b3429b316a3d20451a68e17357b45f#18fe331d61b3429b316a3d20451a68e17357b45f"
 dependencies = [
  "rune-kit-core",
 ]
@@ -6758,7 +6793,7 @@ dependencies = [
 [[package]]
 name = "rune-kit-core"
 version = "0.0.1"
-source = "git+https://github.com/cortexkit/rune.git?rev=664f06b4fb5d410f4aaf55f715d013016fc50a2c#664f06b4fb5d410f4aaf55f715d013016fc50a2c"
+source = "git+https://github.com/cortexkit/rune.git?rev=18fe331d61b3429b316a3d20451a68e17357b45f#18fe331d61b3429b316a3d20451a68e17357b45f"
 dependencies = [
  "icu_normalizer",
  "procwatch",
@@ -6774,7 +6809,7 @@ dependencies = [
 [[package]]
 name = "rune-media"
 version = "0.0.1"
-source = "git+https://github.com/cortexkit/rune.git?rev=664f06b4fb5d410f4aaf55f715d013016fc50a2c#664f06b4fb5d410f4aaf55f715d013016fc50a2c"
+source = "git+https://github.com/cortexkit/rune.git?rev=18fe331d61b3429b316a3d20451a68e17357b45f#18fe331d61b3429b316a3d20451a68e17357b45f"
 dependencies = [
  "ash",
  "blake3",
@@ -6802,7 +6837,7 @@ dependencies = [
 [[package]]
 name = "rune-mermaid"
 version = "0.0.1"
-source = "git+https://github.com/cortexkit/rune.git?rev=664f06b4fb5d410f4aaf55f715d013016fc50a2c#664f06b4fb5d410f4aaf55f715d013016fc50a2c"
+source = "git+https://github.com/cortexkit/rune.git?rev=18fe331d61b3429b316a3d20451a68e17357b45f#18fe331d61b3429b316a3d20451a68e17357b45f"
 dependencies = [
  "procwatch",
  "rune",
@@ -6812,12 +6847,12 @@ dependencies = [
 [[package]]
 name = "rune-motion"
 version = "0.1.0"
-source = "git+https://github.com/cortexkit/rune.git?rev=664f06b4fb5d410f4aaf55f715d013016fc50a2c#664f06b4fb5d410f4aaf55f715d013016fc50a2c"
+source = "git+https://github.com/cortexkit/rune.git?rev=18fe331d61b3429b316a3d20451a68e17357b45f#18fe331d61b3429b316a3d20451a68e17357b45f"
 
 [[package]]
 name = "rune-notify"
 version = "0.0.1"
-source = "git+https://github.com/cortexkit/rune.git?rev=664f06b4fb5d410f4aaf55f715d013016fc50a2c#664f06b4fb5d410f4aaf55f715d013016fc50a2c"
+source = "git+https://github.com/cortexkit/rune.git?rev=18fe331d61b3429b316a3d20451a68e17357b45f#18fe331d61b3429b316a3d20451a68e17357b45f"
 dependencies = [
  "async-channel",
  "async-io",
@@ -6838,7 +6873,7 @@ dependencies = [
 [[package]]
 name = "rune-paint"
 version = "0.0.1"
-source = "git+https://github.com/cortexkit/rune.git?rev=664f06b4fb5d410f4aaf55f715d013016fc50a2c#664f06b4fb5d410f4aaf55f715d013016fc50a2c"
+source = "git+https://github.com/cortexkit/rune.git?rev=18fe331d61b3429b316a3d20451a68e17357b45f#18fe331d61b3429b316a3d20451a68e17357b45f"
 dependencies = [
  "bytemuck",
  "half",
@@ -6849,7 +6884,7 @@ dependencies = [
 [[package]]
 name = "rune-present"
 version = "0.0.1"
-source = "git+https://github.com/cortexkit/rune.git?rev=664f06b4fb5d410f4aaf55f715d013016fc50a2c#664f06b4fb5d410f4aaf55f715d013016fc50a2c"
+source = "git+https://github.com/cortexkit/rune.git?rev=18fe331d61b3429b316a3d20451a68e17357b45f#18fe331d61b3429b316a3d20451a68e17357b45f"
 dependencies = [
  "bytemuck",
  "procwatch",
@@ -6862,7 +6897,7 @@ dependencies = [
 [[package]]
 name = "rune-preview"
 version = "0.0.1"
-source = "git+https://github.com/cortexkit/rune.git?rev=664f06b4fb5d410f4aaf55f715d013016fc50a2c#664f06b4fb5d410f4aaf55f715d013016fc50a2c"
+source = "git+https://github.com/cortexkit/rune.git?rev=18fe331d61b3429b316a3d20451a68e17357b45f#18fe331d61b3429b316a3d20451a68e17357b45f"
 dependencies = [
  "blake3",
  "libc",
@@ -6872,7 +6907,7 @@ dependencies = [
 [[package]]
 name = "rune-render"
 version = "0.0.1"
-source = "git+https://github.com/cortexkit/rune.git?rev=664f06b4fb5d410f4aaf55f715d013016fc50a2c#664f06b4fb5d410f4aaf55f715d013016fc50a2c"
+source = "git+https://github.com/cortexkit/rune.git?rev=18fe331d61b3429b316a3d20451a68e17357b45f#18fe331d61b3429b316a3d20451a68e17357b45f"
 dependencies = [
  "blake3",
  "bytemuck",
@@ -6898,7 +6933,7 @@ dependencies = [
 [[package]]
 name = "rune-spell"
 version = "0.0.1"
-source = "git+https://github.com/cortexkit/rune.git?rev=664f06b4fb5d410f4aaf55f715d013016fc50a2c#664f06b4fb5d410f4aaf55f715d013016fc50a2c"
+source = "git+https://github.com/cortexkit/rune.git?rev=18fe331d61b3429b316a3d20451a68e17357b45f#18fe331d61b3429b316a3d20451a68e17357b45f"
 dependencies = [
  "block2 0.6.2",
  "objc2-app-kit 0.3.2",
@@ -6912,7 +6947,7 @@ dependencies = [
 [[package]]
 name = "rune-staging"
 version = "0.0.1"
-source = "git+https://github.com/cortexkit/rune.git?rev=664f06b4fb5d410f4aaf55f715d013016fc50a2c#664f06b4fb5d410f4aaf55f715d013016fc50a2c"
+source = "git+https://github.com/cortexkit/rune.git?rev=18fe331d61b3429b316a3d20451a68e17357b45f#18fe331d61b3429b316a3d20451a68e17357b45f"
 dependencies = [
  "wgpu",
  "windows 0.62.2",
@@ -6921,7 +6956,7 @@ dependencies = [
 [[package]]
 name = "rune-taffy"
 version = "0.0.1"
-source = "git+https://github.com/cortexkit/rune.git?rev=664f06b4fb5d410f4aaf55f715d013016fc50a2c#664f06b4fb5d410f4aaf55f715d013016fc50a2c"
+source = "git+https://github.com/cortexkit/rune.git?rev=18fe331d61b3429b316a3d20451a68e17357b45f#18fe331d61b3429b316a3d20451a68e17357b45f"
 dependencies = [
  "stacker",
  "taffy",
@@ -6930,7 +6965,7 @@ dependencies = [
 [[package]]
 name = "rune-text"
 version = "0.0.1"
-source = "git+https://github.com/cortexkit/rune.git?rev=664f06b4fb5d410f4aaf55f715d013016fc50a2c#664f06b4fb5d410f4aaf55f715d013016fc50a2c"
+source = "git+https://github.com/cortexkit/rune.git?rev=18fe331d61b3429b316a3d20451a68e17357b45f#18fe331d61b3429b316a3d20451a68e17357b45f"
 dependencies = [
  "brotli-decompressor",
  "bytemuck",
@@ -6965,7 +7000,7 @@ dependencies = [
 [[package]]
 name = "rune-tiny-skia-path"
 version = "0.11.4"
-source = "git+https://github.com/cortexkit/rune.git?rev=664f06b4fb5d410f4aaf55f715d013016fc50a2c#664f06b4fb5d410f4aaf55f715d013016fc50a2c"
+source = "git+https://github.com/cortexkit/rune.git?rev=18fe331d61b3429b316a3d20451a68e17357b45f#18fe331d61b3429b316a3d20451a68e17357b45f"
 dependencies = [
  "arrayref",
  "bytemuck",
@@ -6975,7 +7010,7 @@ dependencies = [
 [[package]]
 name = "rune-transfer"
 version = "0.0.1"
-source = "git+https://github.com/cortexkit/rune.git?rev=664f06b4fb5d410f4aaf55f715d013016fc50a2c#664f06b4fb5d410f4aaf55f715d013016fc50a2c"
+source = "git+https://github.com/cortexkit/rune.git?rev=18fe331d61b3429b316a3d20451a68e17357b45f#18fe331d61b3429b316a3d20451a68e17357b45f"
 dependencies = [
  "arboard",
  "block2 0.6.2",
@@ -7168,7 +7203,7 @@ checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
 [[package]]
 name = "sctk-adwaita"
 version = "0.10.1"
-source = "git+https://github.com/cortexkit/rune.git?rev=664f06b4fb5d410f4aaf55f715d013016fc50a2c#664f06b4fb5d410f4aaf55f715d013016fc50a2c"
+source = "git+https://github.com/cortexkit/rune.git?rev=18fe331d61b3429b316a3d20451a68e17357b45f#18fe331d61b3429b316a3d20451a68e17357b45f"
 dependencies = [
  "ab_glyph",
  "log",
@@ -7272,16 +7307,16 @@ checksum = "8a7852d02fc848982e0c167ef163aaff9cd91dc640ba85e263cb1ce46fae51cd"
 
 [[package]]
 name = "sentences"
-version = "0.45.0"
-source = "git+https://github.com/cortexkit/alfonso-rules?rev=fc52152ab173c75a41f5aec7ef9ba202d3cfab19#fc52152ab173c75a41f5aec7ef9ba202d3cfab19"
+version = "0.51.0"
+source = "git+https://github.com/cortexkit/alfonso-rules?rev=63385ae2d9e4357b4cacc74c2a1f94a896402f41#63385ae2d9e4357b4cacc74c2a1f94a896402f41"
 dependencies = [
  "chrono",
 ]
 
 [[package]]
 name = "sentences-build"
-version = "0.45.0"
-source = "git+https://github.com/cortexkit/alfonso-rules?rev=fc52152ab173c75a41f5aec7ef9ba202d3cfab19#fc52152ab173c75a41f5aec7ef9ba202d3cfab19"
+version = "0.51.0"
+source = "git+https://github.com/cortexkit/alfonso-rules?rev=63385ae2d9e4357b4cacc74c2a1f94a896402f41#63385ae2d9e4357b4cacc74c2a1f94a896402f41"
 dependencies = [
  "fluent-syntax",
  "sentences",
@@ -7378,8 +7413,8 @@ dependencies = [
 
 [[package]]
 name = "service-answers"
-version = "0.45.0"
-source = "git+https://github.com/cortexkit/alfonso-rules?rev=fc52152ab173c75a41f5aec7ef9ba202d3cfab19#fc52152ab173c75a41f5aec7ef9ba202d3cfab19"
+version = "0.51.0"
+source = "git+https://github.com/cortexkit/alfonso-rules?rev=63385ae2d9e4357b4cacc74c2a1f94a896402f41#63385ae2d9e4357b4cacc74c2a1f94a896402f41"
 dependencies = [
  "serde",
  "serde_json",
@@ -7637,8 +7672,8 @@ dependencies = [
 
 [[package]]
 name = "speech-hints"
-version = "0.45.0"
-source = "git+https://github.com/cortexkit/alfonso-rules?rev=fc52152ab173c75a41f5aec7ef9ba202d3cfab19#fc52152ab173c75a41f5aec7ef9ba202d3cfab19"
+version = "0.51.0"
+source = "git+https://github.com/cortexkit/alfonso-rules?rev=63385ae2d9e4357b4cacc74c2a1f94a896402f41#63385ae2d9e4357b4cacc74c2a1f94a896402f41"
 dependencies = [
  "sentences",
  "serde",
@@ -8062,8 +8097,8 @@ dependencies = [
 
 [[package]]
 name = "tick-list"
-version = "0.45.0"
-source = "git+https://github.com/cortexkit/alfonso-rules?rev=fc52152ab173c75a41f5aec7ef9ba202d3cfab19#fc52152ab173c75a41f5aec7ef9ba202d3cfab19"
+version = "0.51.0"
+source = "git+https://github.com/cortexkit/alfonso-rules?rev=63385ae2d9e4357b4cacc74c2a1f94a896402f41#63385ae2d9e4357b4cacc74c2a1f94a896402f41"
 
 [[package]]
 name = "tiff"
@@ -9119,7 +9154,7 @@ dependencies = [
 [[package]]
 name = "wgpu-hal"
 version = "30.0.1"
-source = "git+https://github.com/cortexkit/rune.git?rev=664f06b4fb5d410f4aaf55f715d013016fc50a2c#664f06b4fb5d410f4aaf55f715d013016fc50a2c"
+source = "git+https://github.com/cortexkit/rune.git?rev=18fe331d61b3429b316a3d20451a68e17357b45f#18fe331d61b3429b316a3d20451a68e17357b45f"
 dependencies = [
  "android_system_properties",
  "arrayvec",
@@ -9747,7 +9782,7 @@ checksum = "d6bbff5f0aada427a1e5a6da5f1f98158182f26556f345ac9e04d36d0ebed650"
 [[package]]
 name = "winit"
 version = "0.30.13"
-source = "git+https://github.com/cortexkit/rune.git?rev=664f06b4fb5d410f4aaf55f715d013016fc50a2c#664f06b4fb5d410f4aaf55f715d013016fc50a2c"
+source = "git+https://github.com/cortexkit/rune.git?rev=18fe331d61b3429b316a3d20451a68e17357b45f#18fe331d61b3429b316a3d20451a68e17357b45f"
 dependencies = [
  "ahash",
  "android-activity",

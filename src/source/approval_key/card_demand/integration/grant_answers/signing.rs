@@ -117,7 +117,7 @@ fn allow_waits_for_the_persons_check_then_sends_one_signed_answer_to_the_filing_
     let prompt = prompt(&mut w);
     a.reply_when(ANSWER, json!({}), approved_here());
     press(&mut w, "permission-answer-1");
-    w.until("the key store's check", |_| prompt.asked() == 1);
+    w.until("the key store’s check", |_| prompt.asked() == 1);
     assert!(prompt.asked.lock().unwrap()[0] == confirmation());
 
     // While the person is asked, nothing is sent and the review offers
@@ -176,7 +176,7 @@ fn focus_moving_to_the_systems_prompt_or_another_app_and_back_keeps_the_allow() 
     let prompt = prompt(&mut w);
     a.reply_when(ANSWER, json!({}), approved_here());
     press(&mut w, "permission-answer-1");
-    w.until("the key store's check", |_| prompt.asked() == 1);
+    w.until("the key store’s check", |_| prompt.asked() == 1);
     // The system's prompt takes focus from this window, and gives it back.
     w.rt.update(|s, tx| crate::windows::focus(s, false, tx));
     w.rt.frame(0.);
@@ -205,7 +205,7 @@ fn another_window_becoming_active_while_signing_cancels_and_returning_sends_noth
         other = s.windows.number(Some(OTHER));
     });
     press(&mut w, "permission-answer-1");
-    w.until("the key store's check", |_| prompt.asked() == 1);
+    w.until("the key store’s check", |_| prompt.asked() == 1);
     status_is(&mut w, Status::Waiting);
 
     // The other window becomes active, then this one again, all while the
@@ -235,7 +235,7 @@ fn a_cover_while_signing_discards_the_signature_even_once_it_is_back() {
     a.reply_when(ANSWER, json!({}), approved_here());
     let before = drawn(w.state()).unwrap();
     press(&mut w, "permission-answer-1");
-    w.until("the key store's check", |_| prompt.asked() == 1);
+    w.until("the key store’s check", |_| prompt.asked() == 1);
     status_is(&mut w, Status::Waiting);
 
     // The signature comes back to the app's inbox; the cover comes before
@@ -273,7 +273,7 @@ fn a_check_that_cannot_be_asked_says_so_and_offers_fresh_rows() {
     let prompt = prompt(&mut w);
     let before = drawn(w.state()).unwrap();
     press(&mut w, "permission-answer-1");
-    w.until("the key store's check", |_| prompt.asked() == 1);
+    w.until("the key store’s check", |_| prompt.asked() == 1);
     prompt.answer(CheckOutcome::Unavailable);
     fresh_rows_saying(&mut w, &before, Status::CantConfirm);
     w.rt.frame(0.);
@@ -290,7 +290,7 @@ fn a_declined_check_or_a_signer_that_panics_sends_nothing_and_offers_fresh_rows(
     let prompt = prompt(&mut w);
     let before = drawn(w.state()).unwrap();
     press(&mut w, "permission-answer-1");
-    w.until("the key store's check", |_| prompt.asked() == 1);
+    w.until("the key store’s check", |_| prompt.asked() == 1);
     status_is(&mut w, Status::Waiting);
     prompt.answer(CheckOutcome::CancelledOrDeclined);
     fresh_rows(&mut w, &before);

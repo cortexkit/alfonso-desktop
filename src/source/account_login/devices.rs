@@ -23,6 +23,7 @@ pub(crate) struct Driver {
     listed_account: Option<String>,
     app_account: Option<String>,
     last: Option<f64>,
+    answered: bool,
     reading: bool,
     dirty: bool,
     unsupported_version: Option<Vec<u8>>,
@@ -51,6 +52,11 @@ enum Unread {
 pub(super) struct Answer {
     version: Option<Vec<u8>>,
     read: Result<Read, Unread>,
+}
+
+/// A window that cannot run the account command won't receive these extra rows.
+pub(crate) fn opening_ready(s: &App) -> bool {
+    s.panes.computers.account_computers.answered || !may_start(s)
 }
 
 pub(super) fn changed(s: &mut App) {
@@ -180,6 +186,7 @@ pub(super) fn take(s: &mut App, answer: Answer) -> bool {
     let state = Shown::quiet(&mut s.panes.computers);
     let held = &mut state.account_computers;
     held.reading = false;
+    let first = !std::mem::replace(&mut held.answered, true);
     #[cfg(test)]
     if let Some(script) = &mut held.script {
         script.replies += 1;
@@ -207,7 +214,7 @@ pub(super) fn take(s: &mut App, answer: Answer) -> bool {
     }
     // A read that failed for the moment keeps the rows that stand there.
     if !answer.read.as_ref().is_ok_and(Read::settles) {
-        return false;
+        return first;
     }
     held.listed_account = match &answer.read {
         Ok(Read::Listed { account, .. }) => Some(account.clone()),
@@ -218,7 +225,7 @@ pub(super) fn take(s: &mut App, answer: Answer) -> bool {
         |read| account_only::rows(read, state.account.account_id()),
     );
     if held.rows == rows {
-        return false;
+        return first;
     }
     s.panes.computers.account_computers.rows = rows;
     true

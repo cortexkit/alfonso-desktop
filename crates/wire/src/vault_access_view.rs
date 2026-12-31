@@ -18,7 +18,7 @@ pub const SAME_APPROVAL: &str = "Sends the same approval again";
 pub const GRANTS: &str = "It will be able to:";
 pub const ZERO: &str = "It asks for no access. You can give it access later.";
 pub const NOT_VAULT_HOME: &str =
-    "This request didn't come from the computer that holds your vault.";
+    "This request didn’t come from the computer that holds your vault.";
 pub const KIND: &str = "vault_access";
 pub const SHOW_ALL: &str = "Show all";
 const CODE_NAME_LIMIT: usize = 120;

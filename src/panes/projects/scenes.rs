@@ -601,7 +601,7 @@ fn selected_monorepo(s: &mut App) -> Pack {
         "publisher":{"scope":"@sam-example"},"used_by":{"agents":[],"projects":[],"computer":[]},
         "pinned":true,"here":"active","memory_profile":{"role":"project",
         "serves":[rules::SOFTWARE],"default_for":[],
-        "summary":"For big repositories: each package has its own memories, so facts about one don't bury another's."}});
+        "summary":"For big repositories: each package has its own memories, so facts about one don’t bury another’s."}});
     let reply = json!({"result": {"packages": [row]}});
     let mut added = alfonso_core::wire::projects::kinds::installed_reply(
         &serde_json::to_vec(&reply).expect("the scene's row"),
@@ -804,7 +804,7 @@ fn listing(long: bool, two_unapproved: bool, extra: usize) -> Listing {
             "unapproved"
         };
         json!({"root":text(path), "approval":{"state":state}, "remotes":remote.map(|remote| vec![json!({"url":text(remote)})]),
-            "reason":(long && !approved).then(|| text("The system couldn't find the folder at "))})
+            "reason":(long && !approved).then(|| text("The system couldn’t find the folder at "))})
     };
     let mut notes = vec![root("~/Work/side/field-notes", false, None)];
     if two_unapproved {

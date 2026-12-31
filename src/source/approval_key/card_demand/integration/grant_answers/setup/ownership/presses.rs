@@ -9,7 +9,7 @@ use crate::source::approval_key::card_demand::integration::grant_answers::{
 };
 
 fn begin(w: &mut Window) -> String {
-    w.until("the review's footer painted Set up", |s| {
+    w.until("the review’s footer painted Set up", |s| {
         input::button_key(s, Some(RowAction::SetUp)).is_some()
     });
     input::button_key(w.state(), Some(RowAction::SetUp)).expect("Set up drawn")
@@ -149,7 +149,7 @@ fn grant_setup_held_pointer_cannot_follow_a_replaced_action_back_to_setup() {
 
     there.replace_with_refusal(PAIRED, json!({}), REFUSAL);
     w.rt.update(|s, _| assert!(refresh(s, Some(A), false)));
-    w.until("Check again takes the primary action's place", |s| {
+    w.until("Check again takes the primary action’s place", |s| {
         matches!(setup(s), Some(Setup::CheckAgain(_)))
     });
     there.replace_reply_when(PAIRED, json!({}), &off());
@@ -238,7 +238,7 @@ fn grant_setup_key_one_starts_setup_tab_return_cancels_and_key_two_only_declines
     settle_gate(&mut w);
 
     keyboard::physical_number(&mut w, '1');
-    w.until("setup's first call reached Connected Devices", |_| {
+    w.until("setup’s first call reached Connected Devices", |_| {
         daemon.calls().contains(&CONFIRM.into())
     });
     daemon.release();
@@ -416,7 +416,7 @@ fn grant_setup_key_work_still_queued_when_the_answer_slot_is_free_does_not_start
         lost_answer::phase(s) == Some(SlotPhase::Free)
     });
     drop(turn);
-    w.until("the retired attempt's key work settles", |s| {
+    w.until("the retired attempt’s key work settles", |s| {
         !keys(s).rules_write_pending(A)
     });
     let (observed, _) = store::look(&store::Store::default(), &opener);

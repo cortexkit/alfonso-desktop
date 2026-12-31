@@ -180,7 +180,7 @@ fn same(read: &KeptVersion, draft: &EditDraft) -> bool {
 async fn run() -> Step<()> {
     let consumer = connect_daemon()
         .await
-        .map_err(|error| format!("the daemon can't be reached: {error}"))?;
+        .map_err(|error| format!("the daemon can’t be reached: {error}"))?;
     let asked = installed();
     let reply = send(&consumer, asked.op(), asked.params())
         .await
@@ -253,10 +253,10 @@ async fn steps(it: &mut Try) -> Step<()> {
         extends: Some(base.clone()),
         flows: lists.flows().expect("known lists").to_vec(),
         options: Vec::new(),
-        prompt: "Keep the garden's records in order.".into(),
+        prompt: "Keep the garden’s records in order.".into(),
         skills: lists.skills().expect("known lists").to_vec(),
         slug: slug("new"),
-        summary: "Keeps the garden's records.".into(),
+        summary: "Keeps the garden’s records.".into(),
         title: "Clio try".into(),
     };
     let key = it.key();
@@ -291,7 +291,7 @@ async fn steps(it: &mut Try) -> Step<()> {
     }
     let mut draft = with_lists(EditDraft::of(kept.base()), &lists);
     draft.title = "Clio try, changed".into();
-    draft.summary = "Keeps the garden's records and its calendar.".into();
+    draft.summary = "Keeps the garden’s records and its calendar.".into();
     draft.prompt.push_str("\n\nWrite dates in full.");
     let key = it.key();
     let edit = Edit::new(kept.base(), &draft, Some(&it.selection), key)
@@ -343,7 +343,7 @@ async fn steps(it: &mut Try) -> Step<()> {
     check(same(&copy, &draft), "it reads back as it was changed")?;
     check(
         copy.base().body().unshown == source.body().unshown,
-        "and keeps what the pages don't show",
+        "and keeps what the pages don’t show",
     )?;
 
     println!("Fork of a private persona, as it is");

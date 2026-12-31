@@ -195,13 +195,64 @@ fn allow_by_hand(way: Way) -> (Took, usize, Vec<Value>) {
     press_answer(&mut w, 0, way, true);
     let took = took(&mut w);
     if !took.passed.is_empty() {
-        w.until("the key store's check", |_| prompt.asked() == 1);
+        w.until("the key store’s check", |_| prompt.asked() == 1);
         prompt.answer(CheckOutcome::Approved);
         w.until("the accepted answer closes the review", |s| {
             opened_serial(s) == 0
         });
     }
     (took, prompt.asked(), unsigned(answers(&a)))
+}
+
+#[test]
+fn quick_double_allow_waits_for_a_quiet_keyboard_and_answers_once() {
+    let (mut w, a) = allow_offered();
+    let prompt = prompt(&mut w);
+    checking(&mut w, None);
+    a.reply_when(ANSWER, json!({}), approved_here());
+
+    let played = crate::source::approval_key::keyboard::Played::new();
+    w.rt.update(|s, _| {
+        s.data.approval_keys.store.played_keyboard = Some(played.keyboard.clone());
+    });
+
+    physical_number(&mut w, '1');
+    until_without_sleep(&mut w, "the first key’s quiet time", |_| {
+        played.waiting_until(400) || prompt.asked() > 0
+    });
+    assert_eq!(
+        prompt.asked(),
+        0,
+        "the first key must not open the prompt yet"
+    );
+
+    played.at(80);
+    physical_number(&mut w, '1');
+    until_without_sleep(&mut w, "the second key’s quiet time", |_| {
+        played.waiting_until(480) || prompt.asked() > 0
+    });
+    assert_eq!(prompt.asked(), 0, "the second key restarts the quiet time");
+    assert!(answers(&a).is_empty());
+    assert_eq!(kinds(&took(&mut w)), ["grant.answer"]);
+
+    played.at(480);
+    until_without_sleep(&mut w, "the key store’s check", |_| prompt.asked() == 1);
+    prompt.answer(CheckOutcome::Approved);
+    until_without_sleep(&mut w, "the accepted answer closes the review", |s| {
+        opened_serial(s) == 0
+    });
+    assert_eq!(prompt.asked(), 1);
+    assert_eq!(unsigned(answers(&a)).len(), 1);
+}
+
+#[track_caller]
+fn until_without_sleep(w: &mut Window, what: &str, ready: impl Fn(&App) -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while !ready(w.state()) {
+        assert!(Instant::now() < deadline, "never saw {what}");
+        w.rt.frame(0.);
+        std::thread::yield_now();
+    }
 }
 
 #[test]

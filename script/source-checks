@@ -3,8 +3,9 @@
 # palette, sizes from the scale, avatars are drawn at the sizes they are
 # rendered at, the wall clock is read only where it is listed, the approval
 # key signs only for the listed jobs, every recorded sample a test names
-# is there, HTTPS clients use the app's certificate check, and nothing that is
-# shipped is built with what only tests use.
+# is there, the app's sentences have the curly apostrophe, HTTPS clients use the
+# app's certificate check, and nothing that is shipped is built with what only
+# tests use.
 #
 #   script/source-checks
 #
@@ -55,6 +56,8 @@ while IFS= read -r name; do
 done < <(cat $(git ls-files -- '*.rs') | tr -d '\n' |
     grep -oE 'fixture(_bytes)?!\([[:space:]]*"[^"]+"' | sed -E 's/.*"([^"]+)"/\1/' | sort -u)
 [[ "$missing" == 0 ]] || exit 1
+
+script/apostrophes.py
 
 # The cortexkit-fed-client library still enables reqwest's built-in roots through
 # Cargo feature unification. Keep Alfonso's own clients behind the two TLS

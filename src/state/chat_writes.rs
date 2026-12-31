@@ -170,7 +170,20 @@ pub(super) fn guarded_retry(
     chat: &Key,
     id: &str,
 ) -> Result<Option<Selection>, ()> {
-    let original = held(data, id);
+    guarded_retry_in(data, &data.outbox, agent, chat, id, || {
+        data.chat_model_inputs(agent).0.cloned()
+    })
+}
+
+pub(crate) fn guarded_retry_in(
+    data: &Data,
+    outbox: &outbox::Outbox,
+    agent: &str,
+    chat: &Key,
+    id: &str,
+    model: impl FnOnce() -> Option<Selection>,
+) -> Result<Option<Selection>, ()> {
+    let original = outbox.sent.iter().find(|sent| sent.id == id);
     let follow = data.retry_chat(chat);
     if let Some(model) = original.and_then(outbox::Sent::replacing_on) {
         return follow
@@ -189,11 +202,7 @@ pub(super) fn guarded_retry(
         return Ok(None);
     }
     let list = follow.ok_or(())?.held();
-    if data
-        .outbox
-        .for_agent(agent)
-        .any(|s| s.replacing() == Some(id))
-    {
+    if outbox.for_agent(agent).any(|s| s.replacing() == Some(id)) {
         return Err(());
     }
     if !outbox::QuotaRetry::supported(list) {
@@ -210,7 +219,7 @@ pub(super) fn guarded_retry(
     {
         return Err(());
     }
-    data.chat_model_inputs(agent).0.cloned().map(Some).ok_or(())
+    model().map(Some).ok_or(())
 }
 
 /// Whether the chat says about its sender whether it takes a refused message
@@ -293,7 +302,7 @@ fn listed_send(data: &Data, agent: &str, chat: &Key, id: &str, now: i64) -> Opti
     })
 }
 
-fn retry_operation(send: Operation, previous: &str, model: &Selection) -> Operation {
+pub(crate) fn retry_operation(send: Operation, previous: &str, model: &Selection) -> Operation {
     Operation {
         kind: "session.retry_unsent",
         target: send.target,
@@ -1254,7 +1263,7 @@ impl App {
 
     /// Asks the chat to let go of message `id`. If that fails, the message says
     /// so, and only another press asks again.
-    fn send_take_back(&mut self, chat: &Key, id: &str) {
+    pub(crate) fn send_take_back(&mut self, chat: &Key, id: &str) {
         self.data.chat_not_deleted.remove(id);
         let Some(live) = crate::shown::Shown::quiet(&mut self.live).as_ref() else {
             return;
@@ -1266,6 +1275,15 @@ impl App {
             chat,
             vec![message.clone()],
             move |data, taken| {
+                #[cfg(test)]
+                if alfonso_core::wire::quick_chat::listed_computer(&of).is_some()
+                    && let Ok(gone) = &taken
+                {
+                    data.quick_sessions
+                        .chats
+                        .take_back_answers
+                        .push(gone.clone());
+                }
                 if let Err(failure) = taken {
                     let why = data.chat_failure_words(&of, &failure);
                     data.chat_not_deleted.insert(name, why);

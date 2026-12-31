@@ -117,6 +117,8 @@ pub struct Ended {
     /// before the update. No failure: the run still ends `updated`. Empty
     /// from a `ck` that doesn't send the list.
     pub not_running: Vec<NotRunning>,
+    /// What the update couldn't finish by itself. No failure either.
+    pub still_to_do: Vec<StillToDo>,
     /// `Some(Protection::On)` only when this run turned settings protection
     /// on. Absent otherwise and from a `ck` that doesn't say, and a state the
     /// app can't read reads as none rather than costing the whole ending.
@@ -133,12 +135,30 @@ pub struct NotRunning {
     pub sentence: String,
 }
 
+/// Something the update couldn't do by itself, such as giving Chrome the new
+/// version of its extension. It is no failure and no new version. `code` is
+/// left out because it is open: the sentence says what to do for all of them.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct StillToDo {
+    pub name: String,
+    pub sentence: String,
+}
+
+/// The rows of `ck`'s list `still_to_do`, from a run's end or a check. It is
+/// absent when nothing is left, and a row that can't be read falls away alone.
+pub fn still_to_do(list: Option<&Value>) -> Vec<StillToDo> {
+    let rows = list.and_then(Value::as_array).into_iter().flatten();
+    rows.filter_map(|row| serde_json::from_value::<StillToDo>(row.clone()).ok())
+        .filter(|row| !row.sentence.trim().is_empty())
+        .collect()
+}
+
 impl Ended {
     /// Reads the member of the stream's last line. The result decides
     /// everything the person is told, so without one there is no ending.
     /// The app's version, the lists of parts that wait for approval or don't
-    /// run, and settings protection only add notes: one that can't be read
-    /// falls away alone.
+    /// run, what is still to do, and settings protection only add notes: one
+    /// that can't be read falls away alone.
     pub(super) fn read(value: Value) -> Option<Self> {
         Some(Self {
             result: serde_json::from_value(value.get("result")?.clone()).ok()?,
@@ -157,6 +177,7 @@ impl Ended {
                 .get("not_running")
                 .and_then(|rows| serde_json::from_value(rows.clone()).ok())
                 .unwrap_or_default(),
+            still_to_do: still_to_do(value.get("still_to_do")),
             settings_protection: value
                 .get("settings_protection")
                 .and_then(super::members::protection_of),

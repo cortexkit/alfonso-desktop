@@ -237,7 +237,7 @@ impl Driver {
                             }
                         },
                         Err(error) if whose != For::Page => {
-                            whose.log("planning a program's entry", &error);
+                            whose.log("planning a program’s entry", &error);
                             save::plan_answer(Err(&error))
                         }
                         Err(error) => planned_error(error),
@@ -285,7 +285,7 @@ async fn shows(
             .config_show(module.clone(), None, None)
             .await
             .map_err(|error| {
-                whose.log(&format!("reading {module}'s settings"), &error);
+                whose.log(&format!("reading {module}’s settings"), &error);
                 said(&error)
             })?;
         let show = show_of(reply).map_err(|error| {
@@ -569,7 +569,7 @@ mod tests {
     fn a_plan_that_may_have_arrived_is_lost_and_one_that_never_left_failed() {
         for error in [
             CallError::OutcomeUnknown("no answer".into()),
-            CallError::NotSent("the answer couldn't be read".into()),
+            CallError::NotSent("the answer couldn’t be read".into()),
         ] {
             assert_eq!(planned_error(error), Planned::Lost);
         }

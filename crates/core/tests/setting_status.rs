@@ -225,7 +225,7 @@ fn assert_snapshot(keys: &RecordSet, reply: &Value) -> Snapshot {
 #[test]
 fn setting_status_replays_v13_reads_and_watch_frames() {
     let vectors: Value = serde_json::from_str(include_str!(
-        "../../../fixtures/fleet-record-status-v1.3-pretag/cases.json"
+        "../../../fixtures/fleet-record-status-v1.3/cases.json"
     ))
     .unwrap();
     let mut replies = 0;

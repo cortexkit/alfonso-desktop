@@ -11,6 +11,7 @@ use crate::doctor::check::{
     Advice, CheckEnd, CheckGroups, CheckOutcome, CheckState, Finding, FixClass, Group,
     GroupOutcome, GroupStatus, NoSelection, Section, Severity,
 };
+use crate::visible_text;
 
 pub mod fix;
 pub mod talk;
@@ -56,6 +57,9 @@ pub enum CalledFrom {
         at: Option<String>,
     },
     CantReach,
+    DamagedRead {
+        page: &'static str,
+    },
 }
 
 impl CalledFrom {
@@ -72,9 +76,10 @@ impl CalledFrom {
                 "Called from your message to {alfonso}, which this computer refused."
             )),
             Self::CantReach => Some(
-                "Called from the notice that Alfonso can't reach CortexKit on this computer."
+                "Called from the notice that Alfonso can’t reach CortexKit on this computer."
                     .into(),
             ),
+            Self::DamagedRead { page } => Some(format!("Called from {page}.")),
         }
     }
 
@@ -85,6 +90,7 @@ impl CalledFrom {
                 "This is why your message to {alfonso} was refused."
             )),
             Self::CantReach => Some("This is why Alfonso shows nothing.".into()),
+            Self::DamagedRead { .. } => None,
         }
     }
 }
@@ -128,11 +134,27 @@ pub struct Card {
     pub key: String,
     pub mark: Mark,
     pub sentence: String,
+    pub detail: Option<String>,
     pub explanation: Option<String>,
+    pub steps: Vec<String>,
     pub commands: Vec<Advice>,
     // The class is present only when the reader can build a safe selection.
     pub fix_class: Option<FixClass>,
     pub fix_note: Option<String>,
+}
+
+impl Card {
+    pub fn terminal_instruction(&self) -> Option<&'static str> {
+        match self.steps.len() {
+            0 => None,
+            1 => Some("Run this in a terminal:"),
+            _ => Some("Run these in a terminal, one after the other:"),
+        }
+    }
+}
+
+pub fn command_copyable(value: &str) -> bool {
+    visible_text::plain(value, false) == value
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -227,8 +249,8 @@ pub struct View {
 /// What the app says when the installed `ck` isn't where it looks, and when
 /// it is but the system wouldn't start it.
 pub const NOT_FOUND: &str =
-    "CortexKit's ck program isn't on this computer where Alfonso looks for it.";
-pub const CANT_START: &str = "CortexKit's ck program is on this computer but couldn't be started.";
+    "CortexKit’s ck program isn’t on this computer where Alfonso looks for it.";
+pub const CANT_START: &str = "CortexKit’s ck program is on this computer but couldn’t be started.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StartFailure<'a> {
@@ -471,12 +493,17 @@ fn card(finding: &Finding, from: &CalledFrom) -> Card {
             Severity::Warning => Mark::Warning,
             Severity::Info | Severity::Other(_) => Mark::Info,
         },
-        sentence: finding.sentence.clone(),
+        sentence: visible_text::plain(&finding.sentence, false),
+        detail: finding
+            .detail
+            .as_ref()
+            .map(|text| visible_text::plain(text, true)),
         explanation: if finding.explains_from == Some(true) {
             from.explanation()
         } else {
             None
         },
+        steps: finding.commands.clone().unwrap_or_default(),
         commands: finding.next.clone().unwrap_or_default(),
         fix_class,
         fix_note,
@@ -553,9 +580,9 @@ fn group_results(groups: &CheckGroups, report: Option<&CheckEnd>, from: &CalledF
         rows.push(Row::Fold(FoldRow {
             kind: Fold::NotChecked,
             quiet: if not_checked.len() == 1 {
-                "1 part couldn't be checked.".into()
+                "1 part couldn’t be checked.".into()
             } else {
-                format!("{} parts couldn't be checked.", not_checked.len())
+                format!("{} parts couldn’t be checked.", not_checked.len())
             },
             lines: not_checked,
         }));

@@ -66,6 +66,19 @@ pub(super) fn joining(s: &App) -> Option<Joining> {
     Some(joining)
 }
 
+pub(super) fn opening_ready(s: &App) -> bool {
+    let account = &s.panes.computers.account;
+    if account.ended.is_some() || !account.expects_opening_state() {
+        return true;
+    }
+    match joining(s) {
+        None | Some(Joining::Sending | Joining::Installing) => false,
+        Some(Joining::Joined { computers }) => computers.is_some(),
+        Some(Joining::Approving { own: Some(_), .. }) => super::approvals_answered(s),
+        Some(_) => true,
+    }
+}
+
 fn same_account_here(s: &App) -> bool {
     let Some(wanted) = s.panes.computers.account.pending_account_id() else {
         return false;
@@ -153,7 +166,7 @@ pub(super) fn area(s: &InWindow, pane: u64, list: &[Candidate]) -> Option<El> {
     }
     let pair = active_pair(s, list);
     let (targets, first) = if pair.is_none() {
-        (pairable(s, list), unpaired(s, list))
+        (addable(s, list), unpaired(s, list))
     } else {
         (vec![], vec![])
     };
@@ -165,7 +178,15 @@ pub(super) fn area(s: &InWindow, pane: u64, list: &[Candidate]) -> Option<El> {
         &targets,
         &first,
         &s.data.computers,
-    );
+    )
+    .or_else(|| {
+        let mut closed = pair.is_none().then(|| pairable(s, list))?.into_iter();
+        let only = closed.next().filter(|_| closed.next().is_none())?;
+        Some(rules::gain_after_allowing(
+            super::called(s, &only.fingerprint),
+            local_name(s),
+        ))
+    });
     // The one-step card, when offered, replaces the offer to pair with a
     // single computer; each computer's row still offers that.
     let one_step = pair
@@ -374,6 +395,52 @@ pub(super) fn pairable<'a>(s: &App, list: &'a [Candidate]) -> Vec<&'a Candidate>
                 && offer_pair(s, &c.fingerprint)
         })
         .collect()
+}
+
+/// Those of [`pairable`] that a press can pair this app with: the others said
+/// that they take no apps from this computer.
+pub(super) fn addable<'a>(s: &App, list: &'a [Candidate]) -> Vec<&'a Candidate> {
+    let mut computers = pairable(s, list);
+    computers.retain(|computer| !takes_no_apps(s, &computer.fingerprint));
+    computers
+}
+
+/// Whether the computer `id` said that it takes no apps from this one.
+fn takes_no_apps(s: &App, id: &str) -> bool {
+    cards::details(s.data.computers.inventory.as_ref(), id)
+        .is_some_and(|device| device.refuses_to_add(Class::App))
+}
+
+/// The Computers card's pairing targets once the app is in its account and
+/// the account list has been read.
+pub(in crate::panes) fn pairable_in_account(s: &App) -> Vec<&Candidate> {
+    let preview = s.panes.computers.desktop.preview.as_ref();
+    let joined = if let Some(preview) = preview {
+        matches!(
+            preview.joining,
+            Joining::Joined {
+                computers: Some(Ok(_))
+            }
+        )
+    } else {
+        let account = &s.panes.computers.account;
+        account.ended.is_none()
+            && matches!(
+                account.joining(None),
+                Some(Joining::Joined {
+                    computers: Some(Ok(_))
+                })
+            )
+    };
+    // Without an account, changes to the computer list cannot change the notice.
+    // Don't read it here: such changes would rebuild Permissions for no reason.
+    if !joined {
+        return Vec::new();
+    }
+    let Some(Ok(list)) = s.data.computers.read.as_ref() else {
+        return Vec::new();
+    };
+    pairable(s, &list.devices)
 }
 
 /// The computers this one has to be paired with before the app can show their
@@ -766,14 +833,17 @@ pub(super) fn on_computer(s: &InWindow, pane: u64, id: &str, name: &str) -> Opti
         return Some(line(rules::pairing_row(name), 12., REGULAR, p.ink_3).wrap_anywhere());
     }
     offer_pair(s, id).then(|| {
-        group()
-            .child(row_words(rules::not_paired(name), p))
-            .children(
-                account
-                    .pairing
-                    .is_none()
-                    .then(|| button_el(pane, rules::PAIR, Some(id), p, preview.is_none())),
-            )
+        let closed = takes_no_apps(s, id);
+        let words = if closed {
+            let how = rules::takes_no_apps(name, local_name(s));
+            format!("{} {how}", rules::not_paired(name))
+        } else {
+            rules::not_paired(name)
+        };
+        group().child(row_words(words, p)).children(
+            (account.pairing.is_none() && !closed)
+                .then(|| button_el(pane, rules::PAIR, Some(id), p, preview.is_none())),
+        )
     })
 }
 
@@ -969,7 +1039,7 @@ pub(super) fn key(s: &mut App, pane: u64, name: &str, tx: &mut Tx) -> bool {
         s.begin_account_leave(pane, true, press, tx);
     } else {
         let target = if action == Action::Pair {
-            let targets = pairable(s, list);
+            let targets = addable(s, list);
             let target = match targets.as_slice() {
                 [only] => Some(only.fingerprint.as_str()),
                 _ => super::cursor_computer(s, tx.window_key(), pane)
@@ -979,6 +1049,7 @@ pub(super) fn key(s: &mut App, pane: u64, name: &str, tx: &mut Tx) -> bool {
                     .filter(|id| {
                         super::visible_open(s, tx.window_key(), pane) == Some(*id)
                             && offer_pair(s, id)
+                            && !takes_no_apps(s, id)
                     }),
             };
             let Some(target) = target else {
@@ -991,6 +1062,21 @@ pub(super) fn key(s: &mut App, pane: u64, name: &str, tx: &mut Tx) -> bool {
         act(s, pane, action, target.as_deref(), true, tx);
     }
     true
+}
+
+/// Shows the ways to sign in where nobody has begun yet. It changes nothing
+/// outside this app.
+pub(super) fn start_choosing(s: &mut App, window: impl Which) -> bool {
+    let begins = !s.windows.get(window).gate.looks_only()
+        && s.panes.computers.desktop.preview.is_none()
+        && s.panes.computers.account.ended.is_none()
+        && !s.panes.computers.account.checking_key_store()
+        && deletion::signing_in(s).is_none()
+        && matches!(joining(s), Some(Joining::NotJoined { .. }));
+    if begins {
+        s.panes.computers.account.choose();
+    }
+    begins
 }
 
 /// A press of `action`, by pointer or (`key`) by its pane key, for the
@@ -1334,7 +1420,7 @@ fn start_pair(s: &mut App, which: impl Which, pane: u64, id: &str, press: Press)
         Some("the account library gave no key for this app".to_owned())
     } else if computer.state != "paired" {
         Some(format!(
-            "this computer isn't paired with it (its state is {:?})",
+            "this computer isn’t paired with it (its state is {:?})",
             computer.state
         ))
     } else if s.panes.computers.adding_open(&s.data.remote_pairing) {
@@ -1414,7 +1500,13 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
         let state = &mut s.panes.computers.desktop;
         state.asks = asks;
         state.field = match asks {
-            Some(Asks::Address) => TextEdit::new(&state.address),
+            // The address of the last try stands there to be corrected, and is
+            // selected, so that typing another one replaces it.
+            Some(Asks::Address) => {
+                let mut address = TextEdit::new(&state.address);
+                address.set_selection(0, state.address.len());
+                address
+            }
             _ => TextEdit::new(""),
         };
         changed = true;

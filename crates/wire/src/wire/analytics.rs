@@ -125,6 +125,7 @@ pub struct Reset {
 /// failures so the eventual view can choose words without parsing a message.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Failure {
+    Damaged(super::DamagedRead),
     Refused {
         code: String,
         message: String,
@@ -136,6 +137,9 @@ pub enum Failure {
 
 impl Failure {
     pub fn from_call(error: &CallError) -> Self {
+        if let Some(damage) = super::DamagedRead::from_call("astrocyte", error) {
+            return Self::Damaged(damage);
+        }
         match error {
             CallError::Module(refusal) => Self::Refused {
                 code: refusal.code.clone(),
@@ -145,6 +149,13 @@ impl Failure {
             // Scoped reports and quota history return this error directly
             // to the pane. Keep transport details in the connection log.
             other => Self::Transport(super::out_of_reach("astrocyte", other)),
+        }
+    }
+
+    pub fn damage(&self) -> Option<&super::DamagedRead> {
+        match self {
+            Self::Damaged(damage) => Some(damage),
+            _ => None,
         }
     }
 }

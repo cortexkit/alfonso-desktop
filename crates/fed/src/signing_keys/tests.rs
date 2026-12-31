@@ -226,7 +226,7 @@ async fn the_recorded_lists_verify_with_their_own_root_only() {
         assert!(keys.stored().await.is_none());
         assert_eq!(
             said.as_deref(),
-            Some("the list doesn't verify (wrong_root)")
+            Some("the list doesn’t verify (wrong_root)")
         );
     }
 }
@@ -246,7 +246,7 @@ async fn an_older_list_never_replaces_a_newer_one() {
         (2, None),
         (
             2,
-            Some("the service's list doesn't follow the last (older_list)"),
+            Some("the service’s list doesn’t follow the last (older_list)"),
         ),
         (2, Some("away")),
         (3, None),

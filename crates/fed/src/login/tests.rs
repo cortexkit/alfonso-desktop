@@ -467,6 +467,40 @@ async fn retry_after_header_is_the_429_wait() {
     server.await.unwrap();
 }
 
+/// A typing mistake says so: before anything is sent where the app can tell,
+/// and by the same words where only the service could.
+#[tokio::test]
+async fn a_mistyped_address_is_named_as_the_reason() {
+    let (client, server) = replay(post_reply(
+        "/v1/login/email/start",
+        &format!(r#"{{"email":"{EMAIL}"}}"#),
+        400,
+        r#"{"error":"bad_request"}"#,
+    ))
+    .await;
+    // The replay answers one request, so these must not have sent any.
+    for typed in [
+        "",
+        "ada",
+        "ada@",
+        "@example.com",
+        "a@b@c",
+        "ada b@example.com",
+    ] {
+        let error = client.start_typed_email(typed).await.unwrap_err();
+        assert!(matches!(error, LoginError::NotAnAddress), "{typed}");
+    }
+    let refused = client
+        .start_typed_email(&format!(" {EMAIL} "))
+        .await
+        .unwrap_err();
+    server.await.unwrap();
+    assert_eq!(
+        crate::desktop::login_words(&refused),
+        "That doesn’t look like an email address."
+    );
+}
+
 /// An earlier mail to the address came back, so no code can be sent there.
 #[tokio::test]
 async fn an_address_that_mail_cant_reach_is_named_as_the_reason() {

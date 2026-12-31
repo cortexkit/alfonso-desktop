@@ -244,6 +244,8 @@ pub(super) struct Here<'a> {
     models: &'a Names,
     /// What the computer that serves the chat is called.
     computer: String,
+    /// Whether that is the computer this app runs on.
+    served_here: bool,
     /// The app's clock now, and the one that moves once a minute.
     clock: (i64, i64),
     /// The asks that rows asked about in this pass.
@@ -337,8 +339,22 @@ impl Beside for Here<'_> {
             line.map(|line| (line, reset.next_wake(app, zone)))
         } else if let Some(limit) = run.spend_limit_paused() {
             let next = alfonso_core::panes::spending::pause::next_change(&limit, app, zone);
-            run.ending(app, zone, self.kept.setting.language)
-                .map(|line| (line, next))
+            // The app reads this computer's vault only, and another computer
+            // can have another key under the same id.
+            let saved = |id: &str| {
+                self.served_here
+                    .then(|| self.data.sign_in_name(id))
+                    .flatten()
+            };
+            let line = run.ending_saved(
+                app,
+                zone,
+                &self.computer,
+                Naming::default(),
+                &saved,
+                self.kept.setting.language,
+            );
+            line.map(|line| (line, next))
         } else if run.at_spend_check() {
             // The minute starts when the check began, not when this window
             // opened. Use the same clock to choose the text and its next wake.
@@ -598,8 +614,13 @@ impl App {
                 Subject::Quick(_) => "the session".to_owned(),
                 _ => name.clone(),
             },
-            // Quick and worker sessions cannot edit or delete another device's refusal.
-            takes_back: matches!(subject, Subject::Alfonso(_)),
+            takes_back: match subject {
+                Subject::Alfonso(_) => true,
+                Subject::Quick(_) => subject
+                    .quick_chat()
+                    .is_some_and(|key| !self.quick_chat_is_shut(key)),
+                _ => false,
+            },
             retries_unsent: matches!(subject, Subject::Alfonso(agent)
                 if super::chat_writes::offers_listed_retry(&self.data, agent, chat)),
             withdraws_waiting: match subject {
@@ -817,8 +838,8 @@ impl App {
         chat::needs_program::shown(sent, &self.data.harness_programs, serving.as_deref(), item)
     }
 
-    /// The same for one that a quick session's computer took. There is one place
-    /// it can have gone to, and nobody sends it again.
+    /// The same for a quick session, where a new press can only use that
+    /// session's own route.
     fn quick_sent_row(
         &self,
         chat: &Key,
@@ -844,7 +865,10 @@ impl App {
         let computer = offers.and_then(|chat| {
             crate::source::quick_sessions::chats::serving_within(&self.data, chat)
         });
-        chat::live::outgoing(
+        use crate::source::quick_sessions::chats::sent as quick;
+        use chat::items::Does;
+
+        let mut item = chat::live::outgoing(
             sent,
             (behind.as_ref(), waits_for.as_ref()),
             SESSION,
@@ -859,7 +883,31 @@ impl App {
             away,
             self.model.now,
             &self.clock,
-        )
+        );
+        if let Item::User(user) = &mut item
+            && let Some(sending) = &mut user.sending
+        {
+            quick::keep_actions(sending, |does| {
+                quick::supports(does)
+                    && match does {
+                        Does::TryAgain => {
+                            offers.is_some_and(|chat| quick::retry_plan(self, chat, sent).is_ok())
+                        }
+                        Does::ChooseModel => offers.is_some_and(|chat| {
+                            self.windows.ids().into_iter().any(|window| {
+                                self.quick_chat_of(window, &sent.agent).as_ref() == Some(chat)
+                                    && crate::chat::pane::quick_model_picker(self, window)
+                            })
+                        }),
+                        Does::Edit => entry.is_none_or(|entry| entry.state == State::Refused),
+                        Does::Delete | Does::Discard => entry.is_none_or(|entry| {
+                            matches!(entry.state, State::Refused | State::Unknown)
+                        }),
+                        _ => true,
+                    }
+            });
+        }
+        item
     }
 
     fn queued_words(
@@ -907,6 +955,20 @@ impl App {
         }
     }
 
+    /// Whether this computer serves the chat of `subject`. False for a worker
+    /// or a run, because nothing says which computer has it.
+    fn serves_here(&self, subject: &Subject) -> bool {
+        use crate::source::stats_reads::quick_place;
+        use alfonso_core::panes::stats::reads::Place;
+
+        match subject {
+            Subject::Alfonso(agent) => !self.data.elsewhere(agent),
+            Subject::Quick(_) => (subject.quick_chat())
+                .is_some_and(|chat| quick_place(&self.data, chat) == Some(Place::Here)),
+            _ => false,
+        }
+    }
+
     /// What a sentence in that chat calls the same computer. Nothing says which
     /// one has the chat of a worker or a run.
     fn chat_computer(&self, subject: &Subject) -> Option<String> {
@@ -936,9 +998,12 @@ impl App {
     ) -> (alfonso_chat::list::screens::Passed, bool) {
         let at = self.app_clock_ms();
         let clock = self.reveal_clock();
-        let computers: Vec<String> = chats
+        let computers: Vec<(String, bool)> = chats
             .iter()
-            .map(|on| self.chat_served_by(&on.subject))
+            .map(|on| {
+                let subject = &on.subject;
+                (self.chat_served_by(subject), self.serves_here(subject))
+            })
             .collect();
         let mut screens = std::mem::take(&mut self.data.chat_drawn);
         for on in chats {
@@ -960,7 +1025,7 @@ impl App {
         let here: Vec<Here<'_>> = chats
             .iter()
             .zip(computers)
-            .filter_map(|(OnScreen { of, .. }, computer)| {
+            .filter_map(|(OnScreen { of, .. }, (computer, served_here))| {
                 let chat = &of.chat;
                 Some(Here {
                     of,
@@ -975,6 +1040,7 @@ impl App {
                     views: &data.call_cache,
                     models: Shown::peek(&data.model_names),
                     computer,
+                    served_here,
                     clock: (at, self.model.now),
                     asked: RefCell::default(),
                     over: RefCell::default(),

@@ -462,6 +462,7 @@ pub struct EventsParams<'a> {
 /// Why the limits couldn't be read.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Unread {
+    Damaged(super::DamagedRead),
     /// The Spending Tracker isn't running or can't be reached.
     NotRunning,
     /// This computer's Spending Tracker has no spend limits: an older
@@ -474,6 +475,9 @@ pub enum Unread {
 const WHAT: &str = "the spending limits";
 
 fn unread(error: &CallError) -> Unread {
+    if let Some(damage) = super::DamagedRead::from_call("astrocyte", error) {
+        return Unread::Damaged(damage);
+    }
     match error {
         CallError::Module(refusal) if super::not_offered(&refusal.code) => {
             crate::log_line!("spend limits: not offered ({})", refusal.code);
@@ -623,6 +627,7 @@ const LOOK: Duration = Duration::from_secs(5);
 
 fn describe_watch(error: &CallError) -> String {
     match unread(error) {
+        Unread::Damaged(_) => "The spending data is damaged.".into(),
         Unread::NotRunning => super::not_running(crate::module_name!(ASTROCYTE)),
         Unread::TooOld => concat!(
             crate::module_name!(ASTROCYTE),
@@ -713,6 +718,8 @@ pub async fn watch(
 pub struct Held {
     /// The last answer, none before the first read answered.
     pub read: Option<Result<Read, Unread>>,
+    /// Kept separately only when a good report stands despite the refusal.
+    damage_after_read: Option<super::DamagedRead>,
     /// Only a report from the current connection can name the computers in
     /// another service's delivery report. Old amounts can still be displayed.
     read_epoch: Option<u64>,
@@ -876,6 +883,13 @@ impl Held {
         self.take_report(None, answer)
     }
 
+    pub fn damage(&self) -> Option<&super::DamagedRead> {
+        match &self.read {
+            Some(Err(Unread::Damaged(damage))) => Some(damage),
+            _ => self.damage_after_read.as_ref(),
+        }
+    }
+
     fn take_report(&mut self, epoch: Option<u64>, answer: Result<Read, Unread>) -> bool {
         self.reading = false;
         match answer {
@@ -906,7 +920,8 @@ impl Held {
                     (Some(Ok(was)), Some(Ok(now))) => was.status == now.status,
                     _ => false,
                 };
-                let changed = added || !same || self.read_epoch != epoch;
+                let healed = self.damage_after_read.take().is_some();
+                let changed = added || !same || self.read_epoch != epoch || healed;
                 self.read_epoch = epoch;
                 self.read = answer;
                 changed
@@ -916,9 +931,17 @@ impl Held {
                 // A refusal that can pass keeps the last good amounts; a
                 // Spending Tracker that isn't running, or has no limits,
                 // can't stand behind them.
+                if matches!(self.read, Some(Ok(_)))
+                    && let Unread::Damaged(damage) = why
+                {
+                    let changed = self.damage_after_read.as_ref() != Some(&damage);
+                    self.damage_after_read = Some(damage);
+                    return changed;
+                }
+                let cleared = self.damage_after_read.take().is_some();
                 let keep = matches!(self.read, Some(Ok(_))) && matches!(why, Unread::Refused(_));
                 if keep || self.read.as_ref() == Some(&Err(why.clone())) {
-                    return false;
+                    return cleared;
                 }
                 self.read_epoch = None;
                 self.read = Some(Err(why));

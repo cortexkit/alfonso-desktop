@@ -87,11 +87,15 @@ impl Refusal {
 /// Why a read has no answer to use.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Failure {
+    Damaged(crate::wire::DamagedRead),
     /// The request would have been refused, so it was not sent.
     NotSent(RequestError),
     /// Spending Tracker refused it. The message is for people and is not a
     /// stable interface.
-    Refused { code: Refusal, message: String },
+    Refused {
+        code: Refusal,
+        message: String,
+    },
     /// A success this app can't read, or one that isn't version 2. The words
     /// name the part, never the reply's contents.
     Unreadable(String),
@@ -101,6 +105,9 @@ pub enum Failure {
 
 impl Failure {
     fn of_call(error: &CallError) -> Self {
+        if let Some(damage) = crate::wire::DamagedRead::from_call("astrocyte", error) {
+            return Self::Damaged(damage);
+        }
         match error {
             CallError::Module(refusal) => Failure::Refused {
                 code: Refusal::of(&refusal.code),
@@ -128,6 +135,7 @@ impl From<Failure> for ScopedFailure {
 /// never a reply's contents or the service's message.
 fn reason(failure: &Failure) -> String {
     match failure {
+        Failure::Damaged(_) => "refused: store damaged".into(),
         Failure::NotSent(error) => format!("not sent: {error:?}"),
         Failure::Refused { code, .. } => format!("refused: {code:?}"),
         Failure::Unreadable(part) => part.clone(),

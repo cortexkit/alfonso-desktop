@@ -1181,7 +1181,7 @@ fn a_rename_retires_the_press_and_the_review_shown_under_the_old_name() {
         &mut data,
         Some(listing(&[(A, "Atlas Site", "W"), (B, "Atlas Web", "W")])),
     );
-    let sent = press_stale(&mut driver, &mut data, &drawn, "the project's old name");
+    let sent = press_stale(&mut driver, &mut data, &drawn, "the project’s old name");
     assert_eq!(sent.given_back, ["sha256:personal"]);
     assert_eq!(edits(&data), held);
     let draft = &data.settings.drafts[&key(A)];

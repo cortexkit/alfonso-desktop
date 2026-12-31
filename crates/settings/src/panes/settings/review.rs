@@ -178,9 +178,9 @@ fn plan_card(state: &SettingsState, plan: &PlanView, context: CardContext<'_>) -
     let count = plan.fields.len();
     let title = if count == 0 && !plan.refusals.is_empty() {
         if plan.refusals.len() == 1 {
-            "This change can't be approved".to_string()
+            "This change can’t be approved".to_string()
         } else {
-            "These changes can't be approved".to_string()
+            "These changes can’t be approved".to_string()
         }
     } else {
         words::review_title(edits)
@@ -1904,7 +1904,7 @@ mod level_tests {
         let card = titled_value_card(include_bytes!(
             "../../../../../fixtures/config-settings-v1/plan-refused-titled-values.json"
         ));
-        assert_eq!(card.title, "This change can't be approved");
+        assert_eq!(card.title, "This change can’t be approved");
         assert_eq!(card.refusals, [r#"self: must be one of "allow", "ask""#]);
         assert!(card.changes.is_empty());
         assert!(card.approve.is_none());

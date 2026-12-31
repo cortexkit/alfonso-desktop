@@ -8,6 +8,8 @@ use serde_json::json;
 
 use super::*;
 
+mod sign_in_reads;
+
 const SIZES: [(f32, f32); 3] = [(980., 640.), (1280., 800.), (1728., 1080.)];
 const PROJECT: &str = "Launch";
 const WORKSPACE: &str = "Studio";
@@ -564,7 +566,7 @@ fn media_quote_and_warnings_are_in_the_dialogs_accessible_description() {
         .unwrap();
     let mut previous = 0;
     for words in [
-        format!("{agent} wants to make one 10-second video"),
+        format!("{agent} asks."),
         format!("Project: {PROJECT}"),
         "Model: example-model · example-provider".into(),
         "Cost: About $1.12".into(),
@@ -828,8 +830,8 @@ fn a_media_card_keeps_the_service_silence_rule() {
     type Silence = fn(&mut Value);
     let silences: [(Silence, &str); 2] = [
         (
-            |reply| reply["result"]["noAnswer"] = "If you don't answer, the video is made.".into(),
-            "If you don't answer, the video is made.",
+            |reply| reply["result"]["noAnswer"] = "If you don’t answer, the video is made.".into(),
+            "If you don’t answer, the video is made.",
         ),
         (
             |reply| reply["result"]["default"] = "allow_once".into(),

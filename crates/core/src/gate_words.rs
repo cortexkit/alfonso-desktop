@@ -338,6 +338,7 @@ fn line(operation: &Operation) -> Option<Line> {
         }
         "permissions.revoke" => Says("Revoke the selected permission"),
         "permission.request" => Says(match choice {
+            "automation" => "Turn on access to Mail",
             "screen-recording" => "Turn on screen recording",
             "calendars" => "Turn on calendar access",
             "reminders" => "Turn on reminders access",
@@ -518,6 +519,10 @@ fn line(operation: &Operation) -> Option<Line> {
         "flow.uninstall" => Says("Uninstall an automation"),
         "flow.disable" => Says("Pause an automation"),
         "flow.enable" => Says("Resume an automation"),
+        "flow.restore_resume" if choice == "switch_back_on" => {
+            Says("Switch the reviewed automations back on")
+        }
+        "flow.restore_resume" => Says("Keep the reviewed automations off"),
         "harness.install" => Says("Install a program that chats need"),
         "harness.remove" => Says("Remove a program that chats need"),
         "models.download" => Says("Download a model for voice messages"),

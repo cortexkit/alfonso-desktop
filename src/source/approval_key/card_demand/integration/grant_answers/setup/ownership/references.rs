@@ -799,6 +799,23 @@ fn pictures() -> Option<PathBuf> {
 }
 
 #[test]
+fn verification_words_signed_card_keeps_its_check_with_every_setting() {
+    let runtime = daemon_runtime();
+    let rt = crate::screen_tests::window_of((1280., 800.));
+    let mut w = Window::over(rt);
+    let _kept = ready(&mut w, &runtime);
+    assert!(footer_words(&w).iter().any(|word| word == VERIFY));
+    for setting in ["app_only", "no_prompt", "prompt"] {
+        w.rt.update(|s, _| crate::source::verification_words::pictured(&mut s.data, setting));
+        w.rt.frame(0.);
+        assert!(
+            footer_words(&w).iter().any(|word| word == VERIFY),
+            "{setting}"
+        );
+    }
+}
+
+#[test]
 fn the_real_driver_draws_each_reference_state_at_both_sizes() {
     let references = references();
     let pictures = pictures();

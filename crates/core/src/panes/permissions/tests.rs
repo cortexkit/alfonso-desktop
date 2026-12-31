@@ -1,6 +1,7 @@
 use super::*;
 use crate::wire::permissions;
 
+mod catalog_state;
 mod changes;
 mod flow_entry;
 mod save_unconfirmed;

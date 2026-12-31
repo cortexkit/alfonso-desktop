@@ -294,7 +294,7 @@ fn a_failed_part_offers_try_again_which_passes_the_gate_once_more() {
     admit(&mut rt);
     record(&mut rt, FAILED, usize::MAX, Some(1));
     tap(&mut rt, SET_UP_BUTTON);
-    wait_for(&mut rt, "wasn't set up");
+    wait_for(&mut rt, "wasn’t set up");
     assert!(full(&rt));
     assert!(shows_in(&rt, "This part could not be installed."));
     assert!(shows(&rt, rules::TRY_AGAIN) && shows(&rt, rules::OPEN_LOG));
@@ -309,7 +309,7 @@ fn a_failed_part_offers_try_again_which_passes_the_gate_once_more() {
         authorized(),
         [("setup.start", "run_again".to_owned(), String::new())]
     );
-    wait_for(&mut rt, "wasn't set up");
+    wait_for(&mut rt, "wasn’t set up");
     assert!(full(&rt), "Try again left the whole window");
 }
 
@@ -341,7 +341,7 @@ fn try_again_waits_for_the_previous_child_then_starts_without_another_press() {
     admit(&mut rt);
     record(&mut rt, FAILED, usize::MAX, None);
     tap(&mut rt, SET_UP_BUTTON);
-    wait_for(&mut rt, "wasn't set up");
+    wait_for(&mut rt, "wasn’t set up");
     assert_eq!(authorized().len(), 1);
     let previous = rt.state.data.setup.as_ref().unwrap().run;
 
@@ -370,7 +370,7 @@ fn try_again_waits_for_the_previous_child_then_starts_without_another_press() {
     }
     assert_eq!(rt.state.data.setup.as_ref().unwrap().run, previous + 1);
     assert!(!shows(&rt, "Still stopping the last setup run…"));
-    assert!(shows_in(&rt, "wasn't set up"));
+    assert!(shows_in(&rt, "wasn’t set up"));
     assert!(full(&rt), "Try again left the whole window");
     assert!(
         authorized().is_empty(),

@@ -222,7 +222,7 @@ fn meal_row(digest: &str, version: u64, latest: bool, renewed: bool) -> serde_js
     let name = "local:persona-meal-planner";
     let mut row = serde_json::json!({
         "created_at_ms": 0, "updated_at_ms": 0,
-        "description": "Plans the week's meals and writes the shopping list.",
+        "description": "Plans the week’s meals and writes the shopping list.",
         "digest": digest, "id": name, "name": name, "latest": latest,
         "lineage": "meal-lineage", "extends": ASSISTANT, "forked_from": null,
         "selectable": true, "selector": {"package": name, "version": digest},
@@ -248,7 +248,7 @@ fn meal_read(digest: &str, version: u64, latest: bool, base: &str, renewed: bool
         "message_tool_snapshot": {}, "name": name,
         "prompt": "Plan five dinners for the week.\n",
         "requires": {"packages": {ASSISTANT: base}},
-        "summary": "Plans the week's meals and writes the shopping list.",
+        "summary": "Plans the week’s meals and writes the shopping list.",
         "title": "Meal planner", "updated_at_ms": 0, "version": version,
     });
     if renewed {

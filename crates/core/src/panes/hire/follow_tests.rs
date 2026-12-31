@@ -9,7 +9,7 @@ use crate::wire::hire::hire_reply;
 use crate::wire::residence::{Residences, Update, notice_for_tests};
 
 const AGENT: &str = "agent_00000004";
-const DETAIL: &str = "The word-guard module didn't answer in time.";
+const DETAIL: &str = "The word-guard module didn’t answer in time.";
 
 /// The fleet's rows, and a hire that waits for its answer or follows it.
 struct Hiring {
@@ -78,13 +78,13 @@ fn row(status: Value) -> Value {
 }
 
 fn retried(retrying: bool) -> Value {
-    json!({"state": "failed", "code": "note_failed", "text": "Its first note didn't arrive.",
+    json!({"state": "failed", "code": "note_failed", "text": "Its first note didn’t arrive.",
         "retrying": retrying})
 }
 
-const STANDS: &str = "hiree has its chat, but doesn't know yet who hired it.";
+const STANDS: &str = "hiree has its chat, but doesn’t know yet who hired it.";
 const TRIED_AGAIN: &str =
-    "hiree has its chat, but doesn't know yet who hired it. It's tried again by itself.";
+    "hiree has its chat, but doesn’t know yet who hired it. It’s tried again by itself.";
 const NOTE_FAILED: [Mark; 5] = [Mark::Done, Mark::Done, Mark::Done, Mark::Failed, Mark::Open];
 
 #[test]
@@ -97,7 +97,7 @@ fn a_step_tried_again_keeps_the_steps_and_says_so() {
     assert_eq!(marks(&hire.making), NOTE_FAILED);
     assert_eq!(
         hire.making.steps()[3].note.as_deref(),
-        Some("Its first note didn't arrive.")
+        Some("Its first note didn’t arrive.")
     );
     assert!(hire.making.can_retry(), "Try again stays");
     assert_eq!(
@@ -222,8 +222,8 @@ fn a_newer_answer_is_never_overridden_by_an_older_status() {
 #[test]
 fn a_failed_chat_or_note_shows_the_cause_prefrontal_gives() {
     for (step, code, at, note) in [
-        ("d", "start_failed", 2, "Its first chat didn't start."),
-        ("e", "note_failed", 3, "Its first note didn't arrive."),
+        ("d", "start_failed", 2, "Its first chat didn’t start."),
+        ("e", "note_failed", 3, "Its first note didn’t arrive."),
     ] {
         let mut hire = Hiring::new();
         hire.answer(failed(step, code, Some(DETAIL)));

@@ -422,7 +422,7 @@ fn revoke_request(identity: &Identity, scope: &str) -> (Op, Value) {
 fn whole_read() -> (Op, Value) {
     (
         Op::PermissionsList,
-        json!({"method": "permissions.list_all", "params": {"clientFeatures": ["email-scope", "email-scope-replies", "last-read-permissions", "incomplete-permissions", "permissions-went-back", "permissions-sign"]}}),
+        json!({"method": "permissions.list_all", "params": {"clientFeatures": ["email-scope", "email-scope-replies", "last-read-permissions", "incomplete-permissions", "permissions-catalog-state", "permissions-went-back", "permissions-sign"]}}),
     )
 }
 

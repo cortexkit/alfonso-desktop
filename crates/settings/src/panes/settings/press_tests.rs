@@ -211,11 +211,11 @@ fn rule_words_show_the_form_the_names_and_grouped_bounds() {
     };
     assert_eq!(
         refused(&mut form, "/per", "has space"),
-        "This setting doesn't take that name. Names look like default or other."
+        "This setting doesn’t take that name. Names look like default or other."
     );
     assert_eq!(
         refused(&mut form, "/models", "/leading"),
-        "This setting doesn't take that name. Use a model id such as openai/gpt-5.5."
+        "This setting doesn’t take that name. Use a model id such as openai/gpt-5.5."
     );
 }
 

@@ -119,6 +119,7 @@ pub fn login_words(error: &LoginError) -> String {
                 .into()
         }
         LoginError::Refused { .. } => "The account service refused the sign-in.".into(),
+        LoginError::NotAnAddress => "That doesn’t look like an email address.".into(),
         LoginError::AddressHasAccount { .. } => {
             "This address already has a CortexKit account.".into()
         }

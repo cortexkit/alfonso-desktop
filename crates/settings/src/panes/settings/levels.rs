@@ -603,7 +603,7 @@ mod tests {
         assert_eq!(reads.status(&key), Status::WorkspaceMismatch);
         assert_eq!(
             reads.status(&key).retry_reason(),
-            Some("This workspace couldn't be read.")
+            Some("This workspace couldn’t be read.")
         );
         assert!(reads.shown(&state, &key).is_none());
         assert!(reads.pair(&state, &key).is_none());

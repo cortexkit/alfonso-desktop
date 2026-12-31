@@ -1,8 +1,20 @@
 # Devices that may approve on this computer
 
-Channel-0 request and response bodies from [`subconscious`](https://github.com/cortexkit/subconscious/tree/approver-list-v1-v1.0),
-tag `approver-list-v1-v1.0`, commit `647f54c89e4cb134c97693c2ec046ebd43317a88`.
-The JSON recordings and `SHA256SUMS` match that tag byte for byte. Files beginning with
-`refuse-` record an ERROR frame; the others record a RESPONSE frame.
-Names are synthetic; revisions are opaque and belong only to the list that
-gave them.
+Each JSON file contains a channel-0 `request` and its `response` body.
+Files beginning with `refuse-` have an ERROR response; the rest have a RESPONSE.
+The device names are made up. The revisions are opaque and the timestamps can
+depend on when the service ran. Do not copy them into a live request.
+
+`start-anew.json` is the answer after a person's yes, `start-anew-nothing-to-do.json`
+the one that comes without a question, and `refuse-start-anew-declined.json` the
+one after a no.
+
+`approver_client_vectors_are_handler_bodies` calls the daemon's control handler.
+To record the bodies again, run this from the repository root:
+
+```sh
+UPDATE_GOLDEN=1 scripts/test-daemon-lib.sh -- approver_client_vectors_are_handler_bodies
+```
+
+Without `UPDATE_GOLDEN`, the test compares the replies (except for revisions and
+the time of the interactive yes) and checks the recorded `SHA256SUMS`.

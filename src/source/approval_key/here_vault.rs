@@ -139,7 +139,7 @@ impl Live {
         };
         let link = here.link();
         let what = if owed.is_some() {
-            "this computer's approval key"
+            "this computer’s approval key"
         } else {
             "that this computer has no approval key"
         };

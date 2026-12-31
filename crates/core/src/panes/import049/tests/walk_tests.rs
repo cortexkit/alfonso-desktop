@@ -108,7 +108,7 @@ fn reasons() -> Vec<Models> {
 #[test]
 fn a_page_without_a_model_says_why_once_and_offers_the_way_on() {
     let empty = list(ModelList::EMPTY);
-    let failed = list(ModelList::Failed("Routing isn't running right now.".into()));
+    let failed = list(ModelList::Failed("Routing isn’t running right now.".into()));
     let install = Some(("Install OpenCode 2".to_owned(), Act::Install(OPENCODE)));
     let later = "Its models show once OpenCode 2 is installed.";
     for (state, models, words, act, other, foot) in [
@@ -176,9 +176,9 @@ fn a_page_without_a_model_says_why_once_and_offers_the_way_on() {
         (
             "status-opencode-ready",
             &failed,
-            "Routing isn't running right now.",
+            "Routing isn’t running right now.",
             Some(("Try again".to_owned(), Act::ReadAgain("opencode2"))),
-            "Routing isn't running right now.",
+            "Routing isn’t running right now.",
             Some("No model for Till yet."),
         ),
     ] {
@@ -425,7 +425,7 @@ fn the_next_page_starts_with_an_existing_workspace_too() {
     assert_eq!(setup.projects[1].workspace, acme);
     assert_eq!(
         review::about(&setup, &groups),
-        "Import makes 4 Fonsos in 3 projects, and brings each project's knowledge."
+        "Import makes 4 Fonsos in 3 projects, and brings each project’s knowledge."
     );
 }
 

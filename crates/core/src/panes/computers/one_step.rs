@@ -207,6 +207,8 @@ pub enum Step {
     /// Nothing under way: the card offers the step for `others` computers.
     Rest {
         others: usize,
+        /// The name of this app’s only target, if there is just one.
+        name: Option<String>,
     },
     /// The step ended with nothing paired, for this reason, and is offered again.
     Again(Again),
@@ -651,15 +653,15 @@ pub fn card(
         buttons: Vec::new(),
     };
     match step {
-        Step::Rest { others } => {
+        Step::Rest { others, name } => {
             let others = *others;
             let (title, words) = match who {
                 Who::ThisApp => (
-                    format!("This app shows only the Fonsos on {here}."),
+                    super::desktop::unopened_chats(name.as_deref().filter(|_| others == 1)),
                     if others == 1 {
                         format!(
-                            "Pair it with your other computer to see its Fonsos too. {here} \
-                             confirms it for you."
+                            "Pair it with your other computer to see its chats, permissions and \
+                             settings too. {here} confirms it for you."
                         )
                     } else {
                         format!(

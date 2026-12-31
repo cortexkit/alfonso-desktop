@@ -467,17 +467,17 @@ pub fn change_refusal(failure: &Failure) -> &'static str {
     }
     match code {
         "invalid_supervisor" => {
-            "It can't report to that Fonso: it reports only to a workspace head in its own \
+            "It can’t report to that Fonso: it reports only to a workspace head in its own \
              workspace."
         }
         "supervisor_cycle" => {
-            "It can't report to that Fonso: that would make a loop in who reports to whom."
+            "It can’t report to that Fonso: that would make a loop in who reports to whom."
         }
-        "invalid_params" => "The details of this change weren't accepted.",
+        "invalid_params" => "The details of this change weren’t accepted.",
         "caller_not_admitted" => {
             "Only the Alfonso app on this computer can change whom a Fonso reports to."
         }
-        _ => "The change wasn't taken, so nothing changed.",
+        _ => "The change wasn’t taken, so nothing changed.",
     }
 }
 

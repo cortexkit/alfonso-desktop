@@ -99,7 +99,7 @@ fn setup_sheet_steps_follow_the_stream() {
     assert!(matches!(step(&failed, None), Step::PartFailed(part) if part.plan.component == "mc"));
     assert_eq!(
         title(&step(&failed, None)).as_deref(),
-        Some("Context and Memory Manager wasn't set up")
+        Some("Context and Memory Manager wasn’t set up")
     );
     let stopped = replay(fixture!("ck-setup-stream-v1/stopped.jsonl"), 6);
     assert_eq!(step(&stopped, None), Step::Stopping);

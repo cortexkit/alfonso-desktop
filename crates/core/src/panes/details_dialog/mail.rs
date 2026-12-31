@@ -71,8 +71,12 @@ pub struct Gap {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SignIn {
-    Here { credential: String },
+    Here {
+        credential: String,
+    },
     Copy(Computer),
+    /// The account is gone from CortexKit or, for Apple Mail, from Mail: it was
+    /// removed there, switched off, or its address stands in two accounts.
     Removed,
 }
 
@@ -95,9 +99,15 @@ pub enum Status {
     Unreachable(Unreachable),
     Missed(Gap),
     FonsoElsewhere(Computer),
-    PermissionMissing,
+    PermissionMissing(Option<PermissionState>),
     TooOld,
     ClockWrong,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PermissionState {
+    NotRequested,
+    Denied,
 }
 
 /// In the order that gives the person the first useful thing to do.

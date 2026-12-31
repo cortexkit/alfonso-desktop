@@ -295,7 +295,7 @@ fn every_mix_of_chats_and_memories_says_what_comes() {
         says(&mixed, &[]),
         [
             "4 chats picked in 3 projects".to_owned(),
-            "Import makes 4 Fonsos in 3 projects, and brings each project's knowledge.".into(),
+            "Import makes 4 Fonsos in 3 projects, and brings each project’s knowledge.".into(),
             "Import 4 chats".into(),
             format!("billing-api: {along}, 2; field-notes: {along}, 1; recipes: {along}, 1"),
             review::PROMISE.into(),
@@ -305,7 +305,7 @@ fn every_mix_of_chats_and_memories_says_what_comes() {
         says(&mixed, &[OPENCODE]),
         [
             "2 chats picked in 2 projects, and the memories of 1 more".to_owned(),
-            "Import makes 2 Fonsos in 2 projects with each project's knowledge, and brings the memories and notes of 1 more.".into(),
+            "Import makes 2 Fonsos in 2 projects with each project’s knowledge, and brings the memories and notes of 1 more.".into(),
             "Import 2 chats and the memories of 1 project".into(),
             format!(
                 "billing-api: {along}, 1; recipes: {along}, 1; field-notes: Memories and notes only, 0"
@@ -320,7 +320,7 @@ fn every_mix_of_chats_and_memories_says_what_comes() {
     assert_eq!(
         says(&one, &[OPENCODE])[1..3],
         [
-            "Import makes 1 Fonso in 1 project with the project's knowledge, and brings the memories and notes of 1 more.",
+            "Import makes 1 Fonso in 1 project with the project’s knowledge, and brings the memories and notes of 1 more.",
             "Import 1 chat and the memories of 1 project",
         ]
     );
@@ -774,9 +774,9 @@ fn the_run_page_reads_every_recorded_status() {
         ),
         (
             "status-knowledge-only-stopped.json",
-            "0 of 1 project is done \u{b7} 1 couldn't come",
+            "0 of 1 project is done \u{b7} 1 couldn’t come",
             vec![line(
-                "maple-notes: Knowledge: Couldn't bring its memories and notes.",
+                "maple-notes: Knowledge: Couldn’t bring its memories and notes.",
                 Mark::Failed,
                 None,
             )],
@@ -787,7 +787,7 @@ fn the_run_page_reads_every_recorded_status() {
             vec![
                 line("ada: Knowledge: Waits its turn", Mark::Pending, None),
                 line(
-                    "ada: Ada: Waits for the project's knowledge",
+                    "ada: Ada: Waits for the project’s knowledge",
                     Mark::Pending,
                     None,
                 ),
@@ -852,13 +852,13 @@ fn the_run_page_reads_every_recorded_status() {
     rows.push(other.clone());
     assert_eq!(
         shown(&read(&both), true).line,
-        "1 of 1 Fonso is ready \u{b7} 1 of 2 more projects are done \u{b7} 1 couldn't come"
+        "1 of 1 Fonso is ready \u{b7} 1 of 2 more projects are done \u{b7} 1 couldn’t come"
     );
     let rows = both["replies"][0]["import"]["rows"].as_array_mut().unwrap();
     rows[2] = stopped["replies"][0]["import"]["rows"][0].clone();
     assert_eq!(
         shown(&read(&both), true).line,
-        "1 of 1 Fonso is ready \u{b7} 2 couldn't come"
+        "1 of 1 Fonso is ready \u{b7} 2 couldn’t come"
     );
     let done = shown(&read(&recorded("status-knowledge-only-done.json")), true);
     assert_eq!(run::foot_return(&done), Some("Open"));

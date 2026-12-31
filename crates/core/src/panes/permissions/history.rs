@@ -44,7 +44,7 @@ pub const EMPTY: &str = "Nothing here yet. When you answer a request, it appears
 pub const NO_MATCHES: &str = "No answers here.";
 pub const OLDER: &str = "Reading older answers…";
 /// Under a list that ends because no more answers are kept in memory.
-pub const CUT: &str = "Older answers aren't shown here.";
+pub const CUT: &str = "Older answers aren’t shown here.";
 /// What the row that stays after a deletion is about, as Approvals names it.
 const DELETED: &str = "history_deleted";
 /// A Fonso whose name nobody knows any more.
@@ -165,13 +165,13 @@ pub struct Whose {
 impl Whose {
     /// The words of the button that leads there.
     pub fn button(&self) -> String {
-        format!("{}'s permissions", self.name)
+        format!("{}’s permissions", self.name)
     }
 
     /// What stands over the list while it shows this Fonso's alone.
     pub fn only(&self) -> String {
         format!(
-            "Only {}'s permissions",
+            "Only {}’s permissions",
             self.name.replacen(A_FONSO, "a Fonso", 1)
         )
     }
@@ -254,7 +254,7 @@ fn nothing(list: &List) -> Option<Content> {
         _ => None,
     });
     Some(Content::Failed(reason.unwrap_or_else(|| {
-        "Your answers can't be read right now.".into()
+        "Your answers can’t be read right now.".into()
     })))
 }
 
@@ -277,7 +277,7 @@ fn notices(list: &List, shown: &Shown, failed: bool, reading: bool) -> Vec<Strin
                 return (!(failed && at.is_none())).then(|| {
                     let which = if held.holds_any() { "some of " } else { "" };
                     format!(
-                        "{name} can't be reached right now, so {which}its answers are missing here."
+                        "{name} can’t be reached right now, so {which}its answers are missing here."
                     )
                 });
             }
@@ -465,7 +465,7 @@ impl Names<'_> {
     fn subject(&self, entry: &Entry) -> String {
         let asker = self.asker(entry);
         if entry.subject.via_worker && !asker.is_empty() {
-            format!("{asker}'s worker")
+            format!("{asker}’s worker")
         } else {
             asker
         }
@@ -513,8 +513,8 @@ impl Names<'_> {
         let Some(name) = &by.device_name else {
             return match (&by.device, by.device_removed) {
                 (Some(_), true) => who(
-                    "A device that's no longer paired",
-                    Some("on a device that's no longer paired".into()),
+                    "A device that’s no longer paired",
+                    Some("on a device that’s no longer paired".into()),
                     false,
                 ),
                 (Some(_), false) => who("Another device", Some("on another device".into()), false),
@@ -598,7 +598,7 @@ pub fn delete_failed(outcome: &Deletion) -> Option<String> {
         }
         Deletion::Refused(reason) => Some(format!("Nothing was deleted. {reason}")),
         Deletion::Unknown => Some(
-            "No answer came, so it isn't known whether the history was deleted. The list is read \
+            "No answer came, so it isn’t known whether the history was deleted. The list is read \
              again."
                 .into(),
         ),

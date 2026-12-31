@@ -241,7 +241,7 @@ fn run_now(wrapup: &Wrapup) -> u64 {
 fn stop_reason(how: How) -> Option<&'static str> {
     match how {
         How::Stopped(Some(StopReason::HistoryChanged)) => {
-            Some("The chat's history changed while it ran.")
+            Some("The chat’s history changed while it ran.")
         }
         // The app has no words for this reason yet, so the run reads as
         // plainly stopped, as Magic Context asks for a reason not worded.
@@ -300,7 +300,7 @@ pub fn pane_line(summarizer: &Summarizer, now: i64, zone: Zone) -> Option<PaneLi
                     format!("Summarizing history waits until {}", at(until))
                 }
                 (WaitOn::Account, None) => {
-                    "Summarizing history · waits for an account's limit".into()
+                    "Summarizing history · waits for an account’s limit".into()
                 }
                 (WaitOn::Person, _) => "Summarizing history · waits for an account sign-in".into(),
                 // A model is usually free within seconds, so its time would only flicker.
@@ -404,7 +404,7 @@ pub fn chat_line(summarizer: &Summarizer, now: i64, zone: Zone) -> Option<ChatLi
                     wrapup,
                 ),
                 (WaitOn::Account, None) => {
-                    "Summarizing history waits for an account's limit.".into()
+                    "Summarizing history waits for an account’s limit.".into()
                 }
                 (WaitOn::Person, _) => "Summarizing history waits for an account sign-in.".into(),
                 (WaitOn::Capacity, _) => "Summarizing history waits for a model to be free.".into(),
@@ -463,7 +463,7 @@ pub fn box_line(summarizer: &Summarizer, now: i64, zone: Zone) -> Option<ChatLin
             Tone::Wait,
             match (on, until_ms) {
                 (WaitOn::Account, Some(until)) => format!("Summarizing waits until {}", at(until)),
-                (WaitOn::Account, None) => "Summarizing waits for an account's limit".into(),
+                (WaitOn::Account, None) => "Summarizing waits for an account’s limit".into(),
                 (WaitOn::Person, _) => "Summarizing waits for a sign-in".into(),
                 (WaitOn::Capacity, _) => "Summarizing waits for a free model".into(),
                 (WaitOn::Other, _) => "Summarizing is waiting".into(),
@@ -555,7 +555,7 @@ pub fn after_run(
                     Some("Summarizing goes on then by itself.".into()),
                 ),
                 (WaitOn::Account, None) => {
-                    ("Waiting for an account's limit to reset.".into(), None)
+                    ("Waiting for an account’s limit to reset.".into(), None)
                 }
                 (WaitOn::Person, _) => {
                     ("Waiting for an account to be signed in again.".into(), None)
@@ -586,7 +586,7 @@ pub fn after_run(
                 count: Some(runs(wrapup.runs_done)),
                 share: None,
                 line: Some(format!(
-                    "{} to {}. The summaries replace those messages at the Fonso's next request.",
+                    "{} to {}. The summaries replace those messages at the Fonso’s next request.",
                     at(wrapup.started_ms),
                     at(at_ms)
                 )),

@@ -78,8 +78,8 @@ pub const START_DETAIL: &str = "Pick a workspace and a project, then hire";
 pub const CREATE: &str = "Create";
 /// The first crumb of every step, and what a screen reader calls the list.
 pub const CRUMB: &str = "New Fonso";
-pub const PICK_WORKSPACE: &str = "Pick a workspace, or type a new one's name";
-pub const PICK_PROJECT: &str = "Pick a project, or type a new one's name";
+pub const PICK_WORKSPACE: &str = "Pick a workspace, or type a new one’s name";
+pub const PICK_PROJECT: &str = "Pick a project, or type a new one’s name";
 pub const NEW_WORKSPACE: &str = "New workspace\u{2026}";
 pub const ANOTHER_COMPUTER: &str = "On another computer…";
 pub const TYPE_ITS_NAME: &str = "Type its name";
@@ -102,7 +102,7 @@ pub const PICK_HINT: &str = "Pick";
 /// What Esc does once nothing is typed, in the foot.
 pub const BACK: &str = "Back";
 pub const READING: &str = "Reading the workspaces\u{2026}";
-pub const UNREAD: &str = "The workspaces can't be read right now.";
+pub const UNREAD: &str = "The workspaces can’t be read right now.";
 
 /// The kind of the one operation a press on Hire authorises when it makes
 /// a workspace or project before the hire ([`operation`]).
@@ -957,21 +957,21 @@ pub fn place_refused_in(
     let unanswered = *failure == Failure::Unanswered;
     let what = match (pending.next_op(), unanswered) {
         _ if matches!(spot, Spot::Unplaced { .. }) => match (space, unanswered) {
-            (Space::New { .. }, false) => format!("Workspace {workspace} wasn't created."),
+            (Space::New { .. }, false) => format!("Workspace {workspace} wasn’t created."),
             (Space::New { .. }, true) => {
                 format!("No answer came about making workspace {workspace}.")
             }
-            (_, false) => format!("{project} wasn't moved to {workspace}."),
+            (_, false) => format!("{project} wasn’t moved to {workspace}."),
             (_, true) => format!("No answer came about moving {project} to {workspace}."),
         },
         (Some(Op::ProjectAssignWorkspace), false) => {
-            format!("{project} was added, but workspace {workspace} wasn't created.")
+            format!("{project} was added, but workspace {workspace} wasn’t created.")
         }
         (Some(Op::ProjectAssignWorkspace), true) => {
             format!("{project} was added, but no answer came about making workspace {workspace}.")
         }
         (_, true) => format!("No answer came about adding {project}."),
-        (_, false) => format!("{project} wasn't added."),
+        (_, false) => format!("{project} wasn’t added."),
     };
     if words.is_empty() {
         format!("{what} No Fonso was hired.")

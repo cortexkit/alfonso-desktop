@@ -17,6 +17,7 @@ use crate::state::App;
 
 pub(crate) const SCENES: &[crate::Scene] = &[
     ("plan-change-mark", |s| show(s, Scene::Mark)),
+    ("plan-change-mark-narrow", |s| plan_composer(s, 202.)),
     ("plan-change-opened", |s| show(s, Scene::Opened)),
     ("plan-change-working", |s| show(s, Scene::Working)),
     ("plan-change-applied", |s| show(s, Scene::Applied)),
@@ -28,6 +29,48 @@ pub(crate) const SCENES: &[crate::Scene] = &[
         show(s, Scene::NextViewLong)
     }),
 ];
+
+pub(super) fn plan_composer(s: &mut App, pane_width: f32) {
+    use crate::chat::scenes::{ModelLine, model_line_at};
+    s.windows.scene_mut().gate.look_only();
+    let Some(id) = model_line_at(s, ModelLine::Long, pane_width) else {
+        return;
+    };
+    if pane_width < 320. {
+        use alfonso_core::views::{Child, Component, Extent, Node};
+        // A chat's ordinary minimum keeps a single split much wider. A
+        // crowded page scales its panes down together, as a real window does.
+        if let Node::Split { axis, mut children } = s.windows.scene().view.root.clone() {
+            for (id, component) in [
+                (4, Component::Asks),
+                (5, Component::Needs),
+                (6, Component::Timeline),
+            ] {
+                children.push(Child {
+                    node: Node::Pane {
+                        id,
+                        component,
+                        tabs: Vec::new(),
+                        chat_detail: None,
+                    },
+                    size: Extent::Fr(1.),
+                });
+            }
+            s.set_shown_root(Node::Split { axis, children });
+        }
+    }
+    if let Some(agent) = s.model.agents.iter_mut().find(|agent| agent.id == id) {
+        agent.plan = Some(Waiting {
+            pending_generation: Some(1),
+            apply_mode: None,
+            pending: 3,
+            since_ms: None,
+            applies: Some(Applies::Rebuild),
+            model_change: Some(false),
+            internal_only: None,
+        });
+    }
+}
 
 const SAMPLE: &str =
     include_str!("../../../fixtures/runner-head-flush-v1/pending-tools-and-text.json");

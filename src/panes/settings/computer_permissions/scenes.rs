@@ -83,6 +83,10 @@ pub(crate) const SCENES: &[crate::Scene] = &[
     ("settings-computer-permissions-no-link", |s| {
         page(s, Err(Gone::NoLink), MACOS);
     }),
+    ("settings-computer-permissions-still-empty", |s| {
+        page(s, Err(Gone::Empty), MACOS);
+        s.data.permission_setup.hold_still_empty();
+    }),
     ("status-page-permission", |s| {
         crate::panes::status_page::scenes::hinted(s, &[COMPUTER_USE]);
     }),

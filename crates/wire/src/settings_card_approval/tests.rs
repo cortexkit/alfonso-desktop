@@ -13,6 +13,7 @@ use crate::wire::paired_approval::{local::decode_local_status, registration::App
 mod first_allow;
 mod paired_records;
 mod parts;
+mod returned;
 mod words;
 
 const HERE: &str = "648aa5c579fb30f38af744d97d6ec840";
@@ -619,7 +620,7 @@ fn a_round_is_spent_once_whatever_came_back() {
     let request = rules.signed(&on, job.run(&recorded())).unwrap();
     assert_eq!(rules.round(&card), Some(RoundState::Sent));
     assert_eq!(rules.review(&on).err(), Some(Refusal::RoundSpent));
-    rules.answered(&request);
+    rules.answered(&request, NOW, false);
     assert_eq!(rules.round(&card), Some(RoundState::Spent));
     assert_eq!(rules.review(&on).err(), Some(Refusal::RoundSpent));
     // An answer already spent can't be given back.

@@ -23,7 +23,7 @@ fn without(id: &str) -> (Overview, Vec<String>) {
     (overview, unreadable)
 }
 
-fn notice(frame: &str) -> SnapshotEvent<Overview> {
+fn notice(frame: &str) -> crate::wire::flows::OverviewEvent {
     let recorded: Value =
         serde_json::from_str(fixture!("flows-phone-v1/overview-watch.json")).unwrap();
     overview_notice(&serde_json::to_vec(&recorded[frame]).unwrap()).unwrap()

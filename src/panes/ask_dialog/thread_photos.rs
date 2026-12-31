@@ -598,7 +598,7 @@ fn tile(s: &App, key: &str, (name, kind): (&str, Kind), look: Look<'_>) -> El {
         Look::Frame((w, h), image) => frame((w, h)).children(image.map(|image| {
             // A line of words fits under the mark in a frame this wide.
             let line = w >= 160.;
-            crate::pictures::cannot_show(&s.picture_decodes, image, None, "an ask's photo", line, p)
+            crate::pictures::cannot_show(&s.picture_decodes, image, None, "an ask’s photo", line, p)
                 .unwrap_or_else(|| {
                     let tile = el()
                         .key(format!("{key}-picture"))

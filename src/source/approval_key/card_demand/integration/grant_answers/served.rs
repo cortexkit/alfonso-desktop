@@ -307,7 +307,7 @@ fn each_served_card_answers_once_to_its_filing_computer_either_way() {
                 },
             );
             if allow {
-                w.until("the key store's check", |_| prompt.asked() == 1);
+                w.until("the key store’s check", |_| prompt.asked() == 1);
                 prompt.answer(alfonso_approval_key::CheckOutcome::Approved);
             }
             closes(&mut w, "the accepted answer closes the review");
@@ -423,7 +423,7 @@ fn a_long_review_is_allowed_only_after_its_end_was_in_sight() {
         }
         assert!(pages > 1, "{size:?}: read page by page");
         super::keys::physical_number(&mut w, '1');
-        w.until("the key store's check", |_| prompt.asked() == 1);
+        w.until("the key store’s check", |_| prompt.asked() == 1);
         prompt.answer(alfonso_approval_key::CheckOutcome::CancelledOrDeclined);
         idle(&mut w);
         assert!(answers(&a).is_empty(), "{size:?}");
@@ -525,7 +525,7 @@ fn kinds() -> Vec<Kind> {
         // Only the ID says whose a permission is, so a name is shown whatever
         // source gave it.
         kind(
-            "a name from a source this version doesn't know",
+            "a name from a source this version doesn’t know",
             another_name_source,
             Offers::Both,
         ),
@@ -551,7 +551,7 @@ fn kinds() -> Vec<Kind> {
             Offers::Nothing,
         ),
         kind(
-            "a computer's own permission",
+            "a computer’s own permission",
             computer_holder,
             Offers::Nothing,
         ),
@@ -735,7 +735,7 @@ fn the_served_migration_on_this_computers_own_list_answers_once_either_way() {
             },
         );
         if allow {
-            w.until("the key store's check", |_| prompt.asked() == 1);
+            w.until("the key store’s check", |_| prompt.asked() == 1);
             prompt.answer(alfonso_approval_key::CheckOutcome::Approved);
         }
         let deadline = Instant::now() + Duration::from_secs(8);

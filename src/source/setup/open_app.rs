@@ -109,7 +109,8 @@ impl Driver {
         }
         let system = self.system();
         let (data_home, home) = homes();
-        let start = way.start(system, data_home.as_deref(), home.as_deref());
+        let there = |path: &str| std::path::Path::new(path).exists();
+        let start = way.start(system, data_home.as_deref(), home.as_deref(), there);
         let (send, answers) = channel();
         let wake = live.poll_waker();
         if !self.launch(live, run, system, start, move |answer| {
@@ -218,8 +219,7 @@ impl Driver {
                         deliver(Answer::installed(system, opened));
                     });
                 }
-                // Only macOS opens the bundle itself; and without a home
-                // folder there is no place to open the app from.
+                // Only macOS opens the bundle itself.
                 _ => deliver(Answer::installed(system, false)),
             }
         })
@@ -340,7 +340,8 @@ async fn read_stdout(stdout: impl AsyncRead + Unpin) -> io::Result<Vec<u8>> {
 async fn finish_windows_setup() {
     use alfonso_core::setup::program;
     let (data, home) = homes();
-    if let Some(path) = program::app_place(System::Windows, data.as_deref(), home.as_deref()) {
+    let places = program::app_places(System::Windows, data.as_deref(), home.as_deref());
+    if let Some(path) = places.into_iter().next() {
         // Window enumeration reads program paths. Neither the UI nor the
         // daemon reader should have to wait for the filesystem.
         let _ = tokio::task::spawn_blocking(move || {

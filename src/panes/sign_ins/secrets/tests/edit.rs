@@ -4,13 +4,11 @@ use serde_json::json;
 
 use super::*;
 
-const SCOPE: &str =
-    include_str!("../../../../../fixtures/secret-edit-v1-pretag/desktop-scope.json");
-const VALUE: &str =
-    include_str!("../../../../../fixtures/secret-edit-v1-pretag/desktop-value.json");
+const SCOPE: &str = include_str!("../../../../../fixtures/secret-edit-v1/desktop-scope.json");
+const VALUE: &str = include_str!("../../../../../fixtures/secret-edit-v1/desktop-value.json");
 const LOGIN_VALUE: &str =
-    include_str!("../../../../../fixtures/secret-edit-v1-pretag/desktop-login-value.json");
-const REFUSALS: &str = include_str!("../../../../../fixtures/secret-edit-v1-pretag/refusals.json");
+    include_str!("../../../../../fixtures/secret-edit-v1/desktop-login-value.json");
+const REFUSALS: &str = include_str!("../../../../../fixtures/secret-edit-v1/refusals.json");
 const NAME: &str = "operations-key";
 const NEW_VALUE: &str = "replacement-fixture-key";
 
@@ -292,7 +290,7 @@ fn secrets_edit_window_refusal_keeps_the_draft_and_row_change_requires_a_fresh_i
     key(&mut rt, Key::Enter);
     let rejected = edit_reply(&mut rt, &sample(REFUSALS)["key_is_placeholder"]);
     wait(&mut rt, "the vault explains why it refused", |rt| {
-        has_words(rt, "This isn't a real key. Paste the key itself.")
+        has_words(rt, "This isn’t a real key. Paste the key itself.")
     });
     key(&mut rt, Key::Enter);
     let recorded = sample(VALUE);

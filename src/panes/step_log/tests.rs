@@ -188,7 +188,7 @@ fn step_speed_log_keeps_figures_in_place_and_opens_all_three_facts() {
         });
         assert!(top_of(&rt, "Speed").is_some());
         assert_eq!(
-            top_of(&rt, "The provider didn't say which speed it used.").is_some(),
+            top_of(&rt, "The provider didn’t say which speed it used.").is_some(),
             id == unconfirmed
         );
         press(&mut rt, Key::Escape);

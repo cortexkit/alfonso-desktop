@@ -44,18 +44,20 @@ impl Method {
     }
 
     pub fn from_catalog(catalog: &CatalogList) -> Option<Self> {
-        Self::from_offers(|op| {
-            catalog
-                .modules
-                .iter()
-                .filter(|module| is_prefrontal(&module.module_id))
-                .flat_map(|module| &module.roles)
-                .any(|role| {
-                    matches!(role, ProviderRole::ManagementSurface { operations, .. }
-                    if operations.iter().any(|entry| entry.name == op.name()))
-                })
-        })
+        Self::from_offers(|op| catalog_offers(catalog, op))
     }
+}
+
+pub fn catalog_offers(catalog: &CatalogList, op: Op) -> bool {
+    catalog
+        .modules
+        .iter()
+        .filter(|module| is_prefrontal(&module.module_id))
+        .flat_map(|module| &module.roles)
+        .any(|role| {
+            matches!(role, ProviderRole::ManagementSurface { operations, .. }
+            if operations.iter().any(|entry| entry.name == op.name()))
+        })
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -5,7 +5,7 @@ use super::*;
 #[test]
 fn recovery_transfer_replays_all_46_desktop_requests_and_whole_replies() {
     let rows: Vec<Value> = serde_json::from_str(include_str!(
-        "../../../../../../fixtures/recovery-transfer-v1-pretag/desktop-replies.json"
+        "../../../../../../fixtures/recovery-transfer-v1/desktop-replies.json"
     ))
     .unwrap();
     assert_eq!(rows.len(), 46);
@@ -99,12 +99,14 @@ fn recovery_transfer_preserves_new_states_reasons_and_refusal_codes() {
         decode_start(Ok(
             br#"{"result":{"error":{"code":"new_code","class":"permanent","origin":"new_place"}}}"#
         )),
-        Err(Failure::Refused(Refusal {
+        Err(Failure::Refused(Box::new(Refusal {
             code: Code::Unknown("new_code".into()),
             class: Class::Permanent,
             origin: Some(Origin::Unknown("new_place".into())),
             prompt_shown: None,
             retry_at_ms: None,
-        })),
+            reason: None,
+            retry_after_ms: None,
+        }))),
     );
 }

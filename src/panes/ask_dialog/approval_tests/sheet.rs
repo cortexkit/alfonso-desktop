@@ -130,7 +130,7 @@ fn details_unfolds_in_place_without_moving_the_reading_position() {
 fn an_ordinary_card_shows_its_dry_run_and_opens_its_source_from_details() {
     use alfonso_core::wire::consent::{DryRun, Source};
 
-    const WOULD: &str = "Would copy the page's text";
+    const WOULD: &str = "Would copy the page’s text";
     const CODE: &str = "print(page.text)";
     let (mut rt, id, _) = window(ApprovalScene::Consent, false);
     let card = id.clone();
@@ -199,7 +199,7 @@ fn silence_line_wraps_as_literal_text_and_is_spoken_verbatim() {
         top_of(&rt, words).is_some(),
         "the footer must draw the whole literal silence line"
     );
-    assert!(top_of(&rt, "If you don't answer: Not now").is_none());
+    assert!(top_of(&rt, "If you don’t answer: Not now").is_none());
     let [_, _, width, height] = rect_of(&rt, "approval-no-answer").unwrap();
     assert!(
         height >= 34. && width <= rect_of(&rt, FOOT).unwrap()[2],

@@ -71,7 +71,7 @@ mod played {
             "bytes": 2_147_483_648_u64,
             "free_bytes": 912_680_550_u64,
             "possible": false,
-            "reason": "There isn't enough room for a backup: it needs 2.1 GB and 0.9 GB is free. Without a backup you can't go back.",
+            "reason": "There isn’t enough room for a backup: it needs 2.1 GB and 0.9 GB is free. Without a backup you can’t go back.",
         });
     }
 
@@ -169,7 +169,7 @@ mod played {
             24,
             &[
                 json!({"type": "part", "component": "claustrum", "state": "failed",
-                       "text": "couldn't be updated; version 0.6.0 runs again"}),
+                       "text": "couldn’t be updated; version 0.6.0 runs again"}),
                 json!({"type": "part", "component": "alfonso-desktop", "state": "done",
                        "text": "ready; installed as soon as you close Alfonso"}),
                 end(1, "partly"),
@@ -202,7 +202,7 @@ mod played {
             19,
             &[
                 json!({"type": "error", "code": "install_failed", "retry": true,
-                       "sentence": "CortexKit couldn't install the update. Everything runs as it did before."}),
+                       "sentence": "CortexKit couldn’t install the update. Everything runs as it did before."}),
                 end(1, "failed"),
             ]
         )
@@ -226,6 +226,37 @@ mod played {
             .collect::<Vec<_>>()
             .join("\n")
     );
+
+    /// An update of every part, more than the list has room for.
+    pub(crate) fn many() -> String {
+        plan(|answer| {
+            let parts = answer["plan"]["parts"].as_array_mut().unwrap();
+            let alfonso = parts.pop().unwrap();
+            let another = parts[1].clone();
+            for name in [
+                "Agent Coordination",
+                "Model Runner",
+                "Chat Views",
+                "Approvals",
+                "Connected Devices",
+                "Automations",
+                "AI Model Routing",
+                "Model Catalog",
+                "Spending Tracker",
+                "Usage Limits",
+                "Voice and Media",
+                "Backup and Restore",
+                "Service Connections",
+                "Third-Party Harnesses",
+                "Local AI Engine",
+            ] {
+                let mut part = another.clone();
+                part["name"] = name.into();
+                parts.push(part);
+            }
+            parts.push(alfonso);
+        })
+    }
 
     fn long_parts(parts: &mut Value) {
         for part in parts.as_array_mut().unwrap() {
@@ -346,6 +377,7 @@ mod played {
     pub(crate) const SCENES: &[crate::Scene] = &[
         ("update-reading", |s| review(s, None)),
         ("update-review", |s| review(s, Some(PLAN.into()))),
+        ("update-review-many", |s| review(s, Some(many()))),
         ("update-review-no-room", |s| {
             review(s, Some(plan(no_room)));
         }),
@@ -367,7 +399,7 @@ mod played {
                     answer["plan"] = Value::Null;
                     answer["error"] = json!({
                         "code": "index_unreachable",
-                        "sentence": "The list of versions couldn't be read. Check the network and try again.",
+                        "sentence": "The list of versions couldn’t be read. Check the network and try again.",
                     });
                 })),
             );

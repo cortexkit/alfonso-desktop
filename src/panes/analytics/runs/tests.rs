@@ -192,8 +192,8 @@ fn runs_keys_come_before_analytics_own_and_only_digits_and_dates_keep_theirs() {
     press(&mut rt, Key::Up);
     assert_eq!(selected(&rt), Some(10));
 
-    // The date keys keep their meaning.
-    press(&mut rt, Key::Text(".".into()));
+    // The date keys keep their meaning. Nothing is later than today.
+    press(&mut rt, Key::Text(",".into()));
     assert_ne!(rt.state.data.analytics.span, before.3, "the span moved");
     press(&mut rt, Key::Text("t".into()));
     assert!(rect_of(&rt, "analytics-range-panel").is_some());
@@ -300,6 +300,37 @@ fn each_state_says_what_it_is_and_failures_offer_try_again() {
         "nothing is read for dates too long"
     );
     let _ = pane;
+}
+
+#[test]
+fn runs_damaged_refresh_preserves_the_list_without_a_try_again_button() {
+    let (rt, pane) = window(
+        |s| {
+            use alfonso_core::wire::{DamagedRead, runs::v2::Failure};
+            runs_scenes::reading(s);
+            let range = live::range(s.data.analytics.span, super::super::at(s)).unwrap();
+            let page = runs_scenes::day_page(s);
+            let damage = DamagedRead::from_refusal(
+                "astrocyte",
+                "store_damaged",
+                "The run ledger is damaged.",
+            )
+            .unwrap();
+            let window = s.windows.first_id();
+            runs_tab::hold_for_scene(
+                s,
+                window,
+                range,
+                false,
+                vec![Ok(page), Err(Failure::Damaged(damage))],
+            );
+        },
+        (1280., 800.),
+    );
+    assert!(shows(&rt, "The run ledger is damaged."));
+    assert!(shows(&rt, "12 runs"));
+    assert!(rect_of(&rt, &try_again_key(pane)).is_none());
+    assert!(rect_of(&rt, &crate::panes::damaged_doctor_key(pane)).is_some());
 }
 
 #[test]

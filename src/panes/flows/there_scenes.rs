@@ -175,6 +175,11 @@ fn pick(s: &mut App, id: &str) {
     super::pick(s, Some(REEF), id.into());
 }
 
+pub(super) fn restore_sample(s: &mut App) -> &'static str {
+    list(s, Reef::Answers);
+    REEF
+}
+
 fn picked(s: &mut App) {
     list(s, Reef::Answers);
     pick(s, WATCH);

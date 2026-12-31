@@ -120,7 +120,7 @@ fn listed(s: &App, empty: bool, long: bool) -> Listed {
     read["words"] = json!({ "to": "read mail", "does": "reads mail" });
     let mut send = send;
     send["title"] = json!(if long {
-        "Send mail to every address in the organisation's shared directory at once"
+        "Send mail to every address in the organisation’s shared directory at once"
     } else {
         "Send mail"
     });
@@ -332,7 +332,7 @@ fn add_longest(s: &mut App) {
     add_titled(
         s,
         "export",
-        "Export every report of the organisation's shared workspace to a spreadsheet file",
+        "Export every report of the organisation’s shared workspace to a spreadsheet file",
     );
 }
 
@@ -471,7 +471,7 @@ fn show(s: &mut App, scene: Scene) {
         _ => page(s, empty, long),
     };
     let name = if long {
-        "Work mail for the whole organisation's shared inbox \u{b7} operations-and-support"
+        "Work mail for the whole organisation’s shared inbox \u{b7} operations-and-support"
     } else {
         "Gmail \u{b7} work"
     };

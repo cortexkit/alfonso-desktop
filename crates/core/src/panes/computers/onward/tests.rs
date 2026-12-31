@@ -26,6 +26,7 @@ fn paired() -> Pairing {
         session.step = PairingStep::Paired {
             name: "server".into(),
             typed: false,
+            took_place_of: None,
         };
     });
     pairing
@@ -104,6 +105,7 @@ fn shown(way: &Way, app: App<'_>, approvals: Option<Row>) -> Strip {
     strip(Facts {
         names: names(),
         way,
+        took_place_of: None,
         device: Some(&device),
         app,
         joined_again: false,
@@ -574,6 +576,7 @@ fn a_long_list_of_what_the_computer_may_do_folds() {
         words(&strip(Facts {
             names: names(),
             way: &Way::default(),
+            took_place_of: None,
             device: Some(&device),
             app: App::NotJoined,
             joined_again: false,
@@ -601,6 +604,7 @@ fn the_main_computer_is_settled_before_the_app_is_added() {
         strip(Facts {
             names: names(),
             way: &Way::default(),
+            took_place_of: None,
             device: Some(&device()),
             app,
             joined_again: false,

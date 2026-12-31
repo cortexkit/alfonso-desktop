@@ -293,6 +293,79 @@ fn a_watch_that_ends_is_opened_again_from_what_is_held() {
 }
 
 #[test]
+fn chat_beside_takes_the_undo_log_without_waiting_for_more_of_the_restore_log() {
+    let lists: Value = serde_json::from_str(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/fixtures/chat-restore-waiters-v1.2/thal-waiters-v1.2-468628ae.json"
+    )))
+    .unwrap();
+    for form in ["held", "queued"] {
+        for (view, name) in [(View::Full, "full"), (View::Simple, "simple")] {
+            let restore = &lists[form]["restore"][name];
+            let undo = &lists[form]["undo"][name];
+            let restore_log = restore["log"].as_str().unwrap();
+            let undo_log = undo["log"].as_str().unwrap();
+            let at = restore["asOf"].as_u64().unwrap();
+            let undo_at = undo["asOf"].as_u64().unwrap();
+            assert!(restore_log.ends_with(":r2:59") && undo_log.ends_with(":r2:122"));
+
+            let mut world = World::new();
+            let chat = key(form);
+            let events = world.here.next_live_events(WATCH);
+            world.show(&[(PANE, chat.clone(), sees(view))]);
+            events.send(bytes(restore)).unwrap();
+            world.until("the restore opening", |world| {
+                world
+                    .data
+                    .held_chat_list(&chat)
+                    .is_some_and(|follow| follow.held().resume(view) == Some((restore_log, at)))
+            });
+            assert_eq!(asked(&world.here, WATCH)[0].params["view"], name);
+
+            // Both recordings contain some of the same entries. An entry
+            // added only to the old log distinguishes replacement from merge.
+            events
+                .send(bytes(&json!({
+                    "log": restore_log, "after": at, "asOf": at + 1, "view": name,
+                    "entries": [entry(at + 1, "0000000999.00000", "Only in the old log")],
+                })))
+                .unwrap();
+            world.until("the old log's additional entry", |world| {
+                world.data.holds_entry(&chat, "m0000000999.00000")
+            });
+
+            // The chat service restarts when the backup exchange changes its store.
+            drop(events);
+            world.until("the restore watch ended", |world| {
+                world.here.watching() == 0
+            });
+            world.settle();
+            let again = world.here.next_live_events(WATCH);
+            world.pass(5);
+            world.until("the watch reopened", |world| world.watches() == 2);
+            let resumed = &asked(&world.here, WATCH)[1].params;
+            assert_eq!(resumed["log"], restore_log);
+            assert_eq!(resumed["after"], at + 1);
+            again.send(bytes(undo)).unwrap();
+            world.until("the undo opening on the new watch", |world| {
+                world
+                    .data
+                    .held_chat_list(&chat)
+                    .is_some_and(|follow| follow.held().resume(view) == Some((undo_log, undo_at)))
+            });
+            assert!(
+                world
+                    .data
+                    .holds_entry(&chat, &format!("app-{form}-waiting-at-backup"))
+            );
+            assert!(!world.data.holds_entry(&chat, "m0000000999.00000"));
+            assert_eq!(world.watches(), 2);
+            assert!(asked(&world.here, READ).is_empty());
+        }
+    }
+}
+
+#[test]
 fn a_refusal_is_how_a_watch_ends_and_is_said_and_logged() {
     let mut world = World::new();
     world

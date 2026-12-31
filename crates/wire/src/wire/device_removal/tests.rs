@@ -420,7 +420,7 @@ fn each_vault_reply_uses_the_result_envelope() {
     use copies::{Check, CheckReason, Domain, Failure, decode_check, decode_list};
     let cases = include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../fixtures/secret-copies-v1-pretag/cases.jsonl"
+        "/../../fixtures/secret-copies-v1/cases.jsonl"
     ));
     assert_eq!(cases.lines().count(), 8);
     for line in cases.lines() {

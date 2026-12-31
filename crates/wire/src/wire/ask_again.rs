@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use std::hash::Hash;
 use std::time::{Duration, Instant};
 
-use super::{RETRY_MAX, retry_wait};
+use super::{RETRY_AFTER, RETRY_MAX};
 
 /// A clock that only moves forward, read by the caller: the same one at every
 /// call, so not a window's own where several windows ask.
@@ -52,6 +52,7 @@ struct Owed<T> {
 #[derive(Debug)]
 pub struct AskAgain<K, T> {
     owed: HashMap<K, Owed<T>>,
+    first: Duration,
     /// The longest pause.
     most: Duration,
 }
@@ -66,8 +67,14 @@ impl<K, T> AskAgain<K, T> {
     /// The same rule with a shorter longest pause, for a read that costs the
     /// service little and leaves a gap where the person looks.
     pub fn pausing_at_most(most: Duration) -> Self {
+        Self::pausing(RETRY_AFTER, most.min(RETRY_MAX))
+    }
+
+    /// Doubles the starting pause until it reaches the given limit.
+    pub fn pausing(first: Duration, most: Duration) -> Self {
         Self {
             owed: HashMap::new(),
+            first,
             most,
         }
     }
@@ -80,8 +87,14 @@ impl<K: Eq + Hash, T: Moment> AskAgain<K, T> {
             failures: 0,
             when: When::AtOnce,
         });
-        owed.failures += 1;
-        owed.when = When::At(now.after(retry_wait(owed.failures).min(self.most)));
+        owed.failures = owed.failures.saturating_add(1);
+        let doublings = owed.failures.saturating_sub(1);
+        let wait = 1u32
+            .checked_shl(doublings)
+            .and_then(|factor| self.first.checked_mul(factor))
+            .unwrap_or(self.most)
+            .min(self.most);
+        owed.when = When::At(now.after(wait));
     }
 
     /// The read of `key` answered, or is wanted no more.

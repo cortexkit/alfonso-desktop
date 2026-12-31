@@ -248,7 +248,7 @@ fn connect_github_an_attempt_of_before_is_started_anew_once() {
     say(&mut rt, &resumed);
     say(&mut rt, &resumed);
     assert_eq!((script(&rt).started.len(), script(&rt).ended), (2, 2));
-    assert!(shows(&rt, "Couldn't connect"));
+    assert!(shows(&rt, "Couldn’t connect"));
     assert!(labelled(&rt, "Try again").is_some());
     assert!(rt.take_url_requests().is_empty());
 }
@@ -330,7 +330,7 @@ fn connect_github_a_program_that_dies_or_is_too_old_leaves_a_plain_word() {
     click_on(&mut rt, "Connect GitHub");
     say(&mut rt, &first_lines(recorded!("new-connection.jsonl"), 2));
     exit(&mut rt);
-    assert!(shows(&rt, "Couldn't connect"));
+    assert!(shows(&rt, "Couldn’t connect"));
     rt.frame(1.);
     click_on(&mut rt, "Try again");
     assert_eq!(script(&rt).started.len(), 2);
@@ -393,7 +393,7 @@ fn connect_github_a_disconnect_goes_once_and_its_question_goes_with_it() {
         &mut rt,
         r#"{"ok":false,"error":"transport","message":"No answer.\nRun it again.","progress":[]}"#,
     );
-    assert!(shows(&rt, "Couldn't disconnect") && shows(&rt, "No answer."));
+    assert!(shows(&rt, "Couldn’t disconnect") && shows(&rt, "No answer."));
     click_on(&mut rt, "Keep");
     assert!(shows(&rt, "12 repositories"));
     assert_eq!(script(&rt).disconnects, 1);

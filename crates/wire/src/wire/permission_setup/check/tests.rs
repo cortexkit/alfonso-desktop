@@ -440,3 +440,58 @@ async fn a_press_gets_the_file_of_its_own_row_only() {
         assert_eq!(resolve(&calls, &row).await, Err(why));
     }
 }
+
+/// Picking the app in macOS's list for Mail touches its files, so the row for
+/// Messages, read before that, is refused. The press looks it up again, once.
+#[tokio::test]
+async fn a_press_on_a_row_that_is_out_of_date_looks_it_up_once_more() {
+    let listed = |spawn, install| {
+        let row = ("mail", "full-disk-access", "ck-cerebellum-fda", install);
+        inventory(spawn, &[row])
+    };
+    let reading = Reading::listed(serde_json::from_value(listed(7, Some("i1"))).unwrap());
+    let (module, held) = reading.rows().next().unwrap();
+    let row = VerifiedRow::of(module, held).unwrap();
+    let changed = || {
+        Err(PermissionSetupError::Refused {
+            code: CHANGED.into(),
+        })
+    };
+    let mut answer: Value = serde_json::from_str(example(10)).unwrap();
+    answer["install_id"] = json!("i2");
+    let asked = |calls: &Played| -> Vec<Value> {
+        let asked = calls.asked();
+        asked.iter().map(|ask| ask["install_id"].clone()).collect()
+    };
+    for (now, files, found, installs) in [
+        (
+            Some("i2"),
+            vec![changed(), Ok(answer.clone())],
+            None,
+            vec!["i1", "i2"],
+        ),
+        // Refused again: it doesn't go on asking.
+        (
+            Some("i2"),
+            vec![changed(), changed()],
+            Some(NoFile::Failed),
+            vec!["i1", "i2"],
+        ),
+        (None, vec![changed()], Some(NoFile::Unverified), vec!["i1"]),
+    ] {
+        let calls = Played {
+            inventories: Mutex::new([Ok(listed(8, now))].into()),
+            files: Mutex::new(files.into()),
+            ..Played::default()
+        };
+        assert_eq!(resolve_pressed(&calls, &row).await.err(), found);
+        assert_eq!(asked(&calls), installs);
+    }
+    // Any other refusal is final, and the inventory is not read for it.
+    let calls = Played {
+        files: Mutex::new([Err(PermissionSetupError::OutcomeUnknown)].into()),
+        ..Played::default()
+    };
+    assert_eq!(resolve_pressed(&calls, &row).await, Err(NoFile::Failed));
+    assert_eq!(asked(&calls), ["i1"]);
+}

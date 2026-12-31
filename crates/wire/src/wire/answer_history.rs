@@ -147,7 +147,8 @@ pub struct Subject {
     pub agent: Option<String>,
     /// The Fonso a worker works for, or the Fonso itself.
     pub head: Option<String>,
-    /// The name from the time of the request, which can be an id.
+    /// The name from the time of the request, which can be an id. A module goes
+    /// by its plain name.
     pub label: Option<String>,
     pub via_worker: bool,
     pub worker_title: Option<String>,
@@ -327,7 +328,13 @@ fn entry(value: &Value) -> Result<Entry, &'static str> {
         subject: Subject {
             agent,
             head: text(subject, "headAgentId"),
-            label: text(subject, "label"),
+            label: text(subject, "label").and_then(|label| {
+                // A module's own request is filed under its principal.
+                match label.strip_prefix("reserved:") {
+                    Some(module) => crate::module_names::plain(module).map(str::to_owned),
+                    None => Some(label),
+                }
+            }),
             via_worker: yes(subject, "viaWorker"),
             worker_title: text(subject, "workerTitle"),
             quick_session: yes(subject, "quickSession"),
@@ -436,7 +443,7 @@ pub fn read_outcome(reply: Result<Vec<u8>, CallError>) -> Result<Page, Failure> 
         Err(why) => {
             crate::log_line!("cingulate: {WHAT}: {why}");
             Err(Failure::Failed(
-                "This computer's answers couldn't be read.".into(),
+                "This computer’s answers couldn’t be read.".into(),
             ))
         }
     }

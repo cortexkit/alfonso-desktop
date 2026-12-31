@@ -207,7 +207,10 @@ fn rereads(rt: &Runtime<App>) -> Vec<(&'static str, Vec<Change>)> {
             vec![Box::new(|data| {
                 let held = crate::shown::Shown::quiet(&mut data.permissions).begin_read();
                 data.apply_permission_inventory(Ok((
-                    permissions::InventoryRead::Unchanged(held.expect("a version held")),
+                    permissions::InventoryRead::Unchanged {
+                        version: held.expect("a version held"),
+                        catalog_incomplete: false,
+                    },
                     Vec::new(),
                 )));
             })],

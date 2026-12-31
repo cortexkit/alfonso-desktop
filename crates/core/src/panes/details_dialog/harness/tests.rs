@@ -314,7 +314,7 @@ fn one_opening_reads_all_destinations_and_only_a_pending_list_shows_the_notice()
 fn a_pick_retries_a_failed_early_read_once_per_destination() {
     let mut lists = lists_for(CLAUDE_CODE);
     assert_eq!(reads(&mut lists), [OPENCODE, MODEL_RUNNER]);
-    let fail = || Err("Routing isn't running right now.".into());
+    let fail = || Err("Routing isn’t running right now.".into());
     assert!(lists.finish_read(OPENCODE, fail()));
     assert!(lists.finish_read(MODEL_RUNNER, fail()));
     assert!(!lists.due(), "a failure alone does not queue a retry");
@@ -335,7 +335,7 @@ fn a_pick_retries_a_failed_early_read_once_per_destination() {
     assert!(chooser.pick_tile(1, &mut lists));
     assert_eq!(
         chooser.notice(),
-        Some(("Routing isn't running right now.", true))
+        Some(("Routing isn’t running right now.", true))
     );
     let reopened = chooser_on(CLAUDE_CODE, None, &mut lists);
     assert_eq!(reopened.notice(), chooser.notice());
@@ -434,12 +434,12 @@ fn a_refusal_keeps_the_choice_and_both_buttons() {
 fn a_failed_list_shows_routings_reason_and_keeps_one_read_before() {
     let mut lists = lists_for(CLAUDE_CODE);
     let mut chooser = chooser_on(CLAUDE_CODE, None, &mut lists);
-    lists.finish_read(OPENCODE, Err("Routing isn't running right now.".into()));
+    lists.finish_read(OPENCODE, Err("Routing isn’t running right now.".into()));
     chooser.list_changed(OPENCODE, &lists);
     assert_eq!(chooser.tile().unwrap().harness, OPENCODE);
     assert_eq!(
         chooser.notice(),
-        Some(("Routing isn't running right now.", true))
+        Some(("Routing isn’t running right now.", true))
     );
     lists.finish_read(OPENCODE, Ok(choices(&[])));
     chooser.list_changed(OPENCODE, &lists);

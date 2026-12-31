@@ -99,7 +99,7 @@ fn check_computer(s: &mut App, tx: &mut Tx) {
 
 /// What the service says of a released copy it doesn't accept.
 #[cfg(any(feature = "tooling", test))]
-pub(crate) const RELEASED: &str = "CortexKit doesn't accept this copy of Alfonso: it is older \
+pub(crate) const RELEASED: &str = "CortexKit doesn’t accept this copy of Alfonso: it is older \
     than version 0.2.0, or it was changed after it was signed. Install Alfonso again with `ck \
     setup alfonso-desktop`.";
 

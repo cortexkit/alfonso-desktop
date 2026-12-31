@@ -390,7 +390,7 @@ fn each_later_plan_is_told_in_the_words_the_phone_uses() {
         ("safety_level_locked", &["Safety level: Locked"]),
         (
             "unreadable_settings_replaced",
-            &["CortexKit's own settings can't be read. Approving replaces them completely."],
+            &["CortexKit’s own settings can’t be read. Approving replaces them completely."],
         ),
     ];
     assert_eq!(later()["cases"].as_array().unwrap().len(), expected.len());
@@ -402,7 +402,7 @@ fn each_later_plan_is_told_in_the_words_the_phone_uses() {
         ["config_plan"];
     assert_eq!(
         lines(unreadable, Some("Studio")),
-        ["CortexKit's own settings on Studio can't be read. Approving replaces them completely."]
+        ["CortexKit’s own settings on Studio can’t be read. Approving replaces them completely."]
     );
 }
 
@@ -436,8 +436,8 @@ fn approvals_samples_are_told_in_the_same_words_on_every_route() {
         "Project: Example project",
     ];
     let path = "/home/example/.config/example/settings.jsonc";
-    let here = "The settings of Example module can't be read. Approving replaces them completely.";
-    let there = "The settings of Example module on Studio can't be read. Approving replaces them completely.";
+    let here = "The settings of Example module can’t be read. Approving replaces them completely.";
+    let there = "The settings of Example module on Studio can’t be read. Approving replaces them completely.";
     let level = "Safety level: Balanced \u{2192} Locked";
     for sample in [
         fixture!("config-plan-files-v1/local-desktop-approve.json"),
@@ -559,10 +559,10 @@ fn only_a_settings_card_with_an_end_says_what_not_answering_does() {
     for (served, expected) in [
         (
             served(),
-            Some("If you don't answer: Don’t use the new settings"),
+            Some("If you don’t answer: Don’t use the new settings"),
         ),
-        (undo, Some("If you don't answer: Undo the change")),
-        (keep, Some("If you don't answer: Keep the approved ones")),
+        (undo, Some("If you don’t answer: Undo the change")),
+        (keep, Some("If you don’t answer: Keep the approved ones")),
         (open_ended, None),
     ] {
         let card = read(&served);

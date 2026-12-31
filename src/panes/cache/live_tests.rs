@@ -638,7 +638,7 @@ fn step_speed_cache_names_only_served_speed_in_request_rows_and_all_speeds_in_he
     for (key, fact) in request_keys.iter().zip([
         "Speed: Fast",
         "Speed: Fast asked for, Standard used",
-        "Speed: Fast asked for\nThe provider didn't say which speed it used.",
+        "Speed: Fast asked for\nThe provider didn’t say which speed it used.",
     ]) {
         let row = rows
             .iter()

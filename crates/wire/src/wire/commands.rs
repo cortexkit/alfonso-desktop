@@ -429,7 +429,7 @@ pub fn refusal_words(code: &str) -> &'static str {
         "unknown_subject" => "This chat isn't known to it.",
         "caller_not_admitted" => "This app may not run commands.",
         "invalid_params" => "It refused what was sent.",
-        "command_reply_invalid" => "It answered in a form this app can't read.",
+        "command_reply_invalid" => "It answered in a form this app can’t read.",
         _ => "It refused this.",
     }
 }

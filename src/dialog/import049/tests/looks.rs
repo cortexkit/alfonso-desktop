@@ -100,14 +100,14 @@ fn a_stopped_row_says_why_over_its_whole_width_with_its_buttons_under_it() {
                 "import049-persona-catalog",
                 "r-hook",
                 "Hook",
-                "Couldn't make the Fonso.",
+                "Couldn’t make the Fonso.",
                 Some(run_rules::UNTRUSTED_PERSONA),
             ),
             (
                 "import049-copy-stopped",
                 "r-ledger",
                 "Ledger",
-                "Couldn't copy its undo history.",
+                "Couldn’t copy its undo history.",
                 None,
             ),
             (

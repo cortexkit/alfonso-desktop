@@ -17,6 +17,7 @@ tests_in! { details: mod harness; }
 tests_in! { details: mod harness_names; }
 tests_in! { details: mod hire; }
 tests_in! { details: mod history; }
+tests_in! { details: mod pending_persona; }
 mod place;
 tests_in! { details: mod rail; }
 tests_in! { details: mod remote_scenes; }
@@ -461,7 +462,11 @@ fn details_persona_shows_a_waiting_version_until_the_runner_takes_it() {
     show(&mut rt, &id);
     assert!(text(&rt, "Notes"));
     assert!(text(&rt, "Its persona · @example/persona-notes 1.0.0"));
-    assert!(text(&rt, "Waiting to take effect: Notes 2.0.0"));
+    let waiting = format!(
+        "Notes 2.0.0 counts from {}’s next refresh.",
+        rt.state.agent(&id).unwrap().name
+    );
+    assert!(text(&rt, &waiting));
     let applied = read(include_str!(
         "../../../fixtures/agent-persona-v1-0.1.1/details-persona-applied.json"
     ));
@@ -470,7 +475,7 @@ fn details_persona_shows_a_waiting_version_until_the_runner_takes_it() {
     });
     settle(&mut rt, 3);
     assert!(text(&rt, "Notes"));
-    assert!(!text(&rt, "Waiting to take effect: Notes 2.0.0"));
+    assert!(!text(&rt, &waiting));
 }
 
 #[test]
@@ -509,7 +514,13 @@ fn details_persona_apply_buttons_send_one_choice_and_read_it_back_once() {
             opened(&rt.state, crate::state::FIRST).unwrap().page,
             Page::Rows
         ));
-        assert!(text(&rt, "Waiting to take effect: SWE head"));
+        assert!(text(
+            &rt,
+            &format!(
+                "SWE head counts from {}’s next refresh.",
+                rt.state.agent(&id).unwrap().name
+            )
+        ));
         assert_eq!(
             rt.state.data.details.by_agent[&id]
                 .persona
@@ -1026,7 +1037,7 @@ fn details_scenes_draw_held_facts_and_the_three_pinned_pack_states() {
         ("details-rest", None),
         (
             "details-memory-missing",
-            Some("Its files aren't on this computer."),
+            Some("Its files aren’t on this computer."),
         ),
         ("details-memory-blocked", Some("This version is blocked.")),
     ] {
@@ -1048,7 +1059,7 @@ fn details_scenes_draw_held_facts_and_the_three_pinned_pack_states() {
         }
         turn_to(&mut rt, Part::Memory);
         for word in [
-            "Its files aren't on this computer.",
+            "Its files aren’t on this computer.",
             "This version is blocked.",
         ] {
             assert_eq!(text(&rt, word), note == Some(word), "{name}");
@@ -1076,7 +1087,7 @@ fn details_memory_row_says_the_pack_magic_context_uses_when_none_is_recorded() {
         (
             "details-memory-built-in",
             "Built-in memory",
-            "Magic Context keeps this project's memories with its built-in pack for software projects. No other pack is set.",
+            "Magic Context keeps this project’s memories with its built-in pack for software projects. No other pack is set.",
         ),
         (
             "details-memory-unresolved",
@@ -1257,7 +1268,13 @@ fn a_private_persona_is_given_to_a_fonso_from_its_page() {
             Page::Rows
         ));
         assert!(
-            text(&rt, "Waiting to take effect: Desk notes"),
+            text(
+                &rt,
+                &format!(
+                    "Desk notes counts from {}’s next refresh.",
+                    rt.state.agent(&id).unwrap().name
+                )
+            ),
             "the page calls it by its title"
         );
         assert!(!text(&rt, "local:persona-notes"));

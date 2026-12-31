@@ -112,7 +112,7 @@ fn setup_under_way_is_spoken_as_the_action_that_was_painted() {
 
         press_setup(&mut w, Some(offers.action()));
         w.until("setup under way", |s| setup(s) == Some(Setup::SettingUp));
-        w.until("setup's first call", |_| {
+        w.until("setup’s first call", |_| {
             daemon.calls().iter().any(|op| op == offers.first_call())
         });
         w.rt.frame(0.);
@@ -231,7 +231,7 @@ fn backing_out_keeps_the_note_of_an_answer_that_started() {
     let not_sent = |s: &App| drawn(s).is_some_and(|d| d.status == Some(Status::NotSent));
     check_decline(&mut w);
     assert!(assisted::answer(&mut w, 0, assisted::confirmed()));
-    w.until("the answer that started wasn't sent", |s| {
+    w.until("the answer that started wasn’t sent", |s| {
         answers(&there) == [decline_params()] && not_sent(s)
     });
     idle(&mut w);

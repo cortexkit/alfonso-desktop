@@ -69,13 +69,13 @@ fn hang_lines_show_wall_time_and_the_cpu_sample_interval() {
     assert_eq!(
         look(poll, SINCE + 6_000, 7_700),
         [
-            "hang: main stuck for 6.0 s (thread CPU 5.7 s of the last 6.4 s) in the app's poll (since 2025-12-08T17:56:57.000Z)"
+            "hang: main stuck for 6.0 s (thread CPU 5.7 s of the last 6.4 s) in the app’s poll (since 2025-12-08T17:56:57.000Z)"
         ]
     );
     let resting = word(0, Part::Waiting, SINCE + 6_300);
     assert_eq!(
         look(resting, SINCE + 7_000, 7_900),
-        ["hang: main moved on after 6.3 s (thread CPU 5.9 s of the last 7.4 s) in the app's poll"]
+        ["hang: main moved on after 6.3 s (thread CPU 5.9 s of the last 7.4 s) in the app’s poll"]
     );
     assert!(
         !watch.needs_cpu(resting),

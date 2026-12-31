@@ -452,7 +452,7 @@ fn each<T: DeserializeOwned>(values: Vec<Value>, skipped: &mut usize) -> Vec<T> 
 /// without it is the older read's, and its rows mean something else.
 fn reply(body: &[u8], what: &str) -> Result<Map<String, Value>, Failure> {
     let reply: Map<String, Value> = crate::wire::decode(body)
-        .map_err(|_| Failure::Unreadable(format!("{what} this app can't read")))?;
+        .map_err(|_| Failure::Unreadable(format!("{what} this app can’t read")))?;
     version_two(reply, what)
 }
 
@@ -460,14 +460,14 @@ fn reply(body: &[u8], what: &str) -> Result<Map<String, Value>, Failure> {
 /// look complete. Check the original bytes before consuming the result map.
 fn scoped_reply(body: &[u8], what: &str) -> Result<Map<String, Value>, Failure> {
     let Ok(Value::Object(reply)) = scoped_result(body) else {
-        return Err(Failure::Unreadable(format!("{what} this app can't read")));
+        return Err(Failure::Unreadable(format!("{what} this app can’t read")));
     };
     version_two(reply, what)
 }
 
 fn version_two(reply: Map<String, Value>, what: &str) -> Result<Map<String, Value>, Failure> {
     if reply.get("v").and_then(Value::as_u64) != Some(2) {
-        return Err(Failure::Unreadable(format!("{what} that isn't version 2")));
+        return Err(Failure::Unreadable(format!("{what} that isn’t version 2")));
     }
     Ok(reply)
 }
@@ -481,7 +481,7 @@ fn member<T: DeserializeOwned>(
 ) -> Result<T, Failure> {
     let value = reply.remove(name).unwrap_or(Value::Null);
     serde_json::from_value(value)
-        .map_err(|_| Failure::Unreadable(format!("{what} whose {name} this app can't read")))
+        .map_err(|_| Failure::Unreadable(format!("{what} whose {name} this app can’t read")))
 }
 
 /// A page cursor: absent on the last page. An empty one can't be sent back,
@@ -533,7 +533,7 @@ fn totals(value: Value, what: &str) -> Result<Totals, Failure> {
         unspread_fees: Option<Money>,
     }
     let wire: Wire = serde_json::from_value(value)
-        .map_err(|_| Failure::Unreadable(format!("{what} whose totals this app can't read")))?;
+        .map_err(|_| Failure::Unreadable(format!("{what} whose totals this app can’t read")))?;
     let mut skipped = 0;
     Ok(Totals {
         executions: wire.executions,
@@ -589,7 +589,7 @@ const LIST: &str = "a runs list";
 
 fn unreadable_coverage(what: &str) -> Failure {
     Failure::Unreadable(format!(
-        "{what} whose computer coverage this app can't read"
+        "{what} whose computer coverage this app can’t read"
     ))
 }
 
@@ -757,7 +757,7 @@ impl Detail {
     }
 }
 
-const DETAIL: &str = "a run's detail";
+const DETAIL: &str = "a run’s detail";
 
 impl ScopedDetail {
     /// Reads a detail success for exactly the requested key and computer scope.

@@ -130,7 +130,7 @@ fn changed_elsewhere(held: &mut super::Place, view: &mut MagicView, changed: &st
     draft.says = TextEdit::new(&words);
     let mut detail = held.details[&draft.id].clone();
     let memory = &mut detail.memory;
-    memory.content = "The website follows the club's yearly program for the name of a walk, and the printed program follows the website. A walk keeps its number for good, so a photo always finds its walk.".into();
+    memory.content = "The website follows the club’s yearly program for the name of a walk, and the printed program follows the website. A walk keeps its number for good, so a photo always finds its walk.".into();
     match changed {
         "-all" => {
             memory.category = "c:constraints".into();
@@ -211,10 +211,10 @@ fn project(held: &mut super::Place, view: &mut MagicView) {
         ("d:config-values", 562),
     ];
     let words = [
-        "The website follows the club's yearly program for the name of a walk. Keep the walk's lasting number alongside the shown title so a new title never separates a walk from its photos.",
+        "The website follows the club’s yearly program for the name of a walk. Keep the walk’s lasting number alongside the shown title so a new title never separates a walk from its photos.",
         "A seat is taken once when the member presses Sign up. A second try or a late reply must not take another seat without a new press, even if the form looked exactly as it did before.",
         "Draw the route from the same map file on every device. Keep the differences between phones at the edge, where each one reports the layers and the picture sizes it can really show.",
-        "Keep weather service details out of the walk page. A page asks for one day's forecast, and the weather part replies with the numbers or a reason tied to that day.",
+        "Keep weather service details out of the walk page. A page asks for one day’s forecast, and the weather part replies with the numbers or a reason tied to that day.",
         "An open map keeps its place and zoom when the photo next to it is replaced. Only a press on Show on map can ask the large map to move to a different part of the route.",
         "The sign-up page redraws for a new member or a change people can see. A page does not keep a clock to ask again for the same waiting list while nobody is signing up.",
         "Keep walk descriptions independent of the map supplier, so a saved route can be shown on a page without a network connection or an account.",
@@ -324,9 +324,9 @@ fn workspace(s: &mut App, shows: &str) {
     ];
     let words = [
         "Every page of the club, the site and the printed program alike, names a walk by its number first, so a member can find the same walk in all three.",
-        "Ask a second person to read a page before it goes to the members. A date or a meeting point that is wrong costs more than a day's delay.",
+        "Ask a second person to read a page before it goes to the members. A date or a meeting point that is wrong costs more than a day’s delay.",
         "Photos are kept once, in the album they were taken for. Another project shows them from there and never keeps a copy of its own.",
-        "A member's telephone number stays in the sign-up list. No other project shows it, prints it or passes it on.",
+        "A member’s telephone number stays in the sign-up list. No other project shows it, prints it or passes it on.",
         "Use the same four colours for easy, middling, long and steep walks everywhere.",
         "Write place names as they stand on the signs along the way, not as an older map spells them.",
     ];
@@ -442,10 +442,10 @@ fn removed_projects(s: &mut App, shows: &str) {
     let template = project_pages().swap_remove(0);
     let categories = [("a:architecture", 4), ("b:project-rules", live - 4)];
     let words = [
-        "The sign-up form of the old site sends its entries by mail to the club's secretary. Nothing keeps them after that.",
-        "Photos of a walk stand in a folder with the walk's number as its name, so the new site can take the folders as they are.",
+        "The sign-up form of the old site sends its entries by mail to the club’s secretary. Nothing keeps them after that.",
+        "Photos of a walk stand in a folder with the walk’s number as its name, so the new site can take the folders as they are.",
         "The old address goes on to the new site until the end of the year. Pages that have no new place lead to the start page.",
-        "Ask the printer for the program's file before the old site goes: the site has it only as a picture.",
+        "Ask the printer for the program’s file before the old site goes: the site has it only as a picture.",
     ];
     let rows = words
         .into_iter()
@@ -579,7 +579,7 @@ fn you(held: &mut super::Place, view: &mut MagicView, opened: bool) {
     ];
     let words = [
         "Discuss changes to a walk that has already been announced before telling the people who signed up. Once a date is settled, show it the same way everywhere.",
-        "Keep to the photo album that was asked for, and leave nearby albums that look untidy as they are. Write down any other problem instead of quietly adding it to the day's work.",
+        "Keep to the photo album that was asked for, and leave nearby albums that look untidy as they are. Write down any other problem instead of quietly adding it to the day’s work.",
         LONG,
         "Prefers a dark page for reading a long recipe or a map at night. Keep the letters big enough to read from the other side of a small kitchen.",
         "Likes a short, definite suggestion, especially when it says which walk or cake it is about and how much time it would take.",

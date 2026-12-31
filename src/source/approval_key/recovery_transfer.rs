@@ -122,6 +122,7 @@ pub(crate) struct Painted {
 #[derive(Default)]
 pub(crate) struct Transfers {
     cards: BTreeMap<String, Held>,
+    speech: Vec<(WindowId, String)>,
 }
 
 struct Held {
@@ -237,13 +238,17 @@ pub(crate) fn readiness(s: &App, card: &Card) -> Readiness {
 }
 
 pub(crate) fn follows(s: &App) -> bool {
-    s.live.is_some()
-        && (s.data.approval_declarations().recovery_epoch.is_some()
-            || !s.data.approval_keys.recovery_transfers.cards.is_empty())
+    !s.data.approval_keys.recovery_transfers.speech.is_empty()
+        || s.live.is_some()
+            && (s.data.approval_declarations().recovery_epoch.is_some()
+                || !s.data.approval_keys.recovery_transfers.cards.is_empty())
 }
 
 /// The poll step, not the draw, reads the card whose sheet the person opened.
 pub(crate) fn follow(s: &mut App, open: &[String]) {
+    for (window, words) in std::mem::take(&mut s.data.approval_keys.recovery_transfers.speech) {
+        crate::source::screen_reader::feedback::queue(s, window, words);
+    }
     let Some(live) = s.live.as_ref() else { return };
     // Drop the read subscription when the sheet closes. An approval already
     // confirmed never goes back to pending just because delivery is unknown.
@@ -389,6 +394,7 @@ pub(crate) fn allow(
     keys.changed();
     if let Some(live) = s.live.as_ref() {
         let out = live.out.clone();
+        let label = words::answer(card, transfer::ALLOW).to_owned();
         live.runtime.spawn(async move {
             let attempt = Attempt {
                 painted,
@@ -399,18 +405,22 @@ pub(crate) fn allow(
             let completion = attempt.run(declarations).await;
             drop(verification);
             out.change(move |data| {
+                let receiver = &attempt.painted.basis.filing.transfer().receiver.name;
+                let said = completion.spoken(&label, receiver);
+                data.approval_keys
+                    .recovery_transfers
+                    .speech
+                    .push((window, said));
                 let id = attempt.painted.basis.filing.id();
-                let Some(held) = data.approval_keys.recovery_transfers.cards.get_mut(id) else {
-                    return;
-                };
-                if !Arc::ptr_eq(&held.opened, &attempt.opened) {
-                    return;
+                if let Some(held) = data.approval_keys.recovery_transfers.cards.get_mut(id)
+                    && Arc::ptr_eq(&held.opened, &attempt.opened)
+                {
+                    held.checking = false;
+                    held.read = completion.read;
+                    held.refresh_clock = held.read.as_ref().and_then(|read| read.clock).is_none();
+                    held.finished = completion.finished;
+                    held.failure = completion.failure;
                 }
-                held.checking = false;
-                held.read = completion.read;
-                held.refresh_clock = held.read.as_ref().and_then(|read| read.clock).is_none();
-                held.finished = completion.finished;
-                held.failure = completion.failure;
                 data.approval_keys.changed();
             });
         });
@@ -422,6 +432,25 @@ struct Completion {
     read: Option<Read>,
     finished: Option<Finished>,
     failure: Option<String>,
+}
+
+impl Completion {
+    fn spoken(&self, label: &str, receiver: &str) -> String {
+        use crate::source::screen_reader::feedback;
+        match &self.finished {
+            Some(finished) if finished.outcome == Outcome::Ours => feedback::answered(label),
+            Some(finished) => words::outcome(
+                finished.outcome,
+                receiver,
+                finished.choice.as_deref(),
+                finished.delivered,
+            ),
+            None => self
+                .failure
+                .clone()
+                .unwrap_or_else(|| words::NOTHING_GIVEN.into()),
+        }
+    }
 }
 
 struct Attempt {

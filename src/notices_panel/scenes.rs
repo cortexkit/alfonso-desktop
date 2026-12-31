@@ -22,7 +22,7 @@ pub(crate) const SCENES: &[crate::Scene] = &[
 ];
 
 pub(super) const FITTING: &str = "The field notes are ready.\nThe printed map stays as it is.";
-pub(super) const CUT: &str = "The field notes are ready.\nThe printed map stays as it is.\nThe guide's copy needs one correction.\nBring it to the station before Friday.";
+pub(super) const CUT: &str = "The field notes are ready.\nThe printed map stays as it is.\nThe guide’s copy needs one correction.\nBring it to the station before Friday.";
 
 fn body(s: &mut App, cut: bool) {
     let reply = json!({"result": {"notices": [{
@@ -30,7 +30,7 @@ fn body(s: &mut App, cut: bool) {
         "senderId": "scout",
         "senderName": "ObservatoryNotebookReviewAndMapCorrectionsTeam",
         "senderKind": "agent",
-        "title": "The notes from this week's walk",
+        "title": "The notes from this week’s walk",
         "body": if cut { CUT } else { FITTING },
         "severity": "attention",
         "state": "unread",
@@ -191,7 +191,7 @@ fn said(s: &mut App, words: &str, open: bool) {
         "senderId": "scout",
         "senderName": "Scout",
         "senderKind": "agent",
-        "title": "The notes from this week's walk",
+        "title": "The notes from this week’s walk",
         "body": FITTING,
         "severity": "attention",
         "state": "read",
@@ -243,7 +243,7 @@ fn said_long(s: &mut App) {
             s,
             1,
             0,
-            "Good morning. Here's what happened overnight; nothing broke.\n\nAdded to the order page (all tests pass): the fix so a cake without a message keeps its price, and the kitchen box reads its hours again after a restart.\n\nNothing needs you.",
+            "Good morning. Here’s what happened overnight; nothing broke.\n\nAdded to the order page (all tests pass): the fix so a cake without a message keeps its price, and the kitchen box reads its hours again after a restart.\n\nNothing needs you.",
         ),
         said_notice(
             s,
@@ -257,7 +257,7 @@ fn said_long(s: &mut App) {
             2,
             "Walk `forest` gave out its last seat at 06:30 and is full until 10 Dec, 21:00. Its waiting list moved to `dunes`, which opened early (15% taken now). Nothing else changed.",
         ),
-        said_notice(s, 4, 3, "I'm holding 2.15.0 for a wrong map found tonight."),
+        said_notice(s, 4, 3, "I’m holding 2.15.0 for a wrong map found tonight."),
     ];
     show(
         s,

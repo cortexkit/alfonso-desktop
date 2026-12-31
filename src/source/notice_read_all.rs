@@ -130,7 +130,7 @@ where
             .map_err(|error| failed(Op::CoreNoticeList, error))?;
         let (ids, next) = user_notices::read_walk_page(&bytes, through).map_err(|reason| {
             alfonso_core::log_line!("notices: mark all: {reason}");
-            "This computer sent a page of notices this app couldn't read. Try again."
+            "This computer sent a page of notices this app couldn’t read. Try again."
         })?;
         pending.extend(ids.into_iter().filter(|id| seen.insert(*id)));
         cursor = next.filter(|next| !next.is_empty() && cursors.insert(next.clone()));

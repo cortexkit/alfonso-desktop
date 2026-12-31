@@ -222,6 +222,10 @@ impl Lines {
         let ledger = &self.ledger;
         let mut hash = DefaultHasher::new();
         (ledger.len(), ledger.number(0), ledger.turns()).hash(&mut hash);
+        // The oldest turn is named by its first step once that is known, and
+        // its row has to take that key even if nothing in it changed.
+        let oldest = ledger.turns().checked_sub(1);
+        oldest.map(|turn| ledger.turn_number(turn)).hash(&mut hash);
         for step in ledger.recent() {
             // The prompt and a lost prefix decide how high its row is.
             (step.number, &step.run_id, step.prompt, step.bust).hash(&mut hash);

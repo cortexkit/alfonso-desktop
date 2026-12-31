@@ -24,7 +24,8 @@ use alfonso_core::grant_approval::{
 use alfonso_core::wire::consent::Card;
 
 use super::{
-    Attempt, Drawn, Driver, Found, Held, Live, Stage, Staged, Status, next_number, route_conn,
+    AnswerSpeech, Attempt, Drawn, Driver, Found, Held, Live, Stage, Staged, Status, answer_label,
+    next_number, route_conn,
 };
 use crate::shown::Shown;
 use crate::source::Out;
@@ -437,15 +438,21 @@ fn send_again(
         return;
     };
     if let Some(held) = driver.held.get_mut(&control.window) {
+        let decision = driver
+            .recovering
+            .get(slot)
+            .and_then(|recovery| recovery.decision);
         held.attempt = Some(Attempt {
             id: attempt,
             stage: Stage::Sent,
-            decision: driver
-                .recovering
-                .get(slot)
-                .and_then(|recovery| recovery.decision),
-            spoke_wait: false,
+            decision,
         });
+        if let Some(decision) = decision {
+            let label = answer_label(&held.found.card, decision, current.zone);
+            driver
+                .submitted
+                .insert(attempt, AnswerSpeech::new(control.window, label, clock()));
+        }
         held.note = None;
     }
     if let Some(recovery) = driver.recovering.get_mut(slot) {

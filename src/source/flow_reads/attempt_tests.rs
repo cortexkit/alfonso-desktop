@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use alfonso_core::panes::flows as rules;
 use alfonso_core::views::{Extent::Fr, Node, row};
-use alfonso_core::wire::flows::{self, Overview, Scope};
+use alfonso_core::wire::flows::{self, OverviewEvent, Scope};
 use alfonso_core::wire::{Op, SnapshotEvent};
 use serde_json::{Value, json};
 use subc_client_rs::ConnectionState;
@@ -100,7 +100,7 @@ fn open_with(reads: &mut Reads, shown: impl FnOnce(&mut App), reply: &Value) {
 }
 
 /// Sends `event` on the open watch of `scope`'s overview.
-fn send(reads: &Reads, scope: &Scope, event: SnapshotEvent<Overview>) {
+fn send(reads: &Reads, scope: &Scope, event: OverviewEvent) {
     let queue = reads.rt.state.data.flows.watches[scope].sender();
     queue.send(event).expect("the watch's queue is open");
 }

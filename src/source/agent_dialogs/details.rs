@@ -25,6 +25,7 @@ use alfonso_core::panes::details_dialog::remote_actions::Unsent;
 
 pub(crate) enum Call {
     Agent(wire::Request),
+    ApplyPending(wire::Request, u64),
     Identity(Box<alfonso_core::panes::details_dialog::IdentityWrite>),
     Refresh(wire::Request),
     CheckPersona(wire::Request),
@@ -79,6 +80,7 @@ pub(crate) enum Answer {
     Identity(Box<SavedIdentity>),
     Retired(wire::Request, Result<wire::Disposed, wire::Failure>),
     Applied(Result<wire::PersonaChanged, wire::PersonaFailure>),
+    PendingApplied(u64, Result<wire::PersonaChanged, wire::PersonaFailure>),
     /// What Prefrontal stored as the Alfonso's purpose.
     Purpose(
         wire::Request,
@@ -159,9 +161,11 @@ impl Call {
     /// The operation the call makes, for where it may go.
     fn op(&self) -> Op {
         match self {
-            Self::Agent(req) | Self::Refresh(req) | Self::CheckPersona(req) | Self::Check(req) => {
-                req.op()
-            }
+            Self::Agent(req)
+            | Self::ApplyPending(req, _)
+            | Self::Refresh(req)
+            | Self::CheckPersona(req)
+            | Self::Check(req) => req.op(),
             Self::Pack(req) | Self::Folders(req) | Self::FolderRead(req, ..) => req.op(),
             Self::FolderWrite(write) => write.request().op(),
             Self::ArchiveList => Op::ArchiveList,
@@ -178,7 +182,7 @@ impl Call {
     fn writes(&self) -> bool {
         matches!(
             self,
-            Self::FolderWrite(_) | Self::Change(_) | Self::Identity(_)
+            Self::FolderWrite(_) | Self::Change(_) | Self::Identity(_) | Self::ApplyPending(..)
         ) || matches!(self, Self::Agent(req) if matches!(
             req.op(),
             Op::AgentRename | Op::AgentSetAvatar | Op::AgentDispose
@@ -199,6 +203,9 @@ impl Call {
             Self::Models(harness, _) => Answer::Models(harness, moves::choices_reply(reply)),
             Self::Refresh(_) => Answer::Refreshed(wire::persona_choices_reply(reply)),
             Self::CheckPersona(_) => Answer::PersonaSaved(wire::persona_choices_reply(reply)),
+            Self::ApplyPending(_, serial) => {
+                Answer::PendingApplied(serial, wire::set_persona_reply(reply))
+            }
             Self::Check(_) => Answer::Checked(wire::open_work_reply(reply)),
             Self::Folders(_) => Answer::Folders(folder_list(reply)),
             Self::FolderWrite(_) => Answer::FolderWritten(Err(projects::Failure::Unanswered)),
@@ -283,6 +290,7 @@ impl Call {
                 return calls(Op::RoutingHeadChoices, params);
             }
             Self::Agent(req)
+            | Self::ApplyPending(req, _)
             | Self::Refresh(req)
             | Self::CheckPersona(req)
             | Self::Check(req)
@@ -457,6 +465,7 @@ pub(crate) fn send(
                         .await
                 }
                 Call::Agent(req)
+                | Call::ApplyPending(req, _)
                 | Call::Refresh(req)
                 | Call::CheckPersona(req)
                 | Call::Check(req)
@@ -570,7 +579,9 @@ fn to_holder(
         };
         live.runtime.spawn(async move {
             let result = match &call {
-                Call::Agent(req) => write.call(req.op(), req.params(), req.options()).await,
+                Call::Agent(req) | Call::ApplyPending(req, _) => {
+                    write.call(req.op(), req.params(), req.options()).await
+                }
                 _ => Err(withheld("not a change the other computer takes")),
             };
             let reply = reply(from_holder(call.answer(result)));

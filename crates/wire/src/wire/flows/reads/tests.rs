@@ -68,12 +68,15 @@ fn hint(held: &mut Flows, digest: &str) -> Option<String> {
 }
 
 fn hint_read(held: &mut Flows, digest: &str, answer: Answer) {
-    let event = SnapshotEvent::HintRead(WATCH, digest.into(), answer);
+    let event = SnapshotEvent::HintRead(WATCH, digest.into(), answer.map_err(Into::into));
     assert_eq!(held.apply_event(scope(), event), None);
 }
 
 fn timed_read(held: &mut Flows, answer: Answer) {
-    assert_eq!(held.apply_event(scope(), SnapshotEvent::Read(answer)), None);
+    assert_eq!(
+        held.apply_event(scope(), SnapshotEvent::Read(answer.map_err(Into::into))),
+        None
+    );
 }
 
 fn down(held: &mut Flows) {
@@ -116,7 +119,7 @@ fn a_notice_makes_the_answer_to_an_earlier_read_worthless_whatever_its_time() {
     snapshot(&mut held, "waits", waits("first-waiting"));
     let now = shown(&held).clone();
     let late = same_time(&held, connect("first-waiting"));
-    let event = SnapshotEvent::Read(late);
+    let event = SnapshotEvent::Read(late.map_err(Into::into));
     assert!(!held.snapshot_changes(&scope(), &event), "nothing to draw");
     held.apply_event(scope(), event);
     assert_eq!(shown(&held), &now);

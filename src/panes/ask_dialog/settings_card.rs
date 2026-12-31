@@ -12,8 +12,8 @@ use alfonso_core::panes::approval_key::first_allow::Step;
 use alfonso_core::panes::approval_key::{self as words, CardFace, CardStage};
 use alfonso_core::panes::ask_dialog::{answer, approval::sheet};
 use alfonso_core::settings_card_approval::{
-    APPROVE, KIND, Paired, Refusal, Review, Reviewed, RoundState, SignError, Standing, reviewed,
-    standing,
+    APPROVE, Accepted, KIND, Paired, Refusal, Review, Reviewed, RoundState, SignError, Standing,
+    reviewed, standing,
 };
 use alfonso_core::wire::consent::{AnswerRequest, Card};
 use rune::Tx;
@@ -190,6 +190,22 @@ pub(super) fn listed_here(s: &App, id: &str) -> bool {
 /// phone for it.
 pub(crate) fn approvable_here(s: &App, which: Option<WindowId>, id: &str) -> bool {
     stage(s, which, id).is_some()
+}
+
+pub(super) fn returned_line(s: &App, id: &str, can_approve: bool) -> Option<String> {
+    let card = s.data.approvals.cards.get(id)?;
+    card.plan.as_ref()?;
+    let keys = &s.data.approval_keys;
+    let _ = keys.seen();
+    Accepted::line(
+        keys.settings.accepted(),
+        card,
+        s.data.approvals.computer_of(id),
+        s.data.approvals.clock_of(id),
+        s.model.now,
+        s.zone(),
+        can_approve,
+    )
 }
 
 pub(super) fn face(s: &App, stage: CardStage) -> CardFace {
@@ -482,6 +498,7 @@ fn send(s: &mut App, which: WindowId, request: Arc<AnswerRequest>, paired: Optio
         opened.answer_starts();
         opened.settings_sent = pending;
     }
+    super::send::follow_answer(s, which);
     let left = super::send::test_wire(s, &request).unwrap_or_else(|| {
         s.live.as_ref().is_some_and(|live| match paired {
             Some(there) => live.send_paired_settings(&mut s.data, request.clone(), there),
@@ -499,6 +516,9 @@ fn never_left(s: &mut App, request: &Arc<AnswerRequest>) {
     s.data.settings_step(request.id(), true, now, |_, rules| {
         rules.never_left(request);
     });
+    crate::source::screen_reader::feedback::finish_answer(s, request.id(), request.round(), |_| {
+        words::UNSENT.into()
+    });
     let window = s.window_with_dialog(
         |dialog| matches!(dialog, Dialog::Ask(opened) if opened.id == request.id()),
     );
@@ -515,13 +535,12 @@ fn never_left(s: &mut App, request: &Arc<AnswerRequest>) {
 }
 
 /// An answer went and something, or nothing, came back for it.
-pub(super) fn answered(s: &mut App, request: &AnswerRequest) {
+pub(super) fn answered(s: &mut App, request: &AnswerRequest, taken: bool) {
     if !request.is_signed_settings() {
         return;
     }
     let now = s.app_clock_ms();
-    s.data
-        .settings_step(request.id(), true, now, |_, rules| rules.answered(request));
+    s.data.settings_answered(request, now, taken);
 }
 
 /// Says why nothing was sent. A card that left the list says so itself.

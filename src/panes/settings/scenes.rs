@@ -525,7 +525,7 @@ fn scope(s: &mut App, open: bool) {
         "Notebook",
         "Design",
         "Operations",
-        "An unusually long workspace name that runs past the picker's edge",
+        "An unusually long workspace name that runs past the picker’s edge",
     ]
     .into_iter()
     .enumerate()

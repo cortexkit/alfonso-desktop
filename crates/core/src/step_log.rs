@@ -884,7 +884,7 @@ fn exact_status(read: Option<&ExactRead>) -> Option<(String, Option<String>)> {
         Some(ExactRead::Reading) => Some(("Reading the full call…".into(), None)),
         Some(ExactRead::Answer(Err(reason))) => Some((reason.clone(), None)),
         Some(ExactRead::Answer(Ok(answer))) if answer.unavailable.is_some() => Some((
-            "The full call isn't available yet.".into(),
+            "The full call isn’t available yet.".into(),
             answer.unavailable.clone(),
         )),
         _ => None,
@@ -1728,7 +1728,7 @@ mod tests {
         assert_eq!(
             exact_status(Some(&state)),
             Some((
-                "The full call isn't available yet.".into(),
+                "The full call isn’t available yet.".into(),
                 Some("matching tool result not retained or not yet recorded for bash".into())
             ))
         );

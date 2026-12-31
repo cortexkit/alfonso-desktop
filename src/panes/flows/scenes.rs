@@ -20,6 +20,21 @@ macro_rules! recorded {
 }
 
 pub(crate) const SCENES: &[crate::Scene] = &[
+    ("flows-restore", |s| {
+        super::restore::scene(s, None, false, false)
+    }),
+    ("flows-restore-ready", |s| {
+        super::restore::scene(s, Some(super::restore::Row::CanGoOn), false, false)
+    }),
+    ("flows-restore-reminders", |s| {
+        super::restore::scene(s, Some(super::restore::Row::Reminders), false, false)
+    }),
+    ("flows-restore-changed", |s| {
+        super::restore::scene(s, None, true, false)
+    }),
+    ("flows-restore-paired", |s| {
+        super::restore::scene(s, None, false, true)
+    }),
     ("flows-story-rest", |s| story(s, "rest")),
     ("flows-story-group", |s| story(s, "group")),
     ("flows-story-persona", |s| story(s, "persona")),

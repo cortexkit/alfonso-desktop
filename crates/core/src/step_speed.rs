@@ -28,7 +28,7 @@ pub fn fact(tiers: &ServiceTiers) -> Option<Fact> {
         }
         (_, Some(served)) => words(served),
         (Some(applied), None) => {
-            note = Some("The provider didn't say which speed it used.");
+            note = Some("The provider didn’t say which speed it used.");
             format!("{} asked for", words(applied))
         }
         (None, None) => return None,
@@ -58,7 +58,7 @@ mod tests {
                 None,
                 None,
                 Some("Flex asked for"),
-                Some("The provider didn't say which speed it used."),
+                Some("The provider didn’t say which speed it used."),
             ),
             (
                 Some("fast"),
@@ -72,7 +72,7 @@ mod tests {
                 None,
                 None,
                 Some("NewTier asked for"),
-                Some("The provider didn't say which speed it used."),
+                Some("The provider didn’t say which speed it used."),
             ),
             (
                 None,

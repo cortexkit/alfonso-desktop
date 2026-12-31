@@ -13,7 +13,7 @@ mod own_row;
 
 const COMMAND: &str = "cd /workspace/demo && printf hello";
 const TASK: &str = "bash-0123456789abcdef";
-const LAUNCH: &str = "Background task started: bash-0123456789abcdef. A completion reminder will be delivered automatically; don't poll bash_status.";
+const LAUNCH: &str = "Background task started: bash-0123456789abcdef. A completion reminder will be delivered automatically; don’t poll bash_status.";
 
 fn tool(extra: Value) -> transcript::Part {
     let mut base = json!({"type":"tool", "tool":"bash"});

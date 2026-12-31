@@ -52,7 +52,7 @@ impl Offers {
                 .iter()
                 .filter(|row| row.module_id == op.module());
             match rows.next().filter(|_| rows.next().is_none()) {
-                Some(row) if row.control_ops.iter().any(|name| name == op.name()) => {
+                Some(row) if alfonso_core::wire::served::lists(row, op) => {
                     if row.is_running() {
                         Offer::Ready
                     } else {
@@ -189,6 +189,9 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
                     page::Refusal::Changed,
                 )))),
                 Request::GapSeen(_) => Some(Answer::GapSeen(Err(page::Refusal::Changed))),
+                Request::AskAutomation { .. } => {
+                    Some(Answer::Automation(super::PermissionAnswer::Failed))
+                }
                 _ => None,
             };
             if let Some(answer) = answer {
@@ -274,6 +277,12 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
             );
         } else {
             s.data.mail.flight.remove(&call.ticket);
+            if matches!(call.request, Request::AskAutomation { .. }) {
+                s.data
+                    .mail
+                    .finish_automation(&call.agent, call.ticket, None);
+                changed = true;
+            }
         }
     }
     let Some((_, offers)) = active else {
@@ -328,6 +337,21 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
     for call in s.data.mail.take_requests() {
         if !agents.contains(&call.agent) {
             s.data.mail.flight.remove(&call.ticket);
+            if matches!(call.request, Request::AskAutomation { .. }) {
+                s.data
+                    .mail
+                    .finish_automation(&call.agent, call.ticket, None);
+            }
+            continue;
+        }
+        if matches!(call.request, Request::AskAutomation { .. })
+            && !automation_shown(s, &call, &machine)
+        {
+            s.data.mail.flight.remove(&call.ticket);
+            s.data
+                .mail
+                .finish_automation(&call.agent, call.ticket, None);
+            changed = true;
             continue;
         }
         let watch = match call.request {
@@ -349,15 +373,75 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
     changed
 }
 
+fn automation_shown(s: &App, call: &Call, machine: &str) -> bool {
+    let data = &s.data.mail;
+    let Some((_, Some(window))) = data.flight.get(&call.ticket) else {
+        return false;
+    };
+    data.inbox(&call.agent).is_some_and(|inbox| {
+        use super::AutomationTarget;
+
+        inbox
+            .automation
+            .values()
+            .chain(inbox.picker_automation.get(window))
+            .any(|press| {
+                press.ticket == call.ticket
+                    && match &press.drawn {
+                        AutomationTarget::Assignment(row) => row.mailbox.computer.id == machine,
+                        AutomationTarget::Picker(drawn) => {
+                            drawn.computer == machine
+                                && inbox.apple_permission.as_ref() == Some(drawn)
+                        }
+                    }
+                    && crate::dialog::details::mail_list_shown(
+                        s,
+                        *window,
+                        &call.agent,
+                        &press.opening,
+                    )
+            })
+    })
+}
+
 #[cfg(test)]
 #[test]
-fn mail_catalog_needs_both_registry_operations_and_a_source_but_stays_off() {
+fn the_mail_page_is_offered_on_a_computer_whose_services_have_it() {
+    // What the list held on the computer of the first joint trial, cut to the
+    // operations about mail.
+    let catalog = serde_json::from_str(include_str!("live_catalog.json")).unwrap();
+    let offers = Offers::from_catalog(&catalog);
+    assert!(offers.offered(true));
+    assert!(matches!(offers.registry_read, Offer::Ready));
+    assert!(matches!(offers.registry_watch, Offer::Ready));
+    assert!(matches!(offers.prepare, Offer::Ready));
+    assert!(matches!(offers.commit, Offer::Ready));
+    assert!(matches!(offers.result, Offer::Ready));
+    assert!(matches!(offers.gmail.addresses, Offer::Ready));
+    assert!(matches!(offers.gmail.state, Offer::Ready));
+    assert!(matches!(offers.gmail.watch, Offer::Ready));
+    assert!(matches!(offers.gmail.gap, Offer::Ready));
+    assert!(matches!(offers.apple.addresses, Offer::Missing));
+}
+
+#[cfg(test)]
+#[test]
+fn mail_catalog_needs_both_registry_operations_and_a_source() {
     use serde_json::json;
     let catalog = |registry: Vec<&str>, source: Vec<&str>, ready: bool| {
+        let roles = |operations: Vec<&str>| {
+            let operations: Vec<_> = operations
+                .into_iter()
+                .map(|name| json!({"name": name, "kind": "query"}))
+                .collect();
+            json!([{"role": "management_surface", "config_schema": {"type": "object"},
+                    "concurrency": "serial", "identity_scope": [], "observability": [],
+                    "operations": operations}])
+        };
         serde_json::from_value::<CatalogList>(
             json!({"op":"catalog.list", "generation":1, "modules":[
-                {"module_id":"entorhinal", "state":"running", "roles":[], "control_ops":registry, "ready":true},
-                {"module_id":"cerebellum", "state":if ready { "running" } else { "restarting" }, "roles":[], "control_ops":source, "ready":ready}
+                {"module_id":"entorhinal", "state":"running", "roles":roles(registry), "control_ops":[], "ready":true},
+                {"module_id":"cerebellum", "state":if ready { "running" } else { "restarting" }, "roles":roles(source), "control_ops":[], "ready":ready}
             ]}),
         )
         .unwrap()
@@ -374,7 +458,7 @@ fn mail_catalog_needs_both_registry_operations_and_a_source_but_stays_off() {
     ];
     let ready = Offers::from_catalog(&catalog(registry.clone(), source.clone(), true));
     assert!(ready.offered(true));
-    assert!(!ready.offered(OFFER_MAIL));
+    assert!(!ready.offered(false));
     assert_eq!(watches::Watch::for_offers(ready).count(), 2);
     let restarting = Offers::from_catalog(&catalog(registry.clone(), source, false));
     assert!(restarting.offered(true));

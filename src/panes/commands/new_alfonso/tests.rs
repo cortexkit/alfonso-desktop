@@ -581,7 +581,7 @@ fn a_refused_project_with_no_folder_hires_nobody_and_says_why() {
     assert_eq!(
         form(&rt.state).and_then(|form| form.refused()),
         Some(
-            "Personal wasn't added. One of your computers runs an older CortexKit that \
+            "Personal wasn’t added. One of your computers runs an older CortexKit that \
              doesn\u{2019}t know projects without a folder. Update CortexKit there, then add \
              the project. No Fonso was hired."
         )
@@ -688,7 +688,7 @@ fn a_write_that_fails_in_the_middle_hires_nobody_and_says_what_was_made() {
     assert_eq!(
         form(&rt.state).and_then(|form| form.refused()),
         Some(
-            "planting was added, but workspace Garden wasn't created. A Fonso's name is \
+            "planting was added, but workspace Garden wasn’t created. A Fonso’s name is \
              already in use in that workspace. No Fonso was hired."
         )
     );

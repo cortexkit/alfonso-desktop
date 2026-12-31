@@ -235,6 +235,7 @@ pub(super) fn facts(checked_at: Option<i64>) -> Updates {
                 "Local Models",
                 "CortexKit setup does not manage this copy.",
             )],
+            ..Computer::default()
         }),
         catalog: Section::Known(packages()),
     }

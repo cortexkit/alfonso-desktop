@@ -987,6 +987,7 @@ pub(crate) fn demand(s: &App) -> Demand {
                 .into_iter()
                 .any(|window| super::commands::is_open(s, window)),
     )
+    .with_spend_sign_ins(s.spend_sign_ins_in_sight())
 }
 
 fn window_demand(s: &App, window: WindowId) -> WindowDemand {

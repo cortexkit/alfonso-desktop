@@ -160,7 +160,7 @@ fn control(s: &App, which: WindowId, action: Option<RowAction>) -> Option<GrantC
 /// The control the review's footer painted for `action` (none for Cancel)
 /// in the first window, once a frame painted it.
 fn first_control(w: &mut Window, action: Option<RowAction>) -> GrantControl {
-    w.until("the review's footer painted the control", |s| {
+    w.until("the review’s footer painted the control", |s| {
         input::button_key(s, action).is_some()
     });
     control(w.state(), w.state().windows.first_id(), action).expect("control on this exact review")
@@ -168,7 +168,7 @@ fn first_control(w: &mut Window, action: Option<RowAction>) -> GrantControl {
 
 fn press_setup(w: &mut Window, action: Option<RowAction>) {
     settle_gate(w);
-    w.until("the review's footer painted the control", |s| {
+    w.until("the review’s footer painted the control", |s| {
         input::button_key(s, action).is_some()
     });
     let key = input::button_key(w.state(), action).expect("painted setup action");
@@ -577,7 +577,7 @@ fn admitting_a_decline_retires_setup_even_if_the_answer_was_not_sent() {
     paired_off(&mut w, &there);
     let _ = crate::gate::take_authorized();
     press_setup(&mut w, Some(RowAction::SetUp));
-    w.until("setup's first write is waiting", |_| {
+    w.until("setup’s first write is waiting", |_| {
         daemon.calls().contains(&CONFIRM.into())
     });
     there.answer_when(

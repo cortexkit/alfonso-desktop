@@ -263,7 +263,12 @@ fn shared(selection: &Selection, computers: &[Computer]) -> Option<Section> {
         .filter(|c| participants.contains(&c.id))
         .collect();
     let heading = if sharing.len() == computers.len() {
-        "Shared records".to_owned()
+        match computers.len() {
+            2 => "On both computers",
+            3.. => "On all of them",
+            _ => "Shared records",
+        }
+        .to_owned()
     } else {
         let labels: Vec<&str> = sharing.iter().map(|c| c.label.as_str()).collect();
         format!("Shared records · {}", labels.join(", "))
@@ -431,6 +436,7 @@ fn text(group: &Group) -> String {
             number(answers, "saved answer", "saved answers")
         }
         (_, Counts::Notes { notes }) if notes != 0 => number(notes, "note", "notes"),
+        (GroupId::Records, _) => group.label.replace("code index", "commit index"),
         _ => group.label.clone(),
     }
 }

@@ -914,7 +914,7 @@ fn projects_a_new_folder_whose_list_failed_reads_it_again_from_the_keyboard_befo
     form_with(&mut rt, EMPTY);
     until(&mut rt, |rt| rect_of(rt, NAME).is_some());
     type_name(&mut rt, NAME, "notes");
-    let failed = "The list of projects can't be read right now.";
+    let failed = "The list of projects can’t be read right now.";
     until(&mut rt, |rt| top_of(rt, failed).is_some());
     let enumerated = |calls: &Calls| {
         calls

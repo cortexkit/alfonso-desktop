@@ -349,7 +349,7 @@ fn the_found_page_counts_each_harness_and_says_why_the_rest_cant_come() {
                 Some("4 chats"),
                 vec![
                     "3 can come now.".to_owned(),
-                    "1 started on a release before 2.4 and can't come yet.".to_owned()
+                    "1 started on a release before 2.4 and can’t come yet.".to_owned()
                 ],
                 false
             ),
@@ -365,7 +365,7 @@ fn the_found_page_counts_each_harness_and_says_why_the_rest_cant_come() {
             (
                 "Oh My Pi",
                 None,
-                vec!["Model Runner couldn't list these chats.".to_owned()],
+                vec!["Model Runner couldn’t list these chats.".to_owned()],
                 true
             ),
             (
@@ -451,7 +451,7 @@ fn each_chat_that_cant_come_says_why() {
         cards[0].lines,
         vec![
             "3 can come now.".to_owned(),
-            "1 started on a release before 2.4 and can't come yet.".to_owned()
+            "1 started on a release before 2.4 and can’t come yet.".to_owned()
         ],
         "the chats of a project with a head count with those that can come"
     );
@@ -794,7 +794,7 @@ fn the_review_says_what_one_press_does() {
     let names = crate::wire::model_names::Names::default();
     assert_eq!(
         review::about(&setup, &groups),
-        "Import makes 5 Fonsos in 2 projects, and brings each project's knowledge."
+        "Import makes 5 Fonsos in 2 projects, and brings each project’s knowledge."
     );
     name_new(&mut setup, 1, "Garden");
     assert_eq!(
@@ -1134,7 +1134,7 @@ fn the_review_of_a_project_with_a_head_names_who_would_head_it_instead() {
     assert_eq!(cards[1].note, None);
     assert_eq!(
         review::about(&setup, &groups),
-        "Import makes 5 Fonsos in 2 projects, and brings each project's knowledge."
+        "Import makes 5 Fonsos in 2 projects, and brings each project’s knowledge."
     );
     assert_eq!(review::import_words(&setup), "Import 5 chats");
 }
@@ -1229,7 +1229,7 @@ fn a_listing_that_failed_takes_no_other_harness_with_it() {
     assert_eq!(opencode.count, None);
     assert_eq!(
         opencode.lines,
-        ["Third-Party Harnesses couldn't list these chats."]
+        ["Third-Party Harnesses couldn’t list these chats."]
     );
     assert_eq!(of("Pi").unwrap().count.as_deref(), Some("4 chats"));
     assert_eq!(of("Pi").unwrap().say, None);
@@ -1285,7 +1285,7 @@ fn chats_of_opencode_1_come_without_being_converted_first() {
         assert_eq!(of("OpenCode 2").count.as_deref(), Some("2 chats"));
         let older = of(found::OPENCODE1);
         assert_eq!(older.count.as_deref(), Some("2 chats"));
-        assert_eq!(older.lines, ["1 can come now.", "1 can't come yet."]);
+        assert_eq!(older.lines, ["1 can come now.", "1 can’t come yet."]);
         assert!(!older.quiet);
         assert_eq!(
             cards

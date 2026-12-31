@@ -98,7 +98,7 @@ pub(super) fn here(w: &mut Window, daemon: &StatusService, fingerprint: &'static
     });
     let epoch = daemon.consumer.current_epoch();
     w.rt.update(|s, _| report(s, epoch));
-    w.until("this computer's route", |s| {
+    w.until("this computer’s route", |s| {
         keys(s)
             .here_target
             .as_ref()
@@ -174,7 +174,7 @@ fn this_computers_card_lists_its_uses_against_its_own_connection() {
     w.rt.update(|s, _| {
         s.data.computers.inventory.as_mut().unwrap().fingerprint = Some(ELSE.into())
     });
-    w.until("the inventory's new name", |s| {
+    w.until("the inventory’s new name", |s| {
         keys(s)
             .here_target
             .as_ref()
@@ -243,7 +243,7 @@ pub(super) fn paired_with(
             .links
             .stand_in(&entries, [(fingerprint.to_owned(), Some(made))])
     });
-    w.until("the paired computer's status", |s| {
+    w.until("the paired computer’s status", |s| {
         settled(s, fingerprint) && keys(s).registration.pairing_identity(fingerprint).is_some()
     });
     link
@@ -348,7 +348,7 @@ fn a_lost_link_or_a_new_delivery_retires_the_listing() {
     w.rt.update(|s, _| {
         s.data
             .approvals
-            .apply_there(FILER, Update::Failed("The list couldn't be read.".into()));
+            .apply_there(FILER, Update::Failed("The list couldn’t be read.".into()));
     });
     assert!(!settles_listed(&mut w));
     assert!(rect_of(&w.rt, "approval-unreadable").is_some());

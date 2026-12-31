@@ -613,11 +613,11 @@ fn a_failed_steps_try_again_sends_the_same_request_under_the_same_key() {
         )
     });
     assert!(
-        crate::screen_tests::labelled(&rt, "Its first note didn't arrive.").is_some()
+        crate::screen_tests::labelled(&rt, "Its first note didn’t arrive.").is_some()
             || rt
                 .elements()
                 .iter()
-                .any(|e| e.text.as_deref() == Some("Its first note didn't arrive.")),
+                .any(|e| e.text.as_deref() == Some("Its first note didn’t arrive.")),
         "the failed step says why in the app's words"
     );
     assert_eq!(
@@ -999,7 +999,7 @@ fn change_first_opens_the_form_from_the_proposal_and_its_hire_names_it() {
     until(&mut rt, "the refusal is shown on the form", |s| {
         opened(s, crate::state::FIRST).is_some_and(|opened| {
             opened.form.refused()
-                == Some("The proposal is no longer open, so this hire can't answer it.")
+                == Some("The proposal is no longer open, so this hire can’t answer it.")
         })
     });
 }

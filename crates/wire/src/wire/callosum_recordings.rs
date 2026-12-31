@@ -26,8 +26,12 @@ fn result(case: &Value) -> Result<Vec<u8>, CallError> {
 #[tokio::test]
 async fn callosum_recordings_pairing_and_inventory() {
     let (older, newer) = (cases(PAIRING_13), cases(PAIRING_14));
-    assert_eq!((older.len(), newer.len()), (64, 65));
-    for case in older.iter().chain(&newer) {
+    let latest = pairing::fixtures::v17_cases();
+    assert_eq!((older.len(), newer.len(), latest.len()), (64, 65, 71));
+    // The first 66 entries in the latest recording are exactly the v16 cases.
+    let (v16, _) = latest.split_at(66);
+    assert_eq!(v16.last().unwrap()["id"], "watch_peer_still_paired");
+    for case in older.iter().chain(&newer).chain(v16) {
         let id = case["id"].as_str().unwrap();
         let method = case["request"]["method"].as_str().unwrap();
         let params = &case["request"]["params"];
@@ -70,6 +74,17 @@ async fn callosum_recordings_pairing_and_inventory() {
             "callosum.pairing_computer_watch" if success => {
                 for event in case["events"].as_array().unwrap() {
                     let notice = pairing::notice(&bytes(event)).unwrap().expect(id);
+                    assert!(notice.step.takes_place_of().is_none(), "{id}");
+                    assert!(
+                        !matches!(
+                            notice.step,
+                            pairing::Step::Paired {
+                                took_place_of: Some(_),
+                                ..
+                            }
+                        ),
+                        "{id}"
+                    );
                     if id == "watch_failed_copy_of_this_computer" {
                         assert_eq!(notice.step, pairing::Step::CopyOfThisComputer);
                     }
@@ -92,12 +107,22 @@ async fn callosum_recordings_pairing_and_inventory() {
                         approval_key: app["approval_key"].as_str().map(str::to_owned),
                     }),
                     introductions: params["allow_introductions"] == true,
+                    take_place_of: None,
                 };
                 let got = pairing::send_confirm_using(
                     window(),
                     params["match"].as_bool().unwrap(),
                     &allows,
-                    async |_, _, _| result(case),
+                    async |_, sent, _| {
+                        let mut expected = params.clone();
+                        // The service used to test a switch this app never sent.
+                        expected
+                            .as_object_mut()
+                            .unwrap()
+                            .shift_remove("allow_remote_pairing");
+                        assert_eq!(bytes(&sent), bytes(&expected), "{id}");
+                        result(case)
+                    },
                 )
                 .await;
                 assert_eq!(got.is_ok(), success, "{id}: {got:?}");

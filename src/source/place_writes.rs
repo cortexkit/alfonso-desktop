@@ -178,7 +178,8 @@ impl Live {
                         runtime.spawn(async move {
                             let result = flows::fetch_list(&linked, &scope).await;
                             if let Some(arrivals) = arrivals {
-                                let _ = arrivals.send(SnapshotEvent::Read(result));
+                                let _ =
+                                    arrivals.send(SnapshotEvent::Read(result.map_err(Into::into)));
                             } else {
                                 updates.change(move |data| data.flows.apply_list(scope, result));
                             }

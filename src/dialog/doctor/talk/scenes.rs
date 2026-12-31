@@ -177,7 +177,7 @@ fn long(s: &mut App) {
     }));
     let reply = format!(
         "The local check is complete. The next step depends on which part needs attention.\n\n\
-         | What the check found | What you can do |\n| --- | --- |\n| Little free space | Review old copies first |\n| Cache couldn't be read | Check its status |\n\n\
+         | What the check found | What you can do |\n| --- | --- |\n| Little free space | Review old copies first |\n| Cache couldn’t be read | Check its status |\n\n\
          ```sh\nck doctor\nck module status vault\n```\n\n\
          A long name can still fit inside this column: {token}\n\n\
          The check did not change anything on this computer."

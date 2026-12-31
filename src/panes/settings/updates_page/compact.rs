@@ -7,7 +7,7 @@ use super::{Action, App, Drawn, Edge, InWindow, Part, Pending, Row, changes, sty
 use crate::icons::{CHEVRON_DOWN, CHEVRON_RIGHT};
 use crate::source::catalog_reads::{discovered_updates, drawn_updates};
 use crate::ui::scale::{
-    CONTROL_SMALL, S4, S8, S16, SETTINGS_ROW_TITLE, UPDATES_CHEVRON, UPDATES_DETAIL,
+    CONTROL_SMALL, S2, S4, S8, S12, S16, SETTINGS_ROW_TITLE, UPDATES_CHEVRON, UPDATES_DETAIL,
     UPDATES_DIVIDER, UPDATES_NARROW, UPDATES_ROW, UPDATES_ROW_END, UPDATES_ROW_START,
 };
 use crate::ui::{hand_if, icon, pressable};
@@ -232,7 +232,10 @@ fn face(
         .justify_center()
         .pl(UPDATES_ROW_START)
         .pr(UPDATES_ROW_END)
-        .py(if reason.is_some() { S4 } else { 0. })
+        // One line stands in the middle of the least height. A second one makes
+        // the row taller than that, so it brings its own room.
+        .py(if reason.is_some() { S12 } else { 0. })
+        .gap(S2)
         .child(
             row()
                 .w_full()

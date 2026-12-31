@@ -88,6 +88,7 @@ codes!(RefusalCode {
     UnknownOperation => "unknown_operation",
     CallerForbidden => "caller_forbidden",
     SourceUnavailable => "source_unavailable",
+    PermissionMissing => "permission_missing",
     AssignmentsPresent => "assignments_present",
     NotRestricted => "not_restricted",
 });

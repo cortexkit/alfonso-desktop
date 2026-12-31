@@ -387,6 +387,7 @@ impl Together {
         Action::Confirm(Allows {
             app: Some(self.along.with_app()),
             introductions: self.along.introductions(),
+            take_place_of: None,
         })
     }
 
@@ -438,6 +439,7 @@ impl Together {
                     Some(Action::Confirm(Allows {
                         app: None,
                         introductions: self.along.introductions(),
+                        take_place_of: None,
                     }))
                 }
                 Some(_) => self.over(End::Early),

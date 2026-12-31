@@ -16,10 +16,16 @@ fn window(
     supported: bool,
     result: Result<Vec<u8>, subc_client_rs::CallError>,
 ) -> (Runtime<App>, Calls) {
+    window_with_reply(supported, Some(result))
+}
+
+fn window_with_reply(
+    supported: bool,
+    mut answer: Option<Result<Vec<u8>, subc_client_rs::CallError>>,
+) -> (Runtime<App>, Calls) {
     let mut rt = window_of((1440., 900.));
     let calls = Calls::default();
     let seen = calls.clone();
-    let mut answer = Some(result);
     rt.update(|s, _| {
         crate::pane_alone(s, Component::Computers);
         unreadable(&mut s.data);
@@ -94,6 +100,36 @@ fn confirm(rt: &mut Runtime<App>) {
     rt.frame(0.6);
     let at = rect_of(rt, dialog::CONFIRM).unwrap();
     click(rt, at);
+}
+
+#[test]
+fn verification_words_start_anew_app_only_skips_both_notices() {
+    let (mut rt, calls) = window_with_reply(true, None);
+    read(&mut rt, "missing");
+    rt.update(|s, _| crate::source::verification_words::pictured(&mut s.data, "app_only"));
+    open(&mut rt);
+    assert!(top_of(&rt, computer_check::VERIFY).is_none());
+    assert!(labelled(&rt, rules::CONFIRM).is_some());
+    confirm(&mut rt);
+    shown(&mut rt, STARTING);
+    assert!(top_of(&rt, computer_check::WAITING).is_none());
+    assert_eq!(calls.borrow().len(), 1);
+}
+
+#[test]
+fn verification_words_late_setting_keeps_the_start_anew_button_in_place() {
+    let (mut rt, _) = window_with_reply(true, None);
+    read(&mut rt, "missing");
+    open(&mut rt);
+    shown(&mut rt, computer_check::VERIFY);
+    let button = rect_of(&rt, dialog::CONFIRM).unwrap();
+    let title = top_of(&rt, rules::QUESTION).unwrap();
+    rt.update(|s, _| crate::source::verification_words::pictured(&mut s.data, "app_only"));
+    until(&mut rt, "setting answered without an announcement", |rt| {
+        top_of(rt, computer_check::VERIFY).is_none() && labelled(rt, rules::CONFIRM).is_some()
+    });
+    assert_eq!(rect_of(&rt, dialog::CONFIRM).unwrap(), button);
+    assert_eq!(top_of(&rt, rules::QUESTION).unwrap(), title);
 }
 
 #[test]

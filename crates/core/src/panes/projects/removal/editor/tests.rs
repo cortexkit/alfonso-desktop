@@ -17,15 +17,15 @@ const NOW: u64 = END - 1;
 const RETRY_START: u64 = END - 300_000;
 const OPENING: u64 = 3;
 
-const ROSTER: &str = "The computers with records of this project can't be listed right now. You can still take the project off your lists. Its records stay on every computer.";
+const ROSTER: &str = "The computers with records of this project can’t be listed right now. You can still take the project off your lists. Its records stay on every computer.";
 const EXPIRED: &str =
     "This review expired. Close it and review the project again. Nothing was removed.";
 const CHANGED: &str =
     "The project changed. Close this review and check the list again. Nothing was removed.";
-const STUDIO_REFUSED: &str = "The records on Studio can't be reviewed right now. You can still take the project off your lists. Its records stay on every computer.";
-const WORKSHOP_REFUSED: &str = "The records on Workshop can't be reviewed right now. You can still take the project off your lists. Its records stay on every computer.";
-const STUDIO_UNANSWERED: &str = "Studio didn't answer, so its records of this project can't be reviewed. You can still take the project off your lists. Its records stay on every computer.";
-const WORKSHOP_UNANSWERED: &str = "Workshop didn't answer, so its records of this project can't be reviewed. You can still take the project off your lists. Its records stay on every computer.";
+const STUDIO_REFUSED: &str = "The records on Studio can’t be reviewed right now. You can still take the project off your lists. Its records stay on every computer.";
+const WORKSHOP_REFUSED: &str = "The records on Workshop can’t be reviewed right now. You can still take the project off your lists. Its records stay on every computer.";
+const STUDIO_UNANSWERED: &str = "Studio didn’t answer, so its records of this project can’t be reviewed. You can still take the project off your lists. Its records stay on every computer.";
+const WORKSHOP_UNANSWERED: &str = "Workshop didn’t answer, so its records of this project can’t be reviewed. You can still take the project off your lists. Its records stay on every computer.";
 
 /// A registration-only preview of the project "field-notes", with folders
 /// on the computers `folders` names.
@@ -206,15 +206,20 @@ fn every_member_is_read_by_both_services_even_one_without_folders() {
     assert_eq!(
         (registration, computers),
         (
-            consequences(&plan(true, &[A])),
+            vec![
+                "This removes the project from CortexKit on Studio and Workshop. Its folders and files stay on disk.".into(),
+                "Future backups no longer include these folders as part of this project.".into(),
+            ],
             vec![
                 Computer {
                     id: A.into(),
+                    name: "Studio".into(),
                     label: "Studio · This computer".into(),
                     this_computer: true
                 },
                 Computer {
                     id: B.into(),
+                    name: "Workshop".into(),
                     label: "Workshop".into(),
                     this_computer: false
                 },
@@ -318,8 +323,8 @@ fn a_refused_unreadable_or_unanswered_read_stops_after_the_other_replies() {
 
 #[test]
 fn initial_failures_are_grouped_by_computer_in_review_order() {
-    let both_unanswered = "Studio and Workshop didn't answer, so their records of this project can't be reviewed. You can still take the project off your lists. Its records stay on every computer.";
-    let both_refused = "The records on Studio and Workshop can't be reviewed right now. You can still take the project off your lists. Its records stay on every computer.";
+    let both_unanswered = "Studio and Workshop didn’t answer, so their records of this project can’t be reviewed. You can still take the project off your lists. Its records stay on every computer.";
+    let both_refused = "The records on Studio and Workshop can’t be reviewed right now. You can still take the project off your lists. Its records stay on every computer.";
     for (a, b, expected) in [
         (true, true, both_unanswered),
         (false, false, both_refused),

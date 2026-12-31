@@ -16,6 +16,10 @@ pub(crate) mod persona_config;
 pub(crate) mod plan_change;
 pub(crate) mod switch;
 
+/// An answer that a test holds back until it runs this.
+#[cfg(test)]
+pub(crate) type HeldAnswer = Box<dyn FnOnce(&mut Data)>;
+
 #[derive(Default)]
 pub(crate) struct Inbox {
     pub known: KnownChoices,
@@ -28,6 +32,10 @@ pub(crate) struct Inbox {
     pub held_model_replies: Option<Vec<Reply>>,
     #[cfg(test)]
     pub held_model_costs: Option<Vec<Reply>>,
+    /// While set, what an ability can reach is answered only when a test
+    /// runs these, so that a frame drawn during the read can be looked at.
+    #[cfg(test)]
+    pub held_choices: Option<Vec<HeldAnswer>>,
     #[cfg(test)]
     pub held_details_replies: Option<Vec<Reply>>,
     /// A test's stand-in for this computer's registry, which a paired

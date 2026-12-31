@@ -573,12 +573,16 @@ pub struct Frame {
 
 pub enum Drawing {
     Unframed(Box<Surface>, Option<String>),
-    Framed(Box<Frame>),
+    Framed(Box<Frame>, Option<String>),
 }
 
 impl Drawing {
     pub(crate) fn described(surface: Surface, description: String) -> Self {
         Self::Unframed(Box::new(surface), Some(description))
+    }
+
+    pub(crate) fn described_frame(frame: Frame, description: String) -> Self {
+        Self::Framed(Box::new(frame), Some(description))
     }
 }
 
@@ -590,7 +594,7 @@ impl From<Surface> for Drawing {
 
 impl From<Frame> for Drawing {
     fn from(frame: Frame) -> Self {
-        Self::Framed(Box::new(frame))
+        Self::Framed(Box::new(frame), None)
     }
 }
 
@@ -1921,7 +1925,7 @@ fn draw_one(
             None,
             None,
         ),
-        Drawing::Framed(frame) => {
+        Drawing::Framed(frame, description) => {
             let width = narrow(frame.width);
             let last_close = frame.head.last_close(s, width);
             let selection = |element| {
@@ -1943,7 +1947,7 @@ fn draw_one(
                     },
                     body: frame.body,
                 },
-                None,
+                description,
                 Some(selection(if steps {
                     // The crumbs and the search land at once; only the
                     // step under them comes in.
@@ -2024,8 +2028,11 @@ fn draw_one(
             .flatten(),
         );
     let panel = match description {
+        _ if matches!(dialog, Dialog::Ask(opened) if opened.quiet_approval_focus()) => {
+            panel.a11y_hidden()
+        }
         Some(words) => panel.description(words),
-        None => panel,
+        _ => panel,
     };
     let panel = if !covered && !approval && matches!(dialog, Dialog::Ask(_) | Dialog::Room(_)) {
         let mut names = Vec::new();
@@ -2957,6 +2964,22 @@ pub(crate) fn held_question(s: &App, title: &str, detail: &str, confirm: FootAct
         }),
         confirm,
     ];
+    fitted_question(s, title, detail, foot)
+}
+
+/// What stands in a question's place when there is nothing to decide.
+pub(crate) fn told(s: &App, title: &str, detail: &str) -> Frame {
+    let mut foot = Foot::new([]);
+    foot.actions = vec![form_button(
+        s,
+        "question-cancel",
+        "Close",
+        Weight::Plain,
+        |s, tx| {
+            s.close_dialog(tx.window_key());
+            tx.instant();
+        },
+    )];
     fitted_question(s, title, detail, foot)
 }
 

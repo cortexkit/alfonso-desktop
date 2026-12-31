@@ -565,7 +565,7 @@ fn a_typed_set_up_again_waits_for_its_own_confirm_and_spends_the_recorded_token_
         "confirm",
         "cancel",
         "expiry",
-        "this computer's connection",
+        "this computer’s connection",
         "peer link",
     ] {
         let mut rules = observed_over(vm(), found(), &vm_lost());
@@ -623,7 +623,7 @@ fn a_typed_set_up_again_waits_for_its_own_confirm_and_spends_the_recorded_token_
                 rules.expire_tokens(now + Duration::from_secs(120));
                 (Some(PermissionNote::Expired), Permission::Lost)
             }
-            "this computer's connection" => {
+            "this computer’s connection" => {
                 rules.observe_local_target(Some(LocalTarget {
                     computer: HERE.into(),
                     epoch: EPOCH + 1,

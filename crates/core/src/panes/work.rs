@@ -56,7 +56,7 @@ pub fn empty_words(filter: Filter, no_rows: bool, more_coming: bool, name: &str)
 }
 
 pub fn older_failed(reason: &str) -> String {
-    format!("Couldn't read older work: {reason} It is read again shortly.")
+    format!("Couldn’t read older work: {reason} It is read again shortly.")
 }
 
 /// A kind of delegated work, by the names the work rows carry once read
@@ -992,7 +992,7 @@ mod tests {
         assert_eq!(empty_words(Filter::All, false, false, "Fonso"), None);
         assert_eq!(
             older_failed("No answer."),
-            "Couldn't read older work: No answer. It is read again shortly."
+            "Couldn’t read older work: No answer. It is read again shortly."
         );
     }
 

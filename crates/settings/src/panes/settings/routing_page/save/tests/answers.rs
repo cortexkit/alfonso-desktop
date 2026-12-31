@@ -34,7 +34,7 @@ fn a_plan_reply_is_a_plan_a_refusal_or_no_answer() {
     );
     assert_eq!(
         of(refused("module_ungated", "striatum has no schema")),
-        PlanAnswer::Refused("This module isn't managed here yet.".into())
+        PlanAnswer::Refused("This module isn’t managed here yet.".into())
     );
     for error in [unanswered(), CallError::NotSent("no link".into())] {
         assert_eq!(of(error), PlanAnswer::Lost);

@@ -45,7 +45,7 @@ fn only_row(held: &Computers) -> Row {
 #[test]
 fn recorded_missing_pairs_give_their_lines_and_controls() {
     for (id, sentence, can_pair) in [
-        ("not_paired", "laptop isn't paired with server.", true),
+        ("not_paired", "laptop isn’t paired with server.", true),
         (
             "waiting_for_connection",
             "laptop and server are paired as soon as laptop is connected.",
@@ -73,7 +73,7 @@ fn recorded_missing_pairs_give_their_lines_and_controls() {
         ),
         (
             "refused_declined",
-            "You said no on server, so it isn't paired with laptop.",
+            "You said no on server, so it isn’t paired with laptop.",
             true,
         ),
         (
@@ -83,27 +83,27 @@ fn recorded_missing_pairs_give_their_lines_and_controls() {
         ),
         (
             "refused_machine_already_paired",
-            "server already has a paired computer with the same identity as laptop. If that's laptop from before it was set up again, unpair the old one on server and try again. If one is a copy of the other, CortexKit can’t use the copy as a computer of its own: install it on a system that never had CortexKit.",
+            "server already has a paired computer with the same identity as laptop. If that’s laptop from before it was set up again, unpair the old one on server and try again. If one is a copy of the other, CortexKit can’t use the copy as a computer of its own: install it on a system that never had CortexKit.",
             true,
         ),
         (
             "refused_removed",
-            "laptop and server couldn't be paired.",
+            "laptop and server couldn’t be paired.",
             true,
         ),
         (
             "refused_changed",
-            "laptop and server couldn't be paired.",
+            "laptop and server couldn’t be paired.",
             true,
         ),
         (
             "refused_ended",
-            "laptop and server couldn't be paired.",
+            "laptop and server couldn’t be paired.",
             true,
         ),
         (
             "refused_unknown",
-            "laptop and server couldn't be paired.",
+            "laptop and server couldn’t be paired.",
             true,
         ),
         (
@@ -157,7 +157,7 @@ fn unfamiliar_reasons_never_turn_into_a_connection_wait() {
         let row = only_row(&with_inventory(&reply));
         assert_eq!(
             row.words,
-            "laptop and server aren't paired with each other."
+            "laptop and server aren’t paired with each other."
         );
         assert_eq!(row.review.is_some(), can_pair);
     }
@@ -173,7 +173,7 @@ fn the_recorded_refusals_never_put_the_service_code_or_fingerprint_on_the_page()
         ),
         (
             "introduce_bad_request",
-            "laptop and server couldn't be paired.",
+            "laptop and server couldn’t be paired.",
         ),
     ] {
         let reply = case(id)["reply"].clone();
@@ -232,7 +232,7 @@ fn four_pairs_fold_and_a_changed_pair_needs_a_new_press() {
     }
     assert_eq!(
         rows(&held, false),
-        Rows::Folded("4 pairs of your computers aren't paired with each other.".into())
+        Rows::Folded("4 pairs of your computers aren’t paired with each other.".into())
     );
     let Rows::Listed(rows) = rows(&held, true) else {
         panic!("Show opens the list")
@@ -280,6 +280,7 @@ fn recorded_code_notices_name_the_group_and_bind_it_to_the_press() {
         let shown = UnderCode {
             also: Some(shown),
             computers: None,
+            replacement: None,
         };
         let Press::Send(write) = press_reviewed(Match, computer, &pairing, None, &held, &shown)
         else {
@@ -411,7 +412,7 @@ fn the_strip_uses_a_fresh_complete_roster_and_only_calls_the_completed_pairs_pai
         .inventory_fresh = true;
     assert_eq!(
         after_pairing(&held, LAPTOP).unwrap().offline,
-        ["laptop isn't connected. It follows when it's back, within 30 days."]
+        ["laptop isn’t connected. It follows when it’s back, within 30 days."]
     );
     held.inventory = read("missing_link_refused_declined").inventory.take();
     assert!(after_pairing(&held, LAPTOP).is_none());
@@ -602,9 +603,9 @@ fn a_line_tells_computers_apart_as_the_list_names_them() {
     assert_eq!(
         words,
         [
-            "laptop \u{b7} 563178cd isn't paired with laptop \u{b7} 80b46baa.",
-            "studio isn't paired with laptop \u{b7} 80b46baa.",
-            "studio isn't paired with an unnamed computer.",
+            "laptop \u{b7} 563178cd isn’t paired with laptop \u{b7} 80b46baa.",
+            "studio isn’t paired with laptop \u{b7} 80b46baa.",
+            "studio isn’t paired with an unnamed computer.",
         ]
     );
     let nameless = with_links(
@@ -613,7 +614,7 @@ fn a_line_tells_computers_apart_as_the_list_names_them() {
     );
     assert_eq!(
         only_row(&nameless).words,
-        "An unnamed computer \u{b7} aaaa0000 isn't paired with an unnamed computer \u{b7} bbbb0000."
+        "An unnamed computer \u{b7} aaaa0000 isn’t paired with an unnamed computer \u{b7} bbbb0000."
     );
 }
 
@@ -650,7 +651,7 @@ fn a_request_on_its_way_and_a_failure_stay_on_their_own_line() {
             .map(|row| (row.review.is_some(), row.failure.as_deref()))
             .collect::<Vec<_>>(),
         [
-            (true, Some("laptop and server couldn't be paired.")),
+            (true, Some("laptop and server couldn’t be paired.")),
             (true, None)
         ]
     );

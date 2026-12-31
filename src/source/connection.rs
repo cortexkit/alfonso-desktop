@@ -8,7 +8,8 @@
 //! The connection a try made is kept for as long as the app runs, and the
 //! client makes it anew by itself after a drop. The service may have restarted
 //! meanwhile. On Windows and Linux that loses the service's record of the
-//! launch, so recognised and still unconfirmed copies ask again ([`asked_again`]).
+//! launch, so copies that were recognised, still being checked or turned away
+//! ask again ([`asked_again`]).
 
 use std::future::Future;
 use std::pin::Pin;
@@ -26,7 +27,7 @@ use subc_client_rs::{
     RouteEndReason, SubcConsumer,
 };
 use tokio::runtime::Handle;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch as changes};
 
 use super::{Data, ModuleNames, Out};
 use crate::shown::Shown;
@@ -159,9 +160,8 @@ impl Slot {
         self.trust.let_go().await;
     }
 
-    /// Whether a message has to wait for a moment: one that went now could be
-    /// refused for good by a service that no longer knows this copy, instead
-    /// of going out once Alfonso has opened again.
+    /// Whether chat messages and room posts have to wait for recognition
+    /// rather than asking modules that may not admit this copy.
     pub(crate) fn asking(&self) -> bool {
         self.asking.load(Ordering::Acquire)
     }
@@ -402,28 +402,55 @@ async fn asked_again(consumer: &SubcConsumer, platform: Platform, epoch: u64) ->
     None
 }
 
-/// On Windows and Linux an unfinished check can still identify this process
-/// after the workspace opens. Don't mistake the end of the startup wait for
-/// a decision to skip recognition on all later connections.
+/// On Windows and Linux recognition can change after the workspace opens.
 pub(super) struct Again {
     platform: Platform,
     slot: Arc<Slot>,
     /// Another look is due on this connection.
     unfinished: bool,
-    /// Subconscious recognised this process once. A copy that it never knew
-    /// has its workspace regardless; one that it turns away later has to say so.
+    /// Subconscious recognised this process once. Otherwise a refusal needs
+    /// evidence from both the recognition check and a module.
     known: bool,
+    turned_away: bool,
+    showing: bool,
+    access: changes::Receiver<Option<(u64, copy_refused::ModuleAccess)>>,
 }
 
 impl Again {
-    pub(super) fn of(first: &Checked, platform: Platform, slot: &Arc<Slot>) -> Option<Self> {
-        (platform == Platform::WindowsOrLinux && (first.recognised || !first.finished)).then(|| {
-            Self {
-                platform,
-                slot: slot.clone(),
-                unfinished: !first.finished,
-                known: first.recognised,
-            }
+    pub(super) fn of(
+        first: &Checked,
+        platform: Platform,
+        slot: &Arc<Slot>,
+        consumer: &Arc<SubcConsumer>,
+    ) -> Option<Self> {
+        if platform != Platform::WindowsOrLinux
+            || !(first.recognised || !first.finished || first.turned_away)
+        {
+            return None;
+        }
+        let (send, access) = changes::channel(None);
+        copy_refused::watch_access(consumer, move |epoch, access| {
+            send.send_if_modified(|held| {
+                // A refusal counts even if another module answered normally.
+                if held.is_some_and(|(was, before)| {
+                    was > epoch
+                        || was == epoch
+                            && (before == access || before == copy_refused::ModuleAccess::Refused)
+                }) {
+                    return false;
+                }
+                *held = Some((epoch, access));
+                true
+            });
+        });
+        Some(Self {
+            platform,
+            slot: slot.clone(),
+            unfinished: !first.finished,
+            known: first.recognised,
+            turned_away: first.turned_away,
+            showing: false,
+            access,
         })
     }
 
@@ -446,55 +473,119 @@ impl Again {
             return false;
         }
         let answer = asked_again(consumer, self.platform, epoch).await;
+        self.turned_away = answer.as_ref().is_some_and(|a| a.checked.turned_away);
         self.unfinished = answer
             .as_ref()
-            .is_some_and(|a| !a.checked.finished || self.turns_away(a));
+            .is_some_and(|a| !a.checked.finished || self.known && a.checked.turned_away);
+        if !self.known && self.turned_away {
+            // The look that follows can stand alongside module reads. Don't
+            // release queued sends while a refusal page still stands.
+            if self.showing || self.access_on(epoch) == Some(copy_refused::ModuleAccess::Refused) {
+                return true;
+            }
+        } else if self.waiting_for_access(answer.as_ref()) {
+            self.unfinished = true;
+            return true;
+        }
         self.report(out, answer.as_ref(), true)
     }
 
-    /// Whether `answer` turns a copy away that was recognised before. Its
-    /// messages wait then, and it goes on asking: the next answer may let the
-    /// installed copy open.
-    fn turns_away(&self, answer: &Asked) -> bool {
-        self.known && answer.checked.turned_away
+    fn access_on(&mut self, epoch: u64) -> Option<copy_refused::ModuleAccess> {
+        self.access
+            .borrow_and_update()
+            .filter(|(link, _)| *link == epoch)
+            .map(|(_, access)| access)
     }
 
-    /// Finish an outstanding check alongside the catalog watch. A drop cancels
-    /// both. Once there is a definite answer only another connection can change it.
-    pub(super) async fn finish(&mut self, consumer: &SubcConsumer, out: &Out, epoch: u64) -> bool {
-        if !self.unfinished {
-            return true;
+    /// A replacement link should not expose an empty workspace while it
+    /// hasn't said yet whether this copy can use it.
+    fn waiting_for_access(&self, answer: Option<&Asked>) -> bool {
+        !self.known && self.showing && !answer.is_some_and(accepted)
+    }
+
+    fn show_refusal(&mut self, out: &Out) {
+        self.slot.asking.store(true, Ordering::Release);
+        if self.showing {
+            return;
         }
+        self.showing = true;
+        let refusal = if self.known {
+            copy_refused::Refusal::after_restart()
+        } else {
+            copy_refused::Refusal::unrecognised()
+        };
+        out.change(move |data| {
+            Shown::apply(&mut data.copy_refused, |held| {
+                let changed = *held != Some(refusal.clone());
+                *held = Some(refusal);
+                changed
+            });
+        });
+    }
+
+    /// Finish an outstanding check alongside the catalog watch. A turned-away
+    /// copy that never had recognition can still be served by its modules. It
+    /// asks again only if they refuse it or a refusal page is already showing.
+    pub(super) async fn finish(&mut self, consumer: &SubcConsumer, out: &Out, epoch: u64) -> bool {
         let same = |cut_off: bool| !cut_off && consumer.current_epoch() == epoch;
         let mut pause = LOOK_LATER;
-        loop {
-            tokio::time::sleep(pause).await;
+        let mut next = tokio::time::Instant::now() + pause;
+        while self.unfinished || (!self.known && self.turned_away) {
             if !same(false) {
                 return false;
             }
+            let checks_access = !self.known && self.turned_away;
+            if checks_access {
+                match self.access_on(epoch) {
+                    Some(copy_refused::ModuleAccess::Refused) => self.show_refusal(out),
+                    Some(copy_refused::ModuleAccess::Answered) if self.showing => {
+                        self.report(out, None, true);
+                        self.unfinished = false;
+                    }
+                    _ => {}
+                }
+                if !self.showing {
+                    if self.access.changed().await.is_err() {
+                        return true;
+                    }
+                    next = tokio::time::Instant::now() + pause;
+                    continue;
+                }
+            }
+            tokio::select! {
+                _ = tokio::time::sleep_until(next) => {}
+                change = self.access.changed(), if checks_access => {
+                    if change.is_err() { return true; }
+                    continue;
+                }
+            }
             match ask_once(consumer, self.platform, &same).await {
                 // The service may only have been starting at the first answer.
-                Ok(answer) if self.turns_away(&answer) => {
-                    out.change(|data| {
-                        Shown::apply(&mut data.copy_refused, |held| {
-                            let news = held.is_none();
-                            held.get_or_insert_with(copy_refused::Refusal::after_restart);
-                            news
-                        });
-                    });
+                Ok(answer) if answer.checked.turned_away => {
+                    self.turned_away = true;
+                    self.unfinished = self.known;
+                    if self.known {
+                        self.show_refusal(out);
+                    }
                 }
-                Ok(answer) if answer.checked.finished && answer.checked.settled => {
+                Ok(answer)
+                    if answer.checked.finished
+                        && answer.checked.settled
+                        && !self.waiting_for_access(Some(&answer)) =>
+                {
                     let waited = self.slot.asking();
                     return self.report(out, Some(&answer), waited);
                 }
                 _ => {}
             }
             pause = (pause * 2).min(Duration::from_secs(60));
+            next = tokio::time::Instant::now() + pause;
         }
+        true
     }
 
     fn report(&mut self, out: &Out, answer: Option<&Asked>, resumed: bool) -> bool {
-        if let Some(answer) = answer.filter(|answer| self.turns_away(answer)) {
+        if let Some(answer) = answer.filter(|answer| self.known && answer.checked.turned_away) {
             alfonso_core::log_line!(
                 "CortexKit restarted and can't open Alfonso again: {}",
                 answer.checked.unrecognised.unwrap_or("no reason")
@@ -511,8 +602,13 @@ impl Again {
             self.slot.refused.store(true, Ordering::Release);
         }
         self.slot.asking.store(false, Ordering::Release);
+        let cleared = if refused || recognised || (!self.known && answer.is_none()) {
+            std::mem::take(&mut self.showing)
+        } else {
+            false
+        };
         out.change(move |data| {
-            if refused || recognised {
+            if refused || recognised || cleared {
                 Shown::apply(&mut data.copy_refused, |held| held.take().is_some());
             }
             if refused {
@@ -527,6 +623,10 @@ impl Again {
         });
         !refused
     }
+}
+
+fn accepted(answer: &Asked) -> bool {
+    answer.checked.recognised || answer.verdict == Verdict::Recovery(Recovery::Installed)
 }
 
 /// Room posts and chat messages waiting for the link go now, not at their

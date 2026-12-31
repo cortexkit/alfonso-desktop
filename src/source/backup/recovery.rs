@@ -117,6 +117,7 @@ pub(super) fn reread(held: &mut Held, result: Result<Overview, Failure>) -> bool
     let mut changed = held.setup.notice(setup::shown(overview.setup.clone()));
     changed |= replace(&mut held.overview, overview);
     changed |= held.overview_failure.take().is_some();
+    changed |= held.overview_damage.take().is_some();
     if let Some(moving) = held.recovery.as_mut().filter(|moving| {
         !moving.out && matches!(moving.after, Some(After::Waiting | After::Declined))
     }) {

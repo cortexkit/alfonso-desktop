@@ -51,6 +51,7 @@ fn computers(members: &[&str]) -> Vec<Computer> {
         .filter(|id| members.contains(id))
         .map(|id| Computer {
             id: id.into(),
+            name: name(id).into(),
             label: if id == A {
                 "Studio · This computer".into()
             } else {

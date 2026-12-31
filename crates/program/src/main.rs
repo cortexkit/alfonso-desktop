@@ -20,6 +20,21 @@ use areas::AREAS;
 #[cfg(test)]
 mod whole_window;
 
+// The Mac release packager changes this marker in Setup's copy after linking.
+#[cfg(target_os = "macos")]
+#[used]
+static PROGRAM_KIND: [u8; 31] = *b"alfonso-program-kind:app       ";
+
 fn main() {
+    #[cfg(target_os = "macos")]
+    {
+        // SAFETY: PROGRAM_KIND is an initialized static of the same size in both
+        // copies. Read it at runtime, since the packager can change its bytes.
+        let kind = unsafe { std::ptr::read_volatile(&raw const PROGRAM_KIND) };
+        // Setup must not start the regular app with the installer's identity.
+        if kind == *b"alfonso-program-kind:setup     " && !alfonso_desktop::is_setup_program() {
+            std::process::exit(1);
+        }
+    }
     alfonso_desktop::run(&AREAS);
 }

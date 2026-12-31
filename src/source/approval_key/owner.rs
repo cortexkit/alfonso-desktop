@@ -52,6 +52,11 @@ pub(crate) fn here_approver(s: &App) -> Option<Own> {
 }
 
 impl ApprovalKeys {
+    /// The fingerprint of the approval key this app signs with, if it has one.
+    pub(crate) fn own_fingerprint(&self) -> Option<&str> {
+        self.approval_fingerprint.as_deref()
+    }
+
     pub(crate) fn scene_own_approver(&mut self, fingerprint: &str) {
         if self.here_scene.is_some() {
             self.approval_fingerprint = Some(fingerprint.to_owned());

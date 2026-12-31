@@ -173,7 +173,7 @@ fn outcome(result: Result<Vec<u8>, CallError>) -> Result<(), Failure> {
             .map(|_| ())
             .map_err(|error| {
                 Failure::Again(format!(
-                    "{module}'s answer could not be read: {error}",
+                    "{module}’s answer could not be read: {error}",
                     module = crate::module_names::CINGULATE
                 ))
             }),

@@ -2604,9 +2604,9 @@ mod draft_tests {
             (
                 "no-match",
                 AddRefusal::Pattern(
-                    "This setting doesn't take that name. Names look like key-inherited.".into(),
+                    "This setting doesn’t take that name. Names look like key-inherited.".into(),
                 ),
-                "This setting doesn't take that name. Names look like key-inherited.",
+                "This setting doesn’t take that name. Names look like key-inherited.",
             ),
         ] {
             assert_eq!(form.add_key("/m", name), Err(refusal));

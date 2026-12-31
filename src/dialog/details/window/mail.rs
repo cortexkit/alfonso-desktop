@@ -90,6 +90,14 @@ fn shown(s: &App, which: impl Which) -> Option<&Opened> {
     (opened.window.part == Part::Mail && local(s, opened)).then_some(opened)
 }
 
+pub(crate) fn list_shown(s: &App, window: WindowId, agent: &str, opening: &str) -> bool {
+    s.windows.has(window)
+        && !s.windows.get(window).gate.looks_only()
+        && shown(s, window).is_some_and(|shown| {
+            shown.agent() == agent && shown.opening == opening && shown.window.mail.editor.is_none()
+        })
+}
+
 fn editor_mut(s: &mut App, which: impl Which) -> Option<&mut Editor> {
     shown(s, which)?;
     opened_mut(s, which)?.window.mail.editor.as_mut()
@@ -132,7 +140,7 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
     if opened.window.mail.picker_facts != Some(facts.addresses)
         && picker::open_from(s, which, ASSIGN)
     {
-        let picker = draw::addresses(s, opened);
+        let picker = draw::addresses(s, opened, which);
         picker::refresh(s, picker, Some, tx);
         if let Some(opened) = opened_mut(s, which) {
             opened.window.mail.picker_facts = Some(facts.addresses);
@@ -382,9 +390,10 @@ fn open_picker(s: &mut App, tx: &mut Tx) {
         return;
     }
     let facts = inbox.facts.addresses;
-    let picker = draw::addresses(s, opened);
-    if !reading_only(s, tx) && !inbox.addresses_read() {
-        s.data.mail.addresses(&agent);
+    let window = s.windows.id_of(tx.window_key());
+    let picker = draw::addresses(s, opened, window);
+    if !reading_only(s, tx) {
+        s.data.mail.reopen_addresses(&agent, window);
     }
     if let Some(opened) = opened_mut(s, tx.window_key()) {
         opened.window.mail.picker_facts = Some(facts);

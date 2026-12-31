@@ -10,19 +10,24 @@ use alfonso_chat::list::thing::thing;
 use alfonso_core::wire::outbox::QuotaRetry;
 
 pub(super) fn standing(here: &Here<'_>, id: &str) -> Option<SentHere> {
-    let Subject::Alfonso(agent) = &here.kept.subject else {
-        return None;
-    };
     let chat = &here.of.chat;
     let entry = here.data.held_chat_list(chat)?.held().entry(id)?;
-    if entry.kind != Kind::Person || entry.state != State::Refused {
+    if entry.kind != Kind::Person || !matches!(entry.state, State::Refused | State::Unknown) {
         return None;
     }
     let setting = &here.kept.setting;
-    let can_send = can_send_listed(here.data, agent, chat, id, setting.now);
+    let delete_only =
+        entry.state == State::Unknown || matches!(here.kept.subject, Subject::Quick(_));
+    let can_send = match &here.kept.subject {
+        Subject::Alfonso(agent) if !delete_only => {
+            can_send_listed(here.data, agent, chat, id, setting.now)
+        }
+        Subject::Alfonso(_) | Subject::Quick(_) if delete_only => false,
+        _ => return None,
+    };
     // Let shared rules draw the row outright when both agree on the button.
     let shared = setting.retries_unsent && QuotaRetry::can_retry_listed(entry);
-    if can_send == shared {
+    if !delete_only && can_send == shared {
         return None;
     }
     let made = thing(entry, None, setting, &WithoutOutbox(here));
@@ -35,9 +40,26 @@ pub(super) fn standing(here: &Here<'_>, id: &str) -> Option<SentHere> {
         };
         user.sending.clone()
     })?;
-    sending
-        .actions
-        .retain(|action| action.does != Some(Does::TryAgain));
+    if delete_only {
+        crate::source::quick_sessions::chats::sent::keep_actions(&mut sending, |does| {
+            setting.takes_back && does == Does::Delete
+        });
+        if setting.takes_back
+            && !sending
+                .actions
+                .iter()
+                .any(|action| action.does == Some(Does::Delete))
+        {
+            sending.actions.push(Action {
+                label: alfonso_core::wire::outbox::Choice::Delete.label().into(),
+                does: Some(Does::Delete),
+            });
+        }
+    } else {
+        sending
+            .actions
+            .retain(|action| action.does != Some(Does::TryAgain));
+    }
     if can_send {
         sending.actions.insert(
             0,

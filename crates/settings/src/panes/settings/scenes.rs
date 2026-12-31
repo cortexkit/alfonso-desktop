@@ -34,7 +34,7 @@ pub const SCENES: &[Scene] = &[
         220,
         "Module title, 56 px level strip, level description, General, then four rows \
          about 197 px high. A smaller source or restriction line follows each description; \
-         the set-here dot is #2563EB. The drawing's Set in this project and Comes from \
+         the set-here dot is #2563EB. The drawing’s Set in this project and Comes from \
          Everywhere lines are examples: use the dot and Remove for a value set here, \
          and From Everywhere for an inherited value.",
     ),
@@ -64,7 +64,7 @@ pub const SCENES: &[Scene] = &[
         "Module title, General, Protected tools, description, three tool-name rows in a \
          grey panel on an 82 px pitch, then Add tool about 22 px below the panel. \
          Each code-style name is left of a 210 px number field and an end remove button. \
-         The drawing's dot and reset at the map heading don't belong to the heading.",
+         The drawing’s dot and reset at the map heading don’t belong to the heading.",
     ),
     scene(
         "story-per-model.png",
@@ -73,7 +73,7 @@ pub const SCENES: &[Scene] = &[
         "Module title, General, Execute threshold, then description, a default row, six \
          model-name rows on an 82 px pitch, and Add model. Keys use code-style text and \
          values align with the percent controls at right. Every other model illustrates \
-         the intended separation; the schema's default key is an ordinary map key, and \
+         the intended separation; the schema’s default key is an ordinary map key, and \
          that separate row waits for the table hint.",
     ),
     scene(
@@ -102,13 +102,13 @@ pub const SCENES: &[Scene] = &[
         "Module title, General, then two invalid rows and one untouched row. Reason text \
          sits below the description, with #DC2626 for reason and input edge. A fix count \
          and disabled Review sit in a 92 px footer, about 44 px below the rows. Use the \
-         approved reason and count wording rather than the picture's example wording.",
+         approved reason and count wording rather than the picture’s example wording.",
     ),
     scene(
         "story-features.png",
         1708,
         188,
-        "Module title, GitHub heading, then the feature's own switch, description and \
+        "Module title, GitHub heading, then the feature’s own switch, description and \
          proposed-change line, followed by three switch rows. A 92 px review footer \
          follows a 44 px gap, with the change summary left of the dark Review button.",
     ),

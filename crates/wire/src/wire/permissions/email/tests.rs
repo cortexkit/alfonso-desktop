@@ -23,6 +23,7 @@ fn email_replies_keep_the_address_people_write_to() {
     request["clientFeatures"].as_array_mut().unwrap().extend([
         "last-read-permissions".into(),
         "incomplete-permissions".into(),
+        "permissions-catalog-state".into(),
         "permissions-went-back".into(),
     ]);
     assert_eq!(list_params_with_features(None), request);
@@ -144,6 +145,7 @@ fn email_reader_keeps_all_five_pinned_rules_and_legacy_rows() {
         "email-scope-replies".into(),
         "last-read-permissions".into(),
         "incomplete-permissions".into(),
+        "permissions-catalog-state".into(),
         "permissions-went-back".into(),
     ]);
     assert_eq!(list_params_with_features(None), asked);
@@ -153,7 +155,7 @@ fn email_reader_keeps_all_five_pinned_rules_and_legacy_rows() {
     );
     assert_eq!(
         list_params_with_features(Some("held".into())),
-        json!({"since_version": "held", "clientFeatures": ["email-scope", "email-scope-replies", "last-read-permissions", "incomplete-permissions", "permissions-went-back"]}),
+        json!({"since_version": "held", "clientFeatures": ["email-scope", "email-scope-replies", "last-read-permissions", "incomplete-permissions", "permissions-catalog-state", "permissions-went-back"]}),
     );
 
     let typed = full(&new["reply"]);

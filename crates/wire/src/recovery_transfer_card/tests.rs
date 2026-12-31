@@ -76,7 +76,7 @@ fn recovery_transfer_local_catalog_capability_does_not_cross_epochs() {
 
 #[test]
 fn recovery_transfer_reads_all_seven_replies_from_the_vault_handler() {
-    let vectors = include_str!("../../../../fixtures/recovery-transfer-allow-v1-pretag/cases.json");
+    let vectors = include_str!("../../../../fixtures/recovery-transfer-allow-v1/cases.json");
     let allowed = case(vectors, "allowed");
     let params = &allowed["request"]["params"];
     let statement = Statement::decode_b64url(params["statement_b64url"].as_str().unwrap()).unwrap();
@@ -411,7 +411,7 @@ fn recovery_transfer_delivery_requires_the_exact_transfer_and_a_delivered_state(
     use crate::wire::recovery::transfer::decode_status;
 
     let vectors: Vec<Value> = serde_json::from_str(include_str!(
-        "../../../../fixtures/recovery-transfer-v1-pretag/desktop-replies.json"
+        "../../../../fixtures/recovery-transfer-v1/desktop-replies.json"
     ))
     .unwrap();
     let body = |name| {

@@ -178,7 +178,7 @@ impl Status {
             Self::Pending => 1,
             Self::SignInNeeded(_)
             | Self::MailClosed
-            | Self::PermissionMissing
+            | Self::PermissionMissing(_)
             | Self::ClockWrong
             | Self::FonsoElsewhere(_) => 2,
             Self::LimitReached { .. } | Self::Unreachable(_) | Self::Starting => 3,

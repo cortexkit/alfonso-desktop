@@ -278,7 +278,7 @@ fn doctor_offers_notice_buttons_follow_tab_order_only_after_a_failed_try() {
     assert_doctor_without_children(&rt);
     assert!(contains_words(
         &rt,
-        "Called from the notice that Alfonso can't reach CortexKit on this computer."
+        "Called from the notice that Alfonso can’t reach CortexKit on this computer."
     ));
     press(&mut rt, Key::Escape);
     assert_eq!(keyboard_at(&rt).as_deref(), Some(DOCTOR_BUTTON));
@@ -287,7 +287,7 @@ fn doctor_offers_notice_buttons_follow_tab_order_only_after_a_failed_try() {
 #[test]
 fn doctor_offers_command_list_returns_to_the_pane_with_or_without_the_link() {
     for link in [
-        Link::Unavailable("Couldn't connect".into()),
+        Link::Unavailable("Couldn’t connect".into()),
         Link::Connected {
             modules: 1,
             ready: 1,

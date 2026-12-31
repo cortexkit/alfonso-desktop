@@ -188,7 +188,7 @@ fn a_new_link_reads_without_waiting_out_the_old_links_pause() {
 
     let new = paired(&w.approval);
     w.rt.update(|s, _| links(s, &new, None));
-    w.until("the new link's ordinary read", |s| {
+    w.until("the new link’s ordinary read", |s| {
         reads(&new) >= 1 && settled(s, A)
     });
     ready(&mut w, &new, 2);

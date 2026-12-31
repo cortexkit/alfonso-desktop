@@ -33,13 +33,6 @@ pub(super) mod scenes;
 /// What a Copy reads once its words are on the clipboard.
 pub(super) const COPIED: &str = "Copied";
 
-/// What stands under the code about other computers that the pairing with
-/// `computer` reaches, too.
-fn also(s: &App, computer: &Candidate) -> Option<Confirmation> {
-    let session = rules::session(&s.data.computer_pairing, &computer.fingerprint)?;
-    cards::introductions::confirmation(&s.data.computers, session)
-}
-
 /// What the pairing strip in the open row of `computer` shows, with `also`
 /// under the code.
 fn parts(s: &App, computer: &Candidate, also: Option<&Confirmation>) -> Vec<Part> {
@@ -203,10 +196,12 @@ pub(super) fn strip(
 ) -> El {
     let p = &s.palette;
     let id = computer.fingerprint.as_str();
-    let under = UnderCode {
-        also: also(s, computer),
-        computers: along(s, computer).and_then(|along| along.computers),
-    };
+    let under = rules::under_code(
+        computer,
+        &s.data.computer_pairing,
+        along(s, computer).as_ref(),
+        &s.data.computers,
+    );
     let parts = parts(s, computer, under.also.as_ref());
     let place = rules::copy_place(&s.data.computer_pairing, &parts).unwrap_or_default();
     let buttons = || {
@@ -216,10 +211,9 @@ pub(super) fn strip(
         })
     };
     let actions: Vec<_> = buttons().map(|button| button.action).collect();
-    // The line about other computers and the box are part of what "They match"
-    // allows. A click that began under one state of them must not end under
-    // another, so the strip's key changes with them: Rune gives the release
-    // only to a control at the path where the click went down.
+    // A click that began with one set of notes or choices must not end under
+    // another. Rune gives the release only to a control at the path where the
+    // click went down, so the strip's key changes with what "They match" allows.
     let showing = introductions::drew_code(s, pane, id, &under);
     let key = match showing.revision {
         0 => format!("computers-{pane}-pairing-{id}"),
@@ -251,6 +245,16 @@ pub(super) fn strip(
                 .role("label")
                 .label(words)
                 .live_region(rune::LiveRegion::Polite),
+            Part::Replacement { title, advice } => col()
+                .min_w(0.)
+                .shrink()
+                .gap(S4)
+                .child(strip_title(title.clone(), p).role("label").label(title))
+                .child(
+                    strip_words(advice.into(), p.ink_3)
+                        .role("label")
+                        .label(advice),
+                ),
             Part::List(listed) => strip_list(listed, p),
             Part::Refusal(words) => {
                 let ink = p.write_failure(&words);
@@ -642,7 +646,8 @@ pub(super) fn key(s: &mut App, pane: u64, key: &str, tx: &Tx) -> bool {
         let Some(id) = visible_open(s, window, pane).map(str::to_owned) else {
             return false;
         };
-        let shown = introductions::drawn_code(s, window, pane, &id).computers;
+        let shown =
+            introductions::drawn_code(s, window, pane, &id).and_then(|under| under.computers);
         let Some(ticked) = shown.filter(|_| offers_box(s, &id)) else {
             return false;
         };
@@ -664,6 +669,14 @@ pub(super) fn key(s: &mut App, pane: u64, key: &str, tx: &Tx) -> bool {
     }
     let window = s.windows.id_of(tx.window_key());
     let under = introductions::drawn_code(s, window, pane, &computer.fingerprint);
-    press(s, &computer.fingerprint, action, &under, tx);
+    if action != Action::Match || under.is_some() {
+        press(
+            s,
+            &computer.fingerprint,
+            action,
+            &under.unwrap_or_default(),
+            tx,
+        );
+    }
     true
 }

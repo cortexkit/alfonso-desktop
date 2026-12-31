@@ -268,7 +268,7 @@ fn a_refused_purpose_says_why_and_is_not_sent_again() {
     type_words(&mut w, TYPED);
     authorized();
     return_in_field(&mut w);
-    w.until("the refusal", |rt| drawn(rt, "This Fonso can't be found."));
+    w.until("the refusal", |rt| drawn(rt, "This Fonso can’t be found."));
     w.idle();
     assert_eq!(writes(&workshop, SET_PURPOSE).len(), 1);
     assert_eq!(authorized().len(), 1);

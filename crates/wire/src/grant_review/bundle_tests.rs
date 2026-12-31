@@ -282,10 +282,10 @@ fn computers_named_alike_in_different_records_are_told_apart() {
 fn each_limit_one_over_leaves_only_decline() {
     use ReviewError::*;
 
-    for count in [2, 32] {
+    for count in [2, 64] {
         assert_eq!(offers(&holding(count)), "both", "{count} records");
     }
-    for count in [1, 33] {
+    for count in [1, 65] {
         only_declined(&format!("{count} records"), &holding(count), Bundle);
     }
 

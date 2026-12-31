@@ -192,7 +192,7 @@ fn failed_work_page_leaves_rows_and_waits_before_retrying() {
     let now = Instant::now();
     rt.update(|s, _| s.data.detail_pages.at = Some(now));
     answer(&mut rt, &page, Err(("No answer.".into(), true)));
-    let words = "Couldn't read older work: No answer. It is read again shortly.";
+    let words = "Couldn’t read older work: No answer. It is read again shortly.";
     assert!(top_of(&rt, words).unwrap() > top_of(&rt, "Newest 0").unwrap());
 
     rt.update(|s, _| s.data.detail_pages.at = Some(now + Duration::from_secs(29)));

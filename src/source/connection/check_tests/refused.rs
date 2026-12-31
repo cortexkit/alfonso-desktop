@@ -56,6 +56,171 @@ fn stands(rt: &rune::Runtime<App>) -> bool {
     rect_of(rt, REFUSED).is_some()
 }
 
+fn turned_away() -> Script {
+    Script::new(neither(), launch("index_missing"))
+}
+
+#[test]
+fn an_unrecognised_copy_keeps_its_workspace_when_modules_answer() {
+    let daemon = Daemon::start(turned_away());
+    let (live, _, _) = live(daemon.file(), ELSEWHERE, DEFAULT_CALL_TIMEOUT);
+    let mut rt = window(live);
+    frames_until(&mut rt, "the workspace", |s| s.data.link.is_connected());
+    ask(&mut rt, SECOND);
+    assert!(rt.state.data.copy_refused.is_none());
+    assert!(!stands(&rt));
+
+    daemon.held().script.launch = launch("ready_release");
+    daemon.end_connections();
+    frames_until(&mut rt, "the installed copy is ready", |s| {
+        *s.data.link == Link::Recovery(Recovery::Installed)
+    });
+    assert!(rt.state.data.copy_refused.is_none());
+}
+
+#[test]
+fn an_unrecognised_copy_with_one_route_refusal_waits_for_a_new_links_answer() {
+    let mut script = turned_away();
+    script.refuse_route = first_alone;
+    let daemon = Daemon::start(script);
+    let (live, _, _) = live(daemon.file(), ELSEWHERE, DEFAULT_CALL_TIMEOUT);
+    let mut rt = window(live);
+    frames_until(&mut rt, "one module turned this copy away", |s| {
+        s.data.copy_refused.is_some()
+    });
+    assert_eq!(
+        rt.state
+            .data
+            .copy_refused
+            .as_ref()
+            .unwrap()
+            .notice(false)
+            .command,
+        Some("ck app open alfonso")
+    );
+
+    {
+        let mut held = daemon.held();
+        held.script.refuse_route = |_| None;
+        held.script.module_reply = |_| Some(Reply::Never);
+    }
+    daemon.end_connections();
+    frames_until(&mut rt, "the replacement link", |s| {
+        s.data.sign_ins_transport_epoch == Some(2)
+    });
+    pass(&mut rt, 0.);
+    assert!(stands(&rt), "no module has answered over the replacement");
+    assert!(rt.state.live.as_ref().unwrap().consumer.asking());
+
+    daemon.held().script.module_reply = |_| None;
+    ask(&mut rt, SECOND);
+    frames_until(&mut rt, "an ordinary module answer", |s| {
+        s.data.copy_refused.is_none()
+    });
+    assert!(!rt.state.live.as_ref().unwrap().consumer.asking());
+    assert!(rt.state.data.link.is_connected());
+}
+
+#[test]
+#[cfg(not(target_os = "macos"))]
+fn unfinished_recognition_then_a_module_refusal_keeps_both_writes_until_recognition() {
+    let mut script = Script::new(unfinished(), launch("index_missing"));
+    // The catalog answers, but the modules are quiet except for the writes.
+    script.module_reply = |op| {
+        Some(if matches!(op, CHAT_SEND | ROOM_POST) {
+            Reply::Refuse("operator_carrier_required")
+        } else {
+            Reply::Never
+        })
+    };
+    let daemon = Daemon::start(script);
+    let (live, _, _) = live(daemon.file(), ELSEWHERE, DEFAULT_CALL_TIMEOUT);
+    let mut rt = window(live);
+    frames_until(&mut rt, "the workspace", |s| s.data.link.is_connected());
+    assert!(rt.state.data.copy_refused.is_none());
+    assert!(daemon.held().requests(DESCRIBE).len() >= LOOKED_AT_MOST);
+
+    pass(&mut rt, 6.);
+    let waiting = |s: &App| {
+        matches!(s.data.outbox.get("message-1").unwrap().state,
+            outbox::SendState::TryLater(ref reason) if reason.contains("reach"))
+            && s.data
+                .room_writes
+                .saved_posts()
+                .get(ROOM)
+                .is_some_and(|posts| {
+                    posts[0].state == rooms::SavedState::Waiting
+                        && posts[0]
+                            .reason
+                            .as_ref()
+                            .is_some_and(|reason| reason.contains("reach"))
+                })
+    };
+    frames_until(
+        &mut rt,
+        "both writes waiting after the module refusals",
+        waiting,
+    );
+    assert!(
+        rt.state.data.copy_refused.is_none(),
+        "the check is unfinished"
+    );
+
+    daemon.held().script.describe = neither();
+    frames_until(&mut rt, "the unrecognised copy notice", |s| {
+        s.data.copy_refused.is_some()
+    });
+    let refusal = rt.state.data.copy_refused.as_ref().unwrap().notice(false);
+    assert_eq!(
+        refusal.line,
+        "CortexKit doesn’t recognise this copy. Close Alfonso, then open it in a terminal with:"
+    );
+    assert_eq!(refusal.command, Some("ck app open alfonso"));
+    let ids = |op, key: &str| {
+        daemon
+            .held()
+            .requests(op)
+            .iter()
+            .map(|body| body["params"][key].clone())
+            .collect::<Vec<_>>()
+    };
+    for _ in 0..4 {
+        pass(&mut rt, 6.);
+    }
+    assert_eq!(ids(CHAT_SEND, "clientMessageId"), ["message-1"]);
+    assert_eq!(ids(ROOM_POST, "sendId"), ["post-1"]);
+
+    {
+        let mut held = daemon.held();
+        held.script.describe = recognised();
+        held.script.module_reply = |_| None;
+    }
+    frames_until(&mut rt, "recognition takes away the notice", |s| {
+        s.data.recognised && s.data.copy_refused.is_none()
+    });
+    frames_until(
+        &mut rt,
+        "the chat message is accepted under its first id",
+        |s| {
+            s.data
+                .outbox
+                .get("message-1")
+                .is_some_and(|sent| sent.state == outbox::SendState::Taken)
+        },
+    );
+    frames_until(&mut rt, "the room post is accepted", |s| {
+        s.data.room_writes.saved_posts().is_empty()
+    });
+    for _ in 0..4 {
+        pass(&mut rt, 6.);
+    }
+    assert_eq!(
+        ids(CHAT_SEND, "clientMessageId"),
+        ["message-1", "message-1"]
+    );
+    assert_eq!(ids(ROOM_POST, "sendId"), ["post-1", "post-1"]);
+}
+
 fn press(rt: &mut rune::Runtime<App>, key: Key) {
     rt.key(KeyEvent {
         key,

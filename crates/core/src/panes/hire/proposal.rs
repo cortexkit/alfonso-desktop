@@ -592,7 +592,7 @@ impl Card {
             Stage::Sending(Answer::Decline, _) => ("Declining…".into(), false),
             Stage::Sending(Answer::Approve, _) => (underway(), false),
             Stage::Lost(..) => (
-                "No answer came, so it isn't known whether your answer arrived. Try again sends \
+                "No answer came, so it isn’t known whether your answer arrived. Try again sends \
                  the same answer."
                     .into(),
                 true,
@@ -609,7 +609,7 @@ impl Card {
                     })) => resolution.as_str(),
                     Followed::Failed => {
                         return Some((
-                            "Your answer was taken. How it went can't be read right now.".into(),
+                            "Your answer was taken. How it went can’t be read right now.".into(),
                             false,
                         ));
                     }
@@ -654,6 +654,6 @@ pub fn outcome_words(resolution: &str, decision: &Decision, head: &str) -> (Stri
             format!("{name} still has heads reporting to it. Move or retire them first."),
             true,
         ),
-        (Decision::Retire { name, .. }, _) => (format!("{name} wasn't retired."), true),
+        (Decision::Retire { name, .. }, _) => (format!("{name} wasn’t retired."), true),
     }
 }

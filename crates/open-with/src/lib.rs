@@ -12,7 +12,7 @@ use programs::System;
 
 /// Why a file that can run as a program is not opened in another app.
 pub const PROGRAM_REFUSAL: &str =
-    "This file runs as a program, so Alfonso doesn't open it. Show it in its folder instead.";
+    "This file runs as a program, so Alfonso doesn’t open it. Show it in its folder instead.";
 
 type NativeOpen = dyn Fn(&Path, Option<&App>) -> Result<(), Error> + Send + Sync;
 

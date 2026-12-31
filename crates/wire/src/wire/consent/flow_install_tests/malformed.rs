@@ -375,7 +375,7 @@ fn flow_install_keys_take_a_port_and_refuse_one_no_service_writes() {
     for record in with(json!(8443)) {
         assert!(card_for(&record).signable().is_some());
     }
-    let why = "This approval can't be read here, so it can only be declined.";
+    let why = "This approval can’t be read here, so it can only be declined.";
     for port in [json!(443), json!(null)] {
         for record in with(port.clone()) {
             refuses(&record, &port.to_string());

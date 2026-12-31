@@ -140,7 +140,7 @@ pub const ARTIFACTS: Hints = &[("\u{2191}\u{2193}", "Artifact"), ("Return", "Ope
 pub const PERMISSIONS: Hints = &[
     ("\u{2191}\u{2193}", "Permission"),
     ("x", "Revoke"),
-    ("e", "Workers' permissions"),
+    ("e", "Workers’ permissions"),
 ];
 
 /// The keys for Device Approvals.

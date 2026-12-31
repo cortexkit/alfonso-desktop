@@ -297,7 +297,9 @@ pub(super) fn full(s: &InWindow, v: View, cache: &mut PaneState, w: f32, h: f32)
     let plot_width = rune::memo::layout_size(&format!("cache-{}-plot", v.pane))
         .map_or(width - AXIS_W - AXIS_GAP, |size| size[0]);
     let ledger = v.ledger;
-    let (hidden, each, gap) = cache.zoom.fit(ledger.len(), plot_width - 2. * PLOT_PAD, 2.);
+    let across = plot_width - 2. * PLOT_PAD;
+    let (hidden, each, gap) = cache.zoom.fit(ledger.len(), across, 2.);
+    cache.sight.room = cache.zoom.room(across, 2.);
     cache.pitch = each + gap;
     // Read so that scrolling the table draws this pane again.
     let _ = *cache.moves;

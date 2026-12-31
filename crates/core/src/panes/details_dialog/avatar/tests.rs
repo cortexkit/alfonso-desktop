@@ -191,12 +191,12 @@ fn details_avatar_refusals_use_the_dialogs_words() {
             "operator_approval_stale",
             "Something changed in the meantime. Check it and try again.",
         ),
-        ("unknown_agent", "This Fonso couldn't be found."),
+        ("unknown_agent", "This Fonso couldn’t be found."),
         ("gone", "This Fonso has already been retired."),
-        ("invalid_request", "This avatar wasn't accepted."),
+        ("invalid_request", "This avatar wasn’t accepted."),
         (
             "direct_identity_write_not_admitted",
-            "Fonsos and Projects on this computer can't change an avatar from the app yet.",
+            "Fonsos and Projects on this computer can’t change an avatar from the app yet.",
         ),
         (
             "new_code",

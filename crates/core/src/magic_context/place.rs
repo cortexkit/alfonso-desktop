@@ -30,7 +30,7 @@ pub const WORKSPACE: &str = "Workspace";
 /// Stands in place of a workspace's list when Magic Context can't list it:
 /// an empty list there would say that the workspace has no memories.
 pub const WORKSPACE_UNLISTED: &str =
-    "This version of Magic Context can't list a workspace's memories.";
+    "This version of Magic Context can’t list a workspace’s memories.";
 
 /// The line that folds the projects without memories. `unknown` when some
 /// of them are projects Magic Context has no chat in: it lists none for

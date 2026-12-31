@@ -280,7 +280,7 @@ fn an_unreadable_replacement_keeps_no_earlier_press_and_takes_only_a_fresh_decli
         let card = s.data.approvals.cards.get_mut(&id).unwrap();
         card.round += 1;
         card.vault = Some(Err(
-            "This approval can't be read here, so it can only be declined.".into(),
+            "This approval can’t be read here, so it can only be declined.".into(),
         ));
         s.model.asks = crate::source::model(&s.data, s.model.now).asks;
     });

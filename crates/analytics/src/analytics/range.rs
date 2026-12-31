@@ -246,11 +246,9 @@ pub enum Step {
 }
 
 impl Step {
-    /// The way the arrow on the date button's left moves the span; the
-    /// arrow on its right moves it the other way. Later is on the left, as
-    /// in a list with its newest day first. Set it to `Earlier` to put the
-    /// earlier days on the left, as a calendar does.
-    pub const LEFT: Self = Self::Later;
+    /// The way the arrow on the date button's left moves the span: back in
+    /// time, as in a calendar. The arrow on its right moves it the other way.
+    pub const LEFT: Self = Self::Earlier;
 
     pub fn other(self) -> Self {
         match self {

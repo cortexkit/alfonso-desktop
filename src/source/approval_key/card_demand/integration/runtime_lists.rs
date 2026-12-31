@@ -579,7 +579,7 @@ fn a_scripted_window_does_not_corroborate_its_visible_grant() {
         report(s, daemon.consumer.current_epoch());
     });
     // Even a run that only looks reads the key's status once.
-    w.until("the key's status read", |_| daemon.asked(LOCAL) == 1);
+    w.until("the key’s status read", |_| daemon.asked(LOCAL) == 1);
     let baseline = daemon.asked(LOCAL);
     assert!(w.state().run().looks_only() && !w.state().run().has_real_window());
     show(&mut w, None, vec![original.clone()], &original.id);

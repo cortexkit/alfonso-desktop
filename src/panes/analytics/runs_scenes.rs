@@ -537,7 +537,7 @@ pub(crate) fn update_failed(s: &mut App) {
 }
 
 fn unanswered() -> Failure {
-    Failure::Transport("the picture's daemon is out of reach".into())
+    Failure::Transport("the picture’s daemon is out of reach".into())
 }
 
 /// Dates longer than the reads take.
@@ -1045,7 +1045,7 @@ pub(crate) fn module_session() -> Vec<Value> {
             "system",
             0,
             &[
-                "Keep only confirmed facts.\nNever guess a fact.\nCite each fact's id.\nAnswer in JSON alone.",
+                "Keep only confirmed facts.\nNever guess a fact.\nCite each fact’s id.\nAnswer in JSON alone.",
             ],
         ),
         module_prompt(

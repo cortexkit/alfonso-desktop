@@ -154,7 +154,7 @@ impl TryFrom<ServedMap> for Map {
             cells,
         } = served;
         if cells.len() != eq.len() || cells.iter().any(|row| row.len() != iq.len()) {
-            return Err("the map's cells don't fit its scales");
+            return Err("the map’s cells don’t fit its scales");
         }
         if cells
             .iter()
@@ -162,7 +162,7 @@ impl TryFrom<ServedMap> for Map {
             .flatten()
             .any(|&model| model >= models.len())
         {
-            return Err("the map names a model it doesn't list");
+            return Err("the map names a model it doesn’t list");
         }
         Ok(Self {
             iq,

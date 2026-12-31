@@ -49,17 +49,14 @@ fn packed() -> Vec<String> {
         .collect()
 }
 
-/// Whether this program stands in the folder the regular app is installed
-/// in.
+/// Whether this program stands in a folder the regular app is installed in.
 fn misplaced() -> bool {
     let (data_home, home) = homes();
-    this_program()
-        .zip(program::app_folder(
-            SYSTEM,
-            data_home.as_deref(),
-            home.as_deref(),
-        ))
-        .is_some_and(|(program, folder)| program::stands_in(&program, Path::new(&folder)))
+    this_program().is_some_and(|program| {
+        program::app_folders(SYSTEM, data_home.as_deref(), home.as_deref())
+            .iter()
+            .any(|folder| program::stands_in(&program, Path::new(folder)))
+    })
 }
 
 /// The `ck` this program has for its own work: the setup program's packed
@@ -130,8 +127,9 @@ pub(crate) fn hint() -> Here {
 /// looked at, never opened.
 pub(crate) fn app_installed() -> bool {
     let (data_home, home) = homes();
-    program::app_place(SYSTEM, data_home.as_deref(), home.as_deref())
-        .is_some_and(|path| Path::new(&path).exists())
+    program::app_places(SYSTEM, data_home.as_deref(), home.as_deref())
+        .iter()
+        .any(|path| Path::new(path).exists())
 }
 
 /// On macOS, share the PDF launcher's lock while creating a child so `ck`

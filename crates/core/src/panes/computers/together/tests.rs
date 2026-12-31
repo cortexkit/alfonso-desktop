@@ -30,6 +30,7 @@ fn with_app(key: Option<ApprovalKey>) -> Action {
             approval_key: key.map(|key| key.base64()),
         }),
         introductions: false,
+        take_place_of: None,
     })
 }
 
@@ -235,6 +236,7 @@ fn the_tick_goes_with_the_app_and_without_it() {
         let expected = Allows {
             app: None,
             introductions,
+            take_place_of: None,
         };
         assert_eq!(alone, Some(Action::Confirm(expected)));
     }

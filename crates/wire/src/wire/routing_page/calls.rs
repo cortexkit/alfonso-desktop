@@ -218,9 +218,9 @@ impl fmt::Display for Failure {
         match self {
             Self::SettingsChanged(_) => f.write_str("the settings changed since they were read"),
             Self::InvalidChange(Some(reason)) => {
-                write!(f, "routing can't make the change ({})", reason.code())
+                write!(f, "routing can’t make the change ({})", reason.code())
             }
-            Self::InvalidChange(None) => f.write_str("routing can't make the change"),
+            Self::InvalidChange(None) => f.write_str("routing can’t make the change"),
             Self::Refused(code) => write!(f, "routing refused the request ({code})"),
             Self::Unreachable => f.write_str("routing gave no answer"),
             Self::Malformed(why) => write!(f, "a reply this app cannot read: {why:?}"),

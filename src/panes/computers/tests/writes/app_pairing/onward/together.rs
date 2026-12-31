@@ -389,6 +389,7 @@ fn a_local_match_waits_for_the_peer_without_a_second_answer() {
         code: "082 917".into(),
         confirm_by,
         peer_confirmed: false,
+        takes_place_of: None,
     };
     notice(&mut rt, ours(4_000_000_120_000));
     assert!(shows(&rt, LINE));
@@ -415,6 +416,7 @@ fn a_local_match_waits_for_the_peer_without_a_second_answer() {
             code: "082 917".into(),
             confirm_by: 4_000_000_128_000,
             peer_confirmed: true,
+            takes_place_of: None,
         },
     );
     assert!(shows(&rt, "Both computers say they match."));

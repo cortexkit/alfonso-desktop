@@ -1,5 +1,5 @@
 //! What Messages may read, picked from the replies Browser and Computer Use
-//! records in `fixtures/ability-access-pretag-b56a756c/management/messages`:
+//! records in `fixtures/ability-access-v1/management/messages`:
 //! "All chats" or single people, never both, each person told apart by their
 //! number or address.
 
@@ -18,7 +18,7 @@ macro_rules! recorded_reply {
     ($name:literal) => {
         &include_bytes!(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../../fixtures/ability-access-pretag-b56a756c/management/messages/",
+            "/../../fixtures/ability-access-v1/management/messages/",
             $name,
             ".reply.json"
         ))[..]
@@ -63,7 +63,7 @@ fn a_fresh_turn_on_starts_at_all_chats_and_sends_the_recorded_grant() {
     assert_eq!(
         sent(&list, &choices, &draft),
         [recorded(fixture!(
-            "ability-access-pretag-b56a756c/management/messages/grant.all.request.json"
+            "ability-access-v1/management/messages/grant.all.request.json"
         ))]
     );
 }
@@ -81,7 +81,7 @@ fn people_and_all_chats_are_never_sent_together() {
     assert_eq!(
         sent(&list, &choices, &draft),
         [recorded(fixture!(
-            "ability-access-pretag-b56a756c/management/messages/grant.people.request.json"
+            "ability-access-v1/management/messages/grant.people.request.json"
         ))]
     );
     assert!(draft.pick(&list, MESSAGES, &choices, CHATS, ALL_CHATS));

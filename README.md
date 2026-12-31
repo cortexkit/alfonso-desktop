@@ -16,8 +16,8 @@ CortexKit and opens Alfonso.
 **Already using Alfonso?** Open **Settings → Updates**. The `alfonso-desktop`
 ZIPs are for updates, not first installs.
 
-Alfonso has update packages for both Apple silicon and Intel Macs. Alfonso Setup
-for Intel Macs will follow when CortexKit has an Intel release.
+Alfonso and Alfonso Setup are made for Macs with Apple silicon and for Intel Macs, and for
+Windows and Linux computers with x64 or Arm processors.
 
 Alfonso is a window onto the CortexKit service on your computer. It holds no AI model and
 no Fonsos itself, so it needs CortexKit installed and running to show anything of yours.

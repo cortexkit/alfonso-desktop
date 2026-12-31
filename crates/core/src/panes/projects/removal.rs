@@ -13,6 +13,8 @@ pub mod outcome;
 pub mod results;
 pub mod served;
 
+pub const VERIFY: &str = "This computer asks you to verify it’s you.";
+
 /// Only delivery records can be selected. A message still waiting to send
 /// stays in the outbox even if the person removes the project and its chats.
 #[derive(Debug, PartialEq, Eq)]
@@ -101,25 +103,21 @@ pub fn agrees(plan: &Plan, list: &Listing) -> bool {
 /// Avoid promising a file deletion or counting a folder on a computer that
 /// has not reported it. The preview, not the screen's folder list, is final.
 pub fn consequences(plan: &Plan) -> Vec<String> {
-    let scope = if plan.shared {
-        "on all your computers"
-    } else {
-        "on this computer only"
+    named_consequences(plan, &[])
+}
+
+/// Only name computers when the whole membership is known. The registration
+/// preview may leave out computers that don't hold any folders.
+fn named_consequences(plan: &Plan, computers: &[&str]) -> Vec<String> {
+    let scope = match computers {
+        [] if !plan.shared => "on this computer only".into(),
+        [] | [_, _, _, _, ..] => "on all your computers".into(),
+        names => format!("on {}", crate::phrases::and_list(names)),
     };
     let mut lines = Vec::new();
     match &plan.registration {
-        Registration::Project { workspace, .. } => {
+        Registration::Project { .. } => {
             lines.push(format!("This removes the project from CortexKit {scope}. Its folders and files stay on disk."));
-            if let Some(w) = workspace {
-                lines.push(format!("The workspace “{}” stays.", w.name));
-            }
-            // The registry can list a computer with zero folders, for
-            // example when a project has only been set up on its peer.
-            if plan.computers.iter().any(|pc| pc.folders > 0) {
-                lines.push(
-                    "Future backups won’t include these folders as part of this project.".into(),
-                );
-            }
         }
         Registration::Workspace { total, .. } => {
             lines.push(format!("This removes the workspace from CortexKit {scope}. All folders and files stay on disk."));
@@ -135,23 +133,30 @@ pub fn consequences(plan: &Plan) -> Vec<String> {
         let line = match effect.code {
             Code::RegistrationRemoved
             | Code::FoldersKept
-            | Code::WorkspaceKept
             | Code::WorkspaceRemoved
             | Code::ProjectsUnplaced
             | Code::WorkspaceFolderKept
             // Only the names of retired Fonsos stay listed. Their chats were
             // deleted when they were retired.
             | Code::RetiredAlfonsosKept => continue,
+            Code::WorkspaceKept => {
+                let Registration::Project { workspace: Some(w), .. } = &plan.registration else {
+                    continue;
+                };
+                format!("The workspace “{}” stays.", w.name)
+            }
             Code::ProjectKindCleared => "The project’s kind is cleared.".into(),
             Code::MemoryPackCleared => "The project’s memory pack selection is cleared.".into(),
             Code::CatalogUsesRemoved => format!(
                 "Catalog stops listing this project as a user of {}.",
                 number(count, "package", "packages")
             ),
-            Code::FolderApprovalsRemoved => format!(
-                "This clears {} on this computer.",
-                number(count, "folder approval", "folder approvals")
-            ),
+            Code::FolderApprovalsRemoved if count == 1 => {
+                "One folder approval on this computer ends.".into()
+            }
+            Code::FolderApprovalsRemoved => {
+                format!("{count} folder approvals on this computer end.")
+            }
             Code::ProjectExpertiseCleared => {
                 "Your expertise setting for this project is cleared.".into()
             }
@@ -163,6 +168,14 @@ pub fn consequences(plan: &Plan) -> Vec<String> {
             }
         };
         lines.push(line);
+    }
+    // The preview reports folders, not backup membership as a separate effect.
+    // Say what follows from having folders after listing the service's effects.
+    if matches!(plan.registration, Registration::Project { .. })
+        && plan.computers.iter().any(|pc| pc.folders > 0)
+    {
+        lines
+            .push("Future backups no longer include these folders as part of this project.".into());
     }
     lines
 }
@@ -236,6 +249,9 @@ fn problem_with_prompt(
     }
     first.into()
 }
+
+#[cfg(test)]
+mod consequence_tests;
 
 #[cfg(test)]
 mod delivery_tests {

@@ -222,7 +222,7 @@ fn waits(data: &mut Data, agent: &str) -> Vec<&'static str> {
             data.cache_why.of(&session, 7) == Some(&Version::InFlight),
         ),
         (
-            "a session's facts",
+            "a session’s facts",
             !data.work_facts.due(&key, 1, false, now),
         ),
         ("words of a call", data.call_words.waits(&key)),
@@ -281,7 +281,7 @@ fn holds(data: &mut Data, agent: &str) -> Vec<&'static str> {
             "cache reasons",
             data.cache_why.of(&session, 7) == Some(&Version::InFlight),
         ),
-        ("a session's facts", data.work_facts.holds(&key)),
+        ("a session’s facts", data.work_facts.holds(&key)),
         ("words of a call", data.call_words.holds(&key)),
         ("the runner", data.runners.holds(&key)),
         ("breakdown", data.breakdowns.asked(&session)),

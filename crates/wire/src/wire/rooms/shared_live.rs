@@ -25,12 +25,25 @@ fn write_reply(op: Op, bytes: &[u8]) -> Result<Receipt, String> {
 /// Sends exactly one request under the person's authorization.
 async fn write_once(consumer: &SubcConsumer, op: Op, params: Value) -> Result<Vec<u8>, CallError> {
     let (target, identity, body) = request(op, &params);
-    consumer.call(target, identity, body, call_options()).await
+    super::super::copy_refused::access_reply(
+        consumer,
+        consumer.call(target, identity, body, call_options()),
+    )
+    .await
 }
 
 pub fn post_outcome(op: Op, result: Result<Vec<u8>, CallError>) -> Result<Receipt, EventFailure> {
     match result {
         Ok(bytes) => write_reply(op, &bytes).map_err(EventFailure::Unknown),
+        Err(error)
+            if op == Op::CoreRoomPost && super::super::copy_refused::carrier_wait(&error) =>
+        {
+            Err(EventFailure::TryLater(Wait {
+                reason: super::super::out_of_reach("prefrontal", &error),
+                unreachable: true,
+                retry_after: None,
+            }))
+        }
         Err(error) if super::super::maybe_sent(&error) => Err(EventFailure::Unknown(
             super::super::out_of_reach("prefrontal", &error),
         )),
@@ -72,6 +85,29 @@ pub async fn send_post(
     params: Value,
 ) -> Result<Receipt, EventFailure> {
     post_outcome(op, write_once(consumer, op, params).await)
+}
+
+#[test]
+#[cfg(not(target_os = "macos"))]
+fn rooms_only_retry_posts_after_a_carrier_refusal() {
+    let refused = || {
+        Err(CallError::Module(subc_protocol::ErrorBody::new(
+            subc_protocol::error_codes::OPERATOR_CARRIER_REQUIRED,
+            "the caller isn’t admitted",
+        )))
+    };
+    assert!(matches!(
+        post_outcome(Op::CoreRoomPost, refused()),
+        Err(EventFailure::TryLater(Wait {
+            unreachable: true,
+            retry_after: None,
+            ..
+        }))
+    ));
+    assert!(matches!(
+        post_outcome(Op::CoreRoomSignal, refused()),
+        Err(EventFailure::Refused(_))
+    ));
 }
 
 pub fn creation_outcome(result: Result<Vec<u8>, CallError>) -> Result<Receipt, NotCreated> {
@@ -169,7 +205,7 @@ fn already_line(op: Op, params: Option<&Value>, done: String) -> String {
 
 /// What a room says to someone who tried to leave it and has no seat there.
 /// The same words as the reason line of a shared room's rejected write.
-const NO_LONGER_HERE: &str = "You're no longer in this room.";
+const NO_LONGER_HERE: &str = "You’re no longer in this room.";
 
 pub async fn send_mutation(
     consumer: &SubcConsumer,
@@ -1016,7 +1052,7 @@ pub fn dismissal_outcome(result: Result<Vec<u8>, CallError>) -> Result<(), Strin
     body["dismissed"]
         .as_bool()
         .map(|_| ())
-        .ok_or_else(|| "This computer didn't accept it.".into())
+        .ok_or_else(|| "This computer didn’t accept it.".into())
 }
 
 #[cfg(test)]

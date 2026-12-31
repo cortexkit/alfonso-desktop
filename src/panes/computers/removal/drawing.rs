@@ -67,6 +67,7 @@ pub(crate) fn draw(s: &InWindow, opened: &Opened) -> Frame {
             &opened.device,
             source::check_id(s, opened.device()).is_some(),
             &messages,
+            opened.leaves_backup,
         );
         let notice = flow.and_then(|flow| {
             let command = format!("ck app open {}", alfonso_core::setup::open_app::APP);
@@ -96,7 +97,7 @@ pub(crate) fn draw(s: &InWindow, opened: &Opened) -> Frame {
         });
         let body = body
             .child(paragraph(question.lead, p.ink_2))
-            .child(points("What it loses", words::LOSES.map(str::to_owned), p))
+            .child(points("What it loses", question.loses.into_iter().map(str::to_owned), p))
             .child(points("What stays on it", question.stays, p))
             .children(lost)
             .child(sign_in(s, opened.way))

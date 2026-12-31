@@ -80,19 +80,23 @@ pub enum Start {
 }
 
 impl Way {
-    /// What to start on `system`. The bundle's path is made from the
-    /// person's folders ([`program::app_place`]) and never from anything a
-    /// program said. None when those folders aren't known.
+    /// What to start on `system`. The bundle's path is one of the places the
+    /// setup uses ([`program::app_places`]) and never from anything a program
+    /// said: the first that `is_there`, or the usual one, whose opening then
+    /// fails and says so.
     pub fn start(
         &self,
         system: System,
         data_home: Option<&str>,
         home: Option<&str>,
+        is_there: impl Fn(&str) -> bool,
     ) -> Option<Start> {
         Some(match (self, system) {
             (Self::AfterSetup(app), _) => Start::PackedCk(app.args()),
             (Self::Installed, System::MacOs) => {
-                Start::Bundle(program::app_place(system, data_home, home)?)
+                let places = program::app_places(system, data_home, home);
+                let there = places.iter().find(|place| is_there(place));
+                Start::Bundle(there.or(places.first())?.clone())
             }
             (Self::Installed, System::Windows | System::Linux) => {
                 Start::InstalledCk(["app", "open", APP].map(String::from).to_vec())
@@ -153,12 +157,12 @@ impl Answer {
             return Self::Opened;
         }
         let place = match system {
-            System::MacOs => "the Applications folder in your home folder",
+            System::MacOs => "the Applications folder",
             System::Windows => "the Start menu",
             System::Linux => "your applications menu",
         };
         Self::not_opened(
-            format!("Alfonso didn't open. Try again, or open it from {place}."),
+            format!("Alfonso didn’t open. Try again, or open it from {place}."),
             Next::TryAgain,
         )
     }
@@ -170,17 +174,17 @@ impl Answer {
 fn worded(reason: &str) -> (Option<&'static str>, Next) {
     match reason {
         "files_differ" => (
-            Some("Some of Alfonso's files aren't the way setup installed them."),
+            Some("Some of Alfonso’s files aren’t the way setup installed them."),
             Next::SetUpAgain,
         ),
         "download_changed" | "download_missing" => (
             Some(
-                "Setup can't check Alfonso any more, because its download is gone or was changed.",
+                "Setup can’t check Alfonso any more, because its download is gone or was changed.",
             ),
             Next::SetUpAgain,
         ),
         "signature_rejected" => (
-            Some("Alfonso's signature wasn't accepted, so it wasn't opened."),
+            Some("Alfonso’s signature wasn’t accepted, so it wasn’t opened."),
             Next::SetUpAgain,
         ),
         "other_copy_running" => (
@@ -188,7 +192,7 @@ fn worded(reason: &str) -> (Option<&'static str>, Next) {
             Next::TryAgain,
         ),
         "busy" => (
-            Some("CortexKit is being installed or updated right now. Try again when that's done."),
+            Some("CortexKit is being installed or updated right now. Try again when that’s done."),
             Next::TryAgain,
         ),
         "open_failed" | "timed_out" => (None, Next::TryAgain),
@@ -330,12 +334,12 @@ mod tests {
     #[test]
     fn each_refusal_reads_in_the_pages_own_words_and_names_what_helps() {
         let gone =
-            "Setup can't check Alfonso any more, because its download is gone or was changed.";
+            "Setup can’t check Alfonso any more, because its download is gone or was changed.";
         // None where the page keeps `ck`'s sentence.
         let samples = [
             (
                 fixture!("ck-app-open-after-setup-v1/files_differ.json"),
-                Some("Some of Alfonso's files aren't the way setup installed them."),
+                Some("Some of Alfonso’s files aren’t the way setup installed them."),
                 Next::SetUpAgain,
             ),
             (
@@ -360,7 +364,7 @@ mod tests {
             ),
             (
                 fixture!("ck-app-open-after-setup-v1/signature_rejected.json"),
-                Some("Alfonso's signature wasn't accepted, so it wasn't opened."),
+                Some("Alfonso’s signature wasn’t accepted, so it wasn’t opened."),
                 Next::SetUpAgain,
             ),
             (
@@ -371,7 +375,7 @@ mod tests {
             (
                 fixture!("ck-app-open-after-setup-v1/busy.json"),
                 Some(
-                    "CortexKit is being installed or updated right now. Try again when that's \
+                    "CortexKit is being installed or updated right now. Try again when that’s \
                      done.",
                 ),
                 Next::TryAgain,
@@ -442,8 +446,8 @@ mod tests {
     #[test]
     fn an_installed_alfonso_is_opened_by_the_installed_ck_or_by_macos() {
         let start = |way: &Way, system| {
-            way.start(system, Some("/data"), Some("/Users/sam"))
-                .expect("both folders are known")
+            way.start(system, Some("/data"), Some("/Users/sam"), |_| true)
+                .expect("the app is in its place")
         };
         for system in [System::Windows, System::Linux] {
             assert_eq!(
@@ -453,9 +457,16 @@ mod tests {
         }
         assert_eq!(
             start(&Way::Installed, System::MacOs),
-            Start::Bundle("/Users/sam/Applications/Alfonso.app".into())
+            Start::Bundle("/Applications/Alfonso.app".into())
         );
-        assert_eq!(Way::Installed.start(System::MacOs, None, None), None);
+        // An account without the right to write there has it in its own folder.
+        let own = "/Users/sam/Applications/Alfonso.app";
+        let in_home = |home| Way::Installed.start(System::MacOs, None, home, |path| path == own);
+        assert_eq!(in_home(Some("/Users/sam")), Some(Start::Bundle(own.into())));
+        assert_eq!(
+            in_home(None),
+            Some(Start::Bundle("/Applications/Alfonso.app".into()))
+        );
         let app = run(PLACED).installed_app().unwrap().clone();
         for system in [System::MacOs, System::Windows, System::Linux] {
             assert_eq!(
@@ -468,7 +479,7 @@ mod tests {
     #[test]
     fn an_installed_alfonso_that_didnt_open_says_where_it_is_on_each_system() {
         for (system, place) in [
-            (System::MacOs, "the Applications folder in your home folder"),
+            (System::MacOs, "the Applications folder"),
             (System::Windows, "the Start menu"),
             (System::Linux, "your applications menu"),
         ] {
@@ -476,7 +487,7 @@ mod tests {
             assert_eq!(
                 Answer::installed(system, false),
                 Answer::not_opened(
-                    format!("Alfonso didn't open. Try again, or open it from {place}."),
+                    format!("Alfonso didn’t open. Try again, or open it from {place}."),
                     Next::TryAgain
                 )
             );
@@ -484,7 +495,7 @@ mod tests {
         assert_eq!(
             Answer::not_complete(),
             Answer::not_opened(
-                "CortexKit isn't complete on this computer. Set it up again.",
+                "CortexKit isn’t complete on this computer. Set it up again.",
                 Next::SetUpCortexKit
             )
         );

@@ -14,8 +14,8 @@
 # --keychain PATH, and a rehearsal can include a --build-label LABEL.
 # --profile embeds a provisioning profile for passkeys in a development
 # or release bundle signed with an identity, not an ad hoc or review build.
-# --setup uses alfonso-setup instead of alfonso-desktop. Build it with
-# `cargo build -p alfonso-program --features mac-setup --bin alfonso-setup`.
+# --setup takes a copy prepared by script/release/mac-setup-program.py. If no
+# explicit executable is given, it makes a fresh copy from the chosen build.
 # Alfonso Setup has its own bundle identifier. The CK argument names the
 # signed CortexKit command. It goes in Contents/Helpers instead of the PDF
 # reader and keeps its original signature.
@@ -139,7 +139,10 @@ else
     profile=debug
     [[ "$#" == 1 ]] && profile=release
     binary="$target/$profile/alfonso-desktop"
-    if [[ -n "$setup_ck" ]]; then binary="$target/$profile/alfonso-setup"; fi
+    if [[ -n "$setup_ck" ]]; then
+        python3 "$project/script/release/mac-setup-program.py" "$binary" "$target/$profile/alfonso-setup"
+        binary="$target/$profile/alfonso-setup"
+    fi
 fi
 if [[ ! -f "$binary" || ! -x "$binary" ]]; then
     echo "No built executable at $binary" >&2

@@ -447,7 +447,7 @@ fn a_list_of_one_project_settles_nothing() {
     rig.with_engine(move |engine| {
         held.set(Some(engine.acquire(&key(A), Some("proj_example".into()))));
     });
-    rig.until("the project's list read", |rig| {
+    rig.until("the project’s list read", |rig| {
         let consumer = filtered.get().unwrap();
         rig.host().engine().status(consumer)
             == Some(alfonso_core::panes::quick_sessions::ScopeStatus::Complete)

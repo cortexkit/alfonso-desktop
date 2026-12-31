@@ -263,7 +263,7 @@ fn device_access_uncertain_save_keeps_exact_request_until_watch_confirms() {
     editor.finished(&first, Err(Failure::Unknown));
     assert_eq!(
         editor.problem("Mac").as_deref(),
-        Some("Couldn't tell whether the changes were saved.")
+        Some("Couldn’t tell whether the changes were saved.")
     );
     assert!(
         editor.draft(),
@@ -291,7 +291,7 @@ fn device_access_rejected_save_restores_reported_switches_and_names_partial_refu
     assert_eq!(editor.shown(), Some(access()));
     assert_eq!(
         editor.problem("Mac").as_deref(),
-        Some("The changes weren't saved. Mac didn't take them.")
+        Some("The changes weren’t saved. Mac didn’t take them.")
     );
     edited(&mut editor);
     let saved = editor.shown().unwrap();
@@ -309,7 +309,7 @@ fn device_access_rejected_save_restores_reported_switches_and_names_partial_refu
     assert_eq!(editor.shown(), Some(saved));
     assert_eq!(
         editor.problem("Mac").as_deref(),
-        Some("Couldn't change: Move notes.")
+        Some("Couldn’t change: Move notes.")
     );
 }
 
@@ -451,14 +451,14 @@ fn device_access_untitled_use_and_unavailable_words() {
     let missing = &module.operations[2];
     assert_eq!(
         unavailable(&access, "Notes", missing, "Mac"),
-        "Needs another use this phone can't be given."
+        "Needs another use this phone can’t be given."
     );
     let mut item = module.groups[0].operations[0].clone();
     item.reason = Some(Reason::RequiresUnavailable);
     access.modules[0].groups[0].operations[1].state = UseState::Unavailable;
     assert_eq!(
         unavailable(&access, "Notes", &item, "Mac"),
-        "Needs Write notes too, which this phone can't be given."
+        "Needs Write notes too, which this phone can’t be given."
     );
     item.reason = Some(Reason::ReleaseBuildRequired);
     assert_eq!(
@@ -468,12 +468,12 @@ fn device_access_untitled_use_and_unavailable_words() {
     item.reason = Some(Reason::ModuleNotRunning);
     assert_eq!(
         unavailable(&access, "Notes", &item, "Mac"),
-        "Notes isn't running on Mac."
+        "Notes isn’t running on Mac."
     );
     access.class = Class::App;
     assert_eq!(
         unavailable(&access, "Notes", missing, "Mac"),
-        "Needs another use this app can't be given."
+        "Needs another use this app can’t be given."
     );
     module.groups.clear();
     module.operations[1].title = None;

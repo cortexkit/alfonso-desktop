@@ -1,6 +1,6 @@
 //! The Abilities tab in a window when Browser and Computer Use's list gives
 //! `grant_items`, as the pre-tag samples in
-//! `fixtures/ability-access-pretag-b56a756c` and
+//! `fixtures/ability-access-v1` and
 //! `fixtures/ability-access-grant-items-v1-pre3` record it: every grant
 //! of a Save goes in one `ability_access.grant` naming them all, in the
 //! list's order, under one press and one check, and the answer applies to
@@ -33,10 +33,10 @@ const NOTES: &str = "@example/ability-notes";
 fn pretag(name: &str) -> &'static str {
     let text = match name {
         "list.none" => include_str!(
-            "../../../../../fixtures/ability-access-pretag-b56a756c/management/list.none.reply.json"
+            "../../../../../fixtures/ability-access-v1/management/list.none.reply.json"
         ),
         "list.granted" => include_str!(
-            "../../../../../fixtures/ability-access-pretag-b56a756c/management/list.granted.reply.json"
+            "../../../../../fixtures/ability-access-v1/management/list.granted.reply.json"
         ),
         "accepted" => include_str!(
             "../../../../../fixtures/ability-access-grant-items-v1-pre3/accepted.reply.json"

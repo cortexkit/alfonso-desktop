@@ -27,6 +27,7 @@ mod first_allow;
 mod paired;
 mod plan;
 pub use phone_approval::NoDoes;
+mod returned;
 mod signing;
 mod words;
 pub use first_allow::{Reviewed, reviewed};
@@ -36,6 +37,8 @@ pub use plan::{
     File, FileOperation, FileScope, Hidden, KIND, Level, LevelChange, Names, OwnChange, Parts,
     Plan, Replaced, Unreadable, hidden_sides,
 };
+pub use returned::Accepted;
+use returned::Proposed;
 pub use signing::{SignError, Signer, SigningInput, SigningJob, SigningResult};
 pub(crate) use words::read as read_words;
 pub use words::{Said, Words};
@@ -375,7 +378,10 @@ struct Round {
 
 enum Phase {
     Checking(Arc<()>),
-    Sent(Arc<()>),
+    Sent {
+        attempt: Arc<()>,
+        change: Option<Box<Proposed>>,
+    },
     Spent,
 }
 
@@ -395,6 +401,7 @@ pub enum RoundState {
 #[derive(Default)]
 pub struct Rules {
     rounds: HashMap<Round, Phase>,
+    accepted: Vec<Accepted>,
 }
 
 impl Rules {
@@ -466,7 +473,14 @@ impl Rules {
         {
             return Err(Refusal::SignatureDoesNotVerify);
         }
-        self.rounds.insert(round, Phase::Sent(attempt.clone()));
+        let change = Proposed::filed(&prepared.review.card, round.computer.is_none()).map(Box::new);
+        self.rounds.insert(
+            round,
+            Phase::Sent {
+                attempt: attempt.clone(),
+                change,
+            },
+        );
         Ok(AnswerRequest::signed_settings(
             &prepared.review.card,
             &URL_SAFE_NO_PAD.encode(prepared.statement.as_bytes()),
@@ -484,13 +498,18 @@ impl Rules {
         }
     }
 
-    /// The answer went, whatever came back. Its round stays spent.
-    pub fn answered(&mut self, request: &AnswerRequest) {
-        if let Some(phase) = self
-            .sent(request)
-            .and_then(|round| self.rounds.get_mut(&round))
+    /// The answer went, whatever came back. Its round stays spent, but only
+    /// a reply confirming acceptance can explain a later request.
+    pub fn answered(&mut self, request: &AnswerRequest, at: i64, taken: bool) {
+        if let Some(round) = self.sent(request)
+            && let Some(phase) = self.rounds.get_mut(&round)
+            && let Phase::Sent {
+                change: Some(change),
+                ..
+            } = std::mem::replace(phase, Phase::Spent)
+            && taken
         {
-            *phase = Phase::Spent;
+            self.remember(round, *change, at);
         }
     }
 
@@ -498,7 +517,7 @@ impl Rules {
         let attempt = request.settings_attempt()?;
         self.rounds
             .iter()
-            .find(|(_, phase)| matches!(phase, Phase::Sent(held) if Arc::ptr_eq(held, attempt)))
+            .find(|(_, phase)| matches!(phase, Phase::Sent { attempt: held, .. } if Arc::ptr_eq(held, attempt)))
             .map(|(round, _)| round.clone())
     }
 
@@ -511,7 +530,7 @@ impl Rules {
             .filter(|(round, _)| round.card == id)
             .find_map(|(_, phase)| match phase {
                 Phase::Checking(_) => Some(RoundState::Checking),
-                Phase::Sent(_) => Some(RoundState::Sent),
+                Phase::Sent { .. } => Some(RoundState::Sent),
                 Phase::Spent => None,
             })
     }
@@ -530,7 +549,7 @@ impl Rules {
         };
         Some(match self.rounds.get(&round)? {
             Phase::Checking(_) => RoundState::Checking,
-            Phase::Sent(_) => RoundState::Sent,
+            Phase::Sent { .. } => RoundState::Sent,
             Phase::Spent => RoundState::Spent,
         })
     }

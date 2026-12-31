@@ -244,7 +244,7 @@ pub fn page_heading(analytics: &Analytics, names: &Names) -> Option<PageHeading>
             value,
             "Its own work and the work it delegated, by workload",
         ),
-        Page::Model(value) => (Grouping::Model, value, "Every Fonso's work on this model"),
+        Page::Model(value) => (Grouping::Model, value, "Every Fonso’s work on this model"),
     };
     let name = display(grouping, &value.map_or(Key::Unknown, Key::Named), names);
     Some(PageHeading {
@@ -265,6 +265,18 @@ fn read<'a>(
         "Spend appears once the app reaches CortexKit.",
         "Reading the ledger…",
     )
+}
+
+/// A report's latest refusal, even when its earlier figures still stand.
+pub fn damaged(analytics: &Analytics) -> Option<(&crate::wire::DamagedRead, bool)> {
+    let key = match analytics.tab {
+        super::Tab::Overview => analytics.key(vec![analytics.split()], false, RowUse::Buckets),
+        super::Tab::Explore => analytics.explore_key(),
+        _ => return None,
+    };
+    let reports = &analytics.reports;
+    let damage = reports.latest_error(&key)?.damage()?;
+    Some((damage, reports.get(&key).is_some_and(Result::is_ok)))
 }
 
 /// A row that looks closer at a group when pressed, and whether it is selected.
@@ -730,7 +742,7 @@ fn valuation_notes(report: &Report, now: &Figures) -> Vec<String> {
     if let Some(fees) = usd_fee_diagnostics(report) {
         if let Some(nanos) = fees.unspread_nanos.filter(|nanos| *nanos > 0) {
             lines.push(format!(
-                "Plan fees with no work recorded under the plan's account: {}",
+                "Plan fees with no work recorded under the plan’s account: {}",
                 crate::model::money("USD", nanos)
             ));
         }
@@ -2404,7 +2416,8 @@ impl Reports {
     pub fn failed(&self, key: &ReportKey) -> Option<&str> {
         let entry = self.by.get(key)?;
         entry.answer.as_ref()?.result.as_ref().ok()?;
-        Some(&entry.error.as_ref()?.words)
+        let error = entry.error.as_ref()?;
+        error.failure.damage().is_none().then_some(&error.words)
     }
 
     /// The latest error for this query, with or without a last good read.
@@ -3572,7 +3585,7 @@ mod tests {
         report.totals[0].deduced_unspread_nanos = Some(12_340_000_000);
         assert_eq!(
             valuation_notes(&report, &totals(&report)),
-            ["Plan fees with no work recorded under the plan's account: $12.34"]
+            ["Plan fees with no work recorded under the plan’s account: $12.34"]
         );
     }
 
@@ -4002,7 +4015,7 @@ mod pane_tests {
                 .err()
                 .unwrap()
                 .words(),
-            "Spending Tracker can't split by that yet."
+            "Spending Tracker can’t split by that yet."
         );
         let served = report(include_bytes!(
             "../../../../fixtures/analytics-reads-v4/plan.json"

@@ -105,7 +105,7 @@ const OTHER_CHANGES: [(&str, &str, &str); 21] = [
     (
         "publish_release",
         "Publish release",
-        "Shows a release's notes to the workspace",
+        "Shows a release’s notes to the workspace",
     ),
     (
         "share_view",
@@ -168,7 +168,7 @@ const DESTRUCTIVE: [(&str, &str, &str); 8] = [
     (
         "merge_issues",
         "Merge issues",
-        "Joins two issues; the second one can't be split off again",
+        "Joins two issues; the second one can’t be split off again",
     ),
     (
         "remove_member",
@@ -186,22 +186,22 @@ const UNCLASSIFIED: [(&str, &str, &str); 4] = [
     (
         "run_automation",
         "Run automation",
-        "Runs one of the workspace's automations now",
+        "Runs one of the workspace’s automations now",
     ),
     (
         "query",
         "Run query",
-        "Runs a query in the tracker's own language",
+        "Runs a query in the tracker’s own language",
     ),
     (
         "sync_repository",
         "Sync repository",
-        "Reads a repository's branches and links them to issues",
+        "Reads a repository’s branches and links them to issues",
     ),
     (
         "ask_assistant",
         "Ask assistant",
-        "Asks the tracker's assistant a question",
+        "Asks the tracker’s assistant a question",
     ),
 ];
 
@@ -285,7 +285,7 @@ pub(crate) fn tools() -> Vec<Value> {
         add(
             format!("update_{name}"),
             format!("Update {lower}"),
-            format!("Changes the fields given and leaves the {lower}'s others as they are"),
+            format!("Changes the fields given and leaves the {lower}’s others as they are"),
             "write",
         );
     }

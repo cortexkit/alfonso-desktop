@@ -56,10 +56,15 @@ pub fn reason(eligibility: Eligibility, zone: Zone) -> Option<String> {
     use Eligibility::*;
     let words = match eligibility {
         Unclassified => return None,
-        Eligible => "Eligible for automatic updates",
+        Eligible => "Can update by itself",
         After(ms) => match zone.at(ms) {
-            Some(time) => return Some(format!("Eligible after {}", time.format("%-d %b, %H:%M"))),
-            None => "Needs a person",
+            Some(time) => {
+                return Some(format!(
+                    "Can update by itself after {}",
+                    time.format("%-d %b, %H:%M")
+                ));
+            }
+            None => "Needs your review",
         },
         Major => "Major version change",
         Publisher => "Publisher approval required",
@@ -69,7 +74,7 @@ pub fn reason(eligibility: Eligibility, zone: Zone) -> Option<String> {
         Removal => "Removes a package",
         Tried => "Already tried",
         Incomplete => "Review incomplete",
-        NeedsPerson => "Needs a person",
+        NeedsPerson => "Needs your review",
     };
     Some(words.into())
 }
@@ -137,13 +142,13 @@ mod tests {
         assert!(!snapshot("terminal-too_new").automatic.unwrap().on());
         assert_eq!(
             reason(first.inventory.eligibility.unwrap(), Zone::Utc).as_deref(),
-            Some("Eligible after 15 Oct, 09:00")
+            Some("Can update by itself after 15 Oct, 09:00")
         );
         let too_new = first.inventory.eligibility.unwrap();
         assert_eq!(offer_reason(too_new, false, Zone::Utc), None);
         assert_eq!(
             offer_reason(too_new, true, Zone::Utc).as_deref(),
-            Some("Eligible after 15 Oct, 09:00")
+            Some("Can update by itself after 15 Oct, 09:00")
         );
         for on in [false, true] {
             assert_eq!(
@@ -154,7 +159,7 @@ mod tests {
         assert_eq!(reason(Eligibility::Unclassified, Zone::Utc), None);
         assert_eq!(
             reason(Eligibility::After(i64::MAX), Zone::Utc).as_deref(),
-            Some("Needs a person")
+            Some("Needs your review")
         );
         let offers = view("terminal-waiting-for-local-approval");
         let [old, new] = offers.rows() else {

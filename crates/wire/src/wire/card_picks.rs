@@ -226,7 +226,7 @@ pub fn sections(value: &Value) -> Result<Vec<Section>, String> {
         }
         if section.max == 0 || section.min > section.max {
             return Err(format!(
-                "list {:?} has counts that can't be met",
+                "list {:?} has counts that can’t be met",
                 section.key
             ));
         }

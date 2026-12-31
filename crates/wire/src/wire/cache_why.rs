@@ -458,7 +458,7 @@ fn trim(held: &mut BTreeMap<u64, Version>) {
 pub fn words(decision: &Decision) -> String {
     let because = match &decision.cause {
         Cause::OverLimit => Some("the context was over its limit"),
-        Cause::CacheLost => Some("the provider's cache was already lost"),
+        Cause::CacheLost => Some("the provider’s cache was already lost"),
         Cause::HistoryChanged => Some("the chat history changed"),
         Cause::HistoryRefresh => Some("it refreshed its summary of the history"),
         Cause::Execute => Some("it carried out its queued reductions"),

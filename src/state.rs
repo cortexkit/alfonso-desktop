@@ -205,6 +205,7 @@ pub struct GapDrag {
 // | App::approval_wake | Only the poll reads this timer for the next approval deadline. The panes read the model clock and the approvals, not the timer. |
 // | App::notice_delivery | Setup takes the native event loop handle once to route notification clicks. No view reads it. |
 // | App::open_failures | The background open requests' press counter and inbox; the window's poll drains it into the Shown state of each dialog or pane that shows the result. |
+// | App::verification_words | The inbox of the read of when the service asks before routine writes; the poll drains it into Data::verification_words, which the dialogs draw. |
 pub struct App {
     run: crate::instance::Run,
     pub(crate) clock: crate::scene_clock::Clock,
@@ -271,6 +272,7 @@ pub struct App {
     pub(crate) settings_waiting: Shown<source::settings_waiting::Driver>,
     pub(crate) settings_approval: Shown<source::settings_approval::Driver>,
     pub(crate) settings_safety: Shown<source::settings_safety::Driver>,
+    pub(crate) verification_words: source::verification_words::Driver,
     /// The reads for a program being set up in Install MCP server.
     pub(crate) program_reads: Shown<source::connections::add_server::stdio::Driver>,
     /// The running connection. None for the design sample, which connects
@@ -799,6 +801,7 @@ impl App {
             settings_waiting: Default::default(),
             settings_approval: Default::default(),
             settings_safety: Default::default(),
+            verification_words: Default::default(),
             program_reads: Default::default(),
             live: None.into(),
             own_bot: Default::default(),
@@ -1525,7 +1528,7 @@ impl App {
                     files,
                     concat!(
                         alfonso_core::module_name!(PREFRONTAL),
-                        " does not know this Fonso's session"
+                        " does not know this Fonso’s session"
                     ),
                     now_ms(),
                 ));
@@ -1666,8 +1669,39 @@ impl App {
             return;
         }
         if let Some(chat) = self.quick_chat_of(tx.window_key(), agent) {
-            if does == Does::SendNow {
-                source::quick_sessions::chats::sent::send_now(self, pane, &chat, id, control, tx);
+            use source::quick_sessions::{area, chats};
+            if !chats::writes_in(self, tx.window_key(), &chat)
+                || area::visit(self, tx.window_key())
+                    .is_none_or(|visit| visit.chat_shown() != Some(pane))
+            {
+                return;
+            }
+            use chats::sent;
+            match does {
+                Does::SendNow => sent::send_now(self, pane, &chat, id, control, tx),
+                Does::TryAgain => sent::retry(self, pane, &chat, id, control, tx),
+                Does::CallDoctor => {
+                    if let Some(sent) = sent::local(&self.data, &chat, id) {
+                        chat::pane::call_doctor(self, pane, agent, &sent, tx);
+                    }
+                }
+                Does::Edit | Does::Delete | Does::Discard => {
+                    if sent::listed_failure(&self.data, &chat, id).is_some() {
+                        sent::take_back(self, pane, &chat, id, does == Does::Edit, control, tx);
+                        return;
+                    }
+                    let choice = match does {
+                        Does::Edit => outbox::Choice::Edit,
+                        Does::Delete => outbox::Choice::Delete,
+                        _ => outbox::Choice::Discard,
+                    };
+                    if sent::put_away_local(self, tx.window_key(), &chat, id, choice) {
+                        self.show_sent();
+                        self.sync_all_chat_panes();
+                    }
+                }
+                Does::ChooseModel | Does::EditWaiting | Does::DeleteWaiting => {}
+                Does::InstallProgram | Does::ProgramSettings => {}
             }
             return;
         }
@@ -2509,7 +2543,7 @@ impl App {
     /// Shows, at the end of each chat the window holds, the person's
     /// messages its chat doesn't hold yet, each with how it stands and what
     /// the person can do about it. Returns whether any chat changed.
-    fn show_sent(&mut self) -> bool {
+    pub(crate) fn show_sent(&mut self) -> bool {
         let samples = self.show_sent_in_samples();
         self.draw_chat_lists().0 || samples
     }
@@ -2814,9 +2848,11 @@ impl App {
             .or_else(|| crate::panes::analytics::budgets::clock_due(self, tx));
         source::first_reads::poll(self, Instant::now());
         let (changed, account) = self.poll_window(tx, minute);
+        crate::panes::flows::restore::settle_focus(self, tx);
         // The Mail dispatcher takes service replies that the window just
         // collected and requests its details dialog queued at this poll.
         let mail = crate::dialog::details::poll_mail(self, tx) | source::mail::poll(self, tx);
+        source::verification_words::poll(self);
         let changed = self.poll_last_turn_seen() | changed;
         // After it, so a message refused in this poll counts as in sight.
         let programs_due = source::harness_programs::poll(self)

@@ -69,7 +69,18 @@ place!(CATALOG, "Catalog", "Catalog", "catalog-index-answered";
 place!(COMPUTERS, "Computers", "Computers", "computers-live";
     reply!("account computers", false, true; data.computers.read),
     reply!("device inventory", false, false; data.computers.inventory),
-    reply!("device approvals", false, false; * data.device_approvals),
+    Reply {
+        name: "device approvals",
+        prefetch: false,
+        names: false,
+        apply: |s, _| s.data.device_approvals.landed(Ok((Vec::new().into(), Vec::new()))),
+    },
+    Reply {
+        name: "this app's account",
+        prefetch: false,
+        names: false,
+        apply: |s, _| super::computers_account(s, true),
+    },
 );
 
 place!(PERMISSIONS, "Permissions", "Permissions", "pane-permissions-live";

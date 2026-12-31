@@ -55,8 +55,7 @@ fn device(fingerprint: &str, name: &str, hub: Option<(&str, &str)>) -> Device {
             their_hub_fingerprint: fingerprint.into(),
             their_hub_name: Some(name.into()),
         }),
-        app_version: None,
-        batch_left_out: None,
+        ..Device::default()
     }
 }
 

@@ -171,7 +171,7 @@ pub(super) fn unread(s: &mut App) {
     open(
         s,
         Stage::Project(2),
-        Models::Failed("Routing isn't running right now.".into()),
+        Models::Failed("Routing isn’t running right now.".into()),
         OPENCODE_READY,
     );
     name_workspace(s, "Home", 2);

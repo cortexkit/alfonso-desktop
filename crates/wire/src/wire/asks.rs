@@ -1795,6 +1795,17 @@ fn send_outcome_for(
                 refused
             })
         }
+        Err(error) if op == Op::CoreAskClarify && super::copy_refused::carrier_wait(&error) => {
+            let reason = super::out_of_reach("prefrontal", &error);
+            Err(Refused {
+                wait: Some(unsent::Wait {
+                    reason: reason.clone(),
+                    unreachable: true,
+                    retry_after: None,
+                }),
+                ..Refused::new(reason)
+            })
+        }
         Err(CallError::Module(error)) => {
             super::log_write_refusal("prefrontal", op.name(), &error);
             let mut refused = answer_refusal(

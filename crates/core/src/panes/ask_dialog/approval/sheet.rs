@@ -21,12 +21,12 @@ pub const YOUR_ANSWER: &str = "Your answer";
 pub const HOW_LONG: &str = "How long";
 pub const DETAILS: &str = "Details";
 pub const DRY_RUN: &str = "Dry run";
-pub const NOT_ANSWERED: &str = "The request wasn't answered. Try again.";
+pub const NOT_ANSWERED: &str = "The request wasn’t answered. Try again.";
 pub const SENDING: &str = "Sending your answer…";
 /// Why a secret-use card asks for nothing the Fonso will see: for keys, for
 /// saved logins, and where a card has both or a use this app doesn't know.
 const KEY_UNSEEN: &str =
-    "The Fonso never sees the secret. The computer adds it to the Fonso's requests.";
+    "The Fonso never sees the secret. The computer adds it to the Fonso’s requests.";
 const LOGIN_UNSEEN: &str =
     "The Fonso never sees the password. The computer types it into the sign-in form.";
 /// The same for a saved login whose yes also covers pressing the website's
@@ -766,12 +766,7 @@ pub fn show<'a>(
                             } else {
                                 label
                             };
-                            let silence = if media_quote {
-                                "If you don’t answer"
-                            } else {
-                                "If you don't answer"
-                            };
-                            Cow::Owned(format!("{silence}: {label}"))
+                            Cow::Owned(format!("If you don’t answer: {label}"))
                         })
                 }),
             danger: (!dangerous.is_empty()).then(|| Danger {
@@ -883,7 +878,7 @@ fn vault_explanation(card: &Card) -> Option<&'static str> {
             unseen([&fleet.item.decoded.use_])
         }
         VaultCard::FlowSecrets { .. } => Some(
-            "Allowing installs this version of the automation and lets it use every secret listed, until it's uninstalled or its version changes. To refuse a secret, decline the install.",
+            "Allowing installs this version of the automation and lets it use every secret listed, until it’s uninstalled or its version changes. To refuse a secret, decline the install.",
         ),
         _ => None,
     }
@@ -951,8 +946,15 @@ fn details<'a>(
     target: Option<(&'a str, Option<&'a str>)>,
     module: Option<String>,
 ) -> Option<Details<'a>> {
-    let (facts, mut in_sight): (Vec<_>, Vec<_>) =
-        super::facts(ask).iter().partition(|fact| only_names(fact));
+    // A Fonso may leave its reason or what it expects empty: a heading with
+    // nothing under it says nothing.
+    let unsaid = |(label, value): &(String, String)| {
+        label.starts_with("The Fonso ") && value.trim().is_empty()
+    };
+    let (facts, mut in_sight): (Vec<_>, Vec<_>) = super::facts(ask)
+        .iter()
+        .filter(|fact| !unsaid(fact))
+        .partition(|fact| only_names(fact));
     // Stable, so the others keep the order the card gives them.
     in_sight.sort_by_key(|(label, _)| label != COMMAND);
     if facts.is_empty()
@@ -1000,6 +1002,8 @@ pub(crate) fn source_label(language: Option<&str>) -> String {
 
 mod kept;
 pub use kept::KeptFoot;
+mod left_out;
+pub use left_out::LeftOut;
 
 #[cfg(test)]
 mod fleet_reader_tests;

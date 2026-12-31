@@ -93,7 +93,7 @@ pub fn move_refused(
 ) -> Cow<'static, str> {
     match (failure, alfonso, workspace) {
         (Failure::NameConflict(_), Some(alfonso), Some(workspace)) => format!(
-            "{alfonso} can't move with it: {workspace} already has a Fonso with that name. Rename one of them first."
+            "{alfonso} can’t move with it: {workspace} already has a Fonso with that name. Rename one of them first."
         )
         .into(),
         _ => failure.words().into(),
@@ -220,7 +220,7 @@ mod tests {
         let clash = Failure::NameConflict(NameClash::default());
         assert_eq!(
             move_refused(&clash, Some("Mira"), Some("Annex")),
-            "Mira can't move with it: Annex already has a Fonso with that name. Rename one of them first."
+            "Mira can’t move with it: Annex already has a Fonso with that name. Rename one of them first."
         );
         assert_eq!(move_refused(&clash, None, Some("Annex")), clash.words());
         assert_eq!(move_refused(&clash, Some("Mira"), None), clash.words());

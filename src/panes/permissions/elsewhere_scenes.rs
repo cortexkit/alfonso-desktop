@@ -362,7 +362,7 @@ fn long(s: &mut App) {
         CONNECTIONS,
         "1",
         "Cedar",
-        "Send email with the Willow Street studio's shared Gmail account",
+        "Send email with the Willow Street studio’s shared Gmail account",
         "to anyone at a-very-long-organisation-name-for-press-enquiries.example.com",
         5 * DAY,
     )];

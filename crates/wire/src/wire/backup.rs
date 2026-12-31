@@ -369,6 +369,14 @@ pub struct Computer {
     /// be told apart from another by it.
     #[serde(default)]
     pub machine: Option<String>,
+    /// Older engram versions do not say whether account removal also removes
+    /// this computer from the backup, so absence cannot establish that it does.
+    #[serde(default)]
+    pub leaves_with_account: Option<bool>,
+    /// The Connected Devices key, absent on older replies and removed rows.
+    /// Invalid fingerprints cannot identify a computer.
+    #[serde(default, deserialize_with = "computer_fingerprint")]
+    pub fingerprint: Option<String>,
     /// The computer is no member of the backup any more. Absent for every
     /// other one, and from an engram older than this member. Such a row has
     /// no `state` and no `added_at`.
@@ -384,6 +392,13 @@ pub struct Computer {
     /// away by itself. Only that computer says it, and only of itself.
     #[serde(default)]
     pub replaced_by: Option<String>,
+}
+
+fn computer_fingerprint<'de, D: serde::Deserializer<'de>>(
+    from: D,
+) -> Result<Option<String>, D::Error> {
+    let value = Option::<String>::deserialize(from)?;
+    Ok(value.filter(|s| s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit())))
 }
 
 impl Computer {

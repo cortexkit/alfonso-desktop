@@ -27,9 +27,10 @@ pub(crate) fn send(s: &mut App, write: Write) {
         window,
         matches: true,
         also_pairs,
+        take_place_of,
         ..
     } = &write
-        && !still_matches(s, *window, also_pairs)
+        && !still_matches(s, *window, also_pairs, take_place_of.as_deref())
     {
         return;
     }
@@ -39,16 +40,33 @@ pub(crate) fn send(s: &mut App, write: Write) {
             window,
             along: Some(along),
             also_pairs,
+            take_place_of,
             ..
-        } => together::start(s, window, along, also_pairs),
+        } => together::start(s, window, along, also_pairs, take_place_of),
         Write::Answer {
-            window, matches, ..
-        } => answer(s, window, matches, Allows::default()),
+            window,
+            matches,
+            take_place_of,
+            ..
+        } => answer(
+            s,
+            window,
+            matches,
+            Allows {
+                take_place_of,
+                ..Allows::default()
+            },
+        ),
         Write::Cancel { window } => cancel(s, window),
     }
 }
 
-fn still_matches(s: &App, window: u64, also_pairs: &[pairing::AlsoPair]) -> bool {
+fn still_matches(
+    s: &App,
+    window: u64,
+    also_pairs: &[pairing::AlsoPair],
+    take_place_of: Option<&str>,
+) -> bool {
     let session = s
         .data
         .computer_pairing
@@ -58,6 +76,11 @@ fn still_matches(s: &App, window: u64, also_pairs: &[pairing::AlsoPair]) -> bool
     session.is_some_and(|session| {
         introductions::named(session).unwrap_or_default() == also_pairs
             && matches!(session.step, Step::Code { .. })
+            && session
+                .step
+                .takes_place_of()
+                .map(|old| old.fingerprint.as_str())
+                == take_place_of
     })
 }
 

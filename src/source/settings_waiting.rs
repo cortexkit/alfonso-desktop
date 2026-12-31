@@ -308,15 +308,18 @@ async fn served(consumer: &SubcConsumer) -> bool {
 /// The one digest the module rows name for their waiting change, if they
 /// all name the same one.
 fn row_digest(rows: &Modules) -> Option<String> {
-    let mut digests = rows
-        .modules
-        .iter()
-        .filter(|row| row.project_id.is_none() && row.status == Status::PendingProposal)
-        .filter_map(|row| row.pending_plan.as_deref());
+    let mut digests = waiting_digests(rows);
     let first = digests.next()?;
     digests
         .all(|other| other == first)
         .then(|| first.to_owned())
+}
+
+fn waiting_digests(rows: &Modules) -> impl Iterator<Item = &str> {
+    rows.modules
+        .iter()
+        .filter(|row| row.project_id.is_none() && row.status == Status::PendingProposal)
+        .filter_map(|row| row.pending_plan.as_deref())
 }
 
 async fn status(consumer: &SubcConsumer) -> Result<(StatusCard, CaptureStatus), String> {
@@ -407,11 +410,16 @@ pub(crate) fn take_news(data: &mut Data, news: lifecycle::News) {
 /// Takes one event of the module list's watch, and reads the change again
 /// when a row's waiting change appears, changes or clears, or on a resync.
 pub(crate) fn take_watch(data: &mut Data, event: WatchEvent) {
+    super::verification_words::notice(&mut data.verification_words, &event);
     let changed = match &event {
         WatchEvent::Change { module_id, .. } => Some(module_id.clone()),
         WatchEvent::Resync(_) => None,
     };
+    let mut before = Vec::new();
     Shown::apply(&mut data.settings_waiting, |inbox| {
+        if let Some(rows) = &inbox.rows {
+            before.extend(waiting_digests(rows).map(str::to_owned));
+        }
         let resync = matches!(event, WatchEvent::Resync(_));
         match (&mut inbox.rows, event) {
             (rows, WatchEvent::Resync(modules)) => *rows = Some(modules),
@@ -427,6 +435,15 @@ pub(crate) fn take_watch(data: &mut Data, event: WatchEvent) {
             .map_or(&[][..], |rows| rows.modules.as_slice());
         inbox.waiting.take_rows(rows, resync)
     });
+    if let Some(rows) = &Shown::peek(&data.settings_waiting).rows {
+        data.approval_keys.observe_settings_watch(
+            waiting_digests(rows).next().is_none(),
+            |digest| {
+                before.iter().any(|held| held == digest)
+                    || waiting_digests(rows).any(|held| held == digest)
+            },
+        );
+    }
     // Every change to a module's row is a settings change for the Safety
     // level page: it reads again, and its Undo checks the level is still
     // the newest change.

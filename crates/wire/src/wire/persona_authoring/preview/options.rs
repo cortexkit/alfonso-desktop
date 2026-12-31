@@ -70,7 +70,7 @@ impl fmt::Display for Origin {
 impl<'de> Deserialize<'de> for Origin {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let name = String::deserialize(deserializer)?;
-        Self::parse(&name).ok_or_else(|| de::Error::custom("not an option's origin"))
+        Self::parse(&name).ok_or_else(|| de::Error::custom("not an option’s origin"))
     }
 }
 
@@ -127,7 +127,7 @@ impl TryFrom<Object<OptionFields>> for CompiledOption {
             }
         }
         if !choices.contains(fields.default.as_str()) {
-            return Err("an option default that isn't one of its choices");
+            return Err("an option default that isn’t one of its choices");
         }
         // The current layer is the only private persona in the chain, and a
         // local option is exactly one whose default it supplies, so a local

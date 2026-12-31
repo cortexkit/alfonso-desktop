@@ -16,7 +16,7 @@ pub(crate) const ARTIFACT: &str = "art_pdf_walkthrough";
 /// Its name in the list and the reader's heading.
 pub(crate) const TITLE: &str = "Planting walkthrough.pdf";
 /// A name long enough to wrap in the heading beside Open PDF.
-pub(crate) const LONG_TITLE: &str = "Planting walkthrough for the north and south beds, with the watering rota, the seed order and every bed's soil test from this spring.pdf";
+pub(crate) const LONG_TITLE: &str = "Planting walkthrough for the north and south beds, with the watering rota, the seed order and every bed’s soil test from this spring.pdf";
 /// The sample review, whose stored copy the review scene makes a PDF.
 pub(crate) const REVIEW: &str = "rv_documents_newer";
 /// The stored copy of the PDF the review's rounds were made on.

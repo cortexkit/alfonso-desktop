@@ -80,6 +80,8 @@ struct Script {
     service: Reply,
     /// The refusal of a route to the module it is given, if it refuses it.
     refuse_route: fn(&str) -> Option<Value>,
+    /// An override for a request sent over an open route.
+    module_reply: fn(&str) -> Option<Reply>,
     /// Runs as a request to open the installed copy comes in.
     on_open: Option<Arc<dyn Fn() + Send + Sync>>,
     cut: Option<Cut>,
@@ -101,6 +103,7 @@ impl Script {
             open: Reply::Body(json!({"op": OPEN, "status": "launched", "pid": 4242})),
             service: Reply::Refuse("not_served"),
             refuse_route: |_| None,
+            module_reply: |_| None,
             on_open: None,
             cut: None,
             returns: true,
@@ -377,14 +380,16 @@ async fn serve(
                     channels += 1;
                     Reply::Body(json!({"op": op, "route_channel": channels, "route_epoch": 1}))
                 }
-                CHAT_SEND => Reply::Body(json!({"result": {"ok": true}})),
-                ROOM_POST => Reply::Body(json!({"result": {
-                    "roomId": ROOM, "eventId": "event-1", "state": "committed"
-                }})),
                 TRUST => Reply::Never,
-                // A watch stays open and is told nothing.
-                _ if frame.header.flags.is_subscription() => Reply::Never,
-                _ => Reply::Refuse("not_served"),
+                _ => (script.module_reply)(&op).unwrap_or_else(|| match op.as_str() {
+                    CHAT_SEND => Reply::Body(json!({"result": {"ok": true}})),
+                    ROOM_POST => Reply::Body(json!({"result": {
+                        "roomId": ROOM, "eventId": "event-1", "state": "committed"
+                    }})),
+                    // A watch stays open and is told nothing.
+                    _ if frame.header.flags.is_subscription() => Reply::Never,
+                    _ => Reply::Refuse("not_served"),
+                }),
             };
             let cut = script
                 .cut
@@ -936,17 +941,12 @@ fn a_drop_after_no_such_check_only_matters_if_the_catalog_is_not_read() {
     }
 }
 
-/// A copy on macOS is known by its signature, which a restart of the
-/// service doesn't change, and one that was never recognised has nothing to
-/// lose. Neither asks again, whatever Subconscious would say by then. A
-/// recognised copy on Windows and Linux does (`reopen::restarted`).
+/// A copy on macOS is known by its signature, which a restart of the service
+/// doesn't change. An older Windows or Linux service that has no recognition
+/// check isn't asked again either.
 #[test]
 fn a_link_that_drops_and_returns_is_not_checked_again_where_nothing_is_forgotten() {
-    for (platform, describe) in [
-        (MAC, recognised()),
-        (ELSEWHERE, neither()),
-        (ELSEWHERE, unsupported()),
-    ] {
+    for (platform, describe) in [(MAC, recognised()), (ELSEWHERE, unsupported())] {
         let daemon = Daemon::start(Script::new(describe, launch("not_trusted")));
         let mut tries = Tries::start(daemon.file(), platform, DEFAULT_CALL_TIMEOUT);
         tries.connected();
@@ -1103,13 +1103,13 @@ fn opening_for_a_copy_not_recognised_writes_one_line_that_names_the_report() {
             MAC,
             unfinished(),
             Reply::Never,
-            Some("its check of this copy didn't finish"),
+            Some("its check of this copy didn’t finish"),
         ),
         (
             ELSEWHERE,
             unfinished(),
             Reply::Never,
-            Some("its check of this copy didn't finish"),
+            Some("its check of this copy didn’t finish"),
         ),
         (
             ELSEWHERE,

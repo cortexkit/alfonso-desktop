@@ -64,7 +64,7 @@ pub fn persona_title(persona: Option<&Persona>) -> Option<&str> {
 /// reported" and says only what it knows.
 pub const PERSONA_NOT_REPORTED: &str = concat!(
     crate::module_name!(PREFRONTAL),
-    " doesn't report a persona for this Fonso."
+    " doesn’t report a persona for this Fonso."
 );
 
 pub fn persona_subtitle(persona: Option<&Persona>) -> Option<Cow<'static, str>> {
@@ -193,7 +193,7 @@ pub enum Memory {
 pub const READING_PACK: &str = "Reading its project memory pack…";
 /// What the Memory row says when the project records no pack and Magic
 /// Context, which then picks the pack itself, hasn't said which.
-pub const PACK_UNSAID: &str = "Magic Context hasn't said which memory pack this project uses.";
+pub const PACK_UNSAID: &str = "Magic Context hasn’t said which memory pack this project uses.";
 
 /// What Magic Context has said of the memory pack an Alfonso's own chat
 /// uses. When Entorhinal records no pack for the project, Magic Context
@@ -233,7 +233,7 @@ pub fn memory(
     chat: ChatPack<'_>,
 ) -> Memory {
     use Memory::Notice;
-    const FAILED: &str = "The memory pack can't be read right now.";
+    const FAILED: &str = "The memory pack can’t be read right now.";
     if !has_project {
         return Notice("This Fonso has no project, so it has no project memory pack.");
     }
@@ -273,7 +273,7 @@ fn chat_pack_words(pack: &MemoryPack) -> Option<super::projects::PackWords> {
             super::projects::SOFTWARE_PACK => words(
                 "Built-in memory",
                 Some(
-                    "Magic Context keeps this project's memories with its built-in pack for software projects. No other pack is set.",
+                    "Magic Context keeps this project’s memories with its built-in pack for software projects. No other pack is set.",
                 ),
             ),
             name => words(name, None),
@@ -572,17 +572,17 @@ pub fn refusal(failed: &Failure, prefrontal: bool) -> &'static str {
     }
     match (prefrontal, code) {
         (false, "name_conflict") => "Another Fonso in this workspace already has that name.",
-        (false, "invalid_name") => "That name isn't allowed. Enter a different name.",
-        (false, "unknown_agent") => "This Fonso couldn't be found.",
+        (false, "invalid_name") => "That name isn’t allowed. Enter a different name.",
+        (false, "unknown_agent") => "This Fonso couldn’t be found.",
         (false, "gone") => "This Fonso has already been retired.",
         (false, "has_reports") => {
             "Other heads report to this Fonso, so nothing was changed. Change that first, at Place in their details."
         }
-        (false, "write_not_permitted") => "This change isn't allowed from here.",
+        (false, "write_not_permitted") => "This change isn’t allowed from here.",
         (false, "operator_approval_stale") => {
             "Something changed in the meantime. Check it and try again."
         }
-        (true, "invalid_request") => "When to change the persona wasn't accepted.",
+        (true, "invalid_request") => "When to change the persona wasn’t accepted.",
         (true, "hire_in_progress") => "This Fonso is still being set up. Try again in a moment.",
         (true, _) if persona::needs_saved_check(failed) => persona::CHECKING_SAVED_PERSONA,
         (true, _) => persona::PERSONA_UNCHANGED,

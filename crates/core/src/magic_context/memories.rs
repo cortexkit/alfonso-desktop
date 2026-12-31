@@ -966,19 +966,19 @@ impl MemoryView {
             .collect();
         if self.picked.len() == 1 {
             return Some(if let Some(words) = words.first() {
-                format!("Couldn't find the picked memory: {words}")
+                format!("Couldn’t find the picked memory: {words}")
             } else {
-                "Couldn't find the picked memory.".into()
+                "Couldn’t find the picked memory.".into()
             });
         }
         if words.is_empty() {
             Some(format!(
-                "Couldn't find {} of the picked memories.",
+                "Couldn’t find {} of the picked memories.",
                 missing.len()
             ))
         } else {
             Some(format!(
-                "Couldn't find {} of the picked memories: {}",
+                "Couldn’t find {} of the picked memories: {}",
                 missing.len(),
                 words.join("; ")
             ))
@@ -2049,7 +2049,7 @@ mod tests {
         assert!(view.begin_bulk("run".into(), BulkAction::Delete, &[2, 1], false, &mut store));
         assert!(view.apply_bulk_reply("run", Err(&answer), &mut store));
         assert_eq!(view.picked(), &[2, 1]);
-        let words = "Couldn't find 1 of the picked memories: The execute threshold defaults to 65% of the usable window.";
+        let words = "Couldn’t find 1 of the picked memories: The execute threshold defaults to 65% of the usable window.";
         assert_eq!(store.bulk_notice(&view.key().owner), Some(words));
         assert_eq!(view.bulk_bar(&store).unwrap().notice, Some(words));
     }

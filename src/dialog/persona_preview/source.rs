@@ -309,7 +309,7 @@ pub(crate) fn template_error_scene(s: &mut App) {
     }
     let errors = json!([{
         "code": "persona_undeclared_option", "column": 7, "kind": "undeclared_option",
-        "line": 7, "message": "The prompt uses option `lenght`, which the persona doesn't declare.",
+        "line": 7, "message": "The prompt uses option `lenght`, which the persona doesn’t declare.",
     }]);
     preview_over(
         s,

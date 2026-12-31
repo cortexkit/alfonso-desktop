@@ -502,11 +502,11 @@ impl GithubSkill {
             return Err("not a GitHub skill reference".into());
         }
         if !lower_hex(commit, 40) {
-            return Err("a GitHub skill's commit is 40 lowercase hexadecimal characters".into());
+            return Err("a GitHub skill’s commit is 40 lowercase hexadecimal characters".into());
         }
         if !lower_hex(content_sha256, 64) {
             return Err(
-                "a GitHub skill's content digest is 64 lowercase hexadecimal characters".into(),
+                "a GitHub skill’s content digest is 64 lowercase hexadecimal characters".into(),
             );
         }
         Ok(Self {

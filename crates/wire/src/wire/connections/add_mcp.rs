@@ -591,8 +591,8 @@ fn refused(code: &str, connection_id: Option<&Value>) -> Refusal {
             Refusal::NeedsThisComputer,
             "local_server_needs_this_computer",
         ),
-        _ if not_offered(code) => (Refusal::TooOld, "an operation it doesn't offer"),
-        _ => (Refusal::Other, "a code this app doesn't know"),
+        _ if not_offered(code) => (Refusal::TooOld, "an operation it doesn’t offer"),
+        _ => (Refusal::Other, "a code this app doesn’t know"),
     };
     crate::log_line!("{}: refused ({named})", Op::ConnectionsAddMcp.name());
     refusal

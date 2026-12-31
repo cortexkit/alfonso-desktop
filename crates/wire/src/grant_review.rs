@@ -31,9 +31,9 @@ pub(crate) const MAX_RECORD_BYTES: usize = 16 * 1024;
 pub(crate) const MAX_PAYLOAD_BYTES: usize = 64 * 1024;
 
 // The limits of grant-card-batch/v1 on one card that carries several records.
-// One signature may cover 64, but a card that asks for all of its records at
-// once stays at 32.
-const BUNDLE_RECORDS: std::ops::RangeInclusive<usize> = 2..=32;
+// It takes as many as one signature covers. An Alfonso up to 0.4.0 stops at 32
+// and only declines a longer card.
+const BUNDLE_RECORDS: std::ops::RangeInclusive<usize> = 2..=64;
 const MAX_BUNDLE_ROWS: usize = 64;
 const MAX_BUNDLE_COMPUTERS: usize = 64;
 const MAX_BUNDLE_PAYLOAD_BYTES: usize = 256 * 1024;

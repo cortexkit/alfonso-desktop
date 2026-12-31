@@ -123,7 +123,7 @@ fn reply(body: &[u8]) -> Result<Option<KeptForLater>, String> {
     let value: Value = super::decode(body).map_err(|error| error.to_string())?;
     let mark = value
         .get("kept_for_later")
-        .ok_or("the reply doesn't say whether the question is kept")?;
+        .ok_or("the reply doesn’t say whether the question is kept")?;
     Ok(kept_for_later(mark))
 }
 

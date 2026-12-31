@@ -9,7 +9,7 @@ use std::sync::Arc;
 use alfonso_core::approval_registration::first_allow::SetupRun;
 use alfonso_core::approval_registration::{LiveRoute, LiveRoutes, LocalAction};
 use alfonso_core::settings_card_approval::{
-    Current, Origin, Paired, Rules, SigningJob, SigningResult,
+    Accepted, Current, Origin, Paired, Rules, SigningJob, SigningResult,
 };
 use alfonso_core::wire::conn::Conn;
 use alfonso_core::wire::consent::{
@@ -42,6 +42,7 @@ pub(crate) struct Settings {
     /// Where a picture's card stands. Its window can approve nothing, so
     /// the rules would only ever say that the phone must.
     pub(crate) scene: Option<alfonso_core::panes::approval_key::CardStage>,
+    pub(crate) scene_accepted: Option<Accepted>,
 }
 
 /// One step that ended away from the window.
@@ -59,6 +60,10 @@ pub(crate) enum Returned {
 }
 
 impl Settings {
+    pub(crate) fn accepted(&self) -> impl Iterator<Item = &Accepted> {
+        self.scene_accepted.iter().chain(self.rules.accepted())
+    }
+
     fn ask_for_cards(&self, names: &ModuleNames) {
         // While the declaration isn't known the list stays as it is asked
         // for, so a service restarting beside Approvals takes no card away.
@@ -267,9 +272,27 @@ impl Data {
         self.approval_keys.changed();
         done
     }
+
+    pub(crate) fn settings_answered(&mut self, request: &AnswerRequest, now: i64, taken: bool) {
+        self.approval_keys
+            .settings
+            .rules
+            .answered(request, now, taken);
+        self.approval_keys.changed();
+    }
 }
 
 impl ApprovalKeys {
+    pub(in crate::source) fn observe_settings_watch(
+        &mut self,
+        empty: bool,
+        saw: impl Fn(&str) -> bool,
+    ) {
+        if self.settings.rules.observe_watch(empty, saw) {
+            self.changed();
+        }
+    }
+
     /// Only a registration read over this link can support a signed answer.
     /// The ordinary device list need not have made such a read yet.
     pub(crate) fn paired_settings_opened(&mut self, computer: &str) {
@@ -375,13 +398,13 @@ impl Live {
             let conn = Conn::Here(consumer.clone());
             let mut read = read_card_again(&conn, &id, features).await;
             if consumer.current_epoch() != epoch {
-                read = Err("this computer's connection changed".into());
+                read = Err("this computer’s connection changed".into());
             }
             out.change(move |data| {
                 let read = if data.approval_keys.settings.features().revision == features.revision {
                     read
                 } else {
-                    Err("this computer's connection changed".into())
+                    Err("this computer’s connection changed".into())
                 };
                 data.approval_keys.first_reread(run, read);
             });
@@ -456,7 +479,7 @@ pub(super) async fn send_once(
     epoch: u64,
     parts: alfonso_core::wire::Request,
 ) -> Result<Result<Vec<u8>, CallError>, CallError> {
-    let moved = || withheld("this computer's connection changed");
+    let moved = || withheld("this computer’s connection changed");
     if consumer.current_epoch() != epoch {
         return Err(moved());
     }

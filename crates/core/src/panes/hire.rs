@@ -72,8 +72,8 @@ pub const HIRE_HINT: &str = "Hire";
 pub const TAKE_HINT: &str = "Take it";
 pub const PURPOSE_PLACEHOLDER: &str = "What it looks after, in a sentence or two";
 pub const READING_PERSONAS: &str = "Reading the personas…";
-pub const NO_PERSONAS: &str = "The personas can't be read right now.";
-pub const NOT_STOPPED: &str = "Closing this doesn't stop the hire.";
+pub const NO_PERSONAS: &str = "The personas can’t be read right now.";
+pub const NOT_STOPPED: &str = "Closing this doesn’t stop the hire.";
 pub const PERSONA_TITLE: &str = "A persona for the new Fonso";
 
 /// The head a hire reports to.
@@ -168,7 +168,7 @@ pub fn hire_button(name: &str) -> String {
 /// What a workspace head's Works in row says under the workspace's folder.
 /// Only a workspace head's form has that row; a project's has Starts in
 /// ([`start`]).
-pub const WORKS_IN_NOTE: &str = "The workspace's folder. It reads every Fonso's board, asks and work here, and starts no \
+pub const WORKS_IN_NOTE: &str = "The workspace’s folder. It reads every Fonso’s board, asks and work here, and starts no \
      workers.";
 
 /// The Works in row's folder: the workspace's, or a dash where the
@@ -1400,11 +1400,11 @@ pub enum State {
 }
 
 /// No answer came back to a hire: it may have been made.
-const NO_ANSWER: &str = "No answer came, so it isn't known how far the hire got. Try again carries on with the same \
+const NO_ANSWER: &str = "No answer came, so it isn’t known how far the hire got. Try again carries on with the same \
      hire.";
 
 pub const HIRE_UNCONFIRMED: &str =
-    "The hire hasn't been confirmed. Check the list of Fonsos before trying again.";
+    "The hire hasn’t been confirmed. Check the list of Fonsos before trying again.";
 
 /// A read a definitive refusal warrants on the same paired opening.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1841,20 +1841,20 @@ impl Making {
                 // Its identity can already stand in the list when the step
                 // that makes it breaks off.
                 Step::Check | Step::Identity if agent.is_some() => {
-                    format!("{name} exists, but isn't set up yet.")
+                    format!("{name} exists, but isn’t set up yet.")
                 }
-                Step::Check | Step::Identity => format!("{name} isn't made yet."),
+                Step::Check | Step::Identity => format!("{name} isn’t made yet."),
                 Step::Persona => format!("{name} exists, without its persona yet."),
                 Step::Chat => format!("{name} exists, with no chat yet."),
-                Step::Note => format!("{name} has its chat, but doesn't know yet who hired it."),
+                Step::Note => format!("{name} has its chat, but doesn’t know yet who hired it."),
                 Step::Supervisor => format!(
-                    "{name} has started. {} hasn't been told yet.",
+                    "{name} has started. {} hasn’t been told yet.",
                     self.head.as_deref().unwrap_or("Its head")
                 ),
                 Step::Other(_) => self.refusal(code, None),
             },
             State::Answered(Hired::Abandoned { .. }) => {
-                "This hire was stopped, so it won't carry on.".into()
+                "This hire was stopped, so it won’t carry on.".into()
             }
             State::Answered(Hired::Refused { .. })
                 if self.computer.is_some() && self.prior_uncertain =>
@@ -1876,7 +1876,7 @@ impl Making {
     }
 }
 
-const FAILED: &str = "The hire couldn't be made.";
+const FAILED: &str = "The hire couldn’t be made.";
 /// Refusals that say the persona is no longer what the form's list says.
 const PERSONA_REFUSALS: [&str; 3] = [
     private_personas::MISSING,
@@ -1884,7 +1884,7 @@ const PERSONA_REFUSALS: [&str; 3] = [
     "hire_persona_changed",
 ];
 /// Prefrontal goes on with a hire whose step failed.
-const RETRIED: &str = "It's tried again by itself.";
+const RETRIED: &str = "It’s tried again by itself.";
 const CATALOG_NEEDS_PROJECT: &str = "A catalog persona needs a project. Hire it into a project, or give the workspace head a built-in or local persona.";
 
 /// Every refusal and failure code Prefrontal's hire samples hold, in the
@@ -1924,32 +1924,32 @@ fn reason(
         }
         ("folder_not_approved", Some(there)) => {
             return format!(
-                "The project's folder isn't approved on {there} yet. Approve it in Projects first."
+                "The project’s folder isn’t approved on {there} yet. Approve it in Projects first."
             );
         }
         ("hire_catalog_pick_required", Some(there)) => {
             return format!(
-                "This persona asks you to choose options when it's installed. Install it on {there} first, then hire it."
+                "This persona asks you to choose options when it’s installed. Install it on {there} first, then hire it."
             );
         }
         _ => {}
     }
     match code {
-        "caller_not_admitted" => format!("This app isn't allowed to hire on {on}."),
-        "folder_missing" => format!("The project's folder can't be found on {on}."),
+        "caller_not_admitted" => format!("This app isn’t allowed to hire on {on}."),
+        "folder_missing" => format!("The project’s folder can’t be found on {on}."),
         "folder_not_on_this_computer" => "The new Fonso needs a project folder on the computer where it will run. Choose a folder there or hire on another computer.".into(),
         "folder_not_approved" => {
-            "The project's folder isn't approved yet. Approve it in Projects first.".into()
+            "The project’s folder isn’t approved yet. Approve it in Projects first.".into()
         }
         // The folder the hire named to start in isn't one of the project's.
         "invalid_start_folder" => "That folder is no longer in the project. Choose another.".into(),
-        "harness_not_supported" => format!("{harness} can't run a hired Fonso. Pick another."),
-        "hire_catalog_pick_required" => "This persona asks you to choose options when it's installed. Install it from the Catalog first, then hire it.".into(),
+        "harness_not_supported" => format!("{harness} can’t run a hired Fonso. Pick another."),
+        "hire_catalog_pick_required" => "This persona asks you to choose options when it’s installed. Install it from the Catalog first, then hire it.".into(),
         "identity_key_conflict" => {
             "This hire clashes with an earlier one. Close this and start the hire again.".into()
         }
         "identity_pending" | "hire_catalog_identity_pending" => {
-            format!("{name}'s name isn't confirmed yet. Try again in a moment.")
+            format!("{name}’s name isn’t confirmed yet. Try again in a moment.")
         }
         "identity_refused" if detail == Some("name_taken") => {
             "Another Fonso in this workspace already has that name.".into()
@@ -1957,7 +1957,7 @@ fn reason(
         // Prefrontal's own check of the name, before Entorhinal's: the same
         // cause, so the same words, here and on the phone.
         "name_conflict" => "Another Fonso in this workspace already has that name.".into(),
-        "identity_refused" => format!("{name} couldn't be made under that name."),
+        "identity_refused" => format!("{name} couldn’t be made under that name."),
         // A project registered in a terminal belongs to no workspace, and a
         // Fonso is hired into one.
         "project_unknown" => format!(
@@ -1968,15 +1968,15 @@ fn reason(
             .into(),
         // Entorhinal's: hiring installs the persona's package, and one
         // installation at a time can wait to become active.
-        "install_review_pending" => format!("Another installation on {on} hasn't finished yet. Try again once it has."),
+        "install_review_pending" => format!("Another installation on {on} hasn’t finished yet. Try again once it has."),
         "invalid_params" => {
-            "This hire couldn't be read. Close this and start the hire again.".into()
+            "This hire couldn’t be read. Close this and start the hire again.".into()
         }
-        "invalid_supervisor" => "It can't report to that Fonso: a workspace head reports only to a head in its own workspace.".into(),
-        "model_not_offered" => format!("{harness} doesn't offer {model} right now."),
+        "invalid_supervisor" => "It can’t report to that Fonso: a workspace head reports only to a head in its own workspace.".into(),
+        "model_not_offered" => format!("{harness} doesn’t offer {model} right now."),
         // The second is the same step for a persona from the Catalog.
         "persona_failed" | "hire_catalog_activation_pending" => {
-            "Its persona couldn't be set.".into()
+            "Its persona couldn’t be set.".into()
         }
         private_personas::MISSING => private_personas::gone(on),
         // Two personas the person made have one name.
@@ -1992,9 +1992,9 @@ fn reason(
                  hire."
             )
         }
-        "persona_not_ready" => explained(detail, "Its persona isn't ready to use yet."),
+        "persona_not_ready" => explained(detail, "Its persona isn’t ready to use yet."),
         "persona_not_head_persona" => {
-            "That persona can't be a Fonso's. Pick another persona.".into()
+            "That persona can’t be a Fonso’s. Pick another persona.".into()
         }
         "placement_not_allowed" => "Agent Coordination doesn’t allow this hire in the selected role.".into(),
         "workspace_head_persona_not_installed" => "Install this persona from the Catalog before hiring a workspace head.".into(),
@@ -2003,46 +2003,46 @@ fn reason(
             "The project has no head for it to report to. Hire the head first.".into()
         }
         "proposal_not_open" => {
-            "The proposal is no longer open, so this hire can't answer it.".into()
+            "The proposal is no longer open, so this hire can’t answer it.".into()
         }
         "purpose_required" => "Say what it is in charge of.".into(),
         "purpose_too_long" => PURPOSE_TOO_LONG.into(),
         "request_key_conflict" | "request_key_reserved" => {
-            "This hire can't be sent as it is. Close this and start the hire again.".into()
+            "This hire can’t be sent as it is. Close this and start the hire again.".into()
         }
         "runner_unavailable" => {
-            explained(detail, &format!("{harness} isn't running on {on} right now."))
+            explained(detail, &format!("{harness} isn’t running on {on} right now."))
         }
         "runner_busy" => explained(
             detail,
             &format!("{harness} is busy right now. Try again in a moment."),
         ),
-        "runner_unsupported" => format!("{harness} can't run {model} for this account right now."),
-        "start_failed" => explained(detail, "Its first chat didn't start."),
-        "rootless_workspace_unavailable" => format!("Its own working folder couldn't be made on {on}, so its first chat didn't start. Try again."),
-        "store_error" => "The hire couldn't be saved. Try again in a moment.".into(),
-        "note_failed" => "Its first note didn't arrive.".into(),
-        "notice_failed" => format!("{} wasn't told.", head.unwrap_or("Its head")),
+        "runner_unsupported" => format!("{harness} can’t run {model} for this account right now."),
+        "start_failed" => explained(detail, "Its first chat didn’t start."),
+        "rootless_workspace_unavailable" => format!("Its own working folder couldn’t be made on {on}, so its first chat didn’t start. Try again."),
+        "store_error" => "The hire couldn’t be saved. Try again in a moment.".into(),
+        "note_failed" => "Its first note didn’t arrive.".into(),
+        "notice_failed" => format!("{} wasn’t told.", head.unwrap_or("Its head")),
         code if crate::wire::not_offered(code) => {
-            format!("Who it reports to can't be set on {on} yet.")
+            format!("Who it reports to can’t be set on {on} yet.")
         }
         "placement_root_changed" => {
-            "The project's folders changed while it was hired. Try again.".into()
+            "The project’s folders changed while it was hired. Try again.".into()
         }
         "supervisor_cycle" => {
-            "It can't report to that Fonso: that would make a loop in who reports to whom.".into()
+            "It can’t report to that Fonso: that would make a loop in who reports to whom.".into()
         }
         "workspace_head_hierarchy_unavailable" => {
             "A workspace head can’t report to another workspace head yet.".into()
         }
         "workspace_root_not_approved" => {
-            "The workspace's folder isn't approved yet. Approve it in Projects first.".into()
+            "The workspace’s folder isn’t approved yet. Approve it in Projects first.".into()
         }
         "workspace_root_not_on_this_computer" => {
-            "The workspace's folder is on another computer. Hire its workspace head there.".into()
+            "The workspace’s folder is on another computer. Hire its workspace head there.".into()
         }
-        "workspace_root_unset" => "Set this workspace's folder on its computer first.".into(),
-        "hire_abandoned" => "This hire was stopped, so it won't carry on.".into(),
+        "workspace_root_unset" => "Set this workspace’s folder on its computer first.".into(),
+        "hire_abandoned" => "This hire was stopped, so it won’t carry on.".into(),
         _ => fallback.into(),
     }
 }
@@ -2061,7 +2061,7 @@ fn sentence(detail: Option<&str>) -> Option<&str> {
 /// Why a hire can't be started from a place, in words, or none when it can:
 /// a CTO needs its workspace's folder set and approved on this computer.
 pub fn cto_blocked(folder_set: bool, approved: bool) -> Option<&'static str> {
-    (!folder_set || !approved).then_some("Set this workspace's folder on its computer first.")
+    (!folder_set || !approved).then_some("Set this workspace’s folder on its computer first.")
 }
 
 /* -------------------------------------------------------------- purpose */
@@ -2099,10 +2099,10 @@ pub fn purpose_refusal(failure: &Failure) -> &'static str {
         Failure::Refused(code) => match code.as_str() {
             "purpose_required" => "A hire needs something it is in charge of.",
             "purpose_too_long" => PURPOSE_TOO_LONG,
-            "agent_not_found" => "This Fonso can't be found.",
-            _ => "The change wasn't taken, so nothing changed.",
+            "agent_not_found" => "This Fonso can’t be found.",
+            _ => "The change wasn’t taken, so nothing changed.",
         },
-        Failure::CannotAsk => "The change wasn't taken, so nothing changed.",
+        Failure::CannotAsk => "The change wasn’t taken, so nothing changed.",
         Failure::Unanswered => super::details_dialog::UNANSWERED,
         Failure::Unsent => super::details_dialog::NOT_SENT,
     }

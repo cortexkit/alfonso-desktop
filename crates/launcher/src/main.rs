@@ -109,7 +109,7 @@ fn next(answer: Result<AppOpenReply, AppOpenError>) -> Next {
         },
         Err(AppOpenError::Refused { code, message }) if code == FAILED_CHECKS => {
             Next::Stop(format!(
-                "Alfonso wasn't opened: the installed copy failed the CortexKit service's \
+                "Alfonso wasn’t opened: the installed copy failed the CortexKit service’s \
                  checks ({message}). Install Alfonso again."
             ))
         }
@@ -120,14 +120,14 @@ fn next(answer: Result<AppOpenReply, AppOpenError>) -> Next {
             Next::Stop(message)
         }
         Err(AppOpenError::Refused { code, message }) => {
-            Next::StartHere(format!("Subconscious didn't start it: {message} ({code})"))
+            Next::StartHere(format!("Subconscious didn’t start it: {message} ({code})"))
         }
         Err(AppOpenError::Call(CallError::NotSent(cause))) => {
             Next::StartHere(format!("the request never reached Subconscious: {cause}"))
         }
         Err(error) => Next::Stop(format!(
-            "Alfonso may already be opening: the CortexKit service didn't answer ({error}). If \
-             it doesn't appear, open it again."
+            "Alfonso may already be opening: the CortexKit service didn’t answer ({error}). If \
+             it doesn’t appear, open it again."
         )),
     }
 }
@@ -186,7 +186,7 @@ async fn main() {
         Next::StartHere(why) => {
             eprintln!("alfonso-launcher: starting Alfonso directly, since {why}");
             if let Err(error) = start_here() {
-                tell(&format!("Alfonso couldn't be opened: {error}."));
+                tell(&format!("Alfonso couldn’t be opened: {error}."));
             }
         }
         Next::Stop(why) => tell(&why),

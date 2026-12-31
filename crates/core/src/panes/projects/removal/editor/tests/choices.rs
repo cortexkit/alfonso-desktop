@@ -125,7 +125,7 @@ fn own(computer: &str, records: Records, checked: &[GroupId]) -> Vec<Row> {
         row("1 saved answer", GroupId::AnswersLocal),
         row("Summaries and search index of 2 chats", GroupId::Chats),
         row("2 notes", GroupId::Notes),
-        row("Nightly-task records and code index", GroupId::Records),
+        row("Nightly-task records and commit index", GroupId::Records),
     ]
 }
 
@@ -190,7 +190,7 @@ fn shared_records_come_first_then_this_computer_then_the_others() {
         sections(&editor),
         [
             Section {
-                heading: "Shared records".into(),
+                heading: "On both computers".into(),
                 rows: vec![group_choice("1 memory", A, GroupId::MemoriesShared, false)],
             },
             Section {
@@ -319,7 +319,7 @@ fn shared_memories_and_answers_share_one_checkbox_that_counts_as_two() {
         }
     });
     let combined = |checked| Section {
-        heading: "Shared records".into(),
+        heading: "On both computers".into(),
         rows: vec![Row::Choice(Choice {
             label: "1 memory and 3 saved answers".into(),
             checked,
@@ -381,7 +381,7 @@ fn a_local_group_without_any_count_can_be_chosen_by_the_services_label() {
         }
     });
     for (label, id) in [
-        ("Nightly-task records and code index", GroupId::Records),
+        ("Nightly-task records and commit index", GroupId::Records),
         ("2 project notes", GroupId::Notes),
     ] {
         let row = group_choice(label, A, id, false);
@@ -428,7 +428,7 @@ fn a_shared_group_the_computers_report_differently_has_no_checkbox() {
         assert_eq!(
             sections(&editor)[0],
             Section {
-                heading: "Shared records".into(),
+                heading: "On both computers".into(),
                 rows,
             }
         );
@@ -468,7 +468,7 @@ fn records_not_yet_synced_are_warnings_outside_the_counts() {
     assert_eq!(
         sections(&editor)[0],
         Section {
-            heading: "Shared records".into(),
+            heading: "On both computers".into(),
             rows: vec![
                 Row::Choice(Choice {
                     label: "1 memory and 3 saved answers".into(),
@@ -480,6 +480,20 @@ fn records_not_yet_synced_are_warnings_outside_the_counts() {
             ],
         }
     );
+}
+
+#[test]
+fn shared_records_name_the_scope_when_every_computer_shares() {
+    for (members, heading) in [
+        (&[(A, "Studio")][..], "Shared records"),
+        (
+            &[(A, "Studio"), (B, "Workshop"), (C, "Attic")][..],
+            "On all of them",
+        ),
+    ] {
+        let editor = review_with(open(plan(true, &[A]), roster(members)), |_, _, _| {});
+        assert_eq!(sections(&editor)[0].heading, heading);
+    }
 }
 
 #[test]

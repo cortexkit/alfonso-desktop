@@ -255,6 +255,7 @@ impl Data {
         Shown::apply(&mut self.local_vault, |held| {
             held.observe(epoch, Some(catalog))
         });
+        super::flow_reads::restore::local_offers(self, epoch, catalog);
         self.settings_cards_declared();
         // Only the next request depends on it, so nothing is drawn again.
         let held = Shown::quiet(&mut self.cloud_catalog);
@@ -507,6 +508,10 @@ fn publish(
     let listing = approval_listing(&catalog);
     let personas = Offers::from_catalog(&catalog);
     let for_fonso = alfonso_core::panes::persona_for_fonso::Method::from_catalog(&catalog);
+    let sets_persona = alfonso_core::panes::persona_for_fonso::catalog_offers(
+        &catalog,
+        alfonso_core::wire::Op::CoreAgentSetPersona,
+    );
     let removal = Served::from_catalog(&catalog);
     let phones = add_phone::served(&catalog);
     let removes_devices = alfonso_core::wire::device_removal::offered(&catalog);
@@ -526,7 +531,7 @@ fn publish(
         }
         super::persona_list::observe_offers(data, personas);
         if data.sign_ins_transport_epoch == Some(epoch) {
-            super::persona_list::observe_for_fonso(data, for_fonso);
+            super::persona_list::observe_for_fonso(data, for_fonso, sets_persona);
         }
         removal_review::observe_served(data, epoch, removal);
         super::import049::observe_offers(data, import);

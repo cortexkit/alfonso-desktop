@@ -444,9 +444,9 @@ pub const MIN_SERVICE_KEY_BYTES: usize = 16;
 /// The line for a service key shorter than [`MIN_SERVICE_KEY_BYTES`] bytes.
 pub const TOO_SHORT: &str =
     "This key is too short. A Fonso can only use service keys with at least 16 characters.";
-const PLACEHOLDER_TEXT: &str = "This isn't a real key. Paste the key itself.";
-const UNSENDABLE_CHARACTER: &str = "This key has a character that can't be sent, such as a line break or an accent. Copy it again.";
-const UNUSABLE_KEY: &str = "A Fonso couldn't use this key.";
+const PLACEHOLDER_TEXT: &str = "This isn’t a real key. Paste the key itself.";
+const UNSENDABLE_CHARACTER: &str = "This key has a character that can’t be sent, such as a line break or an accent. Copy it again.";
+const UNUSABLE_KEY: &str = "A Fonso couldn’t use this key.";
 
 /// The too-short sentence for the vault's `min_length`, which the vault gives
 /// in bytes and can change without this app changing.

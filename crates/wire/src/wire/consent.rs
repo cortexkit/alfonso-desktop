@@ -141,6 +141,10 @@ pub const GRANT_FEATURES: [&str; 4] = [
     "grant-card-batch",
 ];
 
+/// The feature that has Approvals list a card with 33 to 64 signed records, a
+/// length that an Alfonso up to 0.4.0 can only decline.
+const LONG_BATCH_FEATURE: &str = "grant-card-batch-64";
+
 /// The feature that has Approvals list a permission card with one prepared
 /// record for each way to answer it. The vault switches a person's secrets to
 /// such cards only once their apps ask for them, so an app declares it only
@@ -427,7 +431,7 @@ pub(crate) fn features_on(features: Features) -> Vec<&'static str> {
         .then(crate::settings_card_approval::features);
     list_features()
         .iter()
-        .chain([&folder_choice::FEATURE])
+        .chain([&folder_choice::FEATURE, &LONG_BATCH_FEATURE])
         .chain(
             features
                 .option_grants
@@ -514,6 +518,8 @@ pub struct Card {
     pub apple_mail_send: bool,
     pub options: Vec<Choice>,
     folder_choices: Option<Box<folder_choice::OnCard>>,
+    /// What an answer to a tool permission allows, independently of its words.
+    pub tool_permission: Option<Box<ToolPermission>>,
     /// The card's default option, which need not describe what silence does.
     pub default: Option<String>,
     /// The filer's own description of what silence does, absent on older cards
@@ -609,6 +615,8 @@ pub struct Card {
     /// The card was withdrawn because the person gave the access it asked for
     /// (`withdrawnReason`).
     pub access_added: bool,
+    /// The card was withdrawn because the person stopped the Fonso that asked.
+    pub person_stopped: bool,
     pub grant: Option<Arc<GrantFrame>>,
     /// The cards this one was filed in place of (`replaces`), newest first.
     /// Each counts only for a card of the same computer
@@ -626,6 +634,40 @@ pub struct Card {
     /// on a card without any, and while this app doesn't offer to sign them.
     /// A card on which they can't be read can only be declined.
     pub lasting: Option<Result<Arc<OnCard>, Unreadable>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ToolPermission {
+    pub command: Option<String>,
+    pub paths: Option<Vec<String>>,
+    pub pattern: Option<String>,
+    pub home: Option<String>,
+}
+
+impl ToolPermission {
+    fn read(value: &Value, id: &str) -> Result<Self, String> {
+        // A missing member can belong to an older filing. A member of the
+        // wrong type must not make an allowance look narrower than it is.
+        fn member<T: serde::de::DeserializeOwned>(
+            value: &Value,
+            id: &str,
+            key: &str,
+        ) -> Result<Option<T>, String> {
+            value
+                .get(key)
+                .filter(|member| !member.is_null())
+                .map(|member| {
+                    T::deserialize(member).map_err(|_| format!("card {id}: invalid {key}"))
+                })
+                .transpose()
+        }
+        Ok(Self {
+            command: member(value, id, "command")?,
+            paths: member(value, id, "paths")?,
+            pattern: member(value, id, "pattern")?,
+            home: member(value, id, "home")?,
+        })
+    }
 }
 
 /// A media request identifies the requesting agent even when it exceeds no spending limit.
@@ -1045,6 +1087,9 @@ fn card_value(value: &Value) -> Result<Card, String> {
 fn ordinary_card(value: &Value, report_warnings: bool) -> Result<Card, String> {
     let id = text(value, "elicitationId").ok_or("a card without its id")?;
     let kind = text(value, "kind").unwrap_or_default();
+    let tool_permission = (kind == "tool_permission")
+        .then(|| ToolPermission::read(value, &id).map(Box::new))
+        .transpose()?;
     let no_answer = value
         .get("noAnswer")
         .and_then(Value::as_str)
@@ -1129,6 +1174,8 @@ fn ordinary_card(value: &Value, report_warnings: bool) -> Result<Card, String> {
     if report_warnings && kind == crate::vault_access_view::KIND && no_answer.is_some() {
         log_line!("approval card {id} ({kind}): no-answer text is not shown for vault access");
     }
+    let withdrawn_for =
+        |reason: &str| value["state"] == "withdrawn" && value["withdrawnReason"] == reason;
     Ok(Card {
         // A permission card carries no title of its own.
         title: text(value, "title").unwrap_or_else(|| "Allow this?".to_string()),
@@ -1167,6 +1214,7 @@ fn ordinary_card(value: &Value, report_warnings: bool) -> Result<Card, String> {
             && value["target"]["kind"] == "app",
         options,
         folder_choices,
+        tool_permission,
         default: text(value, "default"),
         no_answer,
         expires_at: value.get("expiresAtMs").and_then(Value::as_i64),
@@ -1236,7 +1284,8 @@ fn ordinary_card(value: &Value, report_warnings: bool) -> Result<Card, String> {
             .then(|| sign_in::read(value, &id, report_warnings))
             .flatten()
             .map(Box::new),
-        access_added: value["state"] == "withdrawn" && value["withdrawnReason"] == "access_added",
+        access_added: withdrawn_for("access_added"),
+        person_stopped: withdrawn_for("person_stopped"),
         grant: None,
         replaces: replaced::replaces(value, &id),
         flow_key_review: None,
@@ -1518,6 +1567,7 @@ impl GrantIdentity {
             apple_mail_send: false,
             options: Vec::new(),
             folder_choices: None,
+            tool_permission: None,
             default: None,
             no_answer: None,
             facts: Vec::new(),
@@ -1547,6 +1597,7 @@ impl GrantIdentity {
             transient_preview: None,
             sign_in: None,
             access_added: false,
+            person_stopped: false,
             grant: Some(Arc::new(frame)),
             replaces: Vec::new(),
             flow_key_review: None,
@@ -1682,7 +1733,7 @@ fn read_record_with_fields(
 
 /// Reads the bare or wrapped `consent.get` reply without losing duplicate keys.
 pub fn card_from_bytes(bytes: &[u8]) -> Result<Card, String> {
-    let unreadable = || "Couldn't read the card again.".to_owned();
+    let unreadable = || "Couldn’t read the card again.".to_owned();
     let raw: &RawValue = serde_json::from_slice(bytes).map_err(|_| unreadable())?;
     let fields: RawFields<'_> = serde_json::from_str(raw.get()).map_err(|_| unreadable())?;
     if !fields.has_grant_marker()
@@ -1896,6 +1947,9 @@ pub struct Approvals {
     /// The cards that left their list because the person gave the access they
     /// asked for, so a dialog still open on one can say so.
     access_added: BTreeSet<String>,
+    /// The cards that left their list because the person stopped the Fonso
+    /// that asked.
+    person_stopped: BTreeSet<String>,
     /// The settings cards without an end that left their list although nobody
     /// answered them, so a dialog still open on one can say what comes next.
     ended_unanswered: BTreeSet<String>,
@@ -2056,6 +2110,12 @@ impl Approvals {
     /// asked for.
     pub fn access_added(&self, id: &str) -> bool {
         self.access_added.contains(id)
+    }
+
+    /// Whether card `id` left its list because the person stopped the Fonso
+    /// that asked.
+    pub fn person_stopped(&self, id: &str) -> bool {
+        self.person_stopped.contains(id)
     }
 
     /// Whether card `id` is a settings card that ended without an answer
@@ -2219,6 +2279,7 @@ impl Approvals {
                     return false;
                 }
                 self.access_added.remove(&card.id);
+                self.person_stopped.remove(&card.id);
                 self.ended_unanswered.remove(&card.id);
                 self.cards.insert(card.id.clone(), *card);
                 true
@@ -2234,6 +2295,9 @@ impl Approvals {
                     } else if ended_unanswered(&card) {
                         self.ended_unanswered.insert(card.id);
                     } else if card.state == "withdrawn" {
+                        if card.person_stopped {
+                            self.person_stopped.insert(card.id.clone());
+                        }
                         self.withdrawn.add(card.id, computer);
                     }
                 }
@@ -2398,7 +2462,7 @@ pub async fn read_card_again(
 ) -> Result<Option<Card>, String> {
     let list = read_all(
         conn,
-        "this computer's cards",
+        "this computer’s cards",
         Features {
             settings: true,
             ..features
@@ -3536,6 +3600,7 @@ pub fn answered(body: &[u8]) -> Result<(Answered, Option<Card>), String> {
             _ if ended_unanswered(card) => crate::settings_card_approval::ENDED_UNANSWERED.into(),
             "expired" => EXPIRED_FIRST.into(),
             "withdrawn" if card.access_added => ACCESS_ADDED.into(),
+            "withdrawn" if card.person_stopped => PERSON_STOPPED.into(),
             "withdrawn" => WITHDRAWN_FIRST.into(),
             _ => answered_first(
                 value
@@ -3564,6 +3629,10 @@ pub const WITHDRAWN_FIRST: &str = "The Fonso withdrew this approval.";
 
 /// What a card says once the person gave the access it asked for.
 pub const ACCESS_ADDED: &str = "Access added";
+
+/// What a card says that closed because the person stopped the Fonso that
+/// asked, and why an answer to it came too late.
+pub const PERSON_STOPPED: &str = "You stopped this.";
 
 /// What a card says that left its list after the person allowed it here, when
 /// the answer's own reply never came.
@@ -3692,7 +3761,7 @@ pub fn classify_answer(bytes: &[u8], command: Option<&AnswerRequest>) -> AnswerD
                 .and_then(Value::as_str)
                 == Some(request.choice());
         if !confirmed {
-            return AnswerDelivery::Uncertain("The answer didn't match the command card.".into());
+            return AnswerDelivery::Uncertain("The answer didn’t match the command card.".into());
         }
     }
     let closed = matches!(state, Some("answered" | "expired" | "withdrawn"))
@@ -3848,6 +3917,8 @@ mod desktop_vault_tests;
 #[cfg(test)]
 mod flow_install_tests;
 #[cfg(test)]
+mod person_stopped_tests;
+#[cfg(test)]
 mod picks_tests;
 #[cfg(test)]
 mod recovery_passkey_tests;
@@ -3855,6 +3926,8 @@ mod recovery_passkey_tests;
 mod session_tests;
 #[cfg(test)]
 mod spend_tests;
+#[cfg(test)]
+mod tool_permission_tests;
 #[cfg(test)]
 mod unknown_kind_tests;
 

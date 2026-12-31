@@ -861,9 +861,9 @@ impl Failure {
             "root_conflict" => "This folder already belongs to another project.",
             "workspace_conflict" => "This project already belongs to another workspace.",
             "repository_owned" => "Another project already uses this repository.",
-            "root_not_found" => "This folder couldn't be found.",
-            "write_not_permitted" => "This change isn't allowed from here.",
-            "root_not_bound" => "This folder isn't linked to the project and wasn't approved.",
+            "root_not_found" => "This folder couldn’t be found.",
+            "write_not_permitted" => "This change isn’t allowed from here.",
+            "root_not_bound" => "This folder isn’t linked to the project and wasn’t approved.",
             "root_replaced" => {
                 "This folder was replaced or turned into a Git repository. It has to be approved again."
             }
@@ -871,12 +871,12 @@ impl Failure {
                 "The folder couldn’t be identified. Check that you can open it and that its Git files are intact."
             }
             "name_conflict" => NAME_TAKEN,
-            "not_found" => "The project or workspace couldn't be found.",
-            "invalid_params" => "The details of this change weren't accepted.",
+            "not_found" => "The project or workspace couldn’t be found.",
+            "invalid_params" => "The details of this change weren’t accepted.",
             "not_absolute" => "Choose a folder starting from the top of a drive.",
             "not_a_directory" => "Choose a folder, not a file.",
-            "project_unknown" => "This project couldn't be found.",
-            "invalid_domain" => "This kind isn't a valid choice.",
+            "project_unknown" => "This project couldn’t be found.",
+            "invalid_domain" => "This kind isn’t a valid choice.",
             "project_rootless" => ROOTLESS,
             "project_id_occupied" => {
                 "Another project already has this name. Use it, or choose another name."
@@ -888,13 +888,13 @@ impl Failure {
             // Taking a project out of its workspace while Alfonsos work in
             // it, which the app doesn't offer.
             "workspace_required" => {
-                "Move or retire the project's Fonsos first, so nothing was changed."
+                "Move or retire the project’s Fonsos first, so nothing was changed."
             }
             // Whom a head reports to works in the same workspace.
             "invalid_supervisor" => INVALID_SUPERVISOR,
             "workspace_exists" => "This workspace already exists.",
             "workspace_not_created" => {
-                "Its new workspace couldn't be made, so the project wasn't added."
+                "Its new workspace couldn’t be made, so the project wasn’t added."
             }
             "request_key_conflict" | "request_key_reused" => {
                 "The earlier attempt had different details. Check the list."
@@ -910,8 +910,8 @@ impl Failure {
     }
 }
 
-const INVALID_SUPERVISOR: &str = "The project's head reports to a workspace head here, so nothing was changed. \
-    Change that first, at Place in the head's details.";
+const INVALID_SUPERVISOR: &str = "The project’s head reports to a workspace head here, so nothing was changed. \
+    Change that first, at Place in the head’s details.";
 
 fn supervisor_links(op: Op, code: &str, detail: Option<&Value>) -> Option<Failure> {
     if op != Op::ProjectAssignWorkspace || code != "invalid_supervisor" {
@@ -931,7 +931,7 @@ fn supervisor_links(op: Op, code: &str, detail: Option<&Value>) -> Option<Failur
 }
 
 /// The words for a name clash when there are no names to put in them.
-const NAME_TAKEN: &str = "A Fonso's name is already in use in that workspace.";
+const NAME_TAKEN: &str = "A Fonso’s name is already in use in that workspace.";
 
 /// The words for `peer_build_too_old` when the computers' names aren't
 /// known.

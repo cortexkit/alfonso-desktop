@@ -14,6 +14,8 @@ use serde_json::{Value, json};
 use subc_client_rs::AppConfirmScreenReaderOutcome as Outcome;
 use subc_client_rs::CallError;
 
+mod catalog_state;
+
 fn press(rt: &mut Runtime<App>, key: Key) {
     rt.key(KeyEvent {
         key,
@@ -428,7 +430,7 @@ fn a_failed_device_check_keeps_the_mail_block_and_refreshes_once() {
             revoke_request("apple-mail-deny"),
             (
                 Op::PermissionsList,
-                json!({"method":"permissions.list_all","params":{"clientFeatures":["email-scope", "email-scope-replies", "last-read-permissions", "incomplete-permissions", "permissions-went-back", "permissions-sign"],"since_version":"apple-deny"}})
+                json!({"method":"permissions.list_all","params":{"clientFeatures":["email-scope", "email-scope-replies", "last-read-permissions", "incomplete-permissions", "permissions-catalog-state", "permissions-went-back", "permissions-sign"],"since_version":"apple-deny"}})
             )
         ]
     );
@@ -768,7 +770,7 @@ fn every_revoke_outcome_reads_again_and_only_the_read_can_remove_a_row() {
                 revoke_request("grt_02"),
                 (
                     Op::PermissionsList,
-                    json!({"method":"permissions.list_all", "params":{"clientFeatures":["email-scope", "email-scope-replies", "last-read-permissions", "incomplete-permissions", "permissions-went-back", "permissions-sign"],"since_version":version}})
+                    json!({"method":"permissions.list_all", "params":{"clientFeatures":["email-scope", "email-scope-replies", "last-read-permissions", "incomplete-permissions", "permissions-catalog-state", "permissions-went-back", "permissions-sign"],"since_version":version}})
                 ),
             ],
             "a revoke outcome always reads, never writes again"
@@ -1617,7 +1619,7 @@ fn a_pending_revoke_names_the_wait_over_the_list_and_reads_again() {
                 revoke_request("grt_02"),
                 (
                     Op::PermissionsList,
-                    json!({"method":"permissions.list_all", "params":{"clientFeatures":["email-scope", "email-scope-replies", "last-read-permissions", "incomplete-permissions", "permissions-went-back", "permissions-sign"]}})
+                    json!({"method":"permissions.list_all", "params":{"clientFeatures":["email-scope", "email-scope-replies", "last-read-permissions", "incomplete-permissions", "permissions-catalog-state", "permissions-went-back", "permissions-sign"]}})
                 ),
             ],
             "a pending revoke requests the full list once, never writes again"

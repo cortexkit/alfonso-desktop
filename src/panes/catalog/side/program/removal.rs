@@ -15,8 +15,10 @@ use alfonso_core::panes::catalog::add_server::stdio::side::removal::{
 };
 use alfonso_core::panes::catalog::add_server::stdio::side::{Button, CHECK_AGAIN};
 use alfonso_core::panes::catalog::mcp;
-use alfonso_core::panes::catalog::remove::REMOVE;
+use alfonso_core::panes::catalog::remove::{REMOVE, REMOVING};
+use alfonso_core::panes::computer_check;
 use alfonso_core::panes::settings::Page;
+use alfonso_core::wire::Op;
 use alfonso_core::wire::cloud_catalog::browse::Kind;
 use alfonso_core::wire::connections::Connection;
 use alfonso_core::wire::mcp_adapter::MODULE_ID;
@@ -257,14 +259,24 @@ fn draw_box(
             })
             .key(cancel_key(pane))
     });
+    let checking = question.progress == Some(computer_check::WAITING);
+    let announces = (question.verify.is_some() || checking)
+        && crate::source::verification_words::announce(s, Op::ConnectionsRemoveMcp);
     let verify = question.verify.map(|words| {
-        row()
+        let slot = row()
             .min_w(0.)
             .shrink()
             .gap(S4)
-            .center_y()
-            .child(icon(fingerprint(), MARK, p.ink_3).a11y_hidden())
-            .child(styled(words, TEXT, p.ink_3))
+            .w(MARK + S4 + line_width(words, TEXT.size, TEXT.line_height, TEXT.weight))
+            .h(TEXT.line_height.max(MARK))
+            .center_y();
+        if announces {
+            slot.child(icon(fingerprint(), MARK, p.ink_3).a11y_hidden())
+                .child(styled(words, TEXT, p.ink_3).min_w(0.).shrink().truncate())
+        } else {
+            // Cancel and Remove stay in the same row when the note disappears.
+            slot.a11y_hidden()
+        }
     });
     let said = question
         .progress
@@ -299,9 +311,13 @@ fn draw_box(
                 .map(|words| styled(words, TEXT, p.ink_2)),
         )
         .children(said.map(|words| {
-            styled(words, TEXT, p.ink_2)
-                .key("catalog-program-remove-progress")
-                .role("status")
+            let note = if checking {
+                // Either announcement takes one line, including on narrow panes.
+                styled(if announces { words } else { REMOVING }, TEXT, p.ink_2).truncate()
+            } else {
+                styled(words, TEXT, p.ink_2)
+            };
+            note.key("catalog-program-remove-progress").role("status")
         }))
         .child(
             row()

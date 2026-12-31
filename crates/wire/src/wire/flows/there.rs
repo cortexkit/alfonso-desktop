@@ -195,7 +195,7 @@ impl There {
     pub fn take(
         &mut self,
         scope: &Scope,
-        event: SnapshotEvent<Overview>,
+        event: super::OverviewEvent,
         trouble: Option<Trouble>,
         now: i64,
     ) -> (bool, Option<String>) {
@@ -372,6 +372,30 @@ pub async fn fetch_list_there(
 ) -> Result<(Overview, Vec<String>), Trouble> {
     let bytes = call(conn, Op::BasalFlowOverview, overview_params(scope)).await?;
     overview_reply(&bytes).map_err(unreadable)
+}
+
+/// Keeps the refusal for the page's overview, separate from a post-write
+/// read that only checks whether a change took effect.
+pub async fn fetch_overview_there(
+    conn: &Conn,
+    scope: &Scope,
+) -> Result<(Overview, Vec<String>), OverviewTrouble> {
+    let op = Op::BasalFlowOverview;
+    let bytes = conn
+        .call(op, &overview_params(scope), call_options())
+        .await
+        .map_err(
+            |error| match super::super::DamagedRead::from_call("basal", &error) {
+                Some(damage) => OverviewTrouble::Damaged(damage),
+                None => OverviewTrouble::Other(failed(op, &error)),
+            },
+        )?;
+    overview_reply(&bytes).map_err(|error| OverviewTrouble::Other(unreadable(error)))
+}
+
+pub enum OverviewTrouble {
+    Damaged(super::super::DamagedRead),
+    Other(Trouble),
 }
 
 /// Reads the page of removed flows after `cursor`, or the first, from the

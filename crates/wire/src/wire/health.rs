@@ -126,6 +126,7 @@ struct ModuleMark {
     icon: Option<String>,
     version: Option<String>,
     declares_routing: bool,
+    confirm_operations: Option<Vec<String>>,
 }
 
 impl ModuleNames {
@@ -213,6 +214,7 @@ impl ModuleNames {
                             module_name: row.module_name.clone(),
                             icon: row.icon.clone(),
                             version: row.module_version.clone(),
+                            confirm_operations: row.confirm_operations.clone(),
                             declares_routing: row.capabilities.as_ref().is_some_and(|caps| {
                                 caps.provides
                                     .iter()
@@ -223,6 +225,13 @@ impl ModuleNames {
                 })
                 .collect(),
         }
+    }
+
+    pub fn confirm_operations(&self, module: &str) -> Option<&[String]> {
+        if self.relisting {
+            return None;
+        }
+        self.marks.get(module)?.confirm_operations.as_deref()
     }
 
     /// Settings uses the same provider as routing calls, even if it has no

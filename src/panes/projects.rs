@@ -591,10 +591,6 @@ enum Action {
     /// that number: repeats only the read that failed or waited.
     VaultCheckAgain(u64),
     GithubConnection(alfonso_core::sign_ins::connect_github::Action),
-    /// "Put it in the chat" beside what the person can ask of a Fonso for the
-    /// project's GitHub repository: the words go into the message box of this
-    /// one, the project's head.
-    WatchInChat(String),
     /// Choose… for the workspace's folder when a new folder has none to go
     /// in.
     ChooseWorkspaceRoot,
@@ -684,7 +680,6 @@ impl Action {
             Self::RepositoryMenu => "github-repository",
             Self::VaultCheckAgain(_) => "github-check-again",
             Self::GithubConnection(action) => action.id(),
-            Self::WatchInChat(_) => "github-watch-in-chat",
             Self::ChooseWorkspaceRoot => "choose-workspace-root",
             Self::FolderTryAgain(_) => "folder-try-again",
             Self::JobCheckAgain(_) => "job-check-again",

@@ -677,7 +677,7 @@ impl Form {
         let unavailable = || {
             let target = if project { "project" } else { "workspace" };
             row(
-                format!("This {target} isn't available on {computer}."),
+                format!("This {target} isn’t available on {computer}."),
                 true,
                 false,
             )
@@ -704,7 +704,7 @@ impl Form {
                 }
                 None => row(format!("No approved folder on {computer}."), true, false),
                 Some(path) if !folders.iter().any(|folder| folder == path) => row(
-                    format!("This folder isn't available on {computer}."),
+                    format!("This folder isn’t available on {computer}."),
                     true,
                     !folders.is_empty(),
                 ),
@@ -736,7 +736,7 @@ impl Form {
                 }
             },
             PairedStatus::Unread => row(
-                format!("Couldn't read the folders on {computer}."),
+                format!("Couldn’t read the folders on {computer}."),
                 true,
                 matches!(roots, Some(PairedRoots::Project(_))),
             ),
@@ -1139,7 +1139,7 @@ mod paired_tests {
             assert_eq!(row.value, Some(FROZEN));
             assert_eq!(
                 row.note,
-                "This project isn't available on the paired computer."
+                "This project isn’t available on the paired computer."
             );
             assert!(row.warning && !row.changeable);
             no_key(&form);
@@ -1187,7 +1187,7 @@ mod paired_tests {
                 let shown = form.paired_folder_row().unwrap();
                 if left == Some(Value::Null) || right == Some(Value::Null) {
                     assert_eq!(
-                        shown.note, "This project isn't available on Workshop.",
+                        shown.note, "This project isn’t available on Workshop.",
                         "{row}"
                     );
                     no_key(&form);
@@ -1208,7 +1208,7 @@ mod paired_tests {
         reply(&mut form, &served, conflict);
         assert_eq!(
             form.paired_folder_row().unwrap().note,
-            "This project isn't available on Workshop."
+            "This project isn’t available on Workshop."
         );
         no_key(&form);
 
@@ -1221,7 +1221,7 @@ mod paired_tests {
         );
         let row = form.paired_folder_row().unwrap();
         assert_eq!(row.value, Some(FROZEN));
-        assert_eq!(row.note, "This project isn't available on Workshop.");
+        assert_eq!(row.note, "This project isn’t available on Workshop.");
         assert!(!row.changeable);
         no_key(&form);
     }
@@ -1298,7 +1298,7 @@ mod paired_tests {
         let row = form.paired_folder_row().unwrap();
         assert_eq!(
             row.note,
-            "Couldn't read the folders on the paired computer."
+            "Couldn’t read the folders on the paired computer."
         );
         assert!(!row.changeable, "no evidence of a folder-based project yet");
         let place = project(
@@ -1352,7 +1352,7 @@ mod paired_tests {
         assert!(form.set_paired_folders(PairedFolderRead::Unread));
         assert_eq!(
             form.paired_folder_row().unwrap().note,
-            "Couldn't read the folders on Workshop."
+            "Couldn’t read the folders on Workshop."
         );
         assert!(form.paired_folder_row().unwrap().changeable);
         assert!(
@@ -1374,7 +1374,7 @@ mod paired_tests {
         );
         let row = form.paired_folder_row().unwrap();
         assert_eq!(row.value, Some(frozen));
-        assert_eq!(row.note, "This folder isn't available on Workshop.");
+        assert_eq!(row.note, "This folder isn’t available on Workshop.");
         assert!(row.warning && row.changeable);
         no_key(&form);
         assert_eq!(form.open_folders(), Some(0));
@@ -1428,7 +1428,7 @@ mod paired_tests {
             (
                 Some("/different"),
                 json!([{"workspaceId":"wk-studio","name":"Studio","root":"/fixture/studio","approval":{"state":"approved"}}]),
-                "This workspace isn't available on Workshop.",
+                "This workspace isn’t available on Workshop.",
             ),
             (
                 None,
@@ -1453,12 +1453,12 @@ mod paired_tests {
             (
                 None,
                 json!([{"workspaceId":"wk-studio","name":"Studio","root":true}]),
-                "This workspace isn't available on Workshop.",
+                "This workspace isn’t available on Workshop.",
             ),
             (
                 None,
                 json!([{"workspaceId":"wk-studio","name":"Studio"},{"workspaceId":"wk-studio","name":"Other"}]),
-                "This workspace isn't available on Workshop.",
+                "This workspace isn’t available on Workshop.",
             ),
         ] {
             let mut served = served.clone();
@@ -1669,7 +1669,7 @@ mod paired_tests {
             assert_eq!(making.refusal_code(), None);
             assert_eq!(
                 making.summary().as_deref(),
-                Some("This hire was stopped, so it won't carry on.")
+                Some("This hire was stopped, so it won’t carry on.")
             );
             assert!(making.retry().is_none());
             making.resend();

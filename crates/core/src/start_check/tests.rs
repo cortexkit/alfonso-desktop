@@ -112,14 +112,14 @@ fn elsewhere_the_missing_files_are_named_and_no_command_is_given() {
         assert_eq!(
             said(&[KEYBOARD], system),
             (
-                "Alfonso needs a file this computer doesn't have: libxkbcommon-x11.so.0.".into(),
+                "Alfonso needs a file this computer doesn’t have: libxkbcommon-x11.so.0.".into(),
                 None
             )
         );
         assert_eq!(
             said(BOTH, system),
             (
-                "Alfonso needs 2 files this computer doesn't have: libxkbcommon-x11.so.0 and \
+                "Alfonso needs 2 files this computer doesn’t have: libxkbcommon-x11.so.0 and \
                  a Vulkan graphics driver."
                     .into(),
                 None
@@ -128,7 +128,7 @@ fn elsewhere_the_missing_files_are_named_and_no_command_is_given() {
     }
     assert_eq!(
         said(&[Missing::VulkanDriver], None).0,
-        "Alfonso needs a Vulkan graphics driver, which this computer doesn't have."
+        "Alfonso needs a Vulkan graphics driver, which this computer doesn’t have."
     );
     assert_eq!(
         said(
@@ -136,7 +136,7 @@ fn elsewhere_the_missing_files_are_named_and_no_command_is_given() {
             None
         )
         .0,
-        "Alfonso needs 3 files this computer doesn't have: libXi.so.6, \
+        "Alfonso needs 3 files this computer doesn’t have: libXi.so.6, \
          libxkbcommon-x11.so.0 and a Vulkan graphics driver."
     );
 }
@@ -152,11 +152,11 @@ fn the_lines_for_the_program_that_started_alfonso() {
     let said = CannotStart::missing("Alfonso", &[KEYBOARD], None);
     assert_eq!(
         said.line(),
-        r#"{"event":"cannot_start","code":"library_missing","message":"Alfonso needs a file this computer doesn't have: libxkbcommon-x11.so.0."}"#
+        r#"{"event":"cannot_start","code":"library_missing","message":"Alfonso needs a file this computer doesn’t have: libxkbcommon-x11.so.0."}"#
     );
     assert_eq!(
         CannotStart::driver_unusable("Alfonso").line(),
-        r#"{"event":"cannot_start","code":"driver_unusable","message":"The Vulkan graphics driver on this computer doesn't work. Update or reinstall it from your distribution's packages, then open Alfonso again."}"#
+        r#"{"event":"cannot_start","code":"driver_unusable","message":"The Vulkan graphics driver on this computer doesn’t work. Update or reinstall it from your distribution’s packages, then open Alfonso again."}"#
     );
     assert_eq!(can_start_line(true), r#"{"event":"can_start"}"#);
     assert_eq!(

@@ -262,12 +262,12 @@ async fn without_a_verified_list_no_account_key_is_accepted() {
         (
             answered(Ok(issuer.list(1, Some("active")))),
             None,
-            "this build has no root key for CortexKit's list of signing keys",
+            "this build has no root key for CortexKit’s list of signing keys",
         ),
         (
             answered(Ok(forged)),
             root(),
-            "the list doesn't verify (invalid_signature)",
+            "the list doesn’t verify (invalid_signature)",
         ),
     ] {
         let (warnings, _capture) = capture();

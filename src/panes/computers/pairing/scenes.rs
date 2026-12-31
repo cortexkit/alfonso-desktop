@@ -5,7 +5,7 @@
 
 use alfonso_core::panes::computers::together::{Along, KeyAlong};
 use alfonso_core::wire::computers::{self, Candidate, Device, DeviceEvent, Share};
-use alfonso_core::wire::pairing::Step;
+use alfonso_core::wire::pairing::{OldDevice, REPLACEMENT_CHANGED, Step};
 use serde_json::Value;
 
 use super::super::{Storyboard, storyboard};
@@ -22,6 +22,9 @@ enum Scene {
     Connecting,
     PeerStillPaired,
     Code,
+    Replace,
+    ReplaceRefused,
+    Replaced,
     /// This app goes along with "They match".
     CodeWithApp,
     /// The same answer can let the other computer add computers here.
@@ -98,6 +101,13 @@ pub(crate) const SCENES: &[crate::Scene] = &[
         show(s, Scene::PeerStillPaired)
     }),
     ("computers-pair-code", |s| show(s, Scene::Code)),
+    ("computers-pair-replace", |s| replacement(s, Scene::Replace)),
+    ("computers-pair-replace-refused", |s| {
+        replacement(s, Scene::ReplaceRefused)
+    }),
+    ("computers-pair-replaced", |s| {
+        replacement(s, Scene::Replaced)
+    }),
     ("computers-pair-code-with-app", |s| {
         show(s, Scene::CodeWithApp)
     }),
@@ -139,6 +149,11 @@ pub(crate) const SCENES: &[crate::Scene] = &[
         waiting_online(s, false, true)
     }),
 ];
+
+fn replacement(s: &mut App, scene: Scene) {
+    show(s, scene);
+    s.pick_theme(alfonso_core::appearance::Theme::Light);
+}
 
 /// Callosum's recorded list of computers `id`, with what pairing turns on.
 fn recorded_list(id: &str) -> computers::Candidates {
@@ -184,7 +199,7 @@ fn show(s: &mut App, scene: Scene) {
                 .into(),
         );
     }
-    let paired = matches!(scene, Scene::Paired | Scene::PairedLong);
+    let paired = matches!(scene, Scene::Paired | Scene::PairedLong | Scene::Replaced);
     let automatic = recorded_list(if scene == Scene::NothingAutomatic {
         "candidates_no_automatic_shares"
     } else {
@@ -279,10 +294,15 @@ fn show(s: &mut App, scene: Scene) {
         });
     }
     let now = s.model.now;
+    let old = || OldDevice {
+        name: "Quince house".into(),
+        fingerprint: "9f72ea0cf49536e3c66c787f705186df".into(),
+    };
     let code = |peer_confirmed, left: i64| Step::Code {
         code: "482 913".into(),
         confirm_by: now + left,
         peer_confirmed,
+        takes_place_of: (scene == Scene::Replace).then(old),
     };
     let pairing = &mut s.data.computer_pairing;
     let generation = pairing.begin(BOX, name);
@@ -297,6 +317,7 @@ fn show(s: &mut App, scene: Scene) {
                 peer_still_paired: false,
             },
             Scene::Code
+            | Scene::Replace
             | Scene::CodeWithApp
             | Scene::CodeWithBoth
             | Scene::CodeWithBothTicked
@@ -304,18 +325,21 @@ fn show(s: &mut App, scene: Scene) {
             | Scene::Narrow
             | Scene::Confirming => code(false, 118_000),
             Scene::PeerMatched => code(true, 101_000),
-            Scene::Refused => code(false, 74_000),
-            Scene::Paired | Scene::PairedLong => Step::Paired {
+            Scene::Refused | Scene::ReplaceRefused => code(false, 74_000),
+            Scene::Paired | Scene::PairedLong | Scene::Replaced => Step::Paired {
                 name: name.into(),
                 typed: false,
+                took_place_of: (scene == Scene::Replaced).then(old),
             },
             Scene::Ended | Scene::LongEnded => Step::Declined { here: false },
             Scene::Unpaired | Scene::NothingAutomatic => Step::Opening,
         };
         session.confirming = scene == Scene::Confirming;
-        if scene == Scene::Refused {
-            session.refusal = Some("The code is no longer waiting for an answer.".into());
-        }
+        session.refusal = match scene {
+            Scene::Refused => Some("The code is no longer waiting for an answer.".into()),
+            Scene::ReplaceRefused => Some(REPLACEMENT_CHANGED.into()),
+            _ => None,
+        };
     });
 }
 

@@ -124,6 +124,7 @@ fn onward_each_steps_main_button_comes_into_sight() {
             wire::Step::Paired {
                 name: NAME.into(),
                 typed: false,
+                took_place_of: None,
             },
         );
         state_of(&mut rt, "paired");

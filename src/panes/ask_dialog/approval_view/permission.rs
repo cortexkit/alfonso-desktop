@@ -170,7 +170,7 @@ pub(super) fn draw(
     };
     let compact = window[1] < 700.;
     let fonso = card.agent.as_deref().and_then(|id| s.model.agent(id));
-    let recording = super::spoken::Scope::begin(s, opened, title);
+    let recording = super::spoken::Scope::begin(s, opened, title, review::APPROVAL);
     let head = head(s, title, intro, fonso, deadline.as_ref(), compact);
     let body = col()
         .key("permission-body")
@@ -281,6 +281,37 @@ pub(in crate::panes::ask_dialog) fn answering(s: &App, which: WindowId, opened: 
                 | Status::Unconfirmed
         )
     )
+}
+
+pub(in crate::panes::ask_dialog) fn verifying(s: &App, which: WindowId, opened: &Opened) -> bool {
+    let drawn = s
+        .data
+        .approval_keys
+        .grant_drawn(s.windows.number(which), opened.serial());
+    matches!(
+        drawn.and_then(|drawn| drawn.status),
+        Some(Status::Waiting | Status::Verifying | Status::Sending)
+    )
+}
+
+pub(super) fn answer_refusal(s: &App, which: WindowId, opened: &Opened) -> Option<&'static str> {
+    let drawn = s
+        .data
+        .approval_keys
+        .grant_drawn(s.windows.number(which), opened.serial())?;
+    let status = drawn.status?;
+    matches!(
+        status,
+        Status::NotSent
+            | Status::Refused
+            | Status::Unconfirmed
+            | Status::NothingApproved
+            | Status::Changed
+            | Status::VaultRefused(_)
+            | Status::CantConfirm
+            | Status::NoPassword
+    )
+    .then(|| status.words())
 }
 
 /// The footer of a card withdrawn a moment ago: what it last drew, with no
@@ -424,7 +455,7 @@ pub(super) fn record_foot(
     high: f32,
 ) -> El {
     let Some((index, option)) = q.options.iter().enumerate().find(|(_, one)| one.grant) else {
-        return super::sections::foot(s, opened, foot, None, false);
+        return super::sections::foot(s, opened, foot, None, false, None);
     };
     let sheet::Foot {
         durations,

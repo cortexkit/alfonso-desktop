@@ -327,7 +327,7 @@ fn a_new_receipt_state_still_draws_sending() {
         top_of(&rt, "Sending…").is_some(),
         "an unknown receipt state is still on its way"
     );
-    assert!(top_of(&rt, "Couldn't be sent").is_none());
+    assert!(top_of(&rt, "Couldn’t be sent").is_none());
 }
 
 #[test]

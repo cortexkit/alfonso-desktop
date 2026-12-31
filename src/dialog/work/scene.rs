@@ -169,7 +169,7 @@ pub(crate) fn show(s: &mut App, scene: &str) {
         Err(session_facts::Failure::Unlocking {
             words: transcript::Unlocking::KeyUnavailable.words(sentences::Language::English),
             cause: transcript::Unlocking::KeyUnavailable,
-            message: "The sample chat's key is still loading".into(),
+            message: "The sample chat’s key is still loading".into(),
         })
     } else {
         Ok(facts)

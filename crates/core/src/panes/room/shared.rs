@@ -16,7 +16,7 @@ pub const NOT_SYNCING: &str = "Not syncing with your other computers";
 pub const STOPPED_SYNCING: &str = "This room stopped syncing with your other computers.";
 pub const REPAIR_QUESTION: &str = "Repair this room? This computer chooses how. It can keep the room on this computer only, for good, or copy the room again.";
 pub const CREATING: &str = "Creating the room…";
-pub const COULD_NOT_REMOVE: &str = "Couldn't be removed.";
+pub const COULD_NOT_REMOVE: &str = "Couldn’t be removed.";
 pub const REPAIR: &str = "Repair";
 pub const CANCEL: &str = "Cancel";
 pub const EDIT: &str = "Edit";
@@ -52,26 +52,26 @@ pub fn reason_line(reason: &RejectionReason, write: Write) -> &'static str {
     use RejectionReason::*;
     match (reason, write) {
         (Terminal, _) => "The room has closed.",
-        (UnknownMember, _) => "You're no longer in this room.",
-        (Forbidden, _) => "You don't have permission to do that here.",
-        (InvalidState, _) => "The room can't take that right now.",
+        (UnknownMember, _) => "You’re no longer in this room.",
+        (Forbidden, _) => "You don’t have permission to do that here.",
+        (InvalidState, _) => "The room can’t take that right now.",
         (InvalidRequest, Write::Post { reply: true }) => "The post it replies to is gone.",
         (RateLimited, _) => "You posted too fast. Wait a moment, then send it again.",
         (StaleLease, _) => "The floor moved to someone else first.",
         (MemberLimit, Write::Invite | Write::Join) => "The room is full.",
-        (MemberLimit, Write::Create) => "The member limit isn't valid for this room.",
+        (MemberLimit, Write::Create) => "The member limit isn’t valid for this room.",
         (Validation, Write::Leave { meeting: true }) => {
             "That would leave the meeting unable to continue."
         }
         (DriverCapExceeded, _) => "Try again shortly.",
-        (WrongKind, _) => "That doesn't match this kind of room.",
+        (WrongKind, _) => "That doesn’t match this kind of room.",
         (PayloadTooLarge, _) => "The message is too long.",
         (NotFound, _) => "The room no longer exists.",
         (RoomRepaired, _) => {
             "Dropped when the room was repaired. Send it again if you still want it."
         }
         (AlreadyExists, _) => "It already exists with different settings.",
-        _ => "This computer didn't accept it.",
+        _ => "This computer didn’t accept it.",
     }
 }
 
@@ -125,9 +125,9 @@ pub fn repair_line(status: &RepairStatus) -> Option<&str> {
         RepairStatus::Answered(RebuildingCopy { .. }) => {
             "Repairing. This computer is copying the room again."
         }
-        RepairStatus::Answered(HealthyRefusal) => "This room doesn't need a repair.",
+        RepairStatus::Answered(HealthyRefusal) => "This room doesn’t need a repair.",
         RepairStatus::Answered(InProgress) => "A repair is already running.",
-        RepairStatus::Answered(OperatorRequired) => "This computer didn't accept it.",
+        RepairStatus::Answered(OperatorRequired) => "This computer didn’t accept it.",
     })
 }
 
@@ -212,7 +212,7 @@ pub fn creation_delivery(
 ) -> Option<Delivery> {
     match &creation.state {
         WriteState::Rejected(reason) => refused(
-            "Couldn't be created",
+            "Couldn’t be created",
             reason,
             Write::Create,
             &creation.room_id,
@@ -235,7 +235,7 @@ fn post_delivery(
 ) -> Option<Delivery> {
     match state {
         WriteState::Rejected(reason) => refused(
-            "Couldn't be sent",
+            "Couldn’t be sent",
             reason,
             Write::Post { reply: is_reply },
             room,
@@ -446,8 +446,8 @@ pub fn edit_text(draft: &str, post: &str) -> String {
 
 fn invite_line(name: Option<&str>, rejected: bool, waiting: bool) -> String {
     match (name, rejected, waiting) {
-        (Some(name), true, _) => format!("{name} couldn't be added."),
-        (None, true, _) => "The Fonso couldn't be added.".into(),
+        (Some(name), true, _) => format!("{name} couldn’t be added."),
+        (None, true, _) => "The Fonso couldn’t be added.".into(),
         (Some(name), false, true) => format!("Inviting {name} · {WAITING_FOR_HUB}"),
         (None, false, true) => WAITING_FOR_HUB.into(),
         (Some(name), false, false) => format!("Inviting {name}…"),
@@ -455,7 +455,7 @@ fn invite_line(name: Option<&str>, rejected: bool, waiting: bool) -> String {
     }
 }
 
-const LEAVE_REFUSED: &str = "Couldn't leave the room.";
+const LEAVE_REFUSED: &str = "Couldn’t leave the room.";
 
 fn membership_delivery(
     kind: &PendingWriteKind,

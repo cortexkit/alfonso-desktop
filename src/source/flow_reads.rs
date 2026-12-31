@@ -46,6 +46,7 @@ pub(crate) use extra::override_persona;
 #[cfg(test)]
 tests_in! { source: mod freshness_tests; }
 mod link;
+pub(crate) mod restore;
 #[cfg(test)]
 tests_in! { source: mod made_of_tests; }
 #[cfg(test)]
@@ -61,6 +62,8 @@ pub(crate) struct Demand {
     /// scope, for its list or the Flow details beside it, and the Fonso
     /// shown in each group’s Flows pane, Automations page, or retirement review.
     overviews: BTreeSet<Scope>,
+    /// The Automations place shows the local restore review on its list tab.
+    restore: bool,
     detail: Option<String>,
     templates: bool,
     /// The Fonsos whose persona’s flow list is read: the owner of
@@ -110,6 +113,7 @@ impl Demand {
                 Self {
                     detail: union.detail.or(next.detail),
                     templates: union.templates || next.templates,
+                    restore: union.restore || next.restore,
                     ..union
                 }
             })
@@ -182,6 +186,12 @@ impl Demand {
                         continue;
                     }
                     list |= demand.add_list(s, &scope, removed);
+                    if group.is_none() && s.view_of(which).id == rules::SAVED_PLACE_ID {
+                        demand.restore = demand.overviews.contains(&scope);
+                        for wanted in demand.there.values_mut() {
+                            wanted.restore |= wanted.overviews.contains(&scope);
+                        }
+                    }
                 }
                 Component::FlowDetails => {
                     details = true;
@@ -438,9 +448,16 @@ impl Live {
         self.follow_list_scopes(data, &shown);
         let consumer = self.consumer.get().cloned();
         let Some(call) = self.flow_link() else {
+            self.restore_here(data, None, false);
             return;
         };
         follow_link(data, &call);
+        if self.restore_here(data, shown.restore.then_some(&call), shown.restore) {
+            let held = crate::shown::Shown::quiet(&mut data.flows);
+            for scope in &shown.overviews {
+                held.reread_after_restore(scope);
+            }
+        }
         let first = data.first_reads.needs_call(Automations);
         if shown.overviews.is_empty() && !first {
             return;
@@ -596,6 +613,14 @@ impl Live {
                             return;
                         }
                         let read = matches!(event, SnapshotEvent::Read(_));
+                        if matches!(
+                            event,
+                            SnapshotEvent::Notice(..)
+                                | SnapshotEvent::Versioned(..)
+                                | SnapshotEvent::Hint(..)
+                        ) {
+                            restore::overview_changed(data, None);
+                        }
                         let held = if data.flows.snapshot_changes(&scope, &event) {
                             &mut *data.flows
                         } else {

@@ -214,6 +214,9 @@ pub(crate) struct Driver {
     held: BTreeMap<u64, Held>,
     /// Completions waiting for the next poll, which alone acts on them.
     staged: Vec<Staged>,
+    // The receipt belongs to the press even if its window no longer shows
+    // the review by the time the connection answers.
+    submitted: BTreeMap<u64, AnswerSpeech>,
     /// Card reads that ended, waiting for the next poll in the same way.
     reads: Vec<recover::StagedRead>,
     /// Each answer handed to the connection whose card's slot still holds
@@ -403,7 +406,22 @@ struct Attempt {
     id: u64,
     stage: Stage,
     decision: Option<Decision>,
-    spoke_wait: bool,
+}
+
+struct AnswerSpeech {
+    window: u64,
+    label: String,
+    waiting_at: Option<i64>,
+}
+
+impl AnswerSpeech {
+    fn new(window: u64, label: String, now: i64) -> Self {
+        Self {
+            window,
+            label,
+            waiting_at: Some(now.saturating_add(1_000)),
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1099,6 +1117,24 @@ fn work(s: &mut App, now: i64) -> Vec<u64> {
     let mut speech = Vec::new();
     let mut queue: std::collections::VecDeque<Staged> = std::mem::take(&mut driver.staged).into();
     while let Some(staged) = queue.pop_front() {
+        if matches!(
+            staged.completion,
+            Completion::Answered(..) | Completion::Dropped
+        ) && let Some(said) = driver.submitted.remove(&staged.attempt)
+        {
+            let words = match &staged.completion {
+                Completion::Answered(AnswerOutcome::Accepted, _) => feedback::answered(&said.label),
+                Completion::Answered(AnswerOutcome::NotSent | AnswerOutcome::VaultHeld, _) => {
+                    Status::NotSent.words().to_owned()
+                }
+                Completion::Answered(AnswerOutcome::Refused, _) => {
+                    Status::Refused.words().to_owned()
+                }
+                Completion::Answered(AnswerOutcome::VaultRefused(why), _) => (*why).to_owned(),
+                _ => feedback::ANSWER_UNKNOWN.to_owned(),
+            };
+            speech.push((said.window, words));
+        }
         // The list outlives the review. An accepted answer can reach us
         // without a watch event, even after the person closed the dialog.
         let confirmed = if let Completion::Answered(AnswerOutcome::Accepted, filing) =
@@ -1137,8 +1173,13 @@ fn work(s: &mut App, now: i64) -> Vec<u64> {
                             id: attempt.id,
                             stage: Stage::Sent,
                             decision: attempt.decision,
-                            spoke_wait: false,
                         });
+                        if let Some(decision) = attempt.decision {
+                            let label = answer_label(&held.found.card, decision, &zone);
+                            driver
+                                .submitted
+                                .insert(attempt.id, AnswerSpeech::new(window, label, now));
+                        }
                         recover::follow(
                             &mut driver.recovering,
                             &held.found,
@@ -1205,36 +1246,25 @@ fn work(s: &mut App, now: i64) -> Vec<u64> {
                 held.note.get_or_insert(Note::NotSent);
             }
             (Completion::Answered(AnswerOutcome::Accepted, _), _) => {
-                if let Some(decision) = attempt.decision {
-                    speech.push((
-                        window,
-                        feedback::answered(&answer_label(&held.found.card, decision, &zone)),
-                    ));
-                }
                 if confirmed {
                     accepted.push(window);
                 }
             }
             (Completion::Answered(AnswerOutcome::NotSent, _), _) => {
                 held.note = Some(Note::NotSent);
-                speech.push((window, feedback::answer_refused(Status::NotSent.words())));
             }
             (Completion::Answered(AnswerOutcome::Refused, _), _) => {
                 held.note = Some(Note::Refused);
-                speech.push((window, feedback::answer_refused(Status::Refused.words())));
             }
             (Completion::Answered(AnswerOutcome::VaultRefused(why), _), _) => {
                 held.note = Some(Note::VaultRefused(why));
-                speech.push((window, feedback::answer_refused(why)));
             }
             (Completion::Answered(AnswerOutcome::VaultHeld, _), _) => {
                 held.note = Some(Note::VaultHeld);
             }
             // The card's slot says what became of an answer that may have
             // arrived.
-            (Completion::Answered(AnswerOutcome::Unknown, _), _) => {
-                speech.push((window, feedback::ANSWER_UNKNOWN.to_owned()));
-            }
+            (Completion::Answered(AnswerOutcome::Unknown, _), _) => {}
             (Completion::Dropped, _) => {}
             // A signature only ever comes for an attempt still signing.
             (Completion::Signed(_), Stage::Reading | Stage::Sent) => {}
@@ -1279,13 +1309,6 @@ fn work(s: &mut App, now: i64) -> Vec<u64> {
         .as_ref()
         .is_some_and(|ticket| keys.registration.local_read_out(ticket));
     for (&window, held) in &mut driver.held {
-        if let Some(attempt) = &mut held.attempt
-            && attempt.stage == Stage::Sent
-            && !attempt.spoke_wait
-        {
-            attempt.spoke_wait = true;
-            speech.push((window, feedback::ANSWER_WAITING.to_owned()));
-        }
         held.refresh(&mut driver.rules, &current, window);
         // An answer from before the start may stand for this card, which only
         // the registered key can tell. While that is being read, neither
@@ -1401,7 +1424,22 @@ fn work(s: &mut App, now: i64) -> Vec<u64> {
         }
         changed
     });
-    match driver.rules.next_boundary(&data.approvals, now) {
+    let mut next = driver.rules.next_boundary(&data.approvals, now);
+    driver.submitted.retain(|_, said| {
+        if s.windows.numbered_id(said.window).is_none() {
+            return false;
+        }
+        if let Some(at) = said.waiting_at {
+            if at <= now {
+                speech.push((said.window, feedback::ANSWER_WAITING.to_owned()));
+                said.waiting_at = None;
+            } else {
+                next = Some(next.map_or(at, |boundary| boundary.min(at)));
+            }
+        }
+        true
+    });
+    match next {
         None => driver.timer = None,
         Some(at)
             if driver
@@ -2031,7 +2069,6 @@ fn spend(s: &mut App, window: WindowId, press: GrantPress, by: By<'_>, at: Insta
                     id: attempt,
                     stage: Stage::Reading,
                     decision: Some(row.decision),
-                    spoke_wait: false,
                 });
                 return;
             }
@@ -2040,7 +2077,6 @@ fn spend(s: &mut App, window: WindowId, press: GrantPress, by: By<'_>, at: Insta
                 id: attempt,
                 stage: Stage::Signing,
                 decision: Some(row.decision),
-                spoke_wait: false,
             });
             return;
         }
@@ -2057,8 +2093,11 @@ fn spend(s: &mut App, window: WindowId, press: GrantPress, by: By<'_>, at: Insta
         id: attempt,
         stage: Stage::Sent,
         decision: Some(row.decision),
-        spoke_wait: false,
     });
+    let label = answer_label(&held.found.card, row.decision, &zone);
+    driver
+        .submitted
+        .insert(attempt, AnswerSpeech::new(press.window, label, now));
     held.note = None;
     held.clear_rows();
     recover::follow(

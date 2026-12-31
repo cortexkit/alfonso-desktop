@@ -78,11 +78,11 @@ pub(in crate::panes) const REOPEN: &str = "Reopen the proposal to review it agai
 const CLOSED: &str = "This proposal is closed.";
 const WAITING: &str = "Waiting for the answer…";
 const UNCONFIRMED: &str =
-    "The hire hasn't been confirmed. Check the list of Fonsos before trying again.";
+    "The hire hasn’t been confirmed. Check the list of Fonsos before trying again.";
 /// Said instead of [`UNCONFIRMED`] after a decline, and after either answer to
 /// a proposed retirement: neither is a hire.
 const ANSWER_UNCONFIRMED: &str =
-    "Your answer hasn't been confirmed. Check the list of Fonsos before trying again.";
+    "Your answer hasn’t been confirmed. Check the list of Fonsos before trying again.";
 const READING: &str = alfonso_core::panes::room::READING;
 /// What a paired proposal's card and its changed form call the computer that
 /// filed the proposal while the computer list gives no name for it.
@@ -2029,7 +2029,7 @@ fn paired_rows(
             } else {
                 "project"
             };
-            format!("This {target} isn't available on {computer}.")
+            format!("This {target} isn’t available on {computer}.")
         };
     }
     // The local rows don't show a workspace folder; the paired list can
@@ -2901,7 +2901,7 @@ mod tests {
         let failed = rows(&proposed, Some(&reads));
         assert_eq!(
             fact_value(&failed, rules::IN),
-            Some("This project isn't available on Workshop.")
+            Some("This project isn’t available on Workshop.")
         );
         assert_eq!(
             fact_value(&failed, hire_rules::STARTS_IN),

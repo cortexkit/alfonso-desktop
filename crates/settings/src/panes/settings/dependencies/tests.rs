@@ -146,7 +146,7 @@ fn an_unmet_group_greys_its_rows_with_one_line_under_its_heading() {
     assert_eq!(needs.lines("/archive~1sync"), [words::NEEDS_A_MODULE]);
     assert_eq!(
         words::NEEDS_A_MODULE,
-        "Needs a module that isn't installed."
+        "Needs a module that isn’t installed."
     );
     assert!(
         needs.lines("/archive~1sync/enabled").is_empty(),
@@ -199,7 +199,7 @@ fn a_setting_not_on_this_system_names_the_systems_it_applies_on() {
     );
     assert_eq!(
         words::applies_only_on(&["freebsd"]),
-        "Doesn't apply on this computer."
+        "Doesn’t apply on this computer."
     );
     assert_eq!(words::applies_only_on(&[]), words::NOT_ON_THIS_COMPUTER);
 

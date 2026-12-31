@@ -24,6 +24,7 @@ use crate::{
 
 mod controls;
 mod glyphs;
+pub(crate) mod restore;
 mod rows;
 pub(crate) mod scenes;
 pub(super) mod templates;
@@ -44,6 +45,7 @@ pub(crate) struct State {
     pub template_query: TextEdit,
     pub search_scene: bool,
     end: Rc<RefCell<Option<RemovedEnd>>>,
+    restore: restore::Window,
 }
 
 #[derive(PartialEq, Eq, Clone)]
@@ -283,17 +285,64 @@ pub fn pane(s: &InWindow, pane: u64, agent: Option<&Agent>) -> Option<Drawn> {
     let group = agent.map(|agent| agent.id.as_str());
     let held = &s.data.flows;
     let scope = scope_of(held, group);
+    let sources = sources(s, &scope);
+    let damaged: Vec<_> = sources
+        .list
+        .iter()
+        .filter_map(|source| source.held.overview_damage.get(&scope))
+        .collect();
+    let templates = group.is_none() && held.tab == Tab::Templates;
+    let has_values = if templates {
+        held.templates.as_ref().is_some_and(Result::is_ok)
+    } else {
+        sources
+            .list
+            .iter()
+            .any(|source| source.held.lists.get(&scope).is_some_and(Result::is_ok))
+    };
+    let notices = || {
+        damaged
+            .iter()
+            .map(|damage| super::damaged_notice(s, pane, "Automations", damage, has_values))
+    };
     // Whether a pane in a group shows its search and state filter; none for
     // the place's list, which always does.
     let narrowing = group.map(|_| narrows(pane));
-    let (body, count) = if group.is_none() && held.tab == Tab::Templates {
-        (templates::list(s, pane), None)
+    let cards = || {
+        if templates || group.is_some() || s.view().id != rules::SAVED_PLACE_ID {
+            Vec::new()
+        } else {
+            restore::cards(s, pane, &sources, &scope)
+        }
+    };
+    let (body, count) = if !damaged.is_empty() && !has_values {
+        (
+            viewport(pane, list_key(pane))
+                .child(col().w_full().children(cards()).children(notices())),
+            None,
+        )
+    } else if templates {
+        let body = templates::list(s, pane);
+        if damaged.is_empty() {
+            (body, None)
+        } else {
+            (
+                col().grow(1.).min_h(0.).children(notices()).child(body),
+                None,
+            )
+        }
     } else {
         match listed(s, s.id(), pane, group) {
-            Err(reason) => (
-                col().px(GUTTER).child(note(reason.words(), &s.palette)),
-                None,
-            ),
+            Err(reason) => {
+                let cards = cards();
+                let note = col().px(GUTTER).child(note(reason.words(), &s.palette));
+                let body = if cards.is_empty() {
+                    note
+                } else {
+                    viewport(pane, list_key(pane)).child(col().w_full().children(cards).child(note))
+                };
+                (body, None)
+            }
             Ok(list) => {
                 let count = Some(list.count.to_string());
                 let end = list
@@ -317,41 +366,51 @@ pub fn pane(s: &InWindow, pane: u64, agent: Option<&Agent>) -> Option<Drawn> {
                     [2. * GUTTER, 12. + 8. + others * ROW_ESTIMATE],
                 );
                 let listed_for = scope.clone();
-                let body = viewport(pane, list_key(pane)).child(
+                let rows = col()
+                    .w_full()
+                    .px(GUTTER)
+                    .pb(S12)
+                    .growth(GrowthSpec::default())
+                    .virtual_rows(
+                        items.len(),
+                        ROW_ESTIMATE,
+                        move |_: &App, i| slot(pane, &keys[i]).into(),
+                        move |s: &App, i| {
+                            col().w_full().pb(S8).child(rows::draw(
+                                s,
+                                pane,
+                                &listed_for,
+                                &items[i],
+                                groups,
+                                room,
+                            ))
+                        },
+                    )
+                    // The rows change too when the pane moves to another
+                    // group's Alfonso, or grows or shrinks past the
+                    // height that shows its search and state filter.
+                    .virtual_rows_version((
+                        Shown::version(&s.data.flows),
+                        ShownBy::version(&s.data.flows_there),
+                        Shown::version(&s.data.flow_computers),
+                        Shown::version(&s.panes.flow_details),
+                        Shown::version(&s.window().panes.flows),
+                        s.fleet_model().now,
+                        &scope,
+                        narrowing,
+                    ));
+                let cards = cards();
+                let content = if damaged.is_empty() && cards.is_empty() {
+                    rows
+                } else {
                     col()
                         .w_full()
-                        .px(GUTTER)
-                        .pb(S12)
-                        .growth(GrowthSpec::default())
-                        .virtual_rows(
-                            items.len(),
-                            ROW_ESTIMATE,
-                            move |_: &App, i| slot(pane, &keys[i]).into(),
-                            move |s: &App, i| {
-                                col().w_full().pb(S8).child(rows::draw(
-                                    s,
-                                    pane,
-                                    &listed_for,
-                                    &items[i],
-                                    groups,
-                                    room,
-                                ))
-                            },
-                        )
-                        // The rows change too when the pane moves to another
-                        // group's Alfonso, or grows or shrinks past the
-                        // height that shows its search and state filter.
-                        .virtual_rows_version((
-                            Shown::version(&s.data.flows),
-                            ShownBy::version(&s.data.flows_there),
-                            Shown::version(&s.data.flow_computers),
-                            Shown::version(&s.panes.flow_details),
-                            Shown::version(&s.window().panes.flows),
-                            s.fleet_model().now,
-                            &scope,
-                            narrowing,
-                        )),
-                );
+                        .min_w(0.)
+                        .children(cards)
+                        .children(notices())
+                        .child(rows)
+                };
+                let body = viewport(pane, list_key(pane)).child(content);
                 (watch_end(s, pane, &scope, body, end), count)
             }
         }
@@ -373,6 +432,17 @@ pub fn pane(s: &InWindow, pane: u64, agent: Option<&Agent>) -> Option<Drawn> {
         count,
         bare: false,
         trailing: None,
+    })
+}
+
+pub(super) fn local_damage(s: &App, which: impl Which, pane: u64) -> bool {
+    let scope = scope_of(&s.data.flows, group_of(s, which, pane));
+    sources(s, &scope).list.iter().any(|source| {
+        source
+            .held
+            .overview_damage
+            .get(&scope)
+            .is_some_and(alfonso_core::wire::DamagedRead::is_local)
     })
 }
 

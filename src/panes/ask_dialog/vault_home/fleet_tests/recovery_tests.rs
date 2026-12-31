@@ -34,7 +34,7 @@ type Asked = Rc<RefCell<Vec<(Value, Option<Reply>)>>>;
 
 /// What a list declared before this app asked for fleet cards to be listed,
 /// written out: such a list hides them.
-const HIDING: [&str; 20] = [
+const HIDING: [&str; 21] = [
     "option-group",
     "secret-use-approval",
     "sandbox-escape-approval",
@@ -54,12 +54,13 @@ const HIDING: [&str; 20] = [
     "served-time",
     "secret-rule-port",
     "folder-choice",
+    "grant-card-batch-64",
     "option-grant",
 ];
 
 /// What the app's own list declares while it answers fleet cards, written
 /// out.
-const DECLARING: [&str; 26] = [
+const DECLARING: [&str; 27] = [
     "option-group",
     "secret-use-approval",
     "sandbox-escape-approval",
@@ -85,6 +86,7 @@ const DECLARING: [&str; 26] = [
     "secret-sign-in",
     "secret-program-input",
     "folder-choice",
+    "grant-card-batch-64",
     "option-grant",
 ];
 

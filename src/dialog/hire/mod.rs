@@ -1954,7 +1954,7 @@ fn finish_check(
         if check.retry {
             reads.restore_folders(&mut held.form);
             if let Some(computer) = &there.name {
-                press.retry_note = Some(format!("Couldn't read the folders on {computer}."));
+                press.retry_note = Some(format!("Couldn’t read the folders on {computer}."));
             }
         } else {
             held.form.set_paired_folders(PairedFolderRead::Unread);

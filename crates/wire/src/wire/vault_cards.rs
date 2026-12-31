@@ -22,9 +22,9 @@ pub use access::{Access, AccessGrant, AccessKind, AccessPrincipal, GrantKind};
 pub(super) use access::{FEATURE as ACCESS_FEATURE, access_approve_request};
 
 /// Why an approval card this app can't read here can only be declined here.
-pub const UNREADABLE: &str = "This approval can't be read here, so it can only be declined.";
+pub const UNREADABLE: &str = "This approval can’t be read here, so it can only be declined.";
 const MISMATCH: &str =
-    "This approval doesn't match what the vault asked, so it can only be declined.";
+    "This approval doesn’t match what the vault asked, so it can only be declined.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StatementVersion {
@@ -669,7 +669,7 @@ impl ApprovalError {
         Self {
             code: Some(code.into()),
             message: match code {
-                "not_found" => "The vault isn't taking approvals from this app.",
+                "not_found" => "The vault isn’t taking approvals from this app.",
                 _ => "The vault refused this approval.",
             }
             .into(),
@@ -713,7 +713,7 @@ impl ApprovalError {
     fn unreadable() -> Self {
         Self {
             code: None,
-            message: "The vault's reply couldn't be read. Nothing was confirmed.".into(),
+            message: "The vault’s reply couldn’t be read. Nothing was confirmed.".into(),
             confirmation: None,
         }
     }
@@ -3160,7 +3160,7 @@ mod tests {
             if code == "not_found" {
                 assert_eq!(
                     error.message,
-                    "The vault isn't taking approvals from this app."
+                    "The vault isn’t taking approvals from this app."
                 );
             } else if code == "approval_invalid" {
                 assert_eq!(error.message, "The vault refused this approval.");

@@ -538,7 +538,7 @@ fn all_twenty_seven_recordings_match_readme_end_to_end() {
 #[test]
 fn all_five_continue_recordings_match_their_outcomes() {
     let all: Vec<Recording> =
-        serde_json::from_str(fixture!("github-bot-create-json-v1.1-pretag/samples.json")).unwrap();
+        serde_json::from_str(fixture!("github-bot-create-json-v1.1/samples.json")).unwrap();
     let expected = [
         ("continue-pending", true, None),
         ("continue-installed", false, None),
@@ -659,10 +659,8 @@ fn the_first_matching_refusal_rule_decides_whether_a_slug_is_saved() {
 #[test]
 fn the_five_notice_retry_recordings_are_one_terminal_line_each() {
     use relay_retry::{Outcome, Reader};
-    let rows: Vec<Recording> = serde_json::from_str(fixture!(
-        "github-bot-relay-retry-json-v1-pretag/samples.json"
-    ))
-    .unwrap();
+    let rows: Vec<Recording> =
+        serde_json::from_str(fixture!("github-bot-relay-retry-json-v1/samples.json")).unwrap();
     let expected = [
         ("success", Outcome::Done),
         (

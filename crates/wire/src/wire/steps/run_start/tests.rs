@@ -297,7 +297,7 @@ fn a_reply_id_the_feed_contradicts_or_this_app_cant_read_opens_nothing() {
     let calls = [
         (
             "call-a",
-            Reference::Unreadable("a reply_mid that isn't a message id"),
+            Reference::Unreadable("a reply_mid that isn’t a message id"),
         ),
         later,
     ];
@@ -307,7 +307,7 @@ fn a_reply_id_the_feed_contradicts_or_this_app_cant_read_opens_nothing() {
         later,
         (
             "call-c",
-            Reference::Unreadable("a reply_mid that isn't a message id"),
+            Reference::Unreadable("a reply_mid that isn’t a message id"),
         ),
     ];
     assert_eq!(start_by_replies(&steps, &calls).as_deref(), Some("reply-b"));

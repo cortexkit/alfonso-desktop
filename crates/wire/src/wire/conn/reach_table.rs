@@ -295,6 +295,8 @@ expected_reach! {
         BasalFlowDisable,
         BasalFlowEnable,
         BasalFlowTemplates,
+        BasalFlowRestoreStatus,
+        BasalFlowRestoreResume,
     ],
     (Reach::ThisComputer, None, false) => [
         MailAssignmentsRead,
@@ -586,6 +588,7 @@ expected_reach! {
         McDreamerRun,
         McSessionsPage,
         ColliculusEngines,
+        ColliculusPrepare,
         ColliculusContextForAgent,
         ColliculusUploadBegin,
         ColliculusUploadAppend,

@@ -108,6 +108,32 @@ fn offered_toggle(detail: &DetailView<'_>) -> Option<flows::Toggle> {
 }
 
 #[test]
+fn flows_held_by_restore_show_the_service_reason_instead_of_paused_by_and_offer_no_resume() {
+    let mut overview: Value =
+        serde_json::from_str(fixture!("restore-rows-v1-pretag/overview.json")).unwrap();
+    let full: Value =
+        serde_json::from_str(fixture!("restore-rows-v1-pretag/details.json")).unwrap();
+    let id = full["flow_id"].as_str().unwrap();
+    let mut held = Flows::default();
+    // A held row can't offer Resume even if an inconsistent action list names it.
+    overview["flows"][0]["allowed_actions"] = json!(["resume"]);
+    let wrapped = json!({"result": overview});
+    held.apply_list(None, flows::overview_reply(wrapped.to_string().as_bytes()));
+    held.apply_details(id.into(), flows::details(&full));
+    pick(&mut held, id.into());
+    let model = Model::sample(0);
+    let details = view(&held, &model);
+    assert_eq!(
+        fact(&details, "State"),
+        Some("Off since this computer was brought back")
+    );
+    assert_eq!(fact(&details, "Why"), full["disabled"]["reason"].as_str());
+    assert_eq!(fact(&details, "Paused by"), None);
+    assert_eq!(offered_toggle(&details), None);
+    assert_eq!(details.flow.disabled_code.as_deref(), Some("restored"));
+}
+
+#[test]
 fn flows_history_uses_the_producer_reason_for_an_unknown_cause_and_needs_a_reason() {
     let reply: Value =
         serde_json::from_str(fixture!("flows-causes-v1-pretag4/phone-undo-reminder.json")).unwrap();
@@ -271,6 +297,31 @@ fn recorded_moved_flows_keep_the_reason_and_only_wait_when_approval_is_pending()
         assert_eq!(fact(&detail, "Why"), Some(why));
         assert_eq!(fact(&detail, "Paused by"), None);
     }
+}
+
+/// The producer's recording of such a row comes later; its three members are
+/// put here into a recorded row of an automation that somebody paused.
+#[test]
+fn an_automation_that_a_restore_switched_off_was_paused_by_nobody() {
+    let recorded: Value =
+        serde_json::from_str(fixture!("restore-resume-v1-pretag/no-request.json")).unwrap();
+    let mut row = recorded["details"].clone();
+    let model = Model::sample(0);
+    let sentence =
+        "This automation was brought back from a backup and stays off until it's resumed.";
+    for (reason, why) in [
+        (json!(sentence), sentence),
+        (Value::Null, "It was brought back from a backup"),
+    ] {
+        row["disabled"] = json!({"by": "restore", "code": "restored", "reason": reason});
+        let held = show_recorded_row(&row);
+        let detail = view(&held, &model);
+        assert_eq!(fact(&detail, "Why"), Some(why));
+        assert_eq!(fact(&detail, "Paused by"), None);
+    }
+    row["disabled"] = json!({"by": "operator", "reason": "pause by operator"});
+    let held = show_recorded_row(&row);
+    assert_eq!(fact(&view(&held, &model), "Paused by"), Some("You"));
 }
 
 #[test]

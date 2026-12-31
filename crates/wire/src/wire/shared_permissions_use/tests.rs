@@ -11,7 +11,7 @@ use subc_protocol::{ErrorBody, RouteTarget};
 #[tokio::test]
 async fn computers_shared_permissions_replays_every_recorded_answer() {
     let vectors: Value = serde_json::from_str(include_str!(
-        "../../../../../fixtures/shared-permissions-use-v1-pretag/cases.json"
+        "../../../../../fixtures/shared-permissions-use-v1/cases.json"
     ))
     .unwrap();
     assert_eq!(vectors["caller"], "direct");
@@ -87,7 +87,7 @@ async fn computers_shared_permissions_replays_every_recorded_answer() {
 fn computers_shared_permissions_health_uses_only_the_current_local_cause() {
     let rows = |module: &str, code: &str, probe: u64| {
         let vectors: Value = serde_json::from_str(include_str!(
-            "../../../../../fixtures/start-anew-v1-pretag/cases.json"
+            "../../../../../fixtures/start-anew-v2/cases.json"
         ))
         .unwrap();
         let mut report = vectors["cases"][0]["health"].clone();

@@ -643,7 +643,7 @@ fn long(s: &mut App) {
     let properties = json!({
         "longest_output_limits": column(
             "The longest output a single answer may run to before it is cut off",
-            "Maximum output tokens for each answer, counted the way the model's own provider counts them",
+            "Maximum output tokens for each answer, counted the way the model’s own provider counts them",
             json!({"type": "integer", "minimum": 0, "maximum": 2_000_000, "default": 1_500_000})
         ),
         "longest_wording_modes": column(

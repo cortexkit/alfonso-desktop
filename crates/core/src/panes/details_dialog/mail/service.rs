@@ -391,6 +391,9 @@ pub fn check(
             },
             None => SignIn::Removed,
         }),
+        wire::StateCode::SignInNeeded if s.credential_id.is_none() => {
+            Status::SignInNeeded(SignIn::Removed)
+        }
         wire::StateCode::LimitReached if provider == Source::Gmail => Status::LimitReached {
             resumes: s.retry_at_ms,
         },
@@ -400,7 +403,14 @@ pub fn check(
             Status::FonsoElsewhere(names.computer(id))
         }),
         wire::StateCode::PermissionMissing if provider == Source::AppleMail => {
-            Status::PermissionMissing
+            use super::PermissionState;
+            use crate::wire::permission_setup::mail::PERMISSION;
+            let state = match (s.permission.as_deref(), s.permission_state.as_deref()) {
+                (Some(PERMISSION), Some("not_requested")) => Some(PermissionState::NotRequested),
+                (Some(PERMISSION), Some("denied")) => Some(PermissionState::Denied),
+                _ => None,
+            };
+            Status::PermissionMissing(state)
         }
         wire::StateCode::TooOld => Status::TooOld,
         wire::StateCode::ClockWrong => Status::ClockWrong,

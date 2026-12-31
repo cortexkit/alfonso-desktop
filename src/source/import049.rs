@@ -277,11 +277,14 @@ impl Held {
         self.scan_after != self.imports && !self.starting && self.running().is_none()
     }
 
-    /// After an import that brought no chat, the scan held offers just what
-    /// there is, and the person can go back to it at once.
+    /// After an import that took no chat, the scan held offers just what
+    /// there is, and the person can go back to it at once. A row that stopped
+    /// after its Fonso was made has taken its chat, too.
     fn keep_scan_if_no_chat_came(&mut self) {
         let came = |run: &Run| {
-            (run.rows.iter()).any(|row| row.kind == RowKind::Chat && row.state == RowState::Done)
+            (run.rows.iter()).any(|row| {
+                row.kind == RowKind::Chat && (row.state == RowState::Done || row.agent_id.is_some())
+            })
         };
         if !self.followed.run.as_ref().is_some_and(came) {
             self.scan_after = self.imports;
@@ -589,6 +592,12 @@ fn ready<T>(future: impl std::future::Future<Output = T>) -> T {
         Poll::Ready(value) => value,
         Poll::Pending => panic!("a recorded call answers at once"),
     }
+}
+
+/// The scan held is from before an import that this app didn't see, so the
+/// first page has it read anew.
+pub(crate) fn scan_is_old(s: &mut App) {
+    Shown::quiet(&mut s.data.import049).outdated();
 }
 
 /// Reads Magic Context's scan, every page of it.

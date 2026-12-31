@@ -233,7 +233,6 @@ pub fn pane(s: &InWindow, pane: u64) -> Option<Drawn> {
     let now = at(s);
     let frame = rules::frame(held, now.offset().fix().local_minus_utc());
     let names = spend::Names::of(&s.data.fleet).with_listed(s.data.projects.registry.as_ref());
-    let trail = frame.show_trail.then(|| trail(pane, held, &names, p));
     if held.tab == Tab::Runs {
         return Some(runs::pane(s, pane, frame));
     }
@@ -241,36 +240,53 @@ pub fn pane(s: &InWindow, pane: u64) -> Option<Drawn> {
         return Some(budgets::pane(s, pane, frame));
     }
     let waiting = super::first_picture::analytics_body(s, pane);
-    let body = waiting.unwrap_or_else(|| match held.tab {
-        Tab::Overview => {
-            let hovered = s
-                .panes
-                .analytics
-                .hovered_bar
-                .filter(|(id, _)| *id == pane)
-                .map(|(_, index)| index);
-            col()
+    let damage = page_damage(s);
+    let trail = (frame.show_trail && damage.is_none_or(|(_, has_values)| has_values))
+        .then(|| trail(pane, held, &names, p));
+    let body = waiting.unwrap_or_else(|| {
+        if let Some((damage, false)) = damage {
+            return super::damaged_notice(s, pane, "Analytics", damage, false);
+        }
+        let values = match held.tab {
+            Tab::Overview => {
+                let hovered = s
+                    .panes
+                    .analytics
+                    .hovered_bar
+                    .filter(|(id, _)| *id == pane)
+                    .map(|(_, index)| index);
+                col()
+                    .w_full()
+                    .min_w(0.)
+                    .gap(S12)
+                    .children(
+                        spend::page_heading(held, &names)
+                            .map(|heading| page_heading(pane, heading, p)),
+                    )
+                    .child(
+                        match spend::overview(held, &names, &s.data.machines(), s.sample(), now) {
+                            Ok(model) => overview::body(s, pane, model, hovered, ring(s, pane), p),
+                            Err(reason) => read_notice(s, pane, &reason),
+                        },
+                    )
+            }
+            Tab::Explore => explore::body(
+                s,
+                pane,
+                spend::explore(held, &names, &s.data.machines(), s.sample()),
+            ),
+            Tab::Plans => plans::body(s, pane),
+            Tab::Scores => scores::body(s, pane, now),
+            Tab::Runs | Tab::Budgets => unreachable!("drawn above"),
+        };
+        match damage {
+            Some((damage, _)) => col()
                 .w_full()
                 .min_w(0.)
-                .gap(S12)
-                .children(
-                    spend::page_heading(held, &names).map(|heading| page_heading(pane, heading, p)),
-                )
-                .child(
-                    match spend::overview(held, &names, &s.data.machines(), s.sample(), now) {
-                        Ok(model) => overview::body(s, pane, model, hovered, ring(s, pane), p),
-                        Err(reason) => read_notice(s, pane, &reason),
-                    },
-                )
+                .child(super::damaged_notice(s, pane, "Analytics", damage, true))
+                .child(values),
+            None => values,
         }
-        Tab::Explore => explore::body(
-            s,
-            pane,
-            spend::explore(held, &names, &s.data.machines(), s.sample()),
-        ),
-        Tab::Plans => plans::body(s, pane),
-        Tab::Scores => scores::body(s, pane, now),
-        Tab::Runs | Tab::Budgets => unreachable!("drawn above"),
     });
     let content = col()
         .w_full()
@@ -307,6 +323,15 @@ pub fn pane(s: &InWindow, pane: u64) -> Option<Drawn> {
         recessed: true,
         column: None,
     })
+}
+
+pub(super) fn page_damage(s: &App) -> Option<(&alfonso_core::wire::DamagedRead, bool)> {
+    let held = &s.data.analytics;
+    if held.tab == Tab::Plans {
+        held.plans_damage()
+    } else {
+        spend::damaged(held)
+    }
 }
 
 pub(super) fn opening_ready(s: &App, window: WindowId, tab: Tab) -> bool {

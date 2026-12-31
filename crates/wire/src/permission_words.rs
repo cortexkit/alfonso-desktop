@@ -166,8 +166,8 @@ pub struct Unreviewable {
 }
 
 const UNREVIEWABLE: Unreviewable = Unreviewable {
-    title: "This permission can't be verified",
-    body: "This app can't read every action in the request.",
+    title: "This permission can’t be verified",
+    body: "This app can’t read every action in the request.",
 };
 
 /// A missing review or an unreadable date leaves no permission rows to show.

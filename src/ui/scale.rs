@@ -78,6 +78,9 @@ pub(crate) const COMPUTER_PROGRAM_GAP: f32 = 3.;
 pub(crate) const PROGRAM_NOTE: TextStyle = TextStyle::new(12.5, REGULAR).lh(12.5 * LINE_HEIGHT);
 pub(crate) const PROGRAM_BADGE: TextStyle = TextStyle::new(12., REGULAR).lh(12. * LINE_HEIGHT);
 pub(crate) const PROGRAM_SIDE: TextStyle = TextStyle::new(11., REGULAR).lh(11. * LINE_HEIGHT);
+/// The question after a restore, on the page Automations.
+pub(crate) const FLOW_RESTORE_TEXT: TextStyle = TextStyle::new(13., REGULAR).lh(13. * LINE_HEIGHT);
+pub(crate) const FLOW_RESTORE_NOTE: TextStyle = TextStyle::new(12., REGULAR).lh(12. * LINE_HEIGHT);
 /// Prose: chat, dialogs and documents.
 pub const BODY: TextStyle = TextStyle::new(13., REGULAR).lh(18.);
 /// The two centred lines that stand in for an incomplete page of chat.
@@ -86,6 +89,11 @@ pub(crate) const HISTORY_NOTE: TextStyle = TextStyle::new(13., REGULAR);
 pub(crate) const HISTORY_INSET: f32 = 20.;
 /// Maximum line width of a notice that stands in place of the chat history.
 pub(crate) const CHAT_NOTICE_WIDTH: f32 = 480.;
+/// A paragraph that stands in place of a page whose data can't be read.
+pub(crate) const DAMAGED_NOTICE_TEXT: TextStyle = TextStyle::new(13., REGULAR).lh(19.);
+pub(crate) const DAMAGED_NOTICE_WIDTH: f32 = 420.;
+pub(crate) const DAMAGED_NOTICE_TOP: f32 = 76.;
+pub(crate) const DAMAGED_NOTICE_MAX_TOP: f32 = 88.;
 /// A refusal printed below the chat's message box.
 pub(crate) const CHAT_BOX_NOTE: TextStyle = TextStyle::new(12., REGULAR).lh(12. * LINE_HEIGHT);
 pub(crate) const CHAT_BOX_NOTE_INSET: f32 = 14.;

@@ -108,7 +108,7 @@ impl ReleaseFolder {
             let (packages, digest) = if private {
                 let fields: CheckedPreviewFields = result_of(bytes)?;
                 if !fields.expect_matched {
-                    return Err("the prepared files weren't confirmed".into());
+                    return Err("the prepared files weren’t confirmed".into());
                 }
                 (fields.packages, fields.release_digest)
             } else {

@@ -33,7 +33,7 @@ fn overview_asks_once_until_due_and_never_while_hidden() {
         held.reports.apply(
             ask,
             Err(ledger::Failure::Transport(
-                "Spending Tracker can't split by that yet.".into(),
+                "Spending Tracker can’t split by that yet.".into(),
             )),
         );
     }
@@ -177,7 +177,7 @@ fn a_dimension_pick_closes_the_menu_and_asks_once_for_the_new_pair() {
     assert!(
         top_of(
             &rt,
-            "Spending Tracker can't split by Fonso and project folder together."
+            "Spending Tracker can’t split by Fonso and project folder together."
         )
         .is_some()
     );

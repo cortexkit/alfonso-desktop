@@ -249,7 +249,7 @@ fn discard_prompt(s: &mut App) {
     let window = s.windows.get_mut(s.windows.first_id());
     if let Some(Dialog::PersonaEditor(editor)) = window.dialog.as_mut() {
         let text = format!(
-            "{}\n\nBefore handing back the review, note which checks you ran and which you couldn't run.",
+            "{}\n\nBefore handing back the review, note which checks you ran and which you couldn’t run.",
             persona_instructions::REVIEWER_PROMPT
         );
         let end = text.len();

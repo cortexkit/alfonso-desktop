@@ -266,7 +266,7 @@ fn file_blocks(
 fn standard_library(reader: &mut Reader<'_>, found: &mut Found, rust: &str) -> Read<()> {
     reader.exact(
         "### In-tree files and directories",
-        "the library's own files",
+        "the library’s own files",
     )?;
     reader.blank()?;
     loop {

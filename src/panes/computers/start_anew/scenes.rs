@@ -11,6 +11,14 @@ pub(crate) const CARD: crate::Scene = ("computers-start-anew", |s| scene(s, Stag
 pub(crate) const QUESTION: crate::Scene = ("computers-start-anew-question", |s| {
     scene(s, Stage::Question)
 });
+pub(crate) const QUESTION_APP_ONLY: crate::Scene = ("computers-start-anew-app-only", |s| {
+    scene(s, Stage::Question);
+    crate::source::verification_words::pictured(&mut s.data, "app_only");
+});
+pub(crate) const QUESTION_PROMPT: crate::Scene = ("computers-start-anew-prompt", |s| {
+    scene(s, Stage::Question);
+    crate::source::verification_words::pictured(&mut s.data, "prompt");
+});
 pub(crate) const AFTER: crate::Scene = ("computers-start-anew-after", |s| scene(s, Stage::After));
 
 enum Stage {
@@ -26,7 +34,7 @@ pub(super) fn catalog(data: &mut Data, supported: bool) {
         json!([])
     };
     let catalog = serde_json::from_value(json!({"generation":1,"modules":[{
-        "module_id":"callosum", "ready":true, "control_ops":[], "roles":[{"role":"management_surface", "operations":operations, "config_schema":{}, "observability":[], "identity_scope":[]}]
+        "module_id":"callosum", "ready":true, "control_ops":[], "confirm_operations":["callosum.start_anew"], "roles":[{"role":"management_surface", "operations":operations, "config_schema":{}, "observability":[], "identity_scope":[]}]
     }]})).unwrap();
     data.sign_ins_transport_epoch = Some(3);
     data.apply_module_names(alfonso_core::wire::health::ModuleNames::from_catalog(
@@ -59,7 +67,7 @@ pub(super) fn health(data: &mut Data, case: &str) {
 
 pub(super) fn recording(id: &str) -> Value {
     let vectors: Value = serde_json::from_str(include_str!(
-        "../../../../fixtures/start-anew-v1-pretag/cases.json"
+        "../../../../fixtures/start-anew-v2/cases.json"
     ))
     .unwrap();
     vectors["cases"]

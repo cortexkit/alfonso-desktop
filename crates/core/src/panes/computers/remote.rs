@@ -671,7 +671,7 @@ pub(crate) fn refusal_words(failure: &Failure, widening: bool) -> String {
             "Another pairing is under way. Try again when it ends.".into()
         }
         Failure::Refused(Refusal::TargetUnavailable) => {
-            "That computer isn't connected for this right now.".into()
+            "That computer isn’t connected for this right now.".into()
         }
         Failure::Refused(Refusal::NotAuthorized) => concat!(
             crate::module_name!(CALLOSUM),
@@ -818,7 +818,7 @@ mod tests {
     /// words stay as they were.
     #[test]
     fn a_missing_confirmation_shows_callosums_sentence() {
-        let said = "You declined a moment ago, so this computer didn't ask again. Try again in 5 \
+        let said = "You declined a moment ago, so this computer didn’t ask again. Try again in 5 \
                     seconds. No change was made.";
         for widening in [true, false] {
             assert_eq!(
@@ -883,7 +883,7 @@ mod tests {
                 names
             )
             .as_deref(),
-            Some("That computer isn't connected for this right now.")
+            Some("That computer isn’t connected for this right now.")
         );
         let mut state = opened(Some(Ok(WriteReply::Opened(OpenReply {
             attempt_id: "a1".into(),

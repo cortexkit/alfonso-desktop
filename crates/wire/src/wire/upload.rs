@@ -196,6 +196,22 @@ pub fn described(op: Op, name: &str, error: &CallError) -> Failed {
 /// `upload.finish` of a file held for the prompt places nothing.
 fn described_as(op: Op, places: bool, name: &str, error: &CallError) -> Failed {
     match error {
+        // These uploads belong to the outbox, so a caller refusal leaves the
+        // message waiting just as if the upload couldn't reach Occipital.
+        error
+            if matches!(
+                op,
+                Op::OccipitalUploadBegin
+                    | Op::OccipitalUploadChunk
+                    | Op::OccipitalUploadFinish
+                    | Op::OccipitalUploadPlace
+            ) && super::copy_refused::carrier_wait(error) =>
+        {
+            Failed {
+                waits: Some(true),
+                ..Failed::stopped(super::out_of_reach(op.module(), error))
+            }
+        }
         CallError::Module(refusal) => {
             super::log_write_refusal(op.module(), op.name(), refusal);
             let detail = refusal.detail.as_ref();
@@ -654,7 +670,7 @@ async fn send_pieces(
         // there, so a piece it already had is never sent twice.
         if holds.committed as usize <= at {
             return Err(Failed::stopped(format!(
-                "{} took none of {name}'s piece at byte {at}",
+                "{} took none of {name}’s piece at byte {at}",
                 crate::module_names::OCCIPITAL,
             )));
         }
@@ -735,7 +751,7 @@ async fn finish(
         .collect();
     if !missing.is_empty() {
         return Err(Failed::stopped(format!(
-            "{} of {name}'s chunks did not reach {}",
+            "{} of {name}’s chunks did not reach {}",
             missing.len(),
             crate::module_names::PREFRONTAL,
         )));

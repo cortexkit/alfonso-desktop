@@ -55,7 +55,7 @@ fn the_page_stands_for_the_window_with_its_command_and_two_buttons() {
         keyed(&rt, REFUSED).label.as_deref(),
         Some(
             format!(
-                "CortexKit doesn't accept this copy of Alfonso. {line} ck setup alfonso-desktop"
+                "CortexKit doesn’t accept this copy of Alfonso. {line} ck setup alfonso-desktop"
             )
             .as_str()
         )

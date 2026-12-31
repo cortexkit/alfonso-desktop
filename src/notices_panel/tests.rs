@@ -1169,7 +1169,7 @@ fn an_open_said_notice_draws_a_link_as_its_card() {
 
 /// A long said message: paragraphs, a list and code, whose Markdown runs past
 /// the closed row's three lines.
-const SAID_LONG: &str = "Good morning. Here's what happened overnight; nothing broke.\n\nAdded to the order page (tests pass): the fix so a cake without a message keeps its price, and `kitchen-box` reads its hours again.\n\n- lake: until tonight\n- ridge: until Tuesday\n\nNothing needs you.";
+const SAID_LONG: &str = "Good morning. Here’s what happened overnight; nothing broke.\n\nAdded to the order page (tests pass): the fix so a cake without a message keeps its price, and `kitchen-box` reads its hours again.\n\n- lake: until tonight\n- ridge: until Tuesday\n\nNothing needs you.";
 
 /// A window whose Notices panel holds one long said notice (4), opened.
 fn long_said_window() -> Runtime<App> {
@@ -1214,7 +1214,7 @@ fn a_long_said_notice_is_cut_after_whole_lines_and_opens_as_markdown() {
         .and_then(|e| e.text)
         .expect("the closed body is one paragraph of words");
     assert!(
-        preview.starts_with("Good morning. Here's what happened overnight; nothing broke. Added"),
+        preview.starts_with("Good morning. Here’s what happened overnight; nothing broke. Added"),
         "{preview}"
     );
     assert!(

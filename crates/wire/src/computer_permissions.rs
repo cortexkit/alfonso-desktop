@@ -29,6 +29,10 @@ pub const SHOW_IN_FINDER: &str = "Show in Finder";
 pub const TURN_ON: &str = "Turn on\u{2026}";
 /// Said under a permission whose button did nothing.
 pub const PRESS_FAILED: &str = "That didn\u{2019}t work. Press Check again, then try once more.";
+/// Under an ability whose list in System Settings opened without the card, so
+/// there is no app to drag into it.
+pub const NOT_OFFERED: &str =
+    "Alfonso couldn\u{2019}t offer the app for this list. Press Open System Settings to try again.";
 
 /// One line in place of the rows, when there are none to show.
 pub fn gone(why: Gone) -> &'static str {
@@ -44,6 +48,15 @@ pub fn gone(why: Gone) -> &'static str {
         Gone::Empty => "The permission list isn’t available yet. Alfonso will check again.",
     }
 }
+
+/// In place of [`gone`]'s line when the list has been empty for
+/// [`EMPTY_FOR_LONG`]. A restart is over by then, so waiting doesn't help any
+/// more, for example because the service takes every installed program for a
+/// stranger. A button that calls the doctor stands under it.
+pub const STILL_EMPTY: &str =
+    "The permission list still isn’t available. The doctor can find out why.";
+/// How long an empty list can still be a program that restarts.
+pub const EMPTY_FOR_LONG: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// One row of the page: what a Fonso can do with the permissions in it. Mail
 /// and Messages are one row, because macOS has one permission for both.
@@ -295,6 +308,9 @@ pub struct Line {
     pub note: Option<String>,
     /// What the way to System Settings acts on. None where there is none.
     pub press: Option<VerifiedRow>,
+    /// The program the permission is for, also while it is allowed: a program
+    /// that still can't read what it needs sends the person back to its list.
+    pub program: Option<VerifiedRow>,
     /// The button asks macOS through the program before opening Settings.
     pub asks_macos: bool,
     /// Whether the last press on this permission did nothing.
@@ -527,9 +543,10 @@ fn line(
             .and_then(|source| source.verified.as_ref())
             .and_then(Pair::of)
             .is_some();
-    let press = source
-        .filter(|_| state.leads_to_settings() || asks_macos)
-        .and_then(|source| source.verified);
+    let program = source.and_then(|source| source.verified);
+    let press = program
+        .clone()
+        .filter(|_| state.leads_to_settings() || asks_macos);
     // A program with a switch to turn on is in the list already.
     let finder = press
         .clone()
@@ -573,6 +590,7 @@ fn line(
         },
         failed: press.is_some() && press == presses.failed,
         press,
+        program,
         asks_macos,
     };
     (line, finder)

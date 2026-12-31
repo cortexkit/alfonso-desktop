@@ -10,12 +10,11 @@ pub const CONFIRM: &str = "Start as a new computer";
 pub const RESTORE: &str = "If you still have the vault’s data from before, put that back instead.";
 pub const STARTED: &str = "This computer starts as a new one";
 pub const NEXT: &str = "What to do next:";
-/// The old entry stays: removing it takes the account's key along, which the
-/// computer goes on using under its new identity.
-pub const STEPS: [&str; 3] = [
+/// A computer that can't replace the old pairing may still ask for it to be
+/// removed before pairing again.
+pub const STEPS: [&str; 2] = [
     "Sign in to your account again.",
-    "Pair your phones and other computers again.",
-    "Leave this computer’s old entry in your account for now. Removing it could sign this computer out.",
+    "Pair your phones and other computers again. If a computer says that this one is already paired, unpair the old entry there first.",
 ];
 pub const RESTART: &str = "Restart Connected Devices to finish:";
 pub const COMMAND: &str = "ck module restart callosum";
@@ -175,6 +174,13 @@ impl Held {
     pub fn review(&self) -> Option<Review> {
         match self.step {
             Step::Idle | Step::Refused(..) => self.available,
+            _ => None,
+        }
+    }
+
+    pub fn sending(&self) -> Option<Review> {
+        match self.step {
+            Step::Sending(review) => Some(review),
             _ => None,
         }
     }

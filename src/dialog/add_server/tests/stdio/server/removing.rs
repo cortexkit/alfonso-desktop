@@ -95,6 +95,40 @@ fn line(rt: &Runtime<App>) -> String {
 }
 
 #[test]
+fn verification_words_removing_a_server_uses_the_named_service_question() {
+    use alfonso_core::panes::computer_check;
+    use alfonso_core::wire::health::ModuleNames;
+
+    let mut rt = asking(By::Pointer, 0);
+    assert!(shows(&rt, computer_check::VERIFY));
+    let confirm = confirm_key(pane(&rt));
+    let before = rect_of(&rt, &confirm).unwrap();
+    rt.update(|s, _| {
+        let catalog = serde_json::from_value(json!({"generation": 1, "modules": [{
+            "module_id": "plexus", "ready": true, "control_ops": [], "roles": [],
+            "confirm_operations": [REMOVE]
+        }]}))
+        .unwrap();
+        s.data
+            .apply_module_names(ModuleNames::from_catalog(&catalog));
+        crate::source::verification_words::pictured(&mut s.data, "app_only");
+    });
+    wait(&mut rt, "no verification note beside Remove", |rt| {
+        !shows(rt, computer_check::VERIFY)
+    });
+    assert_eq!(rect_of(&rt, &confirm).unwrap(), before);
+    press(&mut rt, &confirm);
+    wait(&mut rt, "removal is under way", |rt| {
+        element(rt, "catalog-program-remove-progress")
+            .and_then(|line| line.text)
+            .as_deref()
+            == Some(alfonso_core::panes::catalog::remove::REMOVING)
+    });
+    assert!(!shows(&rt, computer_check::WAITING));
+    assert_eq!(count(REMOVE), 1);
+}
+
+#[test]
 fn the_question_can_be_answered_at_once_and_the_names_take_the_counts_place() {
     for by in [By::Pointer, By::Keyboard] {
         let mut rt = asking(by, 3);

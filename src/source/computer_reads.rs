@@ -108,6 +108,12 @@ impl Data {
     }
 
     pub(crate) fn apply_computer_devices(&mut self, event: computers::DeviceEvent) {
+        if matches!(event, computers::DeviceEvent::Ended(Some(_)))
+            && self.computers.inventory.is_none()
+            && !*self.computer_inventory_failed
+        {
+            *self.computer_inventory_failed = true;
+        }
         let mut changed = false;
         crate::shown::Shown::apply(&mut self.computers, |held| {
             let mut fresh = false;

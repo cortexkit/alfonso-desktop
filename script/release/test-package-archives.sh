@@ -24,9 +24,14 @@ if verify >= msvc or re.search(r'^\s*shell:', steps[verify], re.M):
 if 'take-ck.py ${{ matrix.platform }} ' not in steps[verify]:
     sys.exit('Pass the platform from the matrix directly to the Setup verifier')
 # A rehearsal-only step would leave a release without a distinct Mac installer.
-link, = [step for step in steps if '--bin alfonso-setup ' in step]
-if not re.search(r"^\s*if: runner.os == 'macOS' && steps.ck.outputs.setup_available == 'true'$", link, re.M) or '--features mac-setup' not in link:
-    sys.exit('Link the Mac installer for release builds as well as rehearsals')
+copy, = [step for step in steps if 'python script/release/mac-setup-program.py' in step]
+if not re.search(r"^\s*if: runner.os == 'macOS' && steps.ck.outputs.setup_available == 'true'$", copy, re.M):
+    sys.exit('Prepare the Mac installer for release builds as well as rehearsals')
+directory = 'target/${{ matrix.target }}/release/'
+args = copy.split('python script/release/mac-setup-program.py', 1)[1].split('\n', 1)[1]
+args = [line.strip() for line in args.splitlines() if line.startswith('          ')]
+if args != [directory + 'alfonso-desktop', directory + 'alfonso-setup']:
+    sys.exit('Prepare the Mac installer from the release executable for the same target')
 if '--setup-ck target/setup-ck/ck "$SOURCE/alfonso-setup"' not in workflow:
     sys.exit('Sign the Mac installer with its own executable')
 PY

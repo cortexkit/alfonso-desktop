@@ -164,7 +164,7 @@ fn a_change_after_a_hint_waits_for_a_snapshot() {
 /// own state and not by the read's.
 #[test]
 fn a_read_and_a_change_never_undo_the_newer_of_the_two() {
-    let late = || overview(&recorded("snapshot")["body"]);
+    let late = || overview(&recorded("snapshot")["body"]).map_err(Into::into);
     let after = whole(&body_after_changes());
 
     let mut watched = opened();
@@ -188,7 +188,7 @@ fn a_read_and_a_change_never_undo_the_newer_of_the_two() {
     assert!(watched.held.begin_list(&ALL));
     let mut body = recorded("fallback")["body"].take();
     body["as_of_ms"] = 1_777_593_602_000_i64.into();
-    let read = SnapshotEvent::Read(overview(&body));
+    let read = SnapshotEvent::Read(overview(&body).map_err(Into::into));
     watched.held.apply_event(ALL, read);
     assert_eq!(*watched.shown(), whole(&body), "nothing newer came");
     watched.frame(&recorded("changes")).unwrap();
@@ -274,13 +274,13 @@ struct Stream(Vec<Value>, &'static str);
 /// what the app was given.
 struct Played {
     asked: Vec<(u64, Value)>,
-    events: Vec<SnapshotEvent<Overview>>,
+    events: Vec<OverviewEvent>,
     refused: Refused,
 }
 
 impl Played {
     fn overviews(&self) -> usize {
-        let overview = |e: &&SnapshotEvent<Overview>| matches!(e, SnapshotEvent::Versioned(..));
+        let overview = |e: &&OverviewEvent| matches!(e, SnapshotEvent::Versioned(..));
         self.events.iter().filter(overview).count()
     }
 

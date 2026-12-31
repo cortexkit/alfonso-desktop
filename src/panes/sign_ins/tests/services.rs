@@ -37,6 +37,7 @@ enum Answer {
     /// Leaves it unanswered.
     Hold,
     Refuse,
+    Damaged,
     Overview(Value),
 }
 
@@ -253,6 +254,15 @@ fn answer(request: &alfonso_core::wire::Request) -> Option<Result<Vec<u8>, CallE
             "unavailable",
             "not running",
         )))),
+        Answer::Damaged => {
+            let recording: Value = serde_json::from_slice(include_bytes!(
+                "../../../../fixtures/plexus-0.1.23-pretag/damaged-store-v1/database.json"
+            ))
+            .unwrap();
+            Some(Err(CallError::Module(
+                serde_json::from_value(recording["refused_call"].clone()).unwrap(),
+            )))
+        }
         Answer::Overview(overview) => Some(Ok(
             serde_json::to_vec(&json!({ "result": overview })).unwrap()
         )),
@@ -1060,6 +1070,29 @@ fn the_services_follow_the_last_overview_that_answered() {
         top_of(&rt, HEADING).is_none(),
         "an empty group has no heading"
     );
+}
+
+#[test]
+fn sign_ins_keeps_the_connections_when_the_service_is_damaged() {
+    let mut rt = window_of((1280., 1400.));
+    rt.update(|s, _| show_rows(s, rows(), None, Answer::Overview(services())));
+    wait_read(&mut rt);
+    let row = free_key(1, WEATHER);
+    wait(&mut rt, "the service is drawn", |rt| {
+        rect_of(rt, &row).is_some()
+    });
+    now_answers(&mut rt, Answer::Damaged);
+    let words = "Your connections and permissions can't be read, because Service Connections' database is damaged.";
+    wait(&mut rt, "the damage notice is drawn", |rt| {
+        top_of(rt, words).is_some()
+    });
+    assert!(top_of(&rt, words).unwrap() < rect_of(&rt, &row).unwrap()[1]);
+    assert!(rect_of(&rt, &crate::panes::damaged_doctor_key(1)).is_some());
+    now_answers(&mut rt, Answer::Overview(services()));
+    wait(&mut rt, "the damage notice goes away", |rt| {
+        top_of(rt, words).is_none()
+    });
+    assert!(rect_of(&rt, &row).is_some());
 }
 
 #[test]

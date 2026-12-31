@@ -288,7 +288,7 @@ impl TryFrom<Object<FileFields>> for ReleaseFile {
 
     fn try_from(Object(fields): Object<FileFields>) -> Result<Self, String> {
         if !lower_hex(&fields.sha256, 64) {
-            return Err("a file's digest isn't a lowercase SHA-256".into());
+            return Err("a file’s digest isn’t a lowercase SHA-256".into());
         }
         Ok(Self {
             bytes: fields.bytes,

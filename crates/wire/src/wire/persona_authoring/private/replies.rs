@@ -674,7 +674,7 @@ pub fn read_reply(
         return Err(mismatch(op, "two bases"));
     }
     let Some(slug) = Slug::of_local_name(&fields.name).filter(|_| fields.version > 0) else {
-        return Err(mismatch(op, "no private persona's identity"));
+        return Err(mismatch(op, "no private persona’s identity"));
     };
     Ok(KeptVersion {
         base: LoadedBase {
@@ -998,7 +998,7 @@ fn confirm(write: &Write, op: Op, result: WriteResult<'_>) -> Result<Confirmed, 
 
 fn checked_receipt(write: &Write, op: Op, fields: ReceiptFields) -> Result<Receipt, Failure> {
     let Some(slug) = Slug::of_local_name(&fields.name).filter(|_| fields.version > 0) else {
-        return Err(mismatch(op, "no private persona's identity"));
+        return Err(mismatch(op, "no private persona’s identity"));
     };
     let receipt = Receipt {
         slot: SlotReference {

@@ -192,7 +192,7 @@ fn show(held: &mut Held, number: u64, opened: &Opened, next: Option<Next>) -> Op
 fn logged(notice: &Notice) -> &'static str {
     match notice {
         Notice::Open => "the code is open",
-        Notice::Stranger => "a device that isn't on the account tried the code",
+        Notice::Stranger => "a device that isn’t on the account tried the code",
         Notice::Claimed { .. } => "a phone used the code",
         Notice::Granted => "the phone is in",
         Notice::Declined => "it was declined",

@@ -1048,6 +1048,14 @@ impl Live {
         let write = match data.chat_agent(chat).map(str::to_owned) {
             // Stopped when the Fonso moves before it is sent.
             Some(agent) => self.write_to(data, &agent),
+            None if listed_computer(chat).is_some() => {
+                let sessions = &data.quick_sessions.chats;
+                sessions
+                    .listed(chat)
+                    .and_then(|chat| sessions.held_route(chat))
+                    .filter(|route| route.current(data))
+                    .map(|route| Write::new(route.conn, Default::default()))
+            }
             None => Some(Write::new(conn, Default::default())),
         };
         let Some(write) = write else {

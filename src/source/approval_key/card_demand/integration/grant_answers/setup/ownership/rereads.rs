@@ -59,7 +59,7 @@ pub(super) fn paired_lost(w: &mut Window, there: &Arc<Recorder>, key: &str) {
 fn challenged(w: &mut Window, daemon: &mut Daemon, action: RowAction) {
     let _ = crate::gate::take_authorized();
     press_setup(w, Some(action));
-    w.until("setup's confirmation reached Connected Devices", |_| {
+    w.until("setup’s confirmation reached Connected Devices", |_| {
         daemon.calls().contains(&CONFIRM.into())
     });
     daemon.release();
@@ -242,7 +242,9 @@ fn a_replaced_route_gets_no_read_and_no_setup_from_the_ended_attempt() {
         let replacement = recorder();
         replacement.reply(PAIRED, off());
         w.rt.update(|s, _| links(s, &replacement, None));
-        w.until("the replacement link's ordinary status", |s| settled(s, A));
+        w.until("the replacement link’s ordinary status", |s| {
+            settled(s, A)
+        });
         let ordinary = reads(&replacement);
         let taken = keys(w.state()).paired_answers_taken;
         late.send(()).unwrap();
@@ -272,7 +274,7 @@ fn a_route_replaced_while_the_confirmation_waits_gets_no_reread() {
     let replacement = recorder();
     replacement.reply(PAIRED, off());
     w.rt.update(|s, _| links(s, &replacement, None));
-    w.until("the replacement link's ordinary status", |s| {
+    w.until("the replacement link’s ordinary status", |s| {
         settled(s, A) && keys(s).registration.confirmation_summary(A).is_none()
     });
     let ordinary = reads(&replacement);

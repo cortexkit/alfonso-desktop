@@ -6,7 +6,7 @@ use super::*;
 const NOT_FAILED: &str =
     include_str!("../../../../fixtures/import-run-app-v1/retry-row-not-failed.json");
 const CHECKING: &str = "Checking whether it goes on…";
-const FAILED: &str = "Try again didn't go through. Try again in a moment.";
+const FAILED: &str = "Try again didn’t go through. Try again in a moment.";
 
 /// What a read of the import answers; none while it can't be read.
 type Status = Arc<Mutex<Option<Value>>>;

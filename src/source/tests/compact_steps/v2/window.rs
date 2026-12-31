@@ -128,8 +128,26 @@ fn advance(full: &mut Window, short: &mut Window, condition: impl Fn(&Window, &W
         if condition(full, short) {
             full.frame();
             short.frame();
-            assert_eq!(full.drawing(), short.drawing());
-            return;
+            // One of the two may still wait for the read that names a turn.
+            if full.drawing() == short.drawing() {
+                return;
+            }
+            if Instant::now() >= until {
+                assert_eq!(
+                    full.drawing(),
+                    short.drawing(),
+                    "full {:?} {:?}, compact {:?} {:?}",
+                    full.rt.state.data.loaded_steps(SAM).map(|held| held.edge()),
+                    full.recorder.asked(),
+                    short
+                        .rt
+                        .state
+                        .data
+                        .compact_cache(SAM)
+                        .map(|held| held.edge()),
+                    short.recorder.asked(),
+                );
+            }
         }
         assert!(
             Instant::now() < until,
@@ -181,11 +199,15 @@ fn cache_steps_v2_draws_the_same_change_and_late_turn_as_full_rows() {
         .unwrap();
     rows[3].as_object_mut().unwrap().remove("turn");
     rows.remove(0);
-    let [first, _] = history();
+    // The chart has room for more, so both ask, and nothing older is stored.
+    let [mut none, _] = history();
+    none["reply"]["result"]["steps"] = json!([]);
+    none["reply"]["result"]["earlier_steps"] = json!(false);
     let mut full = Window::new(None, &before, |tracker| {
-        tracker.reply(HISTORY, full_history(&first));
+        tracker.reply(HISTORY, full_history(&none));
     });
     let mut short = Window::new(Some(Version::V2), &before, |tracker| {
+        tracker.reply(HISTORY, bytes(&none["reply"]));
         tracker.reply_when(
             READ,
             change["request"]["params"].clone(),
@@ -224,7 +246,7 @@ fn cache_steps_v2_draws_the_same_change_and_late_turn_as_full_rows() {
             .iter()
             .any(|ask| ask.method == READ && ask.params == change["request"]["params"])
     );
-    assert!(short.asks_for_history().is_empty());
+    assert_eq!(short.asks_for_history().len(), 1);
     assert!(
         !short
             .recorder
@@ -256,15 +278,14 @@ fn cache_steps_v2_draws_both_history_pages_and_claims_each_only_once() {
     });
     let full_first = full.recorder.pause_reply(HISTORY);
     let compact_first = short.recorder.pause_reply(HISTORY);
-    advance(&mut full, &mut short, |long, small| {
-        long.count(3) && small.count(3)
-    });
-    for _ in 0..8 {
-        short.scroll();
-    }
-    let until = Instant::now() + Duration::from_secs(3);
-    while short.asks_for_history().is_empty() && Instant::now() < until {
-        short.scroll();
+    // Both ask as they open. Until the first answer only the compact form
+    // knows that there is more, and says that it reads it.
+    let until = Instant::now() + Duration::from_secs(8);
+    while !full.count(3) || !short.count(3) || short.asks_for_history().is_empty() {
+        full.frame();
+        short.frame();
+        assert!(Instant::now() < until, "{:?}", short.recorder.asked());
+        std::thread::sleep(Duration::from_millis(1));
     }
     assert_eq!(
         short.asks_for_history(),
@@ -312,9 +333,40 @@ fn cache_steps_v2_draws_both_history_pages_and_claims_each_only_once() {
     );
 }
 
+/// The feed brings only a chat's last steps. A chart with room for more reads
+/// the older ones as it opens, with no press, until nothing older is stored.
+#[test]
+fn cache_steps_v2_fills_an_opened_chart_from_the_stored_steps() {
+    let mut start = summary();
+    start["reply"]["result"]["sessions"][0]["steps"]
+        .as_array_mut()
+        .unwrap()
+        .drain(..4);
+    let [first, second] = history();
+    let mut window = Window::new(Some(Version::V2), &start, |tracker| {
+        tracker.reply_when(
+            HISTORY,
+            json!({"view":"bars","before_cursor":3}),
+            bytes(&second["reply"]),
+        );
+        tracker.reply_when(HISTORY, json!({"view":"bars"}), bytes(&first["reply"]));
+    });
+    let until = Instant::now() + Duration::from_secs(8);
+    while !window.count(7) {
+        window.frame();
+        assert!(Instant::now() < until, "{:?}", window.recorder.asked());
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    for _ in 0..8 {
+        window.frame();
+    }
+    assert_eq!(window.asks_for_history().len(), 2, "each page once");
+}
+
 #[test]
 fn cache_steps_v2_reads_fewer_requests_and_bytes_with_one_of_a_hundred_chats_open() {
-    let [first, _] = history();
+    let [mut first, _] = history();
+    first["reply"]["result"]["earlier_steps"] = json!(false);
     let mut startup = summary();
     let sessions = startup["reply"]["result"]["sessions"]
         .as_array_mut()
@@ -350,7 +402,9 @@ fn cache_steps_v2_reads_fewer_requests_and_bytes_with_one_of_a_hundred_chats_ope
         tracker.reply_when(READ, json!({"session":CHAT,"harness":"pi"}), bytes(&scoped));
         tracker.reply(HISTORY, full_history(&first));
     });
-    let mut after = Window::new(Some(Version::V2), &startup, |_| {});
+    let mut after = Window::new(Some(Version::V2), &startup, |tracker| {
+        tracker.reply(HISTORY, bytes(&first["reply"]));
+    });
     for pane in [&mut before, &mut after] {
         pane.rt.update(|s, _| {
             let home = s.data.residences.rows[SAM].clone();
@@ -369,7 +423,7 @@ fn cache_steps_v2_reads_fewer_requests_and_bytes_with_one_of_a_hundred_chats_ope
         if before.rt.state.data.steps.cache_scope(CHAT).is_some()
             && before.rt.state.data.loaded_steps(SAM).is_some()
             && after.rt.state.data.has_cache_bars(SAM)
-            && after.recorder.asked().iter().any(|ask| ask.method == HOSTS)
+            && !after.asks_for_history().is_empty()
         {
             break;
         }
@@ -415,7 +469,7 @@ fn cache_steps_v2_reads_fewer_requests_and_bytes_with_one_of_a_hundred_chats_ope
     eprintln!(
         "100 chats, one Cache pane open: v1 {before:?}, v2 {after:?} (queries, JSON bytes in both directions)"
     );
-    assert_eq!((before.0, after.0), (4, 2));
+    assert_eq!((before.0, after.0), (4, 3));
     assert!(after.1 < before.1, "v1 {before:?}, v2 {after:?}");
 }
 

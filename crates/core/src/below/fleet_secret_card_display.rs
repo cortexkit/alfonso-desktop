@@ -155,7 +155,7 @@ fn program_input_approval_says_what_no_answer_does_in_its_buttons_words() {
     assert_eq!(decline.label, "Don’t allow");
     assert_eq!(
         shown.foot.no_answer.as_deref(),
-        Some("If you don't answer: Don’t allow")
+        Some("If you don’t answer: Don’t allow")
     );
 }
 
@@ -444,7 +444,7 @@ fn the_review_keeps_the_statements_fonso_apart_from_the_head() {
     let choices = grants::VaultChoices::at(&ask, worker.created_at);
     assert_eq!(
         sheet_of(&worker, &ask, &choices, None, None).asker,
-        "One of Cedar's workers asks"
+        "One of Cedar’s workers asks"
     );
     let head = card(&shell);
     let ask = crate::live::tests_approval(&head);
@@ -569,7 +569,7 @@ fn a_fleet_card_without_one_usable_decline_says_only_that_it_takes_no_answer() {
         assert!(shown.foot.notice.is_none());
         assert_eq!(
             shown.foot.no_answer.as_deref(),
-            Some("If you don't answer: Decline")
+            Some("If you don’t answer: Decline")
         );
     }
 }

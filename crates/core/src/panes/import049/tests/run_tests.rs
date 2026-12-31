@@ -241,7 +241,7 @@ fn media_handoff_never_guesses_creation_or_retries_from_the_reason() {
     assert_eq!(line.button, Some(Button::TryAgain));
     for code in [json!("other"), json!({"unknown":1}), Value::Null] {
         row["stopped"]["detail"]["code"] = code;
-        assert_eq!(view(row).groups[0].lines[0].says, "Couldn't copy the chat.");
+        assert_eq!(view(row).groups[0].lines[0].says, "Couldn’t copy the chat.");
     }
 }
 
@@ -285,13 +285,13 @@ fn the_running_import_says_each_rows_step_in_words() {
                 ("Ledger", "Bringing its Magic Context history"),
                 (
                     "Hook",
-                    "Couldn't check the chat: another Fonso already continues this chat."
+                    "Couldn’t check the chat: another Fonso already continues this chat."
                 ),
                 ("Load", "Copying the chat"),
             ],
             vec![
                 ("Knowledge", "Bringing memories and notes"),
-                ("Notes", "Waits for the project's knowledge"),
+                ("Notes", "Waits for the project’s knowledge"),
                 ("Sync", "Waits for Notes"),
             ],
         ]
@@ -355,7 +355,7 @@ fn a_name_in_use_asks_for_another_and_unknown_words_show_as_they_are() {
     assert_eq!(taken.button, Some(Button::TryAgain));
     assert_eq!(
         unresolved.says,
-        "Couldn't make the Fonso: its project's workspace couldn't be found."
+        "Couldn’t make the Fonso: its project’s workspace couldn’t be found."
     );
     assert_eq!(unresolved.retry_edits, RetryEdits::default());
     assert_eq!(
@@ -363,7 +363,7 @@ fn a_name_in_use_asks_for_another_and_unknown_words_show_as_they_are() {
         "Prefrontal says Try again can't help"
     );
     assert_eq!(odd.says, "warm_up");
-    assert_eq!(lost.says, "Couldn't check the chat.");
+    assert_eq!(lost.says, "Couldn’t check the chat.");
     assert_eq!(lost.why.as_deref(), Some(run::NO_REASON));
     assert_eq!(lost.button, None, "Prefrontal says Try again can't help");
 }
@@ -384,10 +384,10 @@ fn a_history_mismatch_keeps_the_fonso_and_follows_the_latest_retry_decision() {
         let line = lines.iter().find(|line| line.chat.is_some()).unwrap();
         assert_eq!(line.agent.as_deref(), Some("agent_imported"));
         let why = line.why.as_deref().expect("the stopped chat has a reason");
-        assert!(why.contains("summaries don't match"));
+        assert!(why.contains("summaries don’t match"));
         assert!(why.contains("original chat is unchanged. The Fonso stays."));
         assert_eq!(why.contains("Try again"), again);
-        assert_eq!(why.contains("can't resume"), !again);
+        assert_eq!(why.contains("can’t resume"), !again);
         assert_eq!(line.button == Some(run::Button::TryAgain), again);
         assert!(!why.contains("list_mismatch"));
     }
@@ -411,7 +411,7 @@ fn a_stop_without_words_of_the_app_says_the_services_own() {
     assert_eq!(
         (history.says.as_str(), history.why.as_deref()),
         (
-            "Couldn't bring its Magic Context history.",
+            "Couldn’t bring its Magic Context history.",
             Some(
                 "The import stopped while copying this chat's summaries. The Fonso stays, and Try again continues from this step without creating another Fonso."
             )
@@ -446,20 +446,20 @@ fn a_stop_without_words_of_the_app_says_the_services_own() {
         ("gone", Value::Null, run::NO_REASON),
     ] {
         let shown = line(fresh, Some((code, message)));
-        assert_eq!(shown.says, "Couldn't check the chat.");
+        assert_eq!(shown.says, "Couldn’t check the chat.");
         assert_eq!(shown.why.as_deref(), Some(why));
         assert!(!format!("{shown:?}").contains(code) || code == "gone");
     }
     assert_eq!(
         run::NO_REASON,
-        "Alfonso couldn't explain why the import stopped. See the Alfonso log for details."
+        "Alfonso couldn’t explain why the import stopped. See the Alfonso log for details."
     );
     // A chat whose folder is gone went into another one.
     let message = "This chat's import stopped (session_moving).";
     let shown = line(fresh, Some(("session_moving", json!(message))));
     assert_eq!(
         shown.says,
-        "Couldn't check the chat: the program it runs in still looks for its old folder."
+        "Couldn’t check the chat: the program it runs in still looks for its old folder."
     );
     assert_eq!(shown.why, None);
     // Those with the app's own words keep them, and only them.
@@ -488,19 +488,19 @@ fn retry_only_sends_replacements_allowed_by_the_current_stop() {
             "status-invalid-name.json",
             true,
             true,
-            "This name isn't allowed.",
+            "This name isn’t allowed.",
         ),
         (
             "status-invalid-tag.json",
             false,
             true,
-            "This tag isn't allowed.",
+            "This tag isn’t allowed.",
         ),
         (
             "status-stopped.json",
             false,
             false,
-            "Couldn't check the chat: another Fonso already continues this chat.",
+            "Couldn’t check the chat: another Fonso already continues this chat.",
         ),
     ] {
         let run = run_of(sample, vec![status_row(sample, 1)]);
@@ -595,7 +595,7 @@ fn the_end_counts_what_is_ready_and_what_needs_try_again() {
     assert_eq!(run::foot_return(&view), Some("Open"));
     assert_eq!(
         view.line,
-        "3 of 5 Fonsos are ready \u{b7} 1 needs Try again \u{b7} 1 couldn't come"
+        "3 of 5 Fonsos are ready \u{b7} 1 needs Try again \u{b7} 1 couldn’t come"
     );
     let ledger = &view.groups[0].lines[1];
     assert_eq!(ledger.says, run::READY_ENDED);
@@ -606,7 +606,7 @@ fn the_end_counts_what_is_ready_and_what_needs_try_again() {
     lost.rows.retain(|row| row.row_id != "r-load");
     assert_eq!(
         run::view(&lost, &names(), nobody()).line,
-        "3 of 4 Fonsos are ready \u{b7} 1 couldn't come"
+        "3 of 4 Fonsos are ready \u{b7} 1 couldn’t come"
     );
     for row in &mut ended.rows {
         row.state = RowState::Done;
@@ -937,7 +937,7 @@ fn a_hire_whose_supervisor_was_retired_stops_for_good() {
             view.groups[1].lines[1].says,
             "Notes was retired. Import this chat again."
         );
-        assert_eq!(view.line, "2 of 4 Fonsos are ready \u{b7} 2 couldn't come");
+        assert_eq!(view.line, "2 of 4 Fonsos are ready \u{b7} 2 couldn’t come");
         assert_eq!(run::foot_return(&view), Some("Open"));
 
         let unknown = run::view(&run, &names(), nobody());
@@ -1029,7 +1029,7 @@ fn a_persona_install_stop_offers_the_catalog_beside_try_again() {
             );
             assert_eq!(line.button, Some(Button::TryAgain), "{reason}");
             assert_eq!(line.retry_edits, RetryEdits::default(), "{reason}");
-            assert_eq!(line.says, "Couldn't make the Fonso.", "{reason}");
+            assert_eq!(line.says, "Couldn’t make the Fonso.", "{reason}");
             let why = if reason.starts_with("publisher_") {
                 run::UNTRUSTED_PERSONA
             } else {

@@ -134,7 +134,7 @@ impl Call {
             }
             Self::Models(harness) => {
                 let params = moves::choices_params(harness)
-                    .ok_or_else(|| withheld("no runner lists that harness's models"))?;
+                    .ok_or_else(|| withheld("no runner lists that harness’s models"))?;
                 write
                     .read(Op::RoutingHeadChoices, &params, call_options())
                     .await
@@ -286,7 +286,7 @@ pub(crate) fn send_at(s: &mut App, which: impl Which, call: Call, opening: Strin
                 Some(params) => {
                     call_routing(&consumer, Op::RoutingHeadChoices, &params, call_options()).await
                 }
-                None => Err(withheld("no runner lists that harness's models")),
+                None => Err(withheld("no runner lists that harness’s models")),
             },
             Call::Hire(request) => wire::send_hire(request, &consumer).await,
             Call::Enumerate | Call::Answer(..) | Call::Outcome { .. } | Call::PlaceThenHire(..) => {

@@ -19,19 +19,19 @@ reason!(
     an_unknown_member_no_longer_belongs,
     UnknownMember,
     Write::Other,
-    "You're no longer in this room."
+    "You’re no longer in this room."
 );
 reason!(
     a_forbidden_action_needs_permission,
     Forbidden,
     Write::Other,
-    "You don't have permission to do that here."
+    "You don’t have permission to do that here."
 );
 reason!(
     an_invalid_room_state_cannot_take_the_write,
     InvalidState,
     Write::Other,
-    "The room can't take that right now."
+    "The room can’t take that right now."
 );
 reason!(
     an_invalid_reply_lost_its_target,
@@ -43,7 +43,7 @@ reason!(
     an_invalid_non_reply_has_no_more_specific_reason,
     InvalidRequest,
     Write::Post { reply: false },
-    "This computer didn't accept it."
+    "This computer didn’t accept it."
 );
 reason!(
     a_rate_limit_needs_a_pause,
@@ -73,7 +73,7 @@ reason!(
     a_new_room_can_have_an_invalid_limit,
     MemberLimit,
     Write::Create,
-    "The member limit isn't valid for this room."
+    "The member limit isn’t valid for this room."
 );
 reason!(
     a_meeting_leave_can_prevent_it_continuing,
@@ -85,7 +85,7 @@ reason!(
     a_channel_leave_has_no_meeting_quorum,
     Validation,
     Write::Leave { meeting: false },
-    "This computer didn't accept it."
+    "This computer didn’t accept it."
 );
 reason!(
     a_driver_cap_can_clear_shortly,
@@ -97,7 +97,7 @@ reason!(
     the_wrong_kind_does_not_match_the_room,
     WrongKind,
     Write::Other,
-    "That doesn't match this kind of room."
+    "That doesn’t match this kind of room."
 );
 reason!(
     a_large_post_is_too_long,
@@ -127,7 +127,7 @@ reason!(
     an_unknown_code_never_becomes_the_line,
     Other("a new code".into()),
     Write::Other,
-    "This computer didn't accept it."
+    "This computer didn’t accept it."
 );
 
 #[test]
@@ -212,7 +212,7 @@ fn an_unnamed_invitee_and_a_refused_leave_each_show_a_status_and_a_reason() {
         &dismissals,
     )
     .unwrap();
-    assert_eq!(invite.line, "The Fonso couldn't be added.");
+    assert_eq!(invite.line, "The Fonso couldn’t be added.");
     assert_eq!(invite.reason, Some("The room has closed."));
     let leave = membership_delivery(
         &PendingWriteKind::Leave,
@@ -224,7 +224,7 @@ fn an_unnamed_invitee_and_a_refused_leave_each_show_a_status_and_a_reason() {
         &dismissals,
     )
     .unwrap();
-    assert_eq!(leave.line, "Couldn't leave the room.");
+    assert_eq!(leave.line, "Couldn’t leave the room.");
     assert_eq!(
         leave.reason,
         Some("That would leave the meeting unable to continue.")

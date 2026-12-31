@@ -8,6 +8,7 @@ struct Body {
     words: picture::Picture,
     empty: BTreeSet<String>,
     reading: BTreeSet<String>,
+    held: BTreeSet<String>,
 }
 
 /// A held first picture may already be whole at zero. Otherwise the only
@@ -33,6 +34,7 @@ fn check(place: &Place, warm: bool, order: Order) {
             words: picture::body(rt, place.view == "Settings"),
             empty: picture::slots(rt, "opening-body"),
             reading: picture::reading_slots(rt),
+            held: picture::slots(rt, "opening-held"),
         };
         if frames.last().is_none_or(|(_, before)| *before != body) {
             frames.push((ms, body));
@@ -61,11 +63,20 @@ fn check(place: &Place, warm: bool, order: Order) {
         shown.empty.is_empty(),
         "{name} stayed blank at its reveal: {shown:?}"
     );
+    if waiting_until == 400 && matches!(place.view, "Backup & Restore" | "Computers") {
+        assert_eq!(shown.reading.len(), 1, "{name} needs only one reading line");
+        if place.view == "Computers" {
+            assert_eq!(shown.held.len(), 1, "the approvals sheet stays in place");
+        }
+    }
     if matches!(order, Order::Missing) {
         assert!(
             !shown.reading.is_empty(),
             "{name} didn't say it was still reading: {shown:?}"
         );
+        if matches!(place.view, "Backup & Restore" | "Computers") {
+            assert_eq!(visible.len(), 1, "{name} changed with an answer missing");
+        }
         return;
     }
     if last > 400 {
@@ -85,7 +96,9 @@ fn check(place: &Place, warm: bool, order: Order) {
         let stable = |body: &Body| -> picture::Picture {
             body.words
                 .iter()
-                .filter(|item| !shown.reading.contains(&item.pane))
+                .filter(|item| {
+                    !shown.reading.contains(&item.pane) && !shown.held.contains(&item.pane)
+                })
                 .cloned()
                 .collect()
         };
@@ -103,7 +116,10 @@ fn check(place: &Place, warm: bool, order: Order) {
     }
     let (_, whole) = visible.last().unwrap();
     assert!(
-        whole.reading.is_empty() && whole.empty.is_empty() && !whole.words.is_empty(),
+        whole.reading.is_empty()
+            && whole.empty.is_empty()
+            && whole.held.is_empty()
+            && !whole.words.is_empty(),
         "{name} did not show an answered body: {whole:?}"
     );
 }
@@ -212,6 +228,96 @@ fn chat_groups_keep_their_own_openings() {
 #[test]
 fn sidebar_shows_held_vault_answers_in_its_first_frame() {
     place(&places::SIGN_INS);
+}
+
+#[test]
+fn computers_and_backup_reveal_their_body_together() {
+    for destination in [&places::COMPUTERS, &places::BACKUP] {
+        place(destination);
+        check(destination, false, Order::Quick);
+        check(destination, false, Order::Late);
+    }
+}
+
+#[test]
+fn backup_and_computers_open_after_a_refusal() {
+    use alfonso_desktop::{source::backup, test_support::startup};
+
+    super::super::set_areas();
+    let why = "Backup could not be read.";
+    let mut rt = startup::window();
+    rt.update(|app, _| app.show_view_keyed(places::BACKUP.view));
+    rt.frame(0.);
+    assert!(!picture::slots(&rt, "opening-body").is_empty());
+    startup::arrive(&mut rt, |app| {
+        backup::deliver_for_test(app, backup::Event::OverviewFailed(why.into()));
+    });
+    rt.frame(0.035);
+    assert!(picture::slots(&rt, "opening-body").is_empty());
+    assert!(picture::reading_slots(&rt).is_empty());
+    assert!(
+        picture::body(&rt, false)
+            .iter()
+            .any(|item| item.words == why)
+    );
+
+    let place = &places::COMPUTERS;
+    let mut donor = startup::recorded(place.scene);
+    let mut rt = startup::window();
+    rt.update(|app, _| {
+        startup::prepare(app, place, &donor, false);
+        app.show_view_keyed(place.view);
+    });
+    rt.frame(0.);
+    startup::arrive(&mut rt, |app| {
+        (place.replies[0].apply)(app, &mut donor);
+        (place.replies[2].apply)(app, &mut donor);
+        (place.replies[3].apply)(app, &mut donor);
+    });
+    rt.frame(0.035);
+    assert!(!picture::slots(&rt, "opening-body").is_empty());
+    startup::arrive(&mut rt, |app| {
+        startup::computer_inventory_failure(app, "Refused")
+    });
+    rt.frame(0.035);
+    assert!(picture::slots(&rt, "opening-body").is_empty());
+    assert!(picture::reading_slots(&rt).is_empty());
+    assert!(
+        picture::body(&rt, false)
+            .iter()
+            .any(|item| item.words == "Office Mac")
+    );
+}
+
+#[test]
+fn computers_and_backup_do_not_blank_on_a_return_visit() {
+    use alfonso_desktop::test_support::startup;
+
+    super::super::set_areas();
+    for place in [&places::COMPUTERS, &places::BACKUP] {
+        let mut donor = startup::recorded(place.scene);
+        let mut rt = startup::window();
+        rt.update(|app, _| {
+            startup::prepare(app, place, &donor, false);
+            for reply in place.replies {
+                (reply.apply)(app, &mut donor);
+            }
+            app.show_view_keyed(place.view);
+        });
+        rt.frame(0.);
+        assert!(picture::slots(&rt, "opening-body").is_empty());
+        assert!(!picture::body(&rt, false).is_empty());
+        rt.update(|app, _| app.show_view_keyed("Focus"));
+        rt.frame(0.2);
+        startup::arrive(&mut rt, |app| {
+            // Withdraw a previously supplied answer while the page is away.
+            (place.replies[1].apply)(app, &mut donor);
+            app.show_view_keyed(place.view);
+        });
+        rt.frame(0.);
+        assert!(picture::slots(&rt, "opening-body").is_empty());
+        assert!(picture::reading_slots(&rt).is_empty());
+    }
 }
 
 #[test]

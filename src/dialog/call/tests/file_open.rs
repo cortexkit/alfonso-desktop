@@ -274,13 +274,13 @@ fn call_file_open_replays_every_released_page_at_its_published_location() {
         (
             fixture!("file-pages-v1-pretag/v0.83.0/grep-three-files.json"),
             &[
-                ("Open alder.txt at line 1", "field-notes/alder.txt", Some(1)),
-                ("Open birch.txt at line 1", "field-notes/birch.txt", Some(1)),
                 (
                     "Open cypress.txt at line 1",
                     "field-notes/cypress.txt",
                     Some(1),
                 ),
+                ("Open alder.txt at line 1", "field-notes/alder.txt", Some(1)),
+                ("Open birch.txt at line 1", "field-notes/birch.txt", Some(1)),
             ],
         ),
         (

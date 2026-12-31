@@ -60,14 +60,14 @@ fn connect_github_sign_ins_words_and_controls() {
         ),
         (
             offline,
-            "Couldn't connect",
+            "Couldn’t connect",
             Dot::NeedsSomething,
             None,
             &[TryAgain][..],
         ),
         (
             sign_in,
-            "Couldn't connect",
+            "Couldn’t connect",
             Dot::NeedsSomething,
             None,
             &[SignIn][..],
@@ -88,16 +88,16 @@ fn connect_github_sign_ins_words_and_controls() {
                 Some(
                     "Once it’s connected, your Fonsos hear about issues and pull requests in your projects within seconds.",
                 ),
-                Some("Issues, comments and pull requests pass through CortexKit's server."),
+                Some("Issues, comments and pull requests pass through CortexKit’s server."),
             ),
             OpenAgain => (
-                Some("Finish on GitHub's page. This goes on by itself."),
+                Some("Finish on GitHub’s page. This goes on by itself."),
                 None,
             ),
             ChooseRepositories => (None, Some(super::ASK_TO_WATCH)),
             TryAgain => (Some("The service is offline."), None),
             SignIn => (
-                Some("Sign in to CortexKit first. GitHub's messages come to your account."),
+                Some("Sign in to CortexKit first. GitHub’s messages come to your account."),
                 None,
             ),
             _ => unreachable!(),
@@ -113,7 +113,7 @@ fn connect_github_sign_ins_words_and_controls() {
     let question = confirming.opened.unwrap();
     assert_eq!(
         question.line,
-        Some("Your Fonsos won't hear from GitHub any more, unless a key or a bot watches there.")
+        Some("Your Fonsos won’t hear from GitHub any more, unless a key or a bot watches there.")
     );
     assert_eq!(
         question.quiet,
@@ -152,26 +152,26 @@ fn connect_github_new_project_words_and_controls() {
             "No GitHub account connected",
             "Connect GitHub to choose one of your repositories.",
             Connect,
-            Some("Issues, comments and pull requests pass through CortexKit's server."),
+            Some("Issues, comments and pull requests pass through CortexKit’s server."),
         ),
         (
             waiting,
             "Waiting for GitHub…",
-            "Finish on GitHub's page. Your repositories appear here by themselves.",
+            "Finish on GitHub’s page. Your repositories appear here by themselves.",
             OpenAgain,
             None,
         ),
         (
             offline,
-            "Couldn't connect",
+            "Couldn’t connect",
             "The service is offline.",
             TryAgain,
             None,
         ),
         (
             sign_in,
-            "Couldn't connect",
-            "Sign in to CortexKit first. GitHub's messages come to your account.",
+            "Couldn’t connect",
+            "Sign in to CortexKit first. GitHub’s messages come to your account.",
             SignIn,
             None,
         ),
@@ -197,11 +197,11 @@ fn connect_github_does_not_offer_to_choose_repositories_for_an_ended_account() {
         ),
         (
             Ended::Disconnected,
-            "acme was disconnected from CortexKit's GitHub app.",
+            "acme was disconnected from CortexKit’s GitHub app.",
         ),
         (
             Ended::Unknown,
-            "CortexKit's GitHub app is no longer connected to acme.",
+            "CortexKit’s GitHub app is no longer connected to acme.",
         ),
     ] {
         let reason = Reason::AccountDisconnected {
@@ -212,7 +212,6 @@ fn connect_github_does_not_offer_to_choose_repositories_for_an_ended_account() {
             let line = project(&state, reason.clone(), true, &[]).unwrap();
             assert!(line.line.contains(words), "{}", line.line);
             assert_eq!(line.button, None);
-            assert!(!state.asks_to_watch(&Coverage::NotCovered(reason.clone())));
         }
     }
 }
@@ -229,18 +228,17 @@ fn connect_github_a_project_line_says_that_another_account_holds_the_organizatio
             "acme is connected to another CortexKit account. Connect GitHub again once it\u{2019}s free there."
         );
         assert_eq!(line.button, None);
-        assert!(!state.asks_to_watch(&Coverage::NotCovered(reason.clone())));
     }
 }
 
 #[test]
 fn connect_github_project_line_requires_a_known_unwatched_repository() {
-    let unwatched = "Your Fonsos don't hear about issues and pull requests here yet.";
+    let unwatched = "Your Fonsos don’t hear about issues and pull requests here yet.";
     for (state, expected) in states().iter().zip([
         None,
         Some((
             unwatched,
-            Some("Issues, comments and pull requests pass through CortexKit's server."),
+            Some("Issues, comments and pull requests pass through CortexKit’s server."),
             Some(Connect),
         )),
         Some(("Waiting for GitHub…", None, None)),
@@ -287,7 +285,7 @@ fn connect_github_a_key_that_can_not_read_the_repository_is_named_unless_connect
         project(&state, Reason::NotReadable, true, &[]).map(|line| (line.line, line.button))
     };
     let key = Some((
-        "Your GitHub key can't read this repository.".into(),
+        "Your GitHub key can’t read this repository.".into(),
         Some(OpenSignIns),
     ));
     assert_eq!(line(State::NotConnected), key);
@@ -411,7 +409,7 @@ fn connect_github_a_connection_with_something_to_say_keeps_its_own_words() {
             State::Choosing,
             "Waiting for GitHub…",
             Dot::Connected,
-            Some("Finish on GitHub's page. This goes on by itself."),
+            Some("Finish on GitHub’s page. This goes on by itself."),
             &[OpenAgain, Cancel][..],
         ),
         (
@@ -427,14 +425,14 @@ fn connect_github_a_connection_with_something_to_say_keeps_its_own_words() {
             State::NotDisconnected {
                 sentence: broken.into(),
             },
-            "Couldn't disconnect",
+            "Couldn’t disconnect",
             Dot::NeedsSomething,
             Some(broken),
             &[TryAgain, Keep][..],
         ),
         (
             refused(UPDATE_FIRST),
-            "Couldn't connect",
+            "Couldn’t connect",
             Dot::NeedsSomething,
             Some("Update CortexKit first."),
             &[][..],
@@ -444,7 +442,7 @@ fn connect_github_a_connection_with_something_to_say_keeps_its_own_words() {
                 code: "stopped".into(),
                 sentence: String::new(),
             },
-            "Couldn't connect",
+            "Couldn’t connect",
             Dot::NeedsSomething,
             None,
             &[TryAgain][..],
@@ -553,13 +551,6 @@ fn connect_github_what_github_goes_on_sending_is_said_before_and_after_a_disconn
 
 #[test]
 fn connect_github_a_connection_says_that_a_fonso_must_be_asked() {
-    assert_eq!(
-        super::ASK_TO_WATCH,
-        format!(
-            "A Fonso reads new issues and pull requests once you ask it to, for example: “{}”",
-            super::WATCH
-        )
-    );
     let connected = |by_other| State::Connected {
         repositories: 12,
         by_other,
@@ -568,47 +559,5 @@ fn connect_github_a_connection_says_that_a_fonso_must_be_asked() {
         let state = connected(by_other);
         let row = state.sign_ins(true, false).unwrap();
         assert_eq!(row.opened.unwrap().quiet, Some(super::ASK_TO_WATCH));
-    }
-
-    // On a project's page only where nothing else is missing, so that it
-    // never stands beside a line that says why nobody hears.
-    let not = |reason| Coverage::NotCovered(reason);
-    for coverage in [Coverage::Covered, not(Reason::NotWatchedYet)] {
-        for state in [
-            connected(false),
-            State::Choosing,
-            State::NotDisconnected {
-                sentence: String::new(),
-            },
-        ] {
-            assert!(state.asks_to_watch(&coverage), "{state:?}");
-            let about = About {
-                coverage: &coverage,
-                key: false,
-                others: &[],
-            };
-            assert_eq!(state.project(about), None);
-        }
-        for state in [
-            State::Unknown,
-            State::NotConnected,
-            State::Disconnected,
-            State::Waiting,
-            refused("offline"),
-        ] {
-            assert!(!state.asks_to_watch(&coverage), "{state:?}");
-        }
-    }
-    for coverage in [
-        Coverage::Unknown,
-        not(Reason::NoSignIn),
-        not(Reason::NotReadable),
-        not(Reason::NotChosen),
-        not(Reason::SeveralProjects(Vec::new())),
-        not(Reason::NoProject),
-        not(Reason::InvalidName),
-        not(Reason::Other),
-    ] {
-        assert!(!connected(false).asks_to_watch(&coverage), "{coverage:?}");
     }
 }

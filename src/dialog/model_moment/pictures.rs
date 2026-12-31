@@ -72,7 +72,7 @@ fn show(example: Example, file: &str, expected: &[&str]) {
             let mut next = effects.clone();
             if !quick { next.push(json!({"code":"turn_reasoning_lost"})); }
             if example == Example::Blocked {
-                let blocked = serde_json::from_slice::<Value>(include_bytes!("../../../fixtures/thalamus-model-change-costs-v1-pretag-2/not-offered.reply.json")).unwrap();
+                let blocked = serde_json::from_slice::<Value>(include_bytes!("../../../fixtures/thalamus-model-change-costs-v1/not-offered.reply.json")).unwrap();
                 let cause = blocked["next_step"][0].clone();
                 next.insert(0, cause.clone());
                 effects.insert(0, cause);

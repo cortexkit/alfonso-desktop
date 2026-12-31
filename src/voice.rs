@@ -548,12 +548,25 @@ fn start_recording(s: &mut App, at: &VoiceBox) {
             s.voice.packs.insert(agent, next);
         }
     }
+    if goes_to_voice_and_media(s, at) {
+        crate::source::voice::prepare(Shown::peek(&s.live).as_ref());
+    }
     let recorder = if s.voice.here.is_some() {
         record::Recorder::detached()
     } else {
         record::start(s.input.microphone.clone(), s.poll_waker())
     };
     s.voice.recorder = Some((at.clone(), recorder));
+}
+
+/// Whether the recording in `at` may go to Voice & Media: only the box of a
+/// Fonso asks routing for an engine. A room's or a quick session's uses this
+/// computer's own recognizer.
+fn goes_to_voice_and_media(s: &App, at: &VoiceBox) -> bool {
+    s.voice
+        .held
+        .get(at)
+        .is_some_and(|held| held.spot.alfonso.is_some())
 }
 
 fn end(s: &mut App, at: &VoiceBox, end: End) {

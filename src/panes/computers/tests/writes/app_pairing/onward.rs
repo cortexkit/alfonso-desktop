@@ -74,6 +74,7 @@ fn code() -> wire::Step {
         code: "082 917".into(),
         confirm_by: 4_000_000_120_000,
         peer_confirmed: true,
+        takes_place_of: None,
     }
 }
 
@@ -93,6 +94,7 @@ fn computers_paired(rt: &mut Runtime<App>) {
         wire::Step::Paired {
             name: NAME.into(),
             typed: false,
+            took_place_of: None,
         },
     );
     list(rt, "paired");
@@ -171,7 +173,7 @@ fn whole_way(go: impl Fn(&mut Runtime<App>, &str, Key)) {
     assert_eq!(drawn(&rt, "Pair this app"), None, "two ways to pair");
     assert!(!shows(
         &rt,
-        "This app isn't paired with Test workshop, so it can't show its chats and approvals."
+        "This app isn’t paired with Test workshop, so it can’t show its chats and approvals."
     ));
     go(&mut rt, &format!("Pair with {NAME}"), letter("p"));
     assert_eq!(seen.ops(), [Op::CallosumPairOpen]);
@@ -624,7 +626,7 @@ fn onward_the_command_is_copied_and_says_so_until_the_strip_changes() {
     assert_eq!(seen.ops(), [Op::CallosumPairOpen]);
 }
 
-/// The card about this app's Fonsos leads to the same pairing: its button
+/// The card about chats on the other computer leads to the same pairing: its button
 /// opens it once, through the gate, with the row under the cursor.
 #[test]
 fn onward_the_account_card_leads_to_the_same_pairing() {
@@ -633,7 +635,7 @@ fn onward_the_account_card_leads_to_the_same_pairing() {
     rt.update(|s, _| s.computer_call = Some(seen.calls(replies)));
     assert!(shows(
         &rt,
-        "Pair with Test workshop to see the ones there too."
+        "Pair with Test workshop to see its chats, permissions and settings too."
     ));
     crate::gate::take_authorized();
     hit(&mut rt, &format!("Pair with {NAME}"));
@@ -650,12 +652,11 @@ fn onward_the_account_card_leads_to_the_same_pairing() {
     );
     assert!(!shows(
         &rt,
-        "Pair with Test workshop to see the ones there too."
+        "Pair with Test workshop to see its chats, permissions and settings too."
     ));
 }
 
-/// A card that says the app shows only this computer's Fonsos isn't there
-/// while the app shows another computer's.
+/// The offer to pair the computers is put away after the app has a pairing.
 #[test]
 fn onward_the_account_card_stays_true_with_another_computer_paired() {
     let seen = CallsSeen::default();
@@ -667,7 +668,7 @@ fn onward_the_account_card_stays_true_with_another_computer_paired() {
     settle(&mut rt, 2);
     assert!(!shows(
         &rt,
-        "This app shows only the Fonsos on Test station."
+        "This app can’t open the chats on Test workshop yet."
     ));
 }
 

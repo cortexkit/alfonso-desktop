@@ -121,6 +121,7 @@ pub(super) fn go_on(s: &mut App, which: impl Which, control: &str, press: Press)
         opened.answer_starts();
     }
     let here = s.windows.id_of(which);
+    super::follow_answer(s, here);
     match again {
         Again::Commit(key) => send_commit(s, here, &key),
         Again::Choice(key, request) => send_choice(s, here, &key, *request),
@@ -257,6 +258,9 @@ fn chosen(s: &mut App, here: WindowId, key: &AttemptKey, reply: &Result<Vec<u8>,
     if !attempts.chose(key, &outcome, &why) {
         return;
     }
+    if matches!(outcome, Chosen::Taken) {
+        super::speak_accepted(s, key.card(), key.round().unwrap_or_default());
+    }
     // Another filing may stand under the card's id by now, and its card must
     // not close for this one's answer.
     let still_listed = original.as_ref().is_none_or(|(target, route)| {
@@ -291,7 +295,7 @@ fn chosen(s: &mut App, here: WindowId, key: &AttemptKey, reply: &Result<Vec<u8>,
 fn unproven(s: &mut App, here: WindowId, key: &AttemptKey) {
     let which = super::holder_or(s, key.card(), here);
     let round = key.round().unwrap_or_default();
-    super::uncertain(s, which, key.card(), round);
+    super::uncertain(s, key.card(), round);
     if let Some(opened) =
         super::sending(s, which, key.card()).filter(|opened| opened.approval_round == Some(round))
     {

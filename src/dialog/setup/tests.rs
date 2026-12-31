@@ -161,7 +161,7 @@ fn setup_sheet_scenes_show_their_words() {
         (
             "setup-update-first-failed",
             &[
-                "Credential Vault wasn't updated",
+                "Credential Vault wasn’t updated",
                 "so nothing was changed. Check the network connection",
                 "Try again",
             ],
@@ -200,11 +200,11 @@ fn setup_sheet_scenes_show_their_words() {
         ),
         (
             "setup-no-ck",
-            &["Setup didn't run", "isn't on this computer"],
+            &["Setup didn’t run", "isn’t on this computer"],
         ),
         (
             "setup-cant-start",
-            &["Setup didn't run", "couldn't be started"],
+            &["Setup didn’t run", "couldn’t be started"],
         ),
         (
             "setup-full-install",
@@ -219,14 +219,14 @@ fn setup_sheet_scenes_show_their_words() {
         (
             "setup-failed-part",
             &[
-                "Context and Memory Manager wasn't set up",
+                "Context and Memory Manager wasn’t set up",
                 "This part could not be installed. See the log, then try again.",
             ],
         ),
         (
             "setup-bad-args",
             &[
-                "Setup didn't run",
+                "Setup didn’t run",
                 "Those arguments aren't supported by the setup stream.",
             ],
         ),
@@ -236,7 +236,7 @@ fn setup_sheet_scenes_show_their_words() {
         (
             "setup-plan-changed",
             &[
-                "Setup didn't run",
+                "Setup didn’t run",
                 "The installation changed while the question was open.",
             ],
         ),
@@ -856,7 +856,7 @@ fn start_and_open() -> (&'static str, String, String) {
     (
         "stack.start",
         "this computer".into(),
-        "start, then open the installed Alfonso if this copy isn't recognised".into(),
+        "start, then open the installed Alfonso if this copy isn’t recognised".into(),
     )
 }
 
@@ -887,11 +887,11 @@ fn start_cortexkit_passes_the_input_gate_once_and_cancel_only_stops_waiting() {
     use crate::module_health::{CANCEL_START, START_BUTTON};
     let _ = authorized();
     let mut rt = with(scenes::not_running);
-    assert!(shows(&rt, "CortexKit isn't running"));
+    assert!(shows(&rt, "CortexKit isn’t running"));
     assert!(shows(&rt, "Start CortexKit") && shows(&rt, "Check this computer"));
     tap(&mut rt, START_BUTTON);
     assert!(
-        shows(&rt, "CortexKit isn't running"),
+        shows(&rt, "CortexKit isn’t running"),
         "an unadmitted press started"
     );
     assert!(authorized().is_empty());
@@ -904,16 +904,16 @@ fn start_cortexkit_passes_the_input_gate_once_and_cancel_only_stops_waiting() {
     let start = start_and_open();
     assert_eq!(authorized(), std::slice::from_ref(&start));
     tap(&mut rt, CANCEL_START);
-    wait_for(&mut rt, "CortexKit isn't running");
+    wait_for(&mut rt, "CortexKit isn’t running");
     assert!(authorized().is_empty(), "Cancel sends nothing");
     // A report for the start nobody waits for any more changes nothing.
     rt.update(|s, _| s.service.finish_start(&mut s.data, Started::Failed));
     settle(&mut rt, 2);
-    assert!(shows(&rt, "CortexKit isn't running"));
+    assert!(shows(&rt, "CortexKit isn’t running"));
 
     tap(&mut rt, START_BUTTON);
     rt.update(|s, _| s.service.finish_start(&mut s.data, Started::Failed));
-    wait_for(&mut rt, "CortexKit didn't start");
+    wait_for(&mut rt, "CortexKit didn’t start");
     assert!(shows(&rt, stack::DIDNT_START_REASON));
     tap(&mut rt, START_BUTTON);
     wait_for(&mut rt, "Starting CortexKit…");
@@ -923,7 +923,7 @@ fn start_cortexkit_passes_the_input_gate_once_and_cancel_only_stops_waiting() {
     // to the log, never on screen.
     let refused = stack::start_ended(REFUSAL, Some(2));
     rt.update(|s, _| s.service.finish_start(&mut s.data, refused));
-    wait_for(&mut rt, "CortexKit didn't start");
+    wait_for(&mut rt, "CortexKit didn’t start");
     assert!(shows(&rt, "The doctor can find out why and fix it."));
     assert!(!shows(&rt, "stopped again"));
     assert!(!shows(&rt, "repair it") && !shows(&rt, "/example"));
@@ -963,10 +963,10 @@ fn not_running_notice_scenes_show_the_drawn_words() {
     let rt = with(scenes::starting);
     assert!(shows(&rt, "Starting CortexKit…") && shows(&rt, "Cancel"));
     let rt = with(scenes::didnt_start);
-    assert!(shows(&rt, "CortexKit didn't start") && shows(&rt, "Try again"));
+    assert!(shows(&rt, "CortexKit didn’t start") && shows(&rt, "Try again"));
     assert!(shows(&rt, "Open the doctor"));
     let rt = with(scenes::start_refused);
-    assert!(shows(&rt, "CortexKit didn't start") && shows(&rt, "Try again"));
+    assert!(shows(&rt, "CortexKit didn’t start") && shows(&rt, "Try again"));
     assert!(shows(&rt, "Open the doctor") && !shows(&rt, "stopped again"));
     let rt = with(scenes::not_set_up);
     assert!(!shows(&rt, "Start CortexKit"));

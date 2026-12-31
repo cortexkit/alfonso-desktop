@@ -189,6 +189,6 @@ fn answers<'a>(q: &'a Ask, foot: &mut sheet::Foot<'a>) {
         foot.no_answer = q
             .default
             .as_deref()
-            .map(|label| Cow::Owned(format!("If you don't answer: {label}")));
+            .map(|label| Cow::Owned(format!("If you don’t answer: {label}")));
     }
 }

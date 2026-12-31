@@ -88,12 +88,12 @@ impl Folder {
         let path = self.file(chat);
         let copy = match open(&path) {
             Ok((head, copy)) if (&head.harness, &head.session) == (&chat.0, &chat.1) => copy,
-            Ok(_) => return let_go(&path, "it is another chat's"),
+            Ok(_) => return let_go(&path, "it is another chat’s"),
             Err(error) if error.kind() == io::ErrorKind::NotFound => return None,
             Err(error) => return let_go(&path, &error.to_string()),
         };
         let Some(held) = Held::from_kept(&copy) else {
-            return let_go(&path, "it isn't in this version's form");
+            return let_go(&path, "it isn’t in this version’s form");
         };
         if let Err(error) = used(&path, now) {
             log_line!("chat copy: {}: {error}", path.display());
@@ -265,7 +265,7 @@ fn head(file: &mut impl BufRead) -> io::Result<Head> {
     file.take(LONGEST).read_until(b'\n', &mut line)?;
     let head: Head = serde_json::from_slice(&line)?;
     if head.form != FORM {
-        return Err(broken("it is in another version's form"));
+        return Err(broken("it is in another version’s form"));
     }
     Ok(head)
 }

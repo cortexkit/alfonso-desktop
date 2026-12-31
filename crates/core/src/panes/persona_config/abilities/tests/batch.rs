@@ -1,6 +1,6 @@
 //! Save's ability changes as one grant of several abilities, under a list
 //! that gives `grant_items`, against the pre-tag samples in
-//! `fixtures/ability-access-pretag-b56a756c`: every grant in one call in
+//! `fixtures/ability-access-v1`: every grant in one call in
 //! the list's order, revokes after it; too many grants, or a limit this app
 //! can't read, send nothing and say why in the foot.
 
@@ -19,7 +19,7 @@ const SHOPPING: &str = "s28a7eb3f1073a3efbf2456b9";
 /// The pre-tag list with Calendar on, which gives `grant_items.max` 16.
 pub(super) fn pretag_list() -> Vec<Ability> {
     let listed = listing(fixture_bytes!(
-        "ability-access-pretag-b56a756c/management/list.granted.reply.json"
+        "ability-access-v1/management/list.granted.reply.json"
     ))
     .unwrap();
     assert_eq!(listed.grant_items, GrantItems::Max(16));

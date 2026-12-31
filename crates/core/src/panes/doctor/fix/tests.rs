@@ -347,7 +347,7 @@ fn approved_waits_applies_and_rechecks_with_prior_group_headings() {
                     panel.action("vault/first"),
                     Some(&Action::Waiting {
                         line: "Waiting for you to verify it\u{2019}s you.",
-                        quiet: "If you don't see the prompt, look for it behind this window.",
+                        quiet: "If you don’t see the prompt, look for it behind this window.",
                         cancel: Some("Cancel")
                     })
                 );

@@ -92,6 +92,7 @@ pub(crate) enum Homes {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct Wanted {
     pub(super) overviews: BTreeSet<Scope>,
+    pub(super) restore: bool,
     pub(super) detail: Option<String>,
     pub(super) templates: bool,
     /// As [`Demand::removed`].
@@ -101,6 +102,7 @@ pub(super) struct Wanted {
 impl Wanted {
     pub(super) fn join(&mut self, other: Self) {
         self.overviews.extend(other.overviews);
+        self.restore |= other.restore;
         self.templates |= other.templates;
         self.detail = self.detail.take().or(other.detail);
         for (scope, near) in other.removed {
@@ -278,7 +280,7 @@ fn land(
     data: &mut Data,
     (computer, number): (&str, u64),
     scope: &Scope,
-    event: SnapshotEvent<Overview>,
+    event: flows::OverviewEvent,
     trouble: Option<Trouble>,
     now: i64,
 ) -> Option<String> {
@@ -307,6 +309,26 @@ fn answer(
     }
 }
 
+fn overview_answer(
+    name: &str,
+    result: Result<(Overview, Vec<String>), flows::OverviewTrouble>,
+) -> (flows::OverviewAnswer, Option<Trouble>) {
+    use flows::{OverviewFailure, OverviewTrouble};
+    match result {
+        Ok(read) => (Ok(read), None),
+        Err(OverviewTrouble::Damaged(damage)) => (
+            Err(OverviewFailure::Damaged(
+                damage.on_other_computer(Some(name)),
+            )),
+            None,
+        ),
+        Err(OverviewTrouble::Other(trouble)) => (
+            Err(OverviewFailure::Other(rules::trouble_words(name, trouble))),
+            Some(trouble),
+        ),
+    }
+}
+
 /// One paired computer as a poll reaches it.
 struct Reached<'a> {
     computer: &'a str,
@@ -327,6 +349,7 @@ impl Live {
         tx: &mut Tx,
     ) {
         self.set_flow_demand(shown);
+        self.close_other_reviews(data, shown);
         if shown.there.is_empty() {
             self.flow_reads.there.waiting.clear();
             self.flow_reads.there.renew_at = None;
@@ -349,11 +372,25 @@ impl Live {
         let place = Shown::peek(&data.flows).scope.clone();
         for (computer, wanted) in &shown.there {
             let Some(reached) = self.reach_flows(data, computer, wanted, wall) else {
+                if wanted.restore {
+                    self.restore_catalog(data, computer, None);
+                }
                 continue;
+            };
+            let reread_rows = if wanted.restore {
+                self.restore_catalog(data, computer, Some((reached.number, &reached.conn)));
+                self.restore_there(data, computer, true)
+            } else {
+                false
             };
             let there = &mut ShownBy::quiet(&mut data.flows_there);
             let held = &mut there.get_mut(computer).expect("made above").flows;
             held.move_scope(place.clone());
+            for scope in &wanted.overviews {
+                if reread_rows {
+                    held.reread_after_restore(scope);
+                }
+            }
             for scope in &wanted.overviews {
                 self.follow_there(data, &reached, scope);
             }
@@ -469,12 +506,24 @@ impl Live {
                             return;
                         }
                         let at = (computer.as_str(), number);
+                        if matches!(
+                            event,
+                            SnapshotEvent::Notice(..)
+                                | SnapshotEvent::Versioned(..)
+                                | SnapshotEvent::Hint(..)
+                        ) && data
+                            .computer_bindings
+                            .get(&computer)
+                            .is_some_and(|binding| binding.number == number)
+                        {
+                            super::restore::overview_changed(data, Some(&computer));
+                        }
                         let Some(digest) = land(data, at, &scope, event, None, now) else {
                             return;
                         };
                         runtime.spawn(async move {
-                            let read = flows::fetch_list_there(&conn, &scope).await;
-                            let (read, trouble) = answer(&name, read);
+                            let read = flows::fetch_overview_there(&conn, &scope).await;
+                            let (read, trouble) = overview_answer(&name, read);
                             again.change_at(move |data, now| {
                                 let op = Op::BasalFlowOverviewWatch;
                                 let event = SnapshotEvent::HintRead(op, digest, read);
@@ -530,8 +579,8 @@ impl Live {
             tx.wake_after(REREAD);
             let (scope, (out, conn, computer, name)) = (scope.clone(), parts());
             self.runtime.spawn(async move {
-                let read = flows::fetch_list_there(&conn, &scope).await;
-                let (read, trouble) = answer(&name, read);
+                let read = flows::fetch_overview_there(&conn, &scope).await;
+                let (read, trouble) = overview_answer(&name, read);
                 out.change_at(move |data, now| {
                     let event = SnapshotEvent::Read(read);
                     land(data, (&computer, number), &scope, event, trouble, now);

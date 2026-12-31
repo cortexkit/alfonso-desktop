@@ -596,7 +596,16 @@ impl Driver {
             };
             let out = connection.out.clone();
             self.deletion.confirm_task = Some(connection.runtime.spawn(async move {
-                let answer = consumer.app_confirm(AppConfirmAction::DeleteAccount).await;
+                // Keep the request in the abortable task: closing the review
+                // can still stop it while the blocking worker waits.
+                let ready = tokio::task::spawn_blocking(|| {
+                    crate::source::approval_key::keyboard::SYSTEM.wait();
+                })
+                .await;
+                let answer = match ready {
+                    Ok(()) => consumer.app_confirm(AppConfirmAction::DeleteAccount).await,
+                    Err(error) => Err(CallError::NotSent(error.into())),
+                };
                 out.send(Event::DeletionConfirmed(number, answer));
             }));
             return;

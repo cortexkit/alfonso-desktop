@@ -137,7 +137,7 @@ fn hiding_the_window_while_signing_discards_the_signature() {
     a.reply_when(ANSWER, json!({}), approved_here());
     let before = drawn(w.state()).unwrap();
     press(&mut w, "permission-answer-1");
-    w.until("the key store's check", |_| prompt.asked() == 1);
+    w.until("the key store’s check", |_| prompt.asked() == 1);
     status_is(&mut w, Status::Waiting);
     // Headless frames report the window as visible, so the poll that a
     // native hide event leads to runs here, with the window as that event
@@ -168,7 +168,7 @@ fn a_new_link_to_the_filing_computer_while_signing_discards_the_signature() {
     let prompt = prompt(&mut w);
     a.reply_when(ANSWER, json!({}), approved_here());
     press(&mut w, "permission-answer-1");
-    w.until("the key store's check", |_| prompt.asked() == 1);
+    w.until("the key store’s check", |_| prompt.asked() == 1);
     status_is(&mut w, Status::Waiting);
     let before = number(w.state(), A);
     let b = paired(&w.approval);
@@ -195,7 +195,7 @@ fn moving_the_review_to_another_window_while_signing_sends_nothing_from_either()
     a.reply_when(ANSWER, json!({}), approved_here());
     let before = drawn(w.state()).unwrap();
     press(&mut w, "permission-answer-1");
-    w.until("the key store's check", |_| prompt.asked() == 1);
+    w.until("the key store’s check", |_| prompt.asked() == 1);
     status_is(&mut w, Status::Waiting);
     w.close();
     w.open_other(ID);
@@ -210,7 +210,7 @@ fn moving_the_review_to_another_window_while_signing_sends_nothing_from_either()
             .grant_drawn(s.windows.number(which), serial)
             .cloned()
     };
-    w.until("the second window's review", |s| other(s).is_some());
+    w.until("the second window’s review", |s| other(s).is_some());
     let shown = other(w.state()).unwrap();
     assert_ne!(shown.status, Some(Status::Sending), "never sending");
     prompt.answer(CheckOutcome::Approved);
@@ -396,7 +396,7 @@ fn a_signed_allow_must_still_be_current_when_it_leaves() {
         let prompt = prompt(&mut w);
         a.reply_when(ANSWER, json!({}), approved_here());
         press(&mut w, "permission-answer-1");
-        w.until("the key store's check", |_| prompt.asked() == 1);
+        w.until("the key store’s check", |_| prompt.asked() == 1);
         status_is(&mut w, Status::Waiting);
         prompt.answer(CheckOutcome::Approved);
         let until = Instant::now() + Duration::from_secs(8);

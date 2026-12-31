@@ -359,17 +359,17 @@ pub fn start_ended(stdout: &[u8], exit_code: Option<i32>) -> Started {
     started
 }
 
-pub const NOT_RUNNING: &str = "CortexKit isn't running";
+pub const NOT_RUNNING: &str = "CortexKit isn’t running";
 pub const STOPPED: &str = "CortexKit is stopped";
 pub const STOPPED_REASON: &str =
     "CortexKit will stay stopped until you start it again, even if you restart this computer.";
-pub const NOT_RUNNING_REASON: &str = "CortexKit is installed on this computer, but its background service isn't running, so Alfonso has nothing to show.";
+pub const NOT_RUNNING_REASON: &str = "CortexKit is installed on this computer, but its background service isn’t running, so Alfonso has nothing to show.";
 pub const START: &str = "Start CortexKit";
 pub const STARTING_TITLE: &str = "Starting CortexKit…";
 pub const STARTING_REASON: &str = "Alfonso connects as soon as it answers. Right after this computer starts, that can take a minute.";
 pub const STARTING: &str = "Starting…";
 pub const CANCEL: &str = "Cancel";
-pub const DIDNT_START: &str = "CortexKit didn't start";
+pub const DIDNT_START: &str = "CortexKit didn’t start";
 pub const DIDNT_START_REASON: &str = "Its background service stopped again right after it started. The doctor can find out why and fix it.";
 /// A refused start's reason: only the doctor's part of a failed start's,
 /// since the service never started to stop again.
@@ -388,7 +388,7 @@ pub fn start_operation() -> crate::gate::Operation {
     crate::gate::Operation {
         kind: "stack.start",
         target: "this computer".into(),
-        choice: "start, then open the installed Alfonso if this copy isn't recognised".into(),
+        choice: "start, then open the installed Alfonso if this copy isn’t recognised".into(),
     }
 }
 

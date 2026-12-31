@@ -287,7 +287,7 @@ fn a_read_two_windows_share_serves_both_and_outlives_one_windows_change_of_searc
     until_drawn(
         &mut rt,
         &b,
-        "both windows should list the project's memories",
+        "both windows should list the project’s memories",
         |_, a, b| has_key(a, "mc-memory-2") && has_key(b, "mc-memory-2"),
     );
     let read = plain_pages(&sent);
@@ -336,7 +336,7 @@ fn picking_in_one_window_leaves_the_other_windows_picks_alone() {
     until_drawn(
         &mut rt,
         &b,
-        "both windows should list the project's memories",
+        "both windows should list the project’s memories",
         |_, a, b| has_key(a, "mc-memory-2") && has_key(b, "mc-memory-2"),
     );
     let a_before = view_state(&rt.state, A);
@@ -374,7 +374,7 @@ fn a_bulk_run_from_one_window_shows_its_outcome_in_both_and_leaves_the_others_pi
     until_drawn(
         &mut rt,
         &b,
-        "both windows should list the project's memories",
+        "both windows should list the project’s memories",
         |_, a, b| has_key(a, "mc-memory-2") && has_key(b, "mc-memory-2"),
     );
     press_on(&mut rt, Some(&b), "mc-memory-2", Key::Text(" ".into()));

@@ -24,7 +24,7 @@ pub const THIS: &str = "This computer";
 /// Follows the reason of a folder that isn't approved, where the person can
 /// approve it from here.
 const APPROVE: &str = " Approve it in Projects & Workspaces.";
-const HERE_NOTE: &str = "The Fonso works on this computer, in the project's folder here.";
+const HERE_NOTE: &str = "The Fonso works on this computer, in the project’s folder here.";
 
 /// What a paired computer must offer before a hire can go there.
 pub const NEEDED: [Op; 4] = [
@@ -156,7 +156,7 @@ pub struct Row {
 }
 
 fn away(name: &str) -> String {
-    format!("{name} isn't connected right now.")
+    format!("{name} isn’t connected right now.")
 }
 
 fn too_old(name: &str) -> String {
@@ -294,7 +294,7 @@ impl Computers {
                 let name = name.unwrap_or("The paired computer");
                 let (note, warning) = match reach {
                     Reach::Ready => (
-                        format!("The Fonso works on {name}, in the project's folder there."),
+                        format!("The Fonso works on {name}, in the project’s folder there."),
                         false,
                     ),
                     Reach::TooOld => (too_old(name), true),
@@ -311,9 +311,9 @@ impl Computers {
             .filter(|(_, left)| *chosen == At::Here || *left != name)
             .map(|(why, name)| {
                 let rest = match why {
-                    Why::Away => return format!("{name} has a folder of this project too, but isn't connected right now."),
+                    Why::Away => return format!("{name} has a folder of this project too, but isn’t connected right now."),
                     Why::Missing(words) => return format!("{name}: {words}"),
-                    Why::NotApproved { .. } => "has a folder of this project too, but it isn't approved there yet.",
+                    Why::NotApproved { .. } => "has a folder of this project too, but it isn’t approved there yet.",
                     Why::TooOld => return too_old(name),
                 };
                 format!("{name} {rest}")
@@ -342,9 +342,9 @@ impl Computers {
             return (if self.unread { UNREAD } else { NONE_HERE }.into(), true);
         };
         let rest = match why {
-            Why::Away => ", which isn't connected right now.",
+            Why::Away => ", which isn’t connected right now.",
             Why::Missing(words) => return (format!("{name}: {words}"), true),
-            Why::NotApproved { .. } => ", but it isn't approved there yet.",
+            Why::NotApproved { .. } => ", but it isn’t approved there yet.",
             Why::TooOld => ", which needs a CortexKit update before Fonsos can be hired there.",
         };
         let approve = if *why == (Why::NotApproved { approvable: true }) {
@@ -353,7 +353,7 @@ impl Computers {
             ""
         };
         (
-            format!("This project's folder is on {name}{rest}{approve}"),
+            format!("This project’s folder is on {name}{rest}{approve}"),
             true,
         )
     }
@@ -460,7 +460,7 @@ mod tests {
         assert!(!row.picks && !row.warning);
         assert_eq!(
             row.note,
-            "The Fonso works on ubuntu, in the project's folder there."
+            "The Fonso works on ubuntu, in the project’s folder there."
         );
         assert_eq!((row.own_name, row.left_out), (None, None));
     }
@@ -508,8 +508,8 @@ mod tests {
         assert_eq!(names(&computers), [THIS, "ubuntu"]);
         assert_eq!(
             row(&computers).unwrap().left_out.unwrap(),
-            "attic has a folder of this project too, but isn't connected right now. \
-             garage has a folder of this project too, but it isn't approved there yet. \
+            "attic has a folder of this project too, but isn’t connected right now. \
+             garage has a folder of this project too, but it isn’t approved there yet. \
              shed needs a CortexKit update before Fonsos can be hired there."
         );
     }
@@ -530,13 +530,13 @@ mod tests {
         assert_eq!(
             says(&[old.clone(), waiting.clone(), away]),
             (
-                "This project's folder is on ubuntu, which isn't connected right now.".into(),
+                "This project’s folder is on ubuntu, which isn’t connected right now.".into(),
                 true
             )
         );
         assert_eq!(
             says(&[old.clone(), waiting.clone()]).0,
-            "This project's folder is on garage, but it isn't approved there yet. Approve it in Projects & Workspaces."
+            "This project’s folder is on garage, but it isn’t approved there yet. Approve it in Projects & Workspaces."
         );
         let not_from_here = Paired {
             approvable: false,
@@ -544,11 +544,11 @@ mod tests {
         };
         assert_eq!(
             says(&[not_from_here]).0,
-            "This project's folder is on garage, but it isn't approved there yet."
+            "This project’s folder is on garage, but it isn’t approved there yet."
         );
         assert_eq!(
             says(&[old]).0,
-            "This project's folder is on shed, which needs a CortexKit update before Fonsos can be hired there."
+            "This project’s folder is on shed, which needs a CortexKit update before Fonsos can be hired there."
         );
         assert_eq!(says(&[]), (NONE_HERE.into(), true));
         // Nothing says a computer the directory leaves out has a folder.
@@ -629,7 +629,7 @@ mod tests {
                 .row(&at, Some("ubuntu"), Reach::Away, Some("laptop"))
                 .unwrap();
             assert_eq!(row.name, "ubuntu");
-            assert_eq!(row.note, "ubuntu isn't connected right now.");
+            assert_eq!(row.note, "ubuntu isn’t connected right now.");
             assert_eq!((row.warning, row.picks), (true, picks));
             assert_eq!(row.left_out, None, "said once");
         }

@@ -5,13 +5,13 @@ name: Release Alfonso Desktop
 # and test those files. Pushing the tag `vX.Y.Z` on the same commit builds
 # nothing and publishes exactly them. Pushing `rehearse/vX.Y.Z` on that commit
 # goes through the same steps with a draft that nobody sees and that is deleted
-# again.
+# again. Pushing `rehearse/first-install` only tries Setup from an earlier build.
 #
 # A run started by hand is a rehearsal: its files are labelled as one and carry
 # no ticket.
 on:
   push:
-    branches: ['release/v[0-9]*', 'rehearse/v[0-9]*']
+    branches: ['release/v[0-9]*', 'rehearse/v[0-9]*', 'rehearse/first-install']
     tags: ['v[0-9]*']
   workflow_dispatch:
 
@@ -159,13 +159,15 @@ jobs:
           '
 
       - name: Build Alfonso with its default features
-        env: &build-label
+        env:
           ALFONSO_BUILD_LABEL: ${{ steps.version.outputs.label }}
         run: cargo build --locked --release --bin alfonso-desktop --target ${{ matrix.target }}
-      - name: Link Alfonso Setup with its own Mac executable identity
+      - name: Copy Alfonso for Setup with its own Mac executable identity
         if: runner.os == 'macOS' && steps.ck.outputs.setup_available == 'true'
-        env: *build-label
-        run: cargo build --locked --release -p alfonso-program --features mac-setup --bin alfonso-setup --target ${{ matrix.target }}
+        run: >-
+          python script/release/mac-setup-program.py
+          target/${{ matrix.target }}/release/alfonso-desktop
+          target/${{ matrix.target }}/release/alfonso-setup
       # The app reads PDF documents through this separate program, which every
       # archive carries: beside the app on Linux and Windows, and in
       # Alfonso.app/Contents/Helpers on macOS.
@@ -192,9 +194,8 @@ jobs:
 
       # The license texts of everything in the archive. The packaging steps take
       # the file from beside the programs; on macOS it goes inside Alfonso.app
-      # and Alfonso Setup.app before they are signed. The mac-setup feature adds
-      # a binary to the same package, not a dependency. Both executables use
-      # the same default dependencies and notices.
+      # and Alfonso Setup.app before they are signed. Setup is a copy of the
+      # app executable, so both use the same notices.
       # Linux uses Cargo's normal linker. Both Windows targets use +crt-static
       # in .cargo/config.toml.
       - name: List the license texts of everything in the archive
@@ -404,6 +405,82 @@ jobs:
           path: ${{ runner.temp }}/alfonso-intel.log
           overwrite: true
 
+  # What this installs comes from the public release list, so a fault there
+  # turns this job red without holding up a release of Alfonso. Look at it
+  # before you push the tag.
+  first-install:
+    name: First CortexKit install with the finished Mac Setup (${{ matrix.arch }})
+    needs: archives
+    continue-on-error: true
+    if: >-
+      ${{ !cancelled() && github.event_name == 'push' &&
+      ((startsWith(github.ref_name, 'release/') && needs.archives.result == 'success') ||
+       (github.ref_name == 'rehearse/first-install' && needs.archives.result == 'skipped')) }}
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: ${{ fromJSON(github.ref_name == 'rehearse/first-install' && '["arm64", "x64"]' || '["x64"]') }}
+    runs-on: ${{ matrix.arch == 'arm64' && 'macos-latest' || 'macos-15-intel' }}
+    timeout-minutes: 30
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Find the newest successful release build
+        if: github.ref_name == 'rehearse/first-install'
+        id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          run=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/workflows/release.yml/runs?event=push&status=success&per_page=100" \
+            --jq '.workflow_runs[] | select(.head_branch | startswith("release/v")) | .id' | awk 'NR == 1 {print}')
+          if [[ -z "$run" ]]; then
+            echo 'No successful release build is available for this rehearsal.' >&2
+            exit 1
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+          echo "Rehearsing the files from run $run." >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/download-artifact@v4
+        if: github.ref_name == 'rehearse/first-install'
+        with:
+          pattern: alfonso-desktop-*-darwin-${{ matrix.arch }}
+          path: dist
+          merge-multiple: true
+          run-id: ${{ steps.source.outputs.run }}
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@v4
+        if: startsWith(github.ref_name, 'release/')
+        with:
+          pattern: alfonso-desktop-*-darwin-x64
+          path: dist
+          merge-multiple: true
+      - name: Install CortexKit and Alfonso and check both
+        run: |
+          if [[ "$GITHUB_REF_NAME" == release/* ]]; then
+            case $(<dist/setup-availability-darwin-x64.txt) in
+              true) ;;
+              false)
+                # The finished Intel start check also validates this decision.
+                test ! -e dist/alfonso-setup-darwin-x64.zip
+                test ! -e dist/alfonso-setup-darwin-x64.zip.sha256
+                test ! -e dist/setup-ck-darwin-x64.txt
+                echo 'First install skipped: no Intel Setup was made because the signed index had no Intel ck.' | tee "$RUNNER_TEMP/alfonso-first-install.log"
+                exit 0
+                ;;
+              *) echo 'Missing or invalid Intel Setup availability decision.' >&2; exit 1 ;;
+            esac
+          fi
+          bash script/release/first-install-macos.sh dist "$RUNNER_TEMP/alfonso-first-install.log"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: macos-first-install-log-${{ matrix.arch }}
+          path: ${{ runner.temp }}/alfonso-first-install.log
+          overwrite: true
+
   candidate:
     name: Check the finished packages together
     if: github.event_name == 'push' && startsWith(github.ref_name, 'release/')
@@ -429,7 +506,7 @@ jobs:
 
   publish:
     name: Publish the installers and updates
-    if: github.event_name == 'push' && (github.ref_type == 'tag' || startsWith(github.ref_name, 'rehearse/'))
+    if: github.event_name == 'push' && (github.ref_type == 'tag' || startsWith(github.ref_name, 'rehearse/v'))
     runs-on: ubuntu-24.04
     permissions:
       actions: read

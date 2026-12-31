@@ -504,6 +504,18 @@ fn history_list(
         Content::Rows(rows) => rows.len(),
         _ => 0,
     };
+    let this_list_read = s
+        .data
+        .answer_history
+        .lists
+        .list(&query)
+        .is_some_and(|list| {
+            list.computers()
+                .any(|(at, held)| at.is_none() && held.answered())
+        });
+    let unpaired = this_list_read
+        .then(|| super::unpaired::line(s, pane, super::rules::unpaired::Entries::Answers))
+        .flatten();
     let retried = query.clone();
     let content = match view.content {
         Content::Rows(rows) => list(s, pane, rows, pick.reached.as_ref()),
@@ -534,6 +546,7 @@ fn history_list(
             .items_center()
             .growth(GrowthSpec::default())
             .children(notices)
+            .children(unpaired)
             .child(content)
             .children(view.reading_older.then(|| quiet(p, rules::OLDER).pt(S12)))
             .children(view.cut.then(|| quiet(p, rules::CUT).pt(S12))),
@@ -983,7 +996,7 @@ fn details(p: &Palette, pane: u64, opened: &Opened) -> El {
         .children(
             opened
                 .verified
-                .then(|| pair(p, "Verify it's you", "Confirmed", false)),
+                .then(|| pair(p, "Verify it’s you", "Confirmed", false)),
         )
         .children(
             opened

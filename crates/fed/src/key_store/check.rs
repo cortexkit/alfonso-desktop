@@ -42,8 +42,8 @@ impl fmt::Display for KeyStoreFailure {
             Self::NoService => "no key store service answers",
             Self::NoDefaultStore => "the key store service has no default key store",
             Self::Refused => "the key store is locked or refused",
-            Self::NoAnswer => "the key store didn't answer in time",
-            Self::NotKept => "the key store didn't keep the item",
+            Self::NoAnswer => "the key store didn’t answer in time",
+            Self::NotKept => "the key store didn’t keep the item",
         })
     }
 }

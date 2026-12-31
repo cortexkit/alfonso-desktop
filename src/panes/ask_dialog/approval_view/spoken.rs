@@ -9,8 +9,9 @@ use alfonso_core::panes::ask_dialog::approval;
 #[derive(Default)]
 struct Reading {
     title: String,
+    asker: Option<String>,
+    heading: String,
     facts: Vec<String>,
-    warnings: Vec<String>,
     expiry: Option<String>,
 }
 
@@ -30,7 +31,7 @@ impl Drop for Scope {
 }
 
 impl Scope {
-    pub(super) fn begin(s: &InWindow, opened: &Opened, title: &str) -> Self {
+    pub(super) fn begin(s: &InWindow, opened: &Opened, title: &str, heading: &str) -> Self {
         let held = opened.approval_card.borrow();
         let card = held.as_ref();
         let name = card
@@ -39,21 +40,20 @@ impl Scope {
             })
             .map(|agent| agent.name.as_str());
         let who = approval::who_asks(card, name, shown_computer(s, opened).as_deref());
-        let lead = match who.as_deref() {
-            Some(who) if !title.starts_with(who) => {
-                punctuate(format!("{}: {}", bounded(who), bounded(title)))
-            }
-            _ => punctuate(bounded(title)),
-        };
         READING.with_borrow_mut(|reading| {
             assert!(reading.is_none(), "approval descriptions cannot nest");
             *reading = Some(Reading {
                 title: title.into(),
-                facts: vec![lead],
+                asker: who,
+                heading: heading.to_owned(),
                 ..Reading::default()
             });
         });
         Self
+    }
+
+    pub(super) fn heading(&self, heading: &str) {
+        record(|read| heading.clone_into(&mut read.heading));
     }
 
     pub(super) fn finish(
@@ -65,7 +65,6 @@ impl Scope {
     ) -> String {
         let mut read =
             READING.with_borrow_mut(|reading| reading.take().expect("approval description"));
-        read.facts.append(&mut read.warnings);
         if let Some(expiry) = read.expiry {
             read.facts.push(expiry);
         } else if let Some((relative, _)) = deadline {
@@ -83,7 +82,11 @@ impl Scope {
         if let Some(silence) = silence {
             read.facts.push(punctuate(bounded(silence)));
         }
-        read.facts.join(" ")
+        let lead = read
+            .asker
+            .as_deref()
+            .map_or_else(|| bounded(&read.heading), asks);
+        describe(&read.title, std::iter::once(lead).chain(read.facts))
     }
 }
 
@@ -110,6 +113,19 @@ pub(in crate::panes) fn line(words: &str) {
     });
 }
 
+/// Keep every otherwise unnamed value whole, as one list with the same
+/// introduction that the person sees over it.
+pub(super) fn raw_values(note: &str, values: &[String]) {
+    record(|read| {
+        let values = values
+            .iter()
+            .map(|value| alfonso_core::visible_text::spoken(value))
+            .collect::<Vec<_>>()
+            .join(", ");
+        read.facts.push(punctuate(format!("{note}: {values}")));
+    });
+}
+
 pub(in crate::panes) fn fact(name: &str, value: &str) {
     record(|read| {
         read.facts
@@ -118,7 +134,7 @@ pub(in crate::panes) fn fact(name: &str, value: &str) {
 }
 
 pub(in crate::panes) fn warning(words: &str) {
-    record(|read| read.warnings.push(punctuate(bounded(words))));
+    line(words);
 }
 
 pub(super) fn expiry(words: &str) {
@@ -143,6 +159,54 @@ fn punctuate(mut words: String) -> String {
         words.push('.');
     }
     words
+}
+
+pub(in crate::panes::ask_dialog) fn asks(name: &str) -> String {
+    format!("{} asks.", bounded(&name.replace('\'', "’")))
+}
+
+/// Orca can discard the entire description if it includes the dialog name.
+/// The name is already spoken separately, so omit even copies embedded in
+/// prose supplied by the requester, without dropping the surrounding facts.
+pub(in crate::panes::ask_dialog) fn describe(
+    title: &str,
+    lines: impl IntoIterator<Item = String>,
+) -> String {
+    let mut description = lines
+        .into_iter()
+        .filter(|line| !line.trim().is_empty())
+        .map(punctuate)
+        .collect::<Vec<_>>()
+        .join(" ");
+    let title_key: String = title
+        .chars()
+        .filter(|ch| ch.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect();
+    if title_key.is_empty() {
+        return description;
+    }
+    description = description.replace(title, " ");
+    loop {
+        let mut key = String::new();
+        let mut spans = Vec::new();
+        for (start, ch) in description
+            .char_indices()
+            .filter(|(_, ch)| ch.is_alphanumeric())
+        {
+            let at = key.len();
+            key.extend(ch.to_lowercase());
+            spans.extend(std::iter::repeat_n(
+                start..start + ch.len_utf8(),
+                key.len() - at,
+            ));
+        }
+        let Some(at) = key.find(&title_key) else {
+            break;
+        };
+        description.replace_range(spans[at].start..spans[at + title_key.len() - 1].end, " ");
+    }
+    description.trim().to_owned()
 }
 
 fn bounded(words: &str) -> String {

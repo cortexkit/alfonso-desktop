@@ -204,7 +204,7 @@ fn the_recorded_answers_read_as_rows() {
             "Use 2 saved secrets | Cedar · Allowed in part · Zoe's phone",
             "Send email with Gmail | Cedar · Allowed once · Zoe's phone",
             "Open the garden forum? | Birch · Not allowed · This computer",
-            "Run a command outside the sandbox | Cedar's worker · Water the beds · Allowed once \
+            "Run a command outside the sandbox | Cedar’s worker · Water the beds · Allowed once \
              · Zoe's phone",
             "Open your seed orders? | Cedar · Allowed once · Zoe's phone",
         ]
@@ -240,7 +240,7 @@ fn what_fonsos_answered_names_the_one_that_did() {
             first.answer.as_str(),
             first.who.as_str()
         ),
-        ("Cedar's worker", "Not allowed", "by Cedar")
+        ("Cedar’s worker", "Not allowed", "by Cedar")
     );
 }
 
@@ -379,8 +379,8 @@ fn a_lasting_answer_leads_to_the_permissions_of_its_own_computer_alone() {
 
 #[test]
 fn a_list_of_one_fonsos_permissions_says_so() {
-    assert_eq!(cedar().button(), "Cedar's permissions");
-    assert_eq!(cedar().only(), "Only Cedar's permissions");
+    assert_eq!(cedar().button(), "Cedar’s permissions");
+    assert_eq!(cedar().only(), "Only Cedar’s permissions");
     assert_eq!(
         cedar().nothing(),
         "Cedar has no standing permissions on this computer."
@@ -389,7 +389,7 @@ fn a_list_of_one_fonsos_permissions_says_so() {
         id: "agent-gone".into(),
         name: A_FONSO.into(),
     };
-    assert_eq!(nameless.only(), "Only a Fonso's permissions");
+    assert_eq!(nameless.only(), "Only a Fonso’s permissions");
 }
 
 #[test]
@@ -412,6 +412,54 @@ fn an_opened_answer_keeps_the_question_what_was_refused_and_the_check() {
         bench.opened("acc_9").when,
         "15 January 2027, 09:00:00 · on this computer"
     );
+}
+
+/// What a question warned of stays readable after its answer, as its first
+/// detail.
+#[test]
+fn an_opened_answer_keeps_what_its_question_warned_of() {
+    let mut bench = Bench::one(recorded(
+        fixture!("answer-history-words-v1/warned.json"),
+        "a card with a warning",
+    ));
+    let part = bench.opened("el_1");
+    let facts: Vec<_> = part
+        .facts
+        .iter()
+        .map(|fact| (fact.label.as_str(), fact.value.as_str()))
+        .collect();
+    assert_eq!(
+        facts,
+        [
+            ("Warning", "You removed this plan before."),
+            ("Site", "example.com")
+        ]
+    );
+}
+
+#[test]
+fn every_recorded_page_of_approvals_0_99_reads_whole() {
+    for file in [
+        fixture!("answer-history-words-v1/saved-answers.json"),
+        fixture!("answer-history-words-v1/permission-requests.json"),
+        fixture!("answer-history-words-v1/warned.json"),
+        fixture!("answer-history-words-v1/removed.json"),
+        fixture!("answer-history-words-v1/lifted.json"),
+        fixture!("answer-history-words-v1/deleted.json"),
+        fixture!("answer-history-words-v1/reported.json"),
+    ] {
+        let file: Value = serde_json::from_str(file).unwrap();
+        let mut pages = 0;
+        for step in file["steps"].as_array().unwrap() {
+            if step["request"]["method"] == "consent.history" {
+                let read = page(&step["reply"]);
+                let sent = step["reply"]["result"]["entries"].as_array().unwrap().len();
+                assert_eq!(read.entries.len(), sent);
+                pages += 1;
+            }
+        }
+        assert!(pages > 0);
+    }
 }
 
 /// Something the person allowed on a page has no `subject`, because nobody
@@ -510,7 +558,7 @@ fn a_fonso_without_a_name_is_never_shown_by_its_id() {
     ));
     let rows = bench.rows();
     assert_eq!(rows[0].subject, "A Fonso");
-    assert_eq!(rows[1].subject, "A Fonso's worker");
+    assert_eq!(rows[1].subject, "A Fonso’s worker");
     assert_eq!(rows[2].about, ["A Fonso"]);
     assert_eq!(rows[3].who, "by a Fonso");
     let known = view(
@@ -530,6 +578,20 @@ fn a_fonso_without_a_name_is_never_shown_by_its_id() {
         panic!("rows");
     };
     assert_eq!(rows[0].subject, "Birch", "the app may still know it");
+}
+
+#[test]
+fn a_modules_own_request_goes_by_its_plain_name() {
+    let rows = Bench::one(made_up(
+        vec![
+            json!({"subject": {"label": "reserved:astrocyte"}}),
+            json!({"subject": {"label": "reserved:a-later-module"}}),
+        ],
+        json!({}),
+    ))
+    .rows();
+    assert_eq!(rows[0].subject, "Spending Tracker");
+    assert_eq!(rows[1].subject, "", "an id is never shown");
 }
 
 #[test]
@@ -598,7 +660,7 @@ fn the_device_that_answered_is_named_by_what_it_is() {
             "Zoe's phone",
             "studio",
             "Zoe's phone",
-            "A device that's no longer paired",
+            "A device that’s no longer paired",
             "Another device",
             "This computer",
             "",
@@ -797,7 +859,7 @@ fn a_computer_that_is_missing_is_named_and_the_others_show() {
         assert_eq!(bench.rows().len(), 1);
         bench.view().notices
     };
-    let unreachable = ["Studio can't be reached right now, so its answers are missing here."];
+    let unreachable = ["Studio can’t be reached right now, so its answers are missing here."];
     assert_eq!(line(Standing::Unreachable, None), unreachable);
     assert_eq!(
         line(Standing::Offered(2), Some(Failure::Failed("Late.".into()))),

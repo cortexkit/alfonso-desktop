@@ -10,11 +10,12 @@ use std::collections::{BTreeMap, HashMap};
 
 use alfonso_core::panes::details_dialog::{
     mail::{
-        Addresses, Answer, Assignments, Commit, Facts, GapSeen, Outcome, Overview, Read, Refusal,
-        Request, Revision, Source, SourceRead, Sources,
+        Addresses, Answer, Assignment, Assignments, Commit, Facts, GapSeen, Outcome, Overview,
+        Read, Refusal, Request, Revision, Source, SourceRead, Sources,
     },
     shown_source::ShownSource,
 };
+use alfonso_core::wire::permission_setup::mail::Answer as PermissionAnswer;
 use rune::Tx;
 
 use crate::shown::{Shown, ShownBy};
@@ -71,9 +72,58 @@ pub(crate) struct Inbox {
     pub gaps: Vec<GapSeen>,
     pub gap_failure: Option<Refusal>,
     pub wrong_mailbox: Option<SignInIntent>,
+    automation: HashMap<String, Automation>,
+    picker_automation: HashMap<WindowId, Automation>,
+    pub(crate) apple_permission: Option<PickerPermission>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PickerPermission {
+    pub computer: String,
+    pub answer: PermissionAnswer,
+    stamp: u64,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) enum AutomationTarget {
+    Assignment(Box<Assignment>),
+    Picker(PickerPermission),
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct Automation {
+    drawn: AutomationTarget,
+    pub(crate) ticket: u64,
+    opening: String,
+    pub(crate) reply: Option<PermissionAnswer>,
+}
+
+pub(crate) fn same_row(current: &Assignment, drawn: &Assignment) -> bool {
+    current.key == drawn.key && current.state == drawn.state && current.mailbox == drawn.mailbox
 }
 
 impl Inbox {
+    pub(crate) fn automation(&self, row: &Assignment) -> Option<&Automation> {
+        self.automation
+            .get(&row.key.assignment_id)
+            .filter(|press| matches!(&press.drawn, AutomationTarget::Assignment(drawn) if same_row(row, drawn)))
+    }
+
+    pub(crate) fn picker_automation(&self, window: WindowId, opening: &str) -> Option<&Automation> {
+        self.picker_automation
+            .get(&window)
+            .filter(|press| press.opening == opening)
+    }
+
+    fn keep_automation(&mut self) {
+        self.automation.retain(|id, press| {
+            self.overview
+                .as_ref()
+                .and_then(|overview| overview.assignment(id))
+                .is_some_and(|row| matches!(&press.drawn, AutomationTarget::Assignment(drawn) if same_row(row, drawn)))
+        });
+    }
+
     pub(crate) fn lift_facts(&self) -> Facts {
         Facts {
             overview: self.assignments_stamp,
@@ -265,6 +315,14 @@ impl Data {
         }
     }
 
+    pub(crate) fn reopen_addresses(&mut self, agent: &str, window: WindowId) {
+        self.revise(agent, |inbox| {
+            inbox.picker_automation.remove(&window).is_some()
+        });
+        self.retire_reads(agent, false, None);
+        self.addresses(agent);
+    }
+
     fn addresses_from(&mut self, agent: &str, source: Source) {
         self.read(
             agent,
@@ -293,6 +351,115 @@ impl Data {
         self.send(agent, Request::GapSeen(gap), None);
     }
 
+    pub(crate) fn ask_automation(
+        &mut self,
+        agent: &str,
+        opening: String,
+        drawn: AutomationTarget,
+        window: WindowId,
+        request: Request,
+    ) {
+        let ticket = self.send(agent, request, Some(window));
+        self.record_automation(
+            agent,
+            window,
+            Automation {
+                drawn,
+                ticket,
+                opening,
+                reply: None,
+            },
+        );
+    }
+
+    fn record_automation(&mut self, agent: &str, window: WindowId, press: Automation) {
+        self.revise(agent, |inbox| {
+            match &press.drawn {
+                AutomationTarget::Assignment(row) => {
+                    inbox
+                        .automation
+                        .insert(row.key.assignment_id.clone(), press);
+                    inbox.facts.overview += 1;
+                }
+                AutomationTarget::Picker(_) => {
+                    inbox.picker_automation.insert(window, press);
+                }
+            }
+            true
+        });
+    }
+
+    pub(crate) fn sample_picker_reply(
+        &mut self,
+        agent: &str,
+        window: WindowId,
+        opening: String,
+        reply: PermissionAnswer,
+    ) {
+        if let Some(permission) = self
+            .inbox(agent)
+            .and_then(|inbox| inbox.apple_permission.clone())
+        {
+            self.record_automation(
+                agent,
+                window,
+                Automation {
+                    drawn: AutomationTarget::Picker(permission),
+                    ticket: 0,
+                    opening,
+                    reply: Some(reply),
+                },
+            );
+        }
+    }
+
+    fn finish_automation(&mut self, agent: &str, ticket: u64, reply: Option<PermissionAnswer>) {
+        self.revise(agent, |inbox| {
+            if let Some((&window, press)) = inbox
+                .picker_automation
+                .iter_mut()
+                .find(|(_, press)| press.ticket == ticket)
+            {
+                return match reply {
+                    Some(reply) if press.reply != Some(reply) => {
+                        press.reply = Some(reply);
+                        true
+                    }
+                    Some(_) => false,
+                    None => inbox.picker_automation.remove(&window).is_some(),
+                };
+            }
+            let Some((id, press)) = inbox
+                .automation
+                .iter_mut()
+                .find(|(_, press)| press.ticket == ticket)
+            else {
+                return false;
+            };
+            match reply {
+                Some(reply) if press.reply != Some(reply) => press.reply = Some(reply),
+                Some(_) => return false,
+                None => {
+                    let id = id.clone();
+                    inbox.automation.remove(&id);
+                }
+            }
+            inbox.facts.overview += 1;
+            true
+        });
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn automation_mail_opened(&mut self, agent: &str, ticket: u64) {
+        if self.inbox(agent).is_some_and(|inbox| {
+            inbox.automation.values().any(|press| {
+                press.ticket == ticket && press.reply == Some(PermissionAnswer::MailClosed)
+            })
+        }) {
+            self.finish_automation(agent, ticket, Some(PermissionAnswer::NotRequested));
+        }
+    }
+
     pub(crate) fn assignment_answer(&mut self, agent: &str, answer: Result<Assignments, Refusal>) {
         self.revise(agent, |inbox| {
             let mut changed = inbox.assignments.hold(answer);
@@ -302,6 +469,7 @@ impl Data {
                 inbox.overview = inbox
                     .sources
                     .join(&inbox.assignments, inbox.overview.as_ref());
+                inbox.keep_automation();
             }
             if inbox.assignments.known() && matches!(inbox.sent, Some(Sent::Refreshing(_))) {
                 inbox.sent = None;
@@ -317,8 +485,47 @@ impl Data {
         source: Source,
         answer: Result<SourceRead, Refusal>,
     ) {
+        self.source_answer_with_permission(agent, source, answer, None);
+    }
+
+    pub(crate) fn source_answer_with_permission(
+        &mut self,
+        agent: &str,
+        source: Source,
+        answer: Result<SourceRead, Refusal>,
+        permission: Option<(String, PermissionAnswer)>,
+    ) {
         self.revise(agent, |inbox| {
-            if inbox.sources.get_mut(source).hold(answer) {
+            // A fresh answer for the address gives another chance to ask after
+            // Mail was closed, even when the permission state itself is unchanged.
+            let before = inbox.automation.len();
+            if source == Source::AppleMail && let Ok(read) = &answer {
+                inbox.automation.retain(|_, press| {
+                    press.reply != Some(PermissionAnswer::MailClosed)
+                        || !matches!(&press.drawn, AutomationTarget::Assignment(row) if read.checks.iter().any(|check| check.key == row.key))
+                });
+            }
+            let retry = inbox.automation.len() != before;
+            if retry {
+                inbox.facts.overview += 1;
+            }
+            let permission_changed = source == Source::AppleMail
+                && inbox.apple_permission.as_ref().map(|one| (&one.computer, one.answer))
+                    != permission.as_ref().map(|(computer, answer)| (computer, *answer));
+            let mut answer = answer;
+            if permission.is_some() && let Ok(read) = &mut answer {
+                // This refusal has its own row or note. A different source on
+                // the same computer can still contribute its general note.
+                read.addresses.incomplete.clear();
+            }
+            if permission_changed {
+                inbox.apple_permission = permission.map(|(computer, answer)| PickerPermission {
+                    computer,
+                    answer,
+                    stamp: inbox.facts.addresses + 1,
+                });
+            }
+            if inbox.sources.get_mut(source).hold(answer) || permission_changed {
                 inbox.facts.addresses += 1;
                 let read = inbox.sources.get(source);
                 if read.known() {
@@ -344,10 +551,11 @@ impl Data {
                 if inbox.overview != joined {
                     inbox.facts.overview += 1;
                     inbox.overview = joined;
+                    inbox.keep_automation();
                 }
                 true
             } else {
-                false
+                retry
             }
         });
     }
@@ -393,6 +601,30 @@ pub(crate) fn held_here(s: &App, agent: &str) -> bool {
     matches!(s.data.shown_source(agent), ShownSource::Local)
 }
 
+pub(crate) fn automation_epoch(s: &App) -> Option<u64> {
+    s.live
+        .as_ref()
+        .and_then(|live| live.consumer.get())
+        .map(|consumer| consumer.current_epoch())
+        .filter(|epoch| *epoch != 0)
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn open_apple_mail(s: &App, follow: Option<(&str, u64)>) {
+    let result = alfonso_open_with::open_app(std::path::Path::new("/System/Applications/Mail.app"));
+    if let Some((agent, ticket)) = follow
+        && let Some(live) = s.live.as_ref()
+    {
+        let agent = agent.to_owned();
+        let out = live.out.clone();
+        live.runtime.spawn_blocking(move || {
+            if let Ok(Ok(())) = result.recv_timeout(std::time::Duration::from_secs(10)) {
+                out.change(move |data| data.mail.automation_mail_opened(&agent, ticket));
+            }
+        });
+    }
+}
+
 /// A notice says only to read again. It cannot confirm a commit. A lookup
 /// is retried on such a notice, but a commit never is.
 pub fn refresh(s: &mut App, agent: &str) {
@@ -423,6 +655,24 @@ pub fn reply(s: &mut App, ticket: u64, answer: Answer, tx: &mut Tx) {
         (Request::Addresses { source, .. }, Answer::Addresses(answer)) => {
             s.data.mail.source_answer(agent, source, answer)
         }
+        (
+            Request::Addresses {
+                source: Source::AppleMail,
+                ..
+            },
+            Answer::AppleAddresses {
+                read,
+                computer,
+                permission,
+            },
+        ) => {
+            s.data.mail.source_answer_with_permission(
+                agent,
+                Source::AppleMail,
+                Ok(read),
+                Some((computer, permission)),
+            );
+        }
         (Request::Prepare(request), Answer::Prepared(answer)) => {
             if let Some(window) = window {
                 if request.change == alfonso_core::panes::details_dialog::mail::Change::LiftLimit {
@@ -444,6 +694,9 @@ pub fn reply(s: &mut App, ticket: u64, answer: Answer, tx: &mut Tx) {
         }
         (Request::Result { request_id }, Answer::Result(outcome)) => {
             s.data.mail.outcome(agent, &request_id, outcome, false)
+        }
+        (Request::AskAutomation { .. }, Answer::Automation(answer)) => {
+            s.data.mail.finish_automation(agent, ticket, Some(answer));
         }
         (Request::GapSeen(gap), Answer::GapSeen(answer)) => {
             if let Err(refusal) = answer {

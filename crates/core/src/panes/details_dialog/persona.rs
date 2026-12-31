@@ -7,19 +7,10 @@ pub const FROM_CATALOG: &str = "From the catalog";
 pub const NO_CATALOG: &str = "The catalog has no personas yet.";
 pub const SELECTED: &str = "Selected";
 pub(super) const LOCAL_PERSONA: &str = "Not from the catalog";
-pub const FAILED_CHOICES: &str = "The personas can't be read right now.";
+pub const FAILED_CHOICES: &str = "The personas can’t be read right now.";
 pub const NO_MATCHES: &str = "No persona here matches.";
-/// Only a details reply establishes that the selection took effect. Show a
-/// version even if only that part changed, but never a private digest.
-pub fn pending_persona(persona: &Persona, versions: &Versions) -> String {
-    let name = versions.title(persona);
-    match &persona.source {
-        PersonaSource::Catalog { version, .. } if !persona.is_private() => {
-            format!("Waiting to take effect: {name} {version}")
-        }
-        _ => format!("Waiting to take effect: {name}"),
-    }
-}
+mod pending;
+pub use pending::{PendingPersona, pending_persona, pending_refusal};
 pub const BROWSE_HINT: &str = "Take it";
 pub const CHECKING_SAVED_PERSONA: &str =
     "Agent Coordination couldn’t finish the change. Checking what is saved…";
@@ -590,14 +581,18 @@ impl Browser {
             return Some(PERSONA_UNCHANGED.into());
         }
         let (pressed, failed) = self.failure.as_ref()?;
-        (*pressed == apply).then(|| match failed {
-            Failure::Refused(code) if code == "unknown_persona" => {
-                format!("That persona isn't available on {computer}. Pick another.")
-            }
-            Failure::Refused(code) if code == private_personas::MISSING => {
-                private_personas::gone(computer)
-            }
-            _ => refusal(failed, true).to_owned(),
-        })
+        (*pressed == apply).then(|| change_refusal(failed, computer))
+    }
+}
+
+fn change_refusal(failed: &Failure, computer: &str) -> String {
+    match failed {
+        Failure::Refused(code) if code == "unknown_persona" => {
+            format!("That persona isn’t available on {computer}. Pick another.")
+        }
+        Failure::Refused(code) if code == private_personas::MISSING => {
+            private_personas::gone(computer)
+        }
+        _ => refusal(failed, true).to_owned(),
     }
 }

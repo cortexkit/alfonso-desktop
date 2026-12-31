@@ -246,7 +246,7 @@ async fn leave_device_list(
     let asked = async {
         let saved = spawn_blocking(move || saved_identity(&store, item.as_deref()))
             .await
-            .unwrap_or(Err("the saved sign-in couldn't be read"));
+            .unwrap_or(Err("the saved sign-in couldn’t be read"));
         let (account, key) = match saved {
             Ok(Some(saved)) => saved,
             Ok(None) => return LeaveEnd::NotAsked,
@@ -291,13 +291,13 @@ fn saved_identity(
     store: &FedStore,
     item: Option<&KeyItem>,
 ) -> Result<Option<(String, Arc<DeviceKeypair>)>, &'static str> {
-    let Some(account) = saved_account(store).map_err(|_| "the saved sign-in couldn't be read")?
+    let Some(account) = saved_account(store).map_err(|_| "the saved sign-in couldn’t be read")?
     else {
         return Ok(None);
     };
     let key = item
         .map_or_else(DeviceKey::load, device_key::load)
-        .map_err(|_| "the device key couldn't be read")?;
+        .map_err(|_| "the device key couldn’t be read")?;
     Ok(key.map(|key| (account, key)))
 }
 

@@ -6,7 +6,7 @@ macro_rules! recording {
     ($name:literal) => {
         include_bytes!(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../../fixtures/thalamus-harness-status-computer-v1.1-pretag/",
+            "/../../fixtures/thalamus-harness-status-computer-v1.1/",
             $name,
             ".json"
         ))

@@ -221,11 +221,11 @@ fn window_failure(program: &'static str, error: &str) -> StartFailure {
     let message = if error.contains("libxkbcommon-x11") {
         format!(
             "This computer lacks the library libxkbcommon-x11. Install it from your \
-             distribution's packages (libxkbcommon-x11-0 on Ubuntu and Debian), then open \
+             distribution’s packages (libxkbcommon-x11-0 on Ubuntu and Debian), then open \
              {program} again."
         )
     } else {
-        format!("{program} couldn't open a window: {error}")
+        format!("{program} couldn’t open a window: {error}")
     };
     StartFailure {
         program,
@@ -262,7 +262,7 @@ impl StartFailure {
     fn notify(&self, send: impl FnOnce(&'static str, &str, &str)) {
         send(
             self.program,
-            &format!("{} can't start", self.program),
+            &format!("{} can’t start", self.program),
             &self.message,
         );
     }
@@ -289,7 +289,7 @@ fn vulkan_failure(program: &'static str, error: rune::LinuxVulkanDirectError) ->
     StartFailure {
         program,
         message: format!(
-            "{program} can't start: it couldn't draw only through the system's own Vulkan drivers ({error})"
+            "{program} can’t start: it couldn’t draw only through the system’s own Vulkan drivers ({error})"
         ),
         log: None,
         code: 1,
@@ -315,6 +315,12 @@ fn linux_disables_dumps_at_the_start() {
 #[test]
 fn the_program_only_starts_the_library() {
     let program = include_str!("../crates/program/src/main.rs");
+    // On a Mac it first tells Setup's copy of the program from the app's.
+    let (program, mac) = program
+        .split_once("    #[cfg(target_os = \"macos\")]\n    {\n")
+        .expect("the Mac's check");
+    let (_, rest) = mac.split_once("\n    }\n").expect("its end");
+    let program = format!("{program}{rest}");
     assert!(program.ends_with("\nfn main() {\n    alfonso_desktop::run(&AREAS);\n}\n"));
     assert_eq!(program.matches("fn ").count(), 1);
     assert!(program.contains("\nmod areas;\nuse areas::AREAS;\n"));
@@ -420,7 +426,7 @@ fn linux_vulkan_opt_in_error_reports_reason_and_exits_nonzero() {
     let failure = vulkan_failure("Alfonso", rune::LinuxVulkanDirectError::AlreadyStarted);
     assert_eq!(
         failure.message,
-        "Alfonso can't start: it couldn't draw only through the system's own Vulkan drivers (enable loader-free Vulkan before creating a Rune App or GPU)"
+        "Alfonso can’t start: it couldn’t draw only through the system’s own Vulkan drivers (enable loader-free Vulkan before creating a Rune App or GPU)"
     );
     assert_eq!(
         failure.code, 1,
@@ -455,7 +461,7 @@ fn a_missing_package_is_told_in_the_notice_and_the_log_and_exits_78() {
     let mut sent = false;
     failure.notify(|name, title, body| {
         assert_eq!(name, "Alfonso");
-        assert_eq!(title, "Alfonso can't start");
+        assert_eq!(title, "Alfonso can’t start");
         assert_eq!(
             body,
             "Alfonso needs one more package on this computer. To install it, run this in a \
@@ -485,12 +491,12 @@ fn a_missing_keyboard_library_is_named_with_its_package() {
     let error = "os error at mod.rs:794: libxkbcommon-x11.so.0 could not be loaded; X11 needs it (Debian and Ubuntu: the libxkbcommon-x11-0 package)";
     assert_eq!(
         window_failure("Alfonso", error).message,
-        "This computer lacks the library libxkbcommon-x11. Install it from your distribution's packages (libxkbcommon-x11-0 on Ubuntu and Debian), then open Alfonso again."
+        "This computer lacks the library libxkbcommon-x11. Install it from your distribution’s packages (libxkbcommon-x11-0 on Ubuntu and Debian), then open Alfonso again."
     );
     let other = window_failure("Alfonso Setup", "no display");
     assert_eq!(
         other.message,
-        "Alfonso Setup couldn't open a window: no display"
+        "Alfonso Setup couldn’t open a window: no display"
     );
     assert_eq!(other.code, 1);
 }
@@ -502,10 +508,10 @@ fn the_setup_programs_startup_notification_goes_out_under_its_own_name() {
     let said = CannotStart::driver_unusable("Alfonso Setup");
     stopped("Alfonso Setup", said, 1).notify(|name, title, body| {
         assert_eq!(name, "Alfonso Setup");
-        assert_eq!(title, "Alfonso Setup can't start");
+        assert_eq!(title, "Alfonso Setup can’t start");
         assert_eq!(
             body,
-            "The Vulkan graphics driver on this computer doesn't work. Update or reinstall it from your distribution's packages, then open Alfonso Setup again."
+            "The Vulkan graphics driver on this computer doesn’t work. Update or reinstall it from your distribution’s packages, then open Alfonso Setup again."
         );
         sent = true;
     });

@@ -93,7 +93,7 @@ fn automatic_offer_and_switch_fit_together_and_an_offer_read_again_keeps_its_rea
                 !e.exiting
                     && e.text
                         .as_deref()
-                        .is_some_and(|t| t.ends_with("Eligible for automatic updates"))
+                        .is_some_and(|t| t.ends_with("Can update by itself"))
             })
         };
         assert!(reason(&rt));

@@ -23,7 +23,7 @@ pub(super) fn shown(s: &App, opened: &Opened) -> Option<rules::Row> {
     let remote = source::elsewhere(s, opened.agent());
     let bot = s.data.own_bots.bots.get(opened.agent());
     let standing = remote.as_ref().or_else(|| bot?.standing.as_ref());
-    let mut row = rules::row(rules::offered(s.sample()), standing)?;
+    let mut row = rules::row(standing)?;
     if matches!(standing, Some(rules::Standing::Unheard { .. })) {
         row.button = bot.and_then(|bot| bot.notice_issue.as_ref()?.button());
         if row.button == Some(RowButton::OpenUpdates) {

@@ -266,7 +266,7 @@ fn a_session_that_is_gone_takes_its_copy_and_leaves_the_words() {
                 s.open_test_window("w2");
                 let w2 = s.windows.id(Some("w2")).unwrap();
                 assert!(area::open_chat(s, w2, &row_key(A, "qs_a")));
-                chats::field(s, w2, &chat, None).insert("the second window's");
+                chats::field(s, w2, &chat, None).insert("the second window’s");
                 chats::keep(s, w2, &chat);
                 let [out, unsent] = [s.windows.first_id(), w2].map(|window| {
                     let at = chats::at(s, window, &chat);

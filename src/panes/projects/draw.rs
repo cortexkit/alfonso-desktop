@@ -742,23 +742,6 @@ fn project(s: &InWindow, pane: u64, row: ProjectRow<'_>, workspace: Option<&str>
     body
 }
 
-/// The project's head, where its page says how the person has it watch the
-/// project's GitHub repository: the connection brings the repository's news,
-/// and the head's message box takes words.
-fn watched_by<'a>(s: &'a App, project: &alfonso_core::wire::projects::Project) -> Option<&'a str> {
-    let held = &s.data.github_connection;
-    if held.coverage.is_empty() {
-        return None;
-    }
-    let known = held.coverage.get(&super::repository_of(s, project)?)?;
-    if !held.state.asks_to_watch(&known.coverage) {
-        return None;
-    }
-    let head = rules::tree(&s.data.fleet, project)?.head?.agent_id.as_str();
-    let writes = crate::chat::composer::takes_words(s, crate::chat::chat_ref::ChatRef::Agent(head));
-    (writes && s.agent(head).is_some()).then_some(head)
-}
-
 /// A rename on GitHub doesn't update the folder's Git settings. Show both
 /// names when they differ, then who receives events from this repository.
 fn github(s: &InWindow, pane: u64, project: &Project) -> Option<El> {
@@ -773,8 +756,7 @@ fn github(s: &InWindow, pane: u64, project: &Project) -> Option<El> {
     };
     let now = known.current_name.as_deref();
     let said = github_connection(s, project, known);
-    let watch = watched_by(s, project);
-    if now.is_none() && said.is_none() && watch.is_none() {
+    if now.is_none() && said.is_none() {
         return None;
     }
     let mut lines = col().w_full().min_w(0.).gap(S4);
@@ -782,28 +764,6 @@ fn github(s: &InWindow, pane: u64, project: &Project) -> Option<El> {
         lines = lines
             .child(words(&name, p.ink_2))
             .child(words(&connect_github::renamed(now), p.ink_3));
-    }
-    if let Some(head) = watch {
-        lines = lines.child(
-            row()
-                .w_full()
-                .min_w(0.)
-                .center_y()
-                .gap(S8)
-                .child(
-                    words(connect_github::ASK_TO_WATCH, p.ink_3)
-                        .grow(1.)
-                        .shrink(),
-                )
-                .child(button(
-                    s,
-                    pane,
-                    connect_github::PUT_IN_CHAT,
-                    Action::WatchInChat(head.into()),
-                    Tone::Plain,
-                    true,
-                )),
-        );
     }
     if let Some(offer) = said {
         let button = offer.button.map(|action| {
@@ -1787,9 +1747,6 @@ pub(super) fn controls(s: &App, which: impl Which, pane: u64) -> Vec<(String, Op
                     .and_then(|offer| offer.button)
                 {
                     keys.push(entry(Action::GithubConnection(action)));
-                }
-                if let Some(head) = watched_by(s, row.project) {
-                    keys.push(entry(Action::WatchInChat(head.into())));
                 }
                 if let Some(review) = super::kind::shown_in(s, window, pane, id) {
                     keys.extend(super::kind::controls(s, review).into_iter().map(entry));

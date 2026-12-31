@@ -55,6 +55,47 @@ fn press(rt: &mut Runtime<App>, key: Key) {
 }
 
 #[test]
+fn backup_and_computers_keep_the_pane_keyboard_target_while_opening() {
+    super::super::set_areas();
+    for place in [&startup::places::BACKUP, &startup::places::COMPUTERS] {
+        let mut donor = startup::recorded(place.scene);
+        let mut rt = startup::window();
+        rt.update(|s, tx| {
+            startup::prepare(s, place, &donor, false);
+            s.show_view_keyed(place.view);
+            tx.focus("pane-1", true);
+        });
+        rt.frame(0.);
+        assert!(picture::body(&rt, false).is_empty(), "{}", place.name);
+        assert_eq!(
+            keyboard_at(&rt).as_deref(),
+            Some("pane-1"),
+            "{}",
+            place.name
+        );
+        rt.frame(0.4);
+        assert!(!picture::reading_slots(&rt).is_empty());
+        assert_eq!(
+            keyboard_at(&rt).as_deref(),
+            Some("pane-1"),
+            "{}",
+            place.name
+        );
+        for reply in place.replies {
+            startup::arrive(&mut rt, |s| (reply.apply)(s, &mut donor));
+        }
+        rt.frame(0.);
+        assert!(picture::reading_slots(&rt).is_empty());
+        assert_eq!(
+            keyboard_at(&rt).as_deref(),
+            Some("pane-1"),
+            "{}",
+            place.name
+        );
+    }
+}
+
+#[test]
 fn a_chat_opened_by_key_keeps_the_first_letters_and_the_caret() {
     super::super::set_areas();
     let place = &startup::places::CHAT;

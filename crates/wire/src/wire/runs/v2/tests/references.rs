@@ -212,11 +212,11 @@ fn a_reference_this_app_cant_read_is_kept_as_such_and_costs_nothing_else() {
     assert_eq!(run.chat, Reference::Unreadable("a chat without a session"));
     assert_eq!(
         run.start_mid,
-        Reference::Unreadable("a start_mid that isn't a message id")
+        Reference::Unreadable("a start_mid that isn’t a message id")
     );
     assert_eq!(
         run.first_reply_mid,
-        Reference::Unreadable("a first_reply_mid that isn't a message id")
+        Reference::Unreadable("a first_reply_mid that isn’t a message id")
     );
     assert_eq!(
         run.host_session.as_deref(),
@@ -224,7 +224,7 @@ fn a_reference_this_app_cant_read_is_kept_as_such_and_costs_nothing_else() {
     );
     assert_eq!(
         detail.items[0].reply_mid,
-        Reference::Unreadable("a reply_mid that isn't a message id")
+        Reference::Unreadable("a reply_mid that isn’t a message id")
     );
     assert_eq!(detail.items[0].measurements.len(), 1);
 }

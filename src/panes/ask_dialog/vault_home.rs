@@ -785,7 +785,7 @@ mod tests {
                     pressed(card, None, &["1", "1", "2", "2", "3", "3"], |_| {});
                 assert!(seen.answers.is_empty() && seen.vault_calls == 0);
                 assert!(no_answer, "the card says it takes no answer");
-                assert!(!seen.shows(LINE) && !seen.shows("If you don't answer"));
+                assert!(!seen.shows(LINE) && !seen.shows("If you don’t answer"));
                 assert!(
                     !["option-1", "option-2", "option-3"]
                         .iter()

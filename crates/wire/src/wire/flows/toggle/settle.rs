@@ -140,7 +140,7 @@ impl Flows {
                 // read even if it names the state last read from the watch.
                 watch.applied_digest = None;
             }
-            self.apply_snapshot(attempt.scope.clone(), result);
+            self.apply_snapshot(attempt.scope.clone(), result.map_err(Into::into));
         }
         true
     }

@@ -9,7 +9,7 @@ pub const TEXT: &str = "Must be text.";
 pub const BOOLEAN: &str = "Must be true or false.";
 pub const OBJECT: &str = "Must be a group of named values.";
 pub const LIST: &str = "Must be a list.";
-pub const NULL: &str = "Can't be empty.";
+pub const NULL: &str = "Can’t be empty.";
 pub const PATTERN: &str = "Not in the form this setting takes.";
 pub const ENUM: &str = "Pick one of the choices.";
 /// Why a duration isn't one: its unit is part of the form it takes.
@@ -66,7 +66,7 @@ pub fn fix_count(n: usize) -> String {
     format!("Fix {n} {} to review.", noun(n, "setting", "settings"))
 }
 
-pub const NOT_HERE_YET: &str = "This setting can't be changed here yet.";
+pub const NOT_HERE_YET: &str = "This setting can’t be changed here yet.";
 pub const NO_SETTINGS: &str = "This module has no settings.";
 pub const ONLY_EVERYWHERE: &str = "Set only for everywhere. Change it under Everywhere.";
 pub const ONLY_WORKSPACE: &str = "Set only for a workspace. Change it under a workspace.";
@@ -91,7 +91,7 @@ pub const CHOOSE: &str = "Choose…";
 pub const ADD_FOLDER: &str = "Add a folder…";
 pub const ADD_FILE: &str = "Add a file…";
 pub const EMPTY_NAME: &str = "Type a name.";
-pub const NAME_PATTERN: &str = "This setting doesn't take that name.";
+pub const NAME_PATTERN: &str = "This setting doesn’t take that name.";
 pub const EMPTY_MAP: &str = "None";
 
 /// The choices of a schedule setting's picker, and what each one adds
@@ -102,7 +102,7 @@ pub const SCHEDULE_WEEKLY: &str = "Every week";
 pub const SCHEDULE_CUSTOM: &str = "Custom";
 /// The line under a schedule's own cron text.
 pub const SCHEDULE_HELP: &str =
-    "Five fields: minute, hour, day of month, month, day of week. Uses this computer's time.";
+    "Five fields: minute, hour, day of month, month, day of week. Uses this computer’s time.";
 /// Why a schedule's time field drafts nothing.
 pub const SCHEDULE_TIME: &str = "Use a 24-hour time such as 03:00.";
 /// The spoken names of a schedule's pieces beside its picker.
@@ -150,10 +150,10 @@ pub const FROM_EVERYWHERE: &str = "From Everywhere";
 pub const FROM_UNNAMED_WORKSPACE: &str = "From a workspace";
 pub const LEVELS_LOADING: &str = "Reading your workspaces…";
 pub const LEVELS_FAILED: &str =
-    "Your workspaces and projects couldn't be read. Everywhere still works.";
+    "Your workspaces and projects couldn’t be read. Everywhere still works.";
 pub const LEVELS_EMPTY: &str = "You have no workspaces or projects yet.";
 pub const LEVELS_ABOVE_LOADING: &str = "Reading the levels above…";
-pub const WORKSPACE_FAILED: &str = "This workspace couldn't be read.";
+pub const WORKSPACE_FAILED: &str = "This workspace couldn’t be read.";
 
 pub fn from_workspace(workspace: &str) -> String {
     format!("From the workspace {workspace}")
@@ -164,7 +164,7 @@ pub fn workspace_without_project(workspace: &str) -> String {
 }
 
 pub const APPLY_NO_REPLY: &str =
-    "Couldn't tell whether the changes were applied. Reading them again.";
+    "Couldn’t tell whether the changes were applied. Reading them again.";
 pub const REVIEW_DRAFT_CHANGED: &str =
     "Your changes changed, so this review closed. Review them again.";
 pub const PLAN_BASE_CHANGED: &str =
@@ -187,7 +187,7 @@ pub const REVIEW_ELSEWHERE_FIRST: &str =
     "Finish the review in the other window before reviewing these changes.";
 
 pub fn apply_in_progress(module: &str) -> String {
-    format!("Changes in {module} are being applied. Review when they're done.")
+    format!("Changes in {module} are being applied. Review when they’re done.")
 }
 
 pub fn schema_changes_dropped(n: usize) -> String {
@@ -201,9 +201,9 @@ pub fn schema_changes_dropped(n: usize) -> String {
 pub const NO_KEY: &str = "No key picked";
 /// The vault's list leaves out signing and opaque keys, so a key it doesn't
 /// name may still be there: the line says only what the list shows.
-pub const KEY_UNLISTED: &str = "A key that isn't listed in Sign-ins & keys";
+pub const KEY_UNLISTED: &str = "A key that isn’t listed in Sign-ins & keys";
 pub const KEY_LOADING: &str = "Looking up the key…";
-pub const VAULT_FAILED: &str = "The vault couldn't be read.";
+pub const VAULT_FAILED: &str = "The vault couldn’t be read.";
 pub const NO_API_KEYS: &str = "The vault has no API keys.";
 pub const PICK_KEY: &str = "Pick a key…";
 
@@ -428,10 +428,10 @@ pub fn install_to_use(module: &str) -> String {
 }
 /// The line under a setting that needs a module this computer doesn't
 /// have, when the daemon names none, or several.
-pub const NEEDS_A_MODULE: &str = "Needs a module that isn't installed.";
+pub const NEEDS_A_MODULE: &str = "Needs a module that isn’t installed.";
 /// The line under a setting that does nothing on this computer's system,
 /// when its schema names no system this app knows.
-pub const NOT_ON_THIS_COMPUTER: &str = "Doesn't apply on this computer.";
+pub const NOT_ON_THIS_COMPUTER: &str = "Doesn’t apply on this computer.";
 
 /// The line under a setting that does nothing on this computer's system:
 /// the systems it applies on, from the names its schema lists (`macos`,
@@ -644,7 +644,7 @@ mod tests {
         assert_eq!(BOOLEAN, "Must be true or false.");
         assert_eq!(OBJECT, "Must be a group of named values.");
         assert_eq!(LIST, "Must be a list.");
-        assert_eq!(NULL, "Can't be empty.");
+        assert_eq!(NULL, "Can’t be empty.");
         assert_eq!(PATTERN, "Not in the form this setting takes.");
         assert_eq!(ENUM, "Pick one of the choices.");
         assert_eq!(minimum(0.05), "Must be at least 0.05.");
@@ -680,11 +680,11 @@ mod tests {
         );
         assert_eq!(
             APPLY_NO_REPLY,
-            "Couldn't tell whether the changes were applied. Reading them again."
+            "Couldn’t tell whether the changes were applied. Reading them again."
         );
         assert_eq!(
             apply_in_progress("AFT"),
-            "Changes in AFT are being applied. Review when they're done."
+            "Changes in AFT are being applied. Review when they’re done."
         );
         assert_eq!(
             REVIEW_DRAFT_CHANGED,

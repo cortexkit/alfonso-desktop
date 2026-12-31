@@ -303,15 +303,15 @@ impl fmt::Display for RuntimeError {
                 "The account service can’t be reached right now."
             }
             Self::PairingTargetUnavailable => "That computer is no longer available to pair.",
-            Self::NotPaired => "This computer isn't paired with that one.",
+            Self::NotPaired => "This computer isn’t paired with that one.",
             Self::TooLateToCancelPairing => "The match was already sent. Wait for the result.",
             Self::UnknownOutcome => {
                 "The service may have received the request, but no result is known."
             }
             Self::LeaveMarkerWriteFailed => {
-                "Leaving the account couldn't start, so nothing was removed."
+                "Leaving the account couldn’t start, so nothing was removed."
             }
-            Self::IncompleteLeave(_) => "Leaving the account didn't finish. Try leaving again.",
+            Self::IncompleteLeave(_) => "Leaving the account didn’t finish. Try leaving again.",
         })
     }
 }

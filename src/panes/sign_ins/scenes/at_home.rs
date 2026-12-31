@@ -56,7 +56,7 @@ pub(crate) const SCENES: &[crate::Scene] = &[
         let write = sign_out(&mut s.panes.sign_ins.vault, &key);
         let refused = json!({"result": {"error": {"code": "approval_unavailable",
             "class": "transient", "reason": "no_key",
-            "message": "The other computer doesn't have this app's approval key yet."}}});
+            "message": "The other computer doesn’t have this app’s approval key yet."}}});
         answered(s, write, &refused);
     }),
     ("sign-ins-home-changed-meanwhile", |s| {

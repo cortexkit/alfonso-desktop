@@ -581,6 +581,7 @@ impl Page {
             Self::Unread(Unread::NotRunning) => Some(NOT_RUNNING),
             Self::Unread(Unread::TooOld) => Some(TOO_OLD),
             Self::Unread(Unread::Refused(why)) => Some(why),
+            Self::Unread(Unread::Damaged(_)) => Some("The data of Spending Tracker is damaged."),
             Self::Reading | Self::Shown(_) => None,
         }
     }

@@ -99,6 +99,7 @@ fn declared(on: bool) -> Value {
             listed(on),
             &[
                 "folder-choice",
+                "grant-card-batch-64",
                 "option-grant",
                 "config-plan",
                 "config-plan-files"

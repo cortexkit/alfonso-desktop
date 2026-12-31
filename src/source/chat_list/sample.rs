@@ -45,7 +45,7 @@ impl Data {
         let is_watched = lists.screens.iter().any(|(_, shown, _)| shown == chat);
         if !is_watched || !lists.samples.contains_key(chat) {
             let screens = lists.screens.clone();
-            self.watch_sample(chat);
+            self.watch_sample(chat, View::Full);
             // Those screens show it from before the refusal. If they began to only
             // at the next poll, that would ask for the chat again.
             self.show_sample_lists(&screens);
@@ -61,7 +61,7 @@ impl Data {
     /// first pause fails too. Have both watches answer at the times the
     /// follower asks, without delaying the screenshot for a real timer.
     pub(crate) fn repeated_chat_refusal(&mut self, chat: &Key, why: Failure) {
-        self.watch_sample(chat);
+        self.watch_sample(chat, View::Full);
         self.show_sample_lists(&[(
             Screen(u64::MAX - 1),
             chat.clone(),
@@ -103,7 +103,7 @@ impl Data {
 
     #[track_caller]
     pub(crate) fn hold_chat_as(&mut self, chat: &Key, opening: &Answer, at: i64) {
-        self.watch_sample(chat);
+        self.watch_sample(chat, opening.view);
         self.tell_sample_watch_at(chat, opening, at);
     }
 
@@ -132,7 +132,7 @@ impl Data {
     }
 
     /// Has the follower open a watch of `chat` anew, for a sample to speak on.
-    fn watch_sample(&mut self, chat: &Key) {
+    fn watch_sample(&mut self, chat: &Key, view: View) {
         let lists = ShownBy::quiet(&mut self.chat_lists);
         lists
             .by
@@ -151,7 +151,7 @@ impl Data {
         }
         let lists = ShownBy::quiet(&mut self.chat_lists);
         let sees = Sees {
-            view: View::Full,
+            view,
             at_end: true,
             between: None,
         };
@@ -248,7 +248,7 @@ impl Data {
 
     /// Says `answer` on the watch of `chat`.
     #[track_caller]
-    fn tell_sample_watch(&mut self, chat: &Key, answer: &Answer) {
+    pub(crate) fn tell_sample_watch(&mut self, chat: &Key, answer: &Answer) {
         let at = ShownBy::peek(&self.chat_lists).sample_at;
         self.tell_sample_watch_at(chat, answer, at.unwrap_or_else(crate::state::now_ms));
     }
@@ -262,7 +262,7 @@ impl Data {
         let steps = lists.chats.handle(chat, event, now);
         self.take_sample_steps_at(steps, at);
         let held = ShownBy::peek(&self.chat_lists).chats.of(chat);
-        let stands = held.and_then(|follow| follow.held().resume(View::Full));
+        let stands = held.and_then(|follow| follow.held().resume(answer.view));
         assert_eq!(
             stands,
             Some((&*answer.log, answer.as_of)),

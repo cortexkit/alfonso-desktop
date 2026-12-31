@@ -64,7 +64,7 @@ const EXCEPTIONS: &[(Fault, &str, &str)] = &[
     (
         Fault::SameNameInList,
         "Try again: The run failed",
-        "a sheet of samples shows one failure twice; no chat's own line has a button",
+        "a sheet of samples shows one failure twice; no chat’s own line has a button",
     ),
     (
         Fault::SameNameInList,

@@ -273,7 +273,7 @@ fn a_refused_move_hires_nobody_and_says_why() {
     assert_eq!(
         form(&rt.state).and_then(|form| form.refused()),
         Some(
-            "Field Notes wasn't moved to Studio. A Fonso's name is already in use in that \
+            "Field Notes wasn’t moved to Studio. A Fonso’s name is already in use in that \
              workspace. No Fonso was hired."
         )
     );

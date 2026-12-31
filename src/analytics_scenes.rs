@@ -8,6 +8,8 @@ use crate::{Scene, pane_alone, panes};
 
 /// The Analytics pane's pictures, drawn from recorded replies.
 pub(crate) const SCENES: &[Scene] = &[
+    ("analytics-damaged", |s| damaged(s, false)),
+    ("analytics-damaged-with-values", |s| damaged(s, true)),
     ("analytics-credit", |s| runs_scenes::credit(s, false)),
     ("analytics-credit-detail", |s| runs_scenes::credit(s, true)),
     ("analytics-live", |s| {
@@ -163,6 +165,68 @@ pub(crate) const SCENES: &[Scene] = &[
         framed(s, runs_scenes::status_picker)
     }),
 ];
+
+const DAMAGED_REPLY: &[u8] =
+    include_bytes!("../fixtures/store-damaged-astrocyte-v1.1/request-refused.json");
+
+pub(crate) fn damaged(s: &mut App, keep_values: bool) {
+    replay_damaged(s, keep_values);
+}
+
+pub(crate) fn replay_damaged(
+    s: &mut App,
+    keep_values: bool,
+) -> alfonso_core::analytics::spend::ReportAsk {
+    use alfonso_core::analytics::{Analytics, Span, call_failure, spend::RowUse};
+    use chrono::{NaiveDate, TimeZone as _};
+    use subc_client_rs::CallError;
+
+    s.show_view_keyed("Analytics");
+    *s.windows.scene_mut().rail_open = false;
+    let at = s
+        .zone()
+        .with_ymd_and_hms(2025, 3, 2, 12, 0, 0)
+        .single()
+        .unwrap();
+    s.panes.analytics.replay_at = Some(at);
+    let held = &mut s.data.analytics;
+    **held = Analytics::default();
+    held.set_span(Span::Custom {
+        first: NaiveDate::from_ymd_opt(2025, 1, 15).unwrap(),
+        last: at.date_naive(),
+    });
+    let key = held.key(vec![held.split()], false, RowUse::Buckets);
+    let ask = held
+        .reports
+        .begin(&key, at, "UTC")
+        .expect("first overview read");
+    if keep_values {
+        held.reports.apply(&ask, Ok(damaged_scene_values()));
+    }
+    let refusal =
+        CallError::Module(serde_json::from_slice(DAMAGED_REPLY).expect("recorded refusal"));
+    held.reports.apply(&ask, Err(call_failure(&refusal)));
+    ask
+}
+
+pub(crate) fn damaged_scene_values() -> alfonso_core::wire::analytics::report::Report {
+    use chrono::TimeZone as _;
+    let mut report = alfonso_core::wire::analytics::report::report(include_bytes!(
+        "../fixtures/analytics-reads-v4/attribution-alfonso-model.json"
+    ))
+    .expect("recorded overview");
+    // Put the demo buckets inside the pictured range without changing the amounts.
+    let offset = chrono::Utc
+        .with_ymd_and_hms(2025, 2, 17, 0, 0, 0)
+        .single()
+        .unwrap()
+        .timestamp_millis();
+    for row in &mut report.rows {
+        row.bucket_start_ms += offset;
+        row.bucket_end_ms += offset;
+    }
+    report
+}
 
 /// Runs states and the scene that draws each, in the order they are checked.
 #[cfg(test)]

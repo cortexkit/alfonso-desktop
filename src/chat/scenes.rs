@@ -479,10 +479,14 @@ pub(crate) enum ModelLine {
 }
 
 pub(crate) fn model_line(s: &mut App, scene: ModelLine) {
+    let _ = model_line_at(s, scene, 420.);
+}
+
+pub(crate) fn model_line_at(s: &mut App, scene: ModelLine, pane_width: f32) -> Option<String> {
     use alfonso_core::wire::{details::Details, head_model::Selection, model_names};
     use std::time::Instant;
 
-    let Some(agent) = show(s) else { return };
+    let agent = show(s)?;
     let (provider, model) = match scene {
         ModelLine::Named => ("anthropic", "claude-sonnet-4-5"),
         ModelLine::Unnamed => ("poe", "google/veo-3"),
@@ -511,7 +515,7 @@ pub(crate) fn model_line(s: &mut App, scene: ModelLine) {
             "../../fixtures/phone-reader-model-names-v1/01-names.json"
         ))),
         ModelLine::Long => {
-            narrow_pane(s);
+            pane_at(s, pane_width);
             Some(Ok(model_names::Names::from([(
                 id.clone(),
                 Some(model_names::ModelName {
@@ -530,6 +534,7 @@ pub(crate) fn model_line(s: &mut App, scene: ModelLine) {
     }
     s.chat_draft(s.windows.first_id(), &agent)
         .insert("Compare it with the eastern ridge, too.");
+    Some(agent)
 }
 
 /// What the fallback round scenes show on the model line beside Send.
@@ -695,7 +700,7 @@ pub fn left_out(s: &mut App) {
     let Some(agent) = show(s) else { return };
     let files = pair(s);
     if let Some(agent) = s.model.agents.iter_mut().find(|a| a.id == agent) {
-        agent.name = "Observatory's long-range field research and calibration coordinator".into();
+        agent.name = "Observatory’s long-range field research and calibration coordinator".into();
         agent.model =
             "Observatory long-context image analysis and scientific measurement model".into();
     }
@@ -711,7 +716,7 @@ pub fn left_out(s: &mut App) {
         Target {
             writes_chat: true,
             accepts: Some(&types),
-            elsewhere: Some("The observatory's calibration computer".into()),
+            elsewhere: Some("The observatory’s calibration computer".into()),
         },
     );
 }
@@ -925,7 +930,7 @@ pub(crate) fn unsent(s: &mut App, scene: Unsent) {
 }
 
 pub(crate) const WAITING_MESSAGES: [&str; 3] = [
-    "Use the trail map from yesterday's walk.",
+    "Use the trail map from yesterday’s walk.",
     "Include the notes from the northern ridge.",
     "Leave the lakeside path for another review.",
 ];
@@ -1042,7 +1047,7 @@ pub fn unlocking(s: &mut App) {
     );
     let locked = Failure::Refused {
         code: "key_unavailable".into(),
-        message: "The sample chat's key is still loading".into(),
+        message: "The sample chat’s key is still loading".into(),
         detail: None,
     };
     s.data.refuse_chat_list(&key, locked);
@@ -1224,7 +1229,7 @@ pub fn what_it_said(s: &mut App, long: bool) {
     // and each row's place and role as recorded.
     let cake_chat = [
         "Can you look up a cake recipe for me?",
-        "I'll look up a simple chocolate cake recipe for you.",
+        "I’ll look up a simple chocolate cake recipe for you.",
         "Please go on.",
     ];
     let mut lines = cake_chat.into_iter();
@@ -1424,13 +1429,13 @@ pub(crate) fn not_readable(s: &mut App) {
     let refusal = NotReadable::from_code(
         Op::OccipitalTranscriptPage.name(),
         NotReadable::CODE,
-        "the sample chat's owner has not allowed apps to read it",
+        "the sample chat’s owner has not allowed apps to read it",
     )
     .unwrap();
     s.data.refuse_chat_read(&key, refusal);
     let refusal = Failure::Refused {
         code: NotReadable::CODE.into(),
-        message: "the sample chat's owner has not allowed apps to read it".into(),
+        message: "the sample chat’s owner has not allowed apps to read it".into(),
         detail: None,
     };
     s.data.refuse_chat_list(&key, refusal);

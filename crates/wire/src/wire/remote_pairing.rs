@@ -22,7 +22,7 @@ pub enum Class {
 }
 
 impl Class {
-    fn word(self) -> &'static str {
+    pub(super) fn word(self) -> &'static str {
         match self {
             Self::Phone => "phone",
             Self::App => "app",

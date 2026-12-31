@@ -20,6 +20,12 @@ use crate::state::App;
 use crate::views::Component;
 
 pub(crate) const SCENES: &[crate::Scene] = &[
+    ("permission-still-starting-empty", |s| {
+        still_starting(s, "no-module-local-desktop")
+    }),
+    ("permission-still-starting-rows", |s| {
+        still_starting(s, "one-module-local-desktop")
+    }),
     ("permission-restored", restored),
     ("permission-results-all", all),
     ("permission-results-local-only", local_only),
@@ -36,6 +42,7 @@ pub(crate) const SCENES: &[crate::Scene] = &[
     ("permission-results-revoke", revoke),
     ("permission-results-remaining", remaining),
     ("permission-results-here", here),
+    ("permission-results-unpaired-computer", unpaired_computer),
     ("permission-results-detail", detail),
     ("permission-results-waiting", waiting),
     ("permission-results-refused", refused),
@@ -49,6 +56,22 @@ pub(crate) const SCENES: &[crate::Scene] = &[
     ("permission-changes", changes),
     ("permission-changes-left-out", changes_left_out),
 ];
+
+fn still_starting(s: &mut App, case: &str) {
+    crate::pane_outside(s, Component::Permissions);
+    if !s.sample() {
+        return;
+    }
+    s.pick_theme(alfonso_core::appearance::Theme::Light);
+    s.pin_sample_time(NOW);
+    *s.data.this_computer = Some("studio".into());
+    name_modules(s);
+    let vectors: Value = serde_json::from_str(include_str!(
+        "../../../fixtures/permissions-catalog-state-v1/cases.json"
+    ))
+    .unwrap();
+    land(s, &vectors["cases"][case][0]["reply"]);
+}
 
 /// Approvals' recorded removal of a rule on this computer while an email of
 /// it is still with Apple Mail: the lists and answers, in order.
@@ -560,6 +583,12 @@ fn removed_here() -> Value {
 /// The removal on this computer alone, its computers unfolded.
 fn here(s: &mut App) {
     show(s, &reply(removed_here()), Look::ReachedUnfolded);
+}
+
+pub(super) fn unpaired_computer(s: &mut App) {
+    here(s);
+    super::history::scenes::offer(s, true);
+    crate::panes::computers::desktop::scenes::one_app_pairing_missing(s);
 }
 
 /// Both computers applied the permission, unfolded.

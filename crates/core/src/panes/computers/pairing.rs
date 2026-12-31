@@ -78,6 +78,11 @@ pub enum Part {
     Line(String),
     /// What to do when the other computer still has this one as paired.
     PeerStillPaired(String),
+    /// What an answer would replace, and when to say the codes match.
+    Replacement {
+        title: String,
+        advice: &'static str,
+    },
     /// Several things under a line that announces them.
     List(Vec<Listed>),
     /// Something "They match" also allows while its box is ticked.
@@ -162,7 +167,7 @@ pub const HOW: &str = "Pairing is started on both computers. Then both show one 
 
 /// Why a computer that was paired has to be paired again.
 const AGAIN: &str =
-    "It was removed from your account and has joined it again. That ended the pairing.";
+    "One of the two was removed from your account and has joined it again. That ended the pairing.";
 
 /// Said after an end that may mean something sits between the computers.
 const UNEXPECTED: &str = "If you didn\u{2019}t expect that, don\u{2019}t pair: something may sit between the two computers.";
@@ -219,7 +224,7 @@ pub fn offline_note(
             let seen = computer.last_seen_ms.map_or_else(String::new, |at| {
                 format!(", last seen {}", last_activity(now, at, zone))
             });
-            format!("This computer isn't connected{seen}. Turn it on and check that CortexKit runs there, then pair it here.")
+            format!("This computer isn’t connected{seen}. Turn it on and check that CortexKit runs there, then pair it here.")
         })
 }
 
@@ -391,20 +396,23 @@ pub fn strip(
                     code,
                     confirm_by,
                     peer_confirmed,
+                    ..
                 } => {
-                    let within = format!("Answer within {}.", countdown(*confirm_by, now));
                     let mut parts = vec![
                         Part::Title("Do both computers show this code?".into()),
                         Part::Code(code.clone()),
                     ];
-                    if *peer_confirmed {
-                        parts.push(line(format!("{name} says they match.")));
-                        parts.push(line(within));
+                    // The other computer's answer takes the first line's
+                    // place, so it can't push the buttons from under a press.
+                    parts.push(line(if *peer_confirmed {
+                        format!("{name} says they match.")
                     } else {
-                        parts.push(line(format!(
-                            "Compare it with the code on {name}. {within}"
-                        )));
-                    }
+                        format!("Compare it with the code on {name}.")
+                    }));
+                    parts.push(line(format!(
+                        "Answer within {}.",
+                        countdown(*confirm_by, now)
+                    )));
                     parts.extend(also.map(|also| line(also.words.clone())));
                     parts.extend(along.map(|along| line(along.words(name, here))));
                     parts.extend(along.and_then(|along| along.computers).map(|ticked| {
@@ -423,6 +431,12 @@ pub fn strip(
             }
         }
     };
+    if let Some(old) = session.and_then(|session| session.step.takes_place_of()) {
+        parts.push(Part::Replacement {
+            title: format!("{} is already paired here, with the same computer ID.", old.name),
+            advice: "If you set that computer up again, press They match, and this pairing takes its place. If it’s a copy of a computer you still use, press They don’t match.",
+        });
+    }
     if let Some(words) = session
         .filter(|session| !session.step.ended())
         .and_then(|session| session.refusal.as_ref())
@@ -609,6 +623,7 @@ pub enum Write {
         matches: bool,
         along: Option<Along>,
         also_pairs: Vec<AlsoPair>,
+        take_place_of: Option<String>,
     },
     /// End window `window` early.
     Cancel { window: u64 },
@@ -628,20 +643,24 @@ impl Write {
                 window,
                 along: Some(along),
                 also_pairs,
-                ..
+                take_place_of,
+                matches,
             } => {
                 let mut operation = along.operation(*window);
                 name_introductions(&mut operation.choice, also_pairs);
+                name_replacement(&mut operation.choice, *matches, take_place_of.as_deref());
                 return operation;
             }
             Self::Answer {
                 window,
                 matches,
                 also_pairs,
+                take_place_of,
                 ..
             } => {
                 let mut choice = if *matches { "match" } else { "mismatch" }.to_owned();
                 name_introductions(&mut choice, also_pairs);
+                name_replacement(&mut choice, *matches, take_place_of.as_deref());
                 (Op::CallosumPairConfirm, window.to_string(), choice)
             }
             Self::Cancel { window } => {
@@ -653,6 +672,13 @@ impl Write {
             target,
             choice,
         }
+    }
+}
+
+fn name_replacement(choice: &mut String, matches: bool, fingerprint: Option<&str>) {
+    if matches && let Some(fingerprint) = fingerprint {
+        choice.push_str("; takes the place of ");
+        choice.push_str(&serde_json::json!(fingerprint).to_string());
     }
 }
 
@@ -708,6 +734,10 @@ pub fn press(
                 .and_then(super::introductions::named)
                 .unwrap_or_default()
                 .to_vec(),
+            take_place_of: session
+                .filter(|_| action == Action::Match)
+                .and_then(|session| session.step.takes_place_of())
+                .map(|old| old.fingerprint.clone()),
         }),
         (Action::Cancel, Some(window)) => Press::Send(Write::Cancel { window }),
         (Action::Close, _) => Press::PutAway,
@@ -725,6 +755,8 @@ pub struct UnderCode {
     pub also: Option<Confirmation>,
     /// The box about adding computers, and whether it was ticked.
     pub computers: Option<bool>,
+    /// The earlier pairing the note said would end.
+    pub replacement: Option<OldDevice>,
 }
 
 /// A press from a drawn code also has to agree with what the person saw under
@@ -737,15 +769,27 @@ pub fn press_reviewed(
     held: &crate::wire::computers::Computers,
     shown: &UnderCode,
 ) -> Press {
-    let now = || UnderCode {
-        also: session(pairing, &computer.fingerprint)
-            .and_then(|session| super::introductions::confirmation(held, session)),
-        computers: along.as_ref().and_then(|along| along.computers),
-    };
-    if action == Action::Match && now() != *shown {
+    if action == Action::Match && under_code(computer, pairing, along.as_ref(), held) != *shown {
         return Press::Ignore;
     }
     press(action, computer, pairing, along)
+}
+
+/// What a press on "They match" must have shown, from the current state.
+pub fn under_code(
+    computer: &Candidate,
+    pairing: &Pairing,
+    along: Option<&Along>,
+    held: &crate::wire::computers::Computers,
+) -> UnderCode {
+    let session = session(pairing, &computer.fingerprint);
+    UnderCode {
+        also: session.and_then(|session| super::introductions::confirmation(held, session)),
+        computers: along.and_then(|along| along.computers),
+        replacement: session
+            .and_then(|session| session.step.takes_place_of())
+            .cloned(),
+    }
 }
 
 #[cfg(test)]

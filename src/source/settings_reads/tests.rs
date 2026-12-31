@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 fn an_apply_that_may_have_arrived_is_lost_and_one_that_never_left_is_refused() {
     let answer = |error| apply_answer::<()>(Err(error));
     assert!(matches!(
-        answer(CallError::NotSent("the answer couldn't be read".into())),
+        answer(CallError::NotSent("the answer couldn’t be read".into())),
         review::ApplyAnswer::Lost
     ));
     assert!(matches!(
@@ -125,7 +125,7 @@ fn config_stamp_apply_replies_read_as_applied_or_why_nothing_applied() {
     ))) {
         review::ApplyAnswer::Refused(words) => assert_eq!(
             words,
-            "There is no way to approve this change right now: neither this computer's prompt nor your phone can take it."
+            "There is no way to approve this change right now: neither this computer’s prompt nor your phone can take it."
         ),
         _ => panic!("approval_surface_unavailable was not read as refused"),
     }

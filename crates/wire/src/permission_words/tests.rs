@@ -536,10 +536,10 @@ fn assert_unreviewable(review: Option<&GrantReview>, zone: &impl TimeZone) {
     let Err(refusal) = project(review, zone) else {
         panic!("a request without all displayable facts must not show any permission rows");
     };
-    assert_eq!(refusal.title, "This permission can't be verified");
+    assert_eq!(refusal.title, "This permission can’t be verified");
     assert_eq!(
         refusal.body,
-        "This app can't read every action in the request."
+        "This app can’t read every action in the request."
     );
 }
 

@@ -112,9 +112,9 @@ fn each_entry_has_its_own_outcome_and_the_same_batch_answers_again() {
     assert_eq!(
         words,
         [
-            "This folder couldn't be found.",
+            "This folder couldn’t be found.",
             "This folder already belongs to another project.",
-            "Its new workspace couldn't be made, so the project wasn't added.",
+            "Its new workspace couldn’t be made, so the project wasn’t added.",
         ]
     );
 }
@@ -154,7 +154,7 @@ fn other_refusals_of_the_whole_batch_read_as_words() {
     assert_eq!(paired[0].1.as_ref().unwrap().projects.len(), 2);
     assert_eq!(
         paired[1].1.as_ref().unwrap_err().words(),
-        "This change isn't allowed from here."
+        "This change isn’t allowed from here."
     );
 }
 

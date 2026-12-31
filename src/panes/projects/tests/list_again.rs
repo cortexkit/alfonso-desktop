@@ -9,7 +9,7 @@ use super::*;
 
 mod locate_folder;
 
-const UNREAD: &str = "The list of projects can't be read right now.";
+const UNREAD: &str = "The list of projects can’t be read right now.";
 
 fn unavailable() -> Value {
     json!({"code": "unavailable", "message": "not available", "detail": null})

@@ -145,7 +145,7 @@ fn each_answering_state_is_drawn_with_its_footer() {
     let held = prompt(&mut w);
     a.reply_when(ANSWER, json!({}), approved_here());
     press(&mut w, "permission-answer-1");
-    w.until("the key store's check", |_| held.asked() == 1);
+    w.until("the key store’s check", |_| held.asked() == 1);
     shows(&mut w, Status::Waiting);
     assert!(rect_of(&w.rt, "permission-answer-1").is_none());
     shoot(&mut w, &mut None, size, "waiting-signature");

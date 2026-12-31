@@ -1275,6 +1275,16 @@ pub(crate) fn footer(s: &App, words: &'static str) -> FootAction {
     )
 }
 
+/// Keep the same footer width when a service says it won't ask.
+pub(crate) fn footer_slot(s: &App, words: &'static str, show: bool) -> FootAction {
+    let width = super::line_width(words, TEXT.size, TEXT.line_height, TEXT.weight) + MARK + S4;
+    if show {
+        footer(s, words).bind(|el| el.w(width))
+    } else {
+        FootAction::fixed(row().w(width).min_w(0.).shrink().a11y_hidden(), width)
+    }
+}
+
 /// The scopes the review offers, this computer first, each a radio
 /// button with the computers it names under its title.
 fn choices(s: &InWindow, opened: &Opened, review: &Review) -> El {

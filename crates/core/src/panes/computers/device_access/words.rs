@@ -73,13 +73,13 @@ pub fn unavailable(access: &Access, module: &str, item: &Use, computer: &str) ->
                 .and_then(|item| item.title.as_deref())
                 .filter(|title| !title.trim().is_empty())
             {
-                Some(title) => format!("Needs {title} too, which this {device} can't be given."),
-                None => format!("Needs another use this {device} can't be given."),
+                Some(title) => format!("Needs {title} too, which this {device} can’t be given."),
+                None => format!("Needs another use this {device} can’t be given."),
             }
         }
         Some(Reason::ReleaseBuildRequired) => "Needs a release build of the phone app.".into(),
-        Some(Reason::ModuleNotRunning) => format!("{module} isn't running on {computer}."),
-        _ => format!("This {device} can't be given this use."),
+        Some(Reason::ModuleNotRunning) => format!("{module} isn’t running on {computer}."),
+        _ => format!("This {device} can’t be given this use."),
     }
 }
 
@@ -139,11 +139,11 @@ pub fn preview(
                     module.display_name.as_str()
                 });
             lines.push(format!(
-                "Can't turn on {label}. {}",
+                "Can’t turn on {label}. {}",
                 unavailable(access, module, &item, computer)
             ));
         } else {
-            lines.push("Can't turn on another requested use.".into());
+            lines.push("Can’t turn on another requested use.".into());
         }
     }
     if !preview.also_on.is_empty() {

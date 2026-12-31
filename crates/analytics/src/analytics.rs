@@ -236,6 +236,7 @@ pub fn call_failure(error: &subc_client_rs::CallError) -> Failure {
 /// A refused or undecodable Analytics reply in words for the person.
 pub fn failure_words(failure: &Failure) -> String {
     match failure {
+        Failure::Damaged(damage) => damage.words(),
         Failure::Refused { code, .. } if code == "fleet_unavailable" => {
             coverage::LIST_FAILED.into()
         }
@@ -249,11 +250,11 @@ pub fn failure_words(failure: &Failure) -> String {
         }
         Failure::Refused { code, .. } if code == "hour_timezone_unsupported" => concat!(
             crate::module_name!(ASTROCYTE),
-            " can't count hours in this computer's time zone."
+            " can’t count hours in this computer’s time zone."
         )
         .into(),
         Failure::Refused { code, .. } if code == "dimension_unavailable" => {
-            concat!(crate::module_name!(ASTROCYTE), " can't split by that yet.").into()
+            concat!(crate::module_name!(ASTROCYTE), " can’t split by that yet.").into()
         }
         Failure::Refused { code, .. } if code == "invalid_grouping" => {
             "Spending Tracker can’t show this selection. Check for updates.".into()
@@ -262,7 +263,7 @@ pub fn failure_words(failure: &Failure) -> String {
             crate::wire::analytics::report::combination_reason(failure).unwrap_or_else(|| {
                 concat!(
                     crate::module_name!(ASTROCYTE),
-                    " can't split by those two together."
+                    " can’t split by those two together."
                 )
                 .into()
             })
@@ -274,7 +275,7 @@ pub fn failure_words(failure: &Failure) -> String {
             log_line!("analytics: unreadable answer: {error}");
             concat!(
                 crate::module_name!(ASTROCYTE),
-                " sent an answer this app can't read."
+                " sent an answer this app can’t read."
             )
             .into()
         }
@@ -496,7 +497,7 @@ pub fn plan_table<'a>(
         }
     }
     Ok(PlanTable {
-        title: "What each plan's fee bought",
+        title: "What each plan’s fee bought",
         scope_note: (analytics.computers() == Computers::This)
             .then_some("Plan multiples use calls from all computers."),
         period: "last 7 days",
@@ -509,9 +510,9 @@ pub fn plan_table<'a>(
         ],
         rows,
         explanation: concat!(
-            "Fee multiple: what the work would have cost at API list prices, over the plan's fee. Quota multiple: the same for the quota the work used, once ",
+            "Fee multiple: what the work would have cost at API list prices, over the plan’s fee. Quota multiple: the same for the quota the work used, once ",
             crate::module_name!(ASTROCYTE),
-            " can measure it. Hover a quota multiple for why it isn't established. A plan with more than one limit has a line for each, counting only the work that limit covers. One call can count against several limits, so the lines are not added."
+            " can measure it. Hover a quota multiple for why it isn’t established. A plan with more than one limit has a line for each, counting only the work that limit covers. One call can count against several limits, so the lines are not added."
         ),
     })
 }
@@ -849,6 +850,7 @@ pub struct SpanRead<T> {
     /// good one keeps the good one and says why in `failed`.
     pub result: Option<Result<T, String>>,
     pub failed: Option<String>,
+    damage: Option<crate::wire::DamagedRead>,
     reading: bool,
     asked: Option<(Span, Instant)>,
 }
@@ -858,6 +860,7 @@ impl<T> Default for SpanRead<T> {
         SpanRead {
             result: None,
             failed: None,
+            damage: None,
             reading: false,
             asked: None,
         }
@@ -898,6 +901,7 @@ impl<T> SpanRead<T> {
     /// what is drawn, being the newest there is; the span shown is read next.
     fn apply(&mut self, what: &str, result: Result<T, String>) {
         self.reading = false;
+        self.damage = None;
         match result {
             Ok(value) => {
                 self.result = Some(Ok(value));
@@ -2679,6 +2683,28 @@ impl Analytics {
         self.quota_live.error.as_ref()
     }
 
+    /// Either read of this tab can fail independently of the other.
+    pub fn plans_damage(&self) -> Option<(&crate::wire::DamagedRead, bool)> {
+        let plans = self.plan_read();
+        let damage = plans
+            .damage
+            .as_ref()
+            .or_else(|| self.quota_latest_error()?.damage())?;
+        Some((
+            damage,
+            plans.result.as_ref().is_some_and(Result::is_ok)
+                || self.quota.result.as_ref().is_some_and(Result::is_ok),
+        ))
+    }
+
+    fn plan_read(&self) -> &SpanRead<PlansRead> {
+        if self.plan_range.newest {
+            &self.plan_range.short
+        } else {
+            &self.plans
+        }
+    }
+
     /// Applies a live quota answer only to its own issue and retained query.
     pub fn apply_quota_at<Tz: TimeZone>(
         &mut self,
@@ -2821,6 +2847,7 @@ impl Analytics {
         {
             self.plan_range.refused.insert((ask.span, ask.newest));
         }
+        let damage = result.as_ref().err().and_then(Failure::damage).cloned();
         let result = result.map_err(|failure| failure_words(&failure));
         if ask.newest {
             self.plan_range.short.apply(
@@ -2830,8 +2857,10 @@ impl Analytics {
                     report,
                 }),
             );
+            self.plan_range.short.damage = damage;
         } else {
             self.apply_plans(ask, result);
+            self.plans.damage = damage;
         }
     }
 
@@ -3583,7 +3612,7 @@ mod pane_failure_tests {
         .unwrap_err();
         assert_eq!(
             failure_words(&refused),
-            "Spending Tracker can't split by Fonso and project folder together."
+            "Spending Tracker can’t split by Fonso and project folder together."
         );
         assert_eq!(
             failure_words(&Failure::Refused {
@@ -3591,7 +3620,7 @@ mod pane_failure_tests {
                 message: "a future wording".into(),
                 detail: None,
             }),
-            "Spending Tracker can't split by those two together."
+            "Spending Tracker can’t split by those two together."
         );
     }
 }

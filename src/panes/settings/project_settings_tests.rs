@@ -215,7 +215,7 @@ fn settings_mc_project_add_offers_a_name_box_and_refuses_other_names() {
     assert_eq!(held(&rt), 0, "opening the sheet holds nothing");
     type_over(&mut rt, &name, "my-project");
     push(&mut rt, Key::Enter);
-    let refusal = "This setting doesn't take that name. Names look like pj-0123456789abcdef.";
+    let refusal = "This setting doesn’t take that name. Names look like pj-0123456789abcdef.";
     wait_for(&mut rt, |rt| shows_exactly(rt, refusal));
     assert!(sheet_open(&rt), "a refused name keeps the sheet open");
     assert_eq!(held(&rt), 0, "a refused name reaches no plan");

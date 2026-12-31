@@ -550,7 +550,7 @@ pub fn who_asks(
         .filter(|name| !name.trim().is_empty());
     if let Some(name) = alfonso {
         let who = if card.is_some_and(|c| c.via_worker) {
-            format!("One of {name}'s workers")
+            format!("One of {name}’s workers")
         } else {
             name.to_owned()
         };

@@ -49,6 +49,11 @@ impl PairedLink for FedLink {
         Some(Box::new(Offers(self.0.catalog(operations))))
     }
 
+    fn automation_restore_catalog(&self) -> Option<Box<dyn PairedCatalogWatch>> {
+        let operations = CatalogOp::automation_restore().map(fed_operation).into();
+        Some(Box::new(Offers(self.0.catalog(operations))))
+    }
+
     fn call(
         &self,
         module: &'static str,

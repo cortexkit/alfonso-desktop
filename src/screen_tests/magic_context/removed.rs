@@ -59,6 +59,8 @@ enum Delete {
     Declined,
     Exists,
     Expired,
+    /// All that is left is shared with other computers.
+    OnlyShared,
 }
 /// 3 November 2023, eleven days before the sample's now.
 const REMOVED_AT: i64 = 1_699_000_000_000;
@@ -201,7 +203,13 @@ impl World {
                 self.reviews += 1;
                 let sample =
                     include_str!("../../../fixtures/mc-project-removal-v2/review-sharing-on.json");
-                if delete != Delete::Expired || self.reviews == 1 {
+                if delete == Delete::OnlyShared {
+                    let mut review: Value = serde_json::from_str(sample).unwrap();
+                    let groups = review["result"]["groups"].as_array_mut().unwrap();
+                    groups.retain(|group| group["scope"] != "this_computer");
+                    assert!(!groups.is_empty());
+                    review.to_string().into_bytes()
+                } else if delete != Delete::Expired || self.reviews == 1 {
                     sample.as_bytes().to_vec()
                 } else {
                     let mut review: Value = serde_json::from_str(sample).unwrap();
@@ -667,6 +675,32 @@ fn leftovers_confirmation_uses_the_recorded_effect_and_requires_a_hold() {
     click(&mut rt, confirm);
     some_frames(&mut rt);
     assert!(rt.state.windows.first().dialog.is_some());
+    assert!(runs.borrow().is_empty());
+    assert_eq!(view(&rt.state).project(), Some(SITE));
+}
+
+/// With nothing to delete, a hold would do nothing and say nothing.
+#[test]
+fn leftovers_with_only_shared_memories_offer_nothing_to_hold() {
+    let (mut rt, _, runs) = place(World::with_delete(Delete::OnlyShared));
+    choose(&mut rt, "old web", SITE);
+    until(&mut rt, |rt| rect_of(rt, DELETE_ALL).is_some());
+    tab_to(&mut rt, DELETE_ALL);
+    key(&mut rt, Key::Enter);
+    until(&mut rt, |rt| shown(rt, "Nothing to delete"));
+    assert!(shown(
+        &rt,
+        "There’s nothing on this computer to delete from this page."
+    ));
+    assert!(shown(
+        &rt,
+        "What this project shares with your other computers stays."
+    ));
+    assert!(labelled(&rt, "Hold to delete all").is_none());
+    assert!(labelled(&rt, "Cancel").is_none());
+    let close = rect_of(&rt, "question-cancel").expect("a way out");
+    click(&mut rt, close);
+    until(&mut rt, |rt| rt.state.windows.first().dialog.is_none());
     assert!(runs.borrow().is_empty());
     assert_eq!(view(&rt.state).project(), Some(SITE));
 }

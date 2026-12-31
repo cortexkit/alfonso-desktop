@@ -97,6 +97,7 @@ fn a_computer_only_this_list_knows_goes_by_a_paired_name_and_an_id_where_two_sha
                 entry("dddddddd04", Some("Laptop 2"), Some("remote")),
                 entry("eeeeeeee05", Some("Twin"), Some("paired")),
                 entry("ffffffff06", Some("twin"), Some("paired")),
+                entry("9999999907", Some("Garden shed"), Some("last_known")),
             ],
         ),
         // The same computer in another row, by the same name, is no clash.
@@ -118,10 +119,11 @@ fn a_computer_only_this_list_knows_goes_by_a_paired_name_and_an_id_where_two_sha
             "Unknown computer \u{b7} dddddddd",
             "Twin \u{b7} eeeeeeee",
             "twin \u{b7} ffffffff",
+            "Garden shed",
         ]
     );
     let alone: Vec<_> = listed.iter().filter_map(|c| machines.plain(c)).collect();
-    assert_eq!(alone, ["Studio"]);
+    assert_eq!(alone, ["Studio", "Garden shed"]);
 }
 
 #[test]

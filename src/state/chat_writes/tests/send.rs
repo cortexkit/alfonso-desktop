@@ -119,7 +119,12 @@ fn screen_reader_feedback_reports_only_outbox_results_without_the_draft() {
                 .unwrap()
                 .state = state
         });
-        settle(&mut rt, 4);
+        for _ in 0..60 {
+            rt.frame(1. / 60.);
+            if checks(&mut rt).announced.len() >= 2 {
+                break;
+            }
+        }
         assert_eq!(
             checks(&mut rt).announced,
             ["Message waiting to be sent", words]

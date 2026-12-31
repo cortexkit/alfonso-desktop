@@ -393,6 +393,47 @@ pub(crate) fn joined(s: &mut App) {
     });
 }
 
+/// A connected computer this app can pair with, for the Permissions scenes.
+pub(in crate::panes) fn one_app_pairing_missing(s: &mut App) {
+    use alfonso_core::wire::computers::{Candidate, Candidates, Device};
+
+    if !s.sample() {
+        return;
+    }
+    const ID: &str = "51515151515151515151515151515151";
+    const NAME: &str = "Garden shed";
+    s.data.computers.apply_read(Ok((
+        Candidates {
+            registry: "synced".into(),
+            devices: vec![Candidate {
+                fingerprint: ID.into(),
+                name: NAME.into(),
+                platform: "linux".into(),
+                state: "paired".into(),
+                online: Some(true),
+                last_seen_ms: None,
+            }],
+            automatic_shares: None,
+        },
+        vec![],
+    )));
+    s.data
+        .computers
+        .inventory
+        .get_or_insert_with(Default::default)
+        .devices
+        .push(Device {
+            fingerprint: ID.into(),
+            name: Some(NAME.into()),
+            platform: Some("linux".into()),
+            class: "computer".into(),
+            trust: Some("verified".into()),
+            tunnel: "established".into(),
+            ..Device::default()
+        });
+    with(s, Step::Joined, ID);
+}
+
 /// The name the app gives its own request to join, as the account lists it.
 const OWN_NAME: &str = "Alfonso on mac-garden";
 /// The approval fingerprint of the pinned join's synthetic keys, which this app

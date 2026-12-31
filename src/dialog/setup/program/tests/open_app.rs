@@ -247,7 +247,7 @@ fn with(which: Ck, args: [&str; 3]) -> (Option<Ck>, Option<Vec<String>>) {
 fn set_up_again_runs_the_installed_ck_once_and_its_last_page_opens_alfonso() {
     let (mut rt, requests) = refused_with(
         scenes::FILES_DIFFER,
-        "Some of Alfonso's files aren't the way setup installed them.",
+        "Some of Alfonso’s files aren’t the way setup installed them.",
     );
     assert!(shows(&rt, "Set up again") && !shows(&rt, "Contents/Info.plist"));
     let repair = scenes::made_up::repair();
@@ -302,7 +302,7 @@ fn an_installed_ck_that_cant_repair_leads_to_the_packed_ones_plan() {
     ] {
         let (mut rt, _requests) = refused_with(
             scenes::DOWNLOAD_CHANGED,
-            "Setup can't check Alfonso any more, because its download is gone or was changed.",
+            "Setup can’t check Alfonso any more, because its download is gone or was changed.",
         );
         rt.update(|s, _| s.setup_recording = Some(recording));
         press(&mut rt, Key::Enter, Mods::default());
@@ -310,7 +310,7 @@ fn an_installed_ck_that_cant_repair_leads_to_the_packed_ones_plan() {
         assert!(
             shows(
                 &rt,
-                "CortexKit isn't complete on this computer. Set it up again."
+                "CortexKit isn’t complete on this computer. Set it up again."
             ),
             "{name}"
         );

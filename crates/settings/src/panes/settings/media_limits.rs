@@ -30,7 +30,7 @@ pub mod words {
     pub const ADD: &str = "Add limit";
     /// Said in place of the provider choice while Voice and Media's
     /// declaration hasn't been read, or was lost with the connection.
-    pub const UNKNOWN: &str = "Can't list Voice and Media's providers yet.";
+    pub const UNKNOWN: &str = "Can’t list Voice and Media’s providers yet.";
     /// Said in place of the provider choice when Voice and Media declares
     /// only engines that run on this computer, which take no limit.
     pub const NONE: &str = "Voice and Media lists no remote providers on this computer.";
@@ -44,7 +44,7 @@ pub mod words {
     /// The note under the sheet's fields. It says nothing of a zero limit:
     /// the sheet doesn't offer one ([`super::LOWEST`]).
     pub const NOTE: &str =
-        "It doesn't affect live dictation or calls. Remove the limit to allow unlimited requests.";
+        "It doesn’t affect live dictation or calls. Remove the limit to allow unlimited requests.";
 }
 
 /// The setting that holds the limits in Voice and Media's settings: an

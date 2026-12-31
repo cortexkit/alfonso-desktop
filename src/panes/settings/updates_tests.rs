@@ -1472,6 +1472,20 @@ fn each_report_lists_its_parts_in_the_drawn_order_with_only_its_actions() {
     assert!(all_in_page(&rt, "Not included in this update").is_empty());
     assert_eq!(page_buttons(&rt), [review()]);
 
+    // One thing left to the person: This computer is current, and the
+    // service's sentence stands under its own heading.
+    let (rt, _) = on_updates((1280., 800.), sample_updates::still_to_do);
+    let order = [
+        facts::THIS_COMPUTER,
+        facts::UP_TO_DATE,
+        facts::STILL_TO_DO,
+        "Browser and Computer Use",
+        facts::CATALOG,
+    ]
+    .map(|words| page_top(&rt, words));
+    assert!(order.is_sorted(), "still to do: {order:?}");
+    assert_eq!(page_buttons(&rt), [review()]);
+
     // A restart and an update together: the restart first, and both the
     // restart and Update this computer….
     let (rt, _) = on_updates((1280., 800.), sample_updates::together);

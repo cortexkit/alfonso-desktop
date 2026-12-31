@@ -299,6 +299,7 @@ fn state_for_open(s: &App, record: &WindowRecord) -> WindowState {
 /// Quit and New window belong here because the window's key preview never
 /// sees a key whose focus is in a dialog.
 pub(crate) fn capture_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    crate::source::approval_key::keyboard::pressed(s, ev, tx);
     capture_key_on(s, ev, tx, std::env::consts::OS)
 }
 
@@ -484,6 +485,7 @@ pub(crate) fn spec(key: String, opening: Opening, inactive: bool) -> SharedWindo
     // are open; it takes each report once however many windows pass it on.
     .on_event_loop(crate::hang_watch::event_loop)
     .on_key_capture(capture_key)
+    .on_key_up_capture(crate::source::approval_key::keyboard::released)
     .on_ime(crate::chat::after_click::composed)
     .on_key(on_key)
     .on_focus(focus)
@@ -705,13 +707,16 @@ pub(crate) fn focus(s: &mut App, active: bool, tx: &mut Tx) {
         return;
     }
     let reactivated = active && !*s.windows.get(tx.window_key()).window_active;
+    let number = s.windows.number(tx.window_key());
+    if !active {
+        crate::source::approval_key::keyboard::focus_lost(s, number);
+    }
     crate::gate::focus(s, active, tx);
     if reactivated {
         let which = s.windows.id_of(tx.window_key());
         crate::source::approval_key::retry_key_for_review(s, which);
         crate::panes::document::outside::refresh_copy(s, which);
     }
-    let number = s.windows.number(tx.window_key());
     if active {
         // An Allow being signed for a review in another window of this app
         // ends when this one becomes active.

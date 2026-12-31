@@ -58,7 +58,7 @@ pub(crate) const GITHUB_CONNECTION_SCENES: &[crate::Scene] = &[
         show(
             s,
             Connection::NotWorking {
-                sentence: "The GitHub credential isn't in the vault any more.".into(),
+                sentence: "The GitHub credential isn’t in the vault any more.".into(),
             },
             true,
             false,
@@ -68,7 +68,7 @@ pub(crate) const GITHUB_CONNECTION_SCENES: &[crate::Scene] = &[
         show(
             s,
             Connection::NotDisconnected {
-                sentence: "The account service couldn't be reached.".into(),
+                sentence: "The account service couldn’t be reached.".into(),
             },
             true,
             false,

@@ -217,7 +217,7 @@ pub fn decode_thumb(body: &[u8]) -> Result<Thumbnail, String> {
             height,
         }),
         (None, None, None, None) => None,
-        _ => return Err("The thumbnail's image is incomplete.".into()),
+        _ => return Err("The thumbnail’s image is incomplete.".into()),
     };
     match (raw.video, frame) {
         (Some(facts), frame) => Ok(Thumbnail::Video { facts, frame }),

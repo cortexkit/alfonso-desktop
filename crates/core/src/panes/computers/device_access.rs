@@ -196,7 +196,7 @@ impl Editor {
 
     pub fn read_problem(&self) -> Option<&'static str> {
         self.read_failed
-            .then_some("Couldn't read what this device may use.")
+            .then_some("Couldn’t read what this device may use.")
     }
 
     pub fn refresh(&self) -> Option<u64> {
@@ -316,7 +316,7 @@ impl Editor {
 
     pub fn preview_problem(&self) -> Option<&'static str> {
         self.preview_failed
-            .then_some("Couldn't check these changes.")
+            .then_some("Couldn’t check these changes.")
     }
 
     pub fn preview_refused(&self) -> bool {
@@ -339,9 +339,9 @@ impl Editor {
             Problem::Conflict => {
                 format!("The list on {computer} changed. Check your changes before saving.")
             }
-            Problem::NotSaved => format!("The changes weren't saved. {computer} didn't take them."),
-            Problem::Uncertain => "Couldn't tell whether the changes were saved.".into(),
-            Problem::Refused(names) => format!("Couldn't change: {names}."),
+            Problem::NotSaved => format!("The changes weren’t saved. {computer} didn’t take them."),
+            Problem::Uncertain => "Couldn’t tell whether the changes were saved.".into(),
+            Problem::Refused(names) => format!("Couldn’t change: {names}."),
             Problem::NotConfirmed { words, .. } => words.clone(),
         })
     }

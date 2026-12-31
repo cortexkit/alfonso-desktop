@@ -330,7 +330,7 @@ fn a_refused_start_says_why_in_plain_words() {
     );
     assert_eq!(
         says("start-chat-already-imported.json"),
-        "A chat you picked was imported meanwhile. Scan again."
+        "A chat you picked was imported meanwhile."
     );
     assert_eq!(
         says("start-too-many-chats.json"),
@@ -338,7 +338,7 @@ fn a_refused_start_says_why_in_plain_words() {
     );
     assert_eq!(
         says("start-blank-tag.json"),
-        "The import details weren't accepted."
+        "The import details weren’t accepted."
     );
     assert_eq!(
         says("start-request-key-conflict.json"),
@@ -346,13 +346,13 @@ fn a_refused_start_says_why_in_plain_words() {
     );
     assert_eq!(
         says("start-projects-unavailable.json"),
-        "The project list can't be read right now, so nothing was started. Try again in a moment."
+        "The project list can’t be read right now, so nothing was started. Try again in a moment."
     );
     assert_eq!(
         says("start-operator-required.json"),
         "Only the desktop app on this computer can import chats."
     );
-    let again = "The import couldn't start. Try again in a moment.";
+    let again = "The import couldn’t start. Try again in a moment.";
     let refused = |code: &str| {
         let failure = StartFailure::Refused {
             code: code.into(),

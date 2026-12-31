@@ -1807,7 +1807,7 @@ fn check_identity(address: &Address, stat: &Stat) -> Result<(), String> {
 /// Plain wording for an access refusal, without claiming the file has notes.
 pub const READ_DENIED: &str = concat!(
     crate::module_name!(PREFRONTAL),
-    " won't let the app open this file."
+    " won’t let the app open this file."
 );
 
 /// Why a file's bytes could not be read.

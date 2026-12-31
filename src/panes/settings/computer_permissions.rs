@@ -235,8 +235,10 @@ pub(super) fn check_again(s: &App, pane: u64) -> El {
 pub(super) fn page(s: &InWindow, pane: u64) -> El {
     let p = &s.palette;
     let network = local_network_row(s);
+    let doctor = s.data.permission_setup.still_empty();
     let (why, rows) = match s.data.permission_setup.rows() {
         None => (Some(rules::State::Checking.words()), Vec::new()),
+        Some(Err(Gone::Empty)) if doctor => (Some(rules::STILL_EMPTY), Vec::new()),
         // The network row has its own source and remains usable on its own.
         Some(Err(Gone::Empty)) if network.is_some() => (None, Vec::new()),
         Some(Err(why)) => (Some(rules::gone(why)), Vec::new()),
@@ -258,6 +260,7 @@ pub(super) fn page(s: &InWindow, pane: u64) -> El {
         .min_w(0.)
         .gap(S12)
         .children(why.map(|why| note(why, p).key(format!("permission-status-{pane}"))))
+        .children(doctor.then(|| row().child(doctor_button(p, pane))))
         .children(unverified.map(|why| {
             styled(why, TOOL_DESCRIPTION, p.ink_3)
                 .min_w(0.)
@@ -270,6 +273,22 @@ pub(super) fn page(s: &InWindow, pane: u64) -> El {
                 .min_w(0.)
                 .children(rows)
         }))
+}
+
+pub(super) fn doctor_key(pane: u64) -> String {
+    format!("permission-doctor-{pane}")
+}
+
+fn doctor_button(p: &Palette, pane: u64) -> El {
+    use alfonso_core::doctor::CALL_DOCTOR;
+    use alfonso_core::panes::doctor::CalledFrom;
+
+    let key = doctor_key(pane);
+    let face = fields::command(p, CALL_DOCTOR, Weight::Plain, Size::Compact, true).key(key.clone());
+    crate::ui::pressable(face, move |s: &mut App, tx: &mut Tx| {
+        let back = crate::dialog::doctor::ReturnTo::PaneNotice(key.clone());
+        s.press_doctor(CalledFrom::CommandList, None, Some(back), tx);
+    })
 }
 
 fn glyph(feature: Feature) -> &'static Icon {

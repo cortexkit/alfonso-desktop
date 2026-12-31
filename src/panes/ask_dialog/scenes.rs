@@ -974,7 +974,7 @@ fn consent_dry_run(s: &mut App, details: bool) {
         summary: "Opening the page in a private tab worked; nothing was signed in.".into(),
         would: vec![
             "Would read https://docs.example.org/reference/configuration/AdvancedOptionsForSelfHostedDeployments".into(),
-            "Would copy the page's text, without its pictures".into(),
+            "Would copy the page’s text, without its pictures".into(),
         ],
         problems: vec!["The page asked to show notifications, and was refused".into()],
     });

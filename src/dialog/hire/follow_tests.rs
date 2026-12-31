@@ -17,9 +17,9 @@ use crate::state::FIRST;
 
 /// The Fonso both samples name: the failed answer and the started one.
 const AGENT: &str = "agent_00000004";
-const STANDS: &str = "hiree has its chat, but doesn't know yet who hired it.";
+const STANDS: &str = "hiree has its chat, but doesn’t know yet who hired it.";
 const TRIED_AGAIN: &str =
-    "hiree has its chat, but doesn't know yet who hired it. It's tried again by itself.";
+    "hiree has its chat, but doesn’t know yet who hired it. It’s tried again by itself.";
 
 fn watch(rt: &mut Runtime<App>, kind: &str, row: Value) {
     let notice = json!({"kind": kind, "cursor": "e:1", "final": true, "agents": [row]});
@@ -34,7 +34,7 @@ fn watch(rt: &mut Runtime<App>, kind: &str, row: Value) {
 
 fn tried_again(agent: &str) -> Value {
     json!({"agentId": agent, "activity": "idle", "status": {
-        "state": "failed", "code": "note_failed", "text": "Its first note didn't arrive.",
+        "state": "failed", "code": "note_failed", "text": "Its first note didn’t arrive.",
         "retrying": true,
     }})
 }
@@ -106,7 +106,7 @@ fn a_first_note_that_arrives_later_ends_in_the_picture_of_a_started_hire() {
     assert!(shown_text(&rt, STANDS));
     watch(&mut rt, "resync", tried_again(AGENT));
     assert!(shown_text(&rt, TRIED_AGAIN));
-    assert!(shown_text(&rt, "Its first note didn't arrive."));
+    assert!(shown_text(&rt, "Its first note didn’t arrive."));
     assert_eq!(focused(&rt).as_deref(), Some(RETRY), "Try again stays");
     seven_seconds(&mut rt);
     watch(&mut rt, "changes", gone(AGENT));
@@ -236,7 +236,7 @@ fn a_changed_proposals_hire_is_carried_on_and_settles_the_proposal() {
     watch(&mut rt, "resync", tried_again(agent));
     assert!(shown_text(
         &rt,
-        &format!("{} It's tried again by itself.", rules::HIRE_UNCONFIRMED)
+        &format!("{} It’s tried again by itself.", rules::HIRE_UNCONFIRMED)
     ));
     watch(&mut rt, "changes", gone(agent));
     until(&mut rt, "the hire started", started);

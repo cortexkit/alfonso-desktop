@@ -525,13 +525,13 @@ fn failed(s: &mut App) {
 fn tried_again(s: &mut App) {
     let mut failed = sample("hire-first-note-failed")["reply"].clone();
     failed["result"]["detail"] =
-        "The word-guard module didn't answer in time. Try again in a minute.".into();
+        "The word-guard module didn’t answer in time. Try again in a minute.".into();
     made(
         s,
         Some(wire::hire_reply(Ok(failed.to_string().into_bytes()))),
     );
     let status = serde_json::from_value(serde_json::json!({
-        "state": "failed", "code": "note_failed", "text": "Its first note didn't arrive.",
+        "state": "failed", "code": "note_failed", "text": "Its first note didn’t arrive.",
         "retrying": true,
     }))
     .expect("a start status");
@@ -1439,7 +1439,7 @@ fn computer_making(s: &mut App) {
 /// No answer came, and the folder can't be used there any more.
 fn computer_no_answer(s: &mut App) {
     computer_there(s);
-    making_there(s, Some("This folder isn't available on ubuntu."));
+    making_there(s, Some("This folder isn’t available on ubuntu."));
 }
 
 fn making_there(s: &mut App, why: Option<&str>) {

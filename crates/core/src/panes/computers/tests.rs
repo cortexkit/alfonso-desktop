@@ -469,7 +469,7 @@ fn callosum_recordings_the_returned_computer_explains_why_to_pair_again() {
         0,
     );
     assert!(strip.iter().any(|part| matches!(part, pairing::Part::Line(line)
-        if line == "It was removed from your account and has joined it again. That ended the pairing.")));
+        if line == "One of the two was removed from your account and has joined it again. That ended the pairing.")));
 }
 
 #[test]
@@ -753,6 +753,26 @@ fn every_open_computer_row_button_names_an_operation_or_opens_a_step() {
         (pair.kind, pair.target.as_str()),
         ("account.pair", "Build box")
     );
+}
+
+#[test]
+fn the_switch_for_apps_says_when_the_computers_own_alfonso_counts_here() {
+    let with = |classes: &[&str], counts: bool| {
+        let mut device = device("established", None);
+        device.remote_pairing = Some(crate::wire::computers::RemotePairing {
+            confirm_classes: classes.iter().map(|class| (*class).into()).collect(),
+            confirmed_devices: Vec::new(),
+        });
+        device.own_app_counts = counts;
+        permission_switches(Some(&device), false, "studio")
+            .into_iter()
+            .map(|(_, switch)| switch.note)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(with(&["phone", "app"], true), [None, Some(OWN_APP_COUNTS)]);
+    assert_eq!(with(&["phone", "app"], false), [None, None]);
+    // Turned off: what it says of the key may still be on its way out.
+    assert_eq!(with(&["phone"], true), [None, None]);
 }
 
 #[test]

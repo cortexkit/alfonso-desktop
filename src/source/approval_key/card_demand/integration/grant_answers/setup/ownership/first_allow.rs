@@ -72,7 +72,7 @@ fn first_over(mut w: Window, record: Value, before: impl FnOnce(&mut App)) -> Fi
     });
     settle_gate(&mut w);
     crate::screen_tests::read_card(&mut w.rt);
-    w.until("the review's own Allow painted", |s| {
+    w.until("the review’s own Allow painted", |s| {
         input::button_key(s, Some(RowAction::SetUp)).is_some()
     });
     let _ = crate::gate::take_authorized();

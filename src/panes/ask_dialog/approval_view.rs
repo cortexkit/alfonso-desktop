@@ -483,7 +483,12 @@ pub(super) fn draw(s: &InWindow, opened: &Opened, window: [f32; 2]) -> crate::di
     if let Some(card) = held.as_ref().filter(|card| card.sandbox_escape.is_some()) {
         return sandbox::draw(s, opened, window, card, gone);
     }
-    let quote = held.as_ref().and_then(|card| spend::media_quote(s, card));
+    // Keep the filing computer even if a withdrawn card is still on screen.
+    let local_sign_in =
+        opened.card_computer().is_none() && s.data.approvals.computer_of(&opened.id).is_none();
+    let quote = held
+        .as_ref()
+        .and_then(|card| spend::media_quote(s, card, local_sign_in));
     let agent = held
         .as_ref()
         .and_then(|card| spend::media_agent(s, card))
@@ -579,7 +584,7 @@ pub(super) fn draw(s: &InWindow, opened: &Opened, window: [f32; 2]) -> crate::di
     // A fleet card is never shown waiting on a legacy grant's check kept
     // under its id and round.
     if !opened.drawn_fleet() && confirmation::waiting(s, opened) {
-        let recording = spoken::Scope::begin(s, opened, sheet.question.prompt);
+        let recording = spoken::Scope::begin(s, opened, sheet.question.prompt, &sheet.asker);
         let body = col()
             .w_full()
             .min_w(0.)
@@ -734,7 +739,7 @@ pub(super) fn draw(s: &InWindow, opened: &Opened, window: [f32; 2]) -> crate::di
             alfonso_core::wire::vault_answer::Stopped::ConfirmationRefused(_)
         )
     });
-    let recording = spoken::Scope::begin(s, opened, sheet.question.prompt);
+    let recording = spoken::Scope::begin(s, opened, sheet.question.prompt, &sheet.asker);
     if quote.is_none()
         && let Some(path) = only_request(s, &sheet)
     {
@@ -744,6 +749,7 @@ pub(super) fn draw(s: &InWindow, opened: &Opened, window: [f32; 2]) -> crate::di
         );
         let head = header(s, &kind, sheet.deadline.as_ref(), None, &icons::KEY_ROUND);
         let prompt = sheet.question.prompt;
+        recording.heading(&kind);
         let body = col()
             .key("approval-sections")
             .w_full()
@@ -789,7 +795,7 @@ pub(super) fn draw(s: &InWindow, opened: &Opened, window: [f32; 2]) -> crate::di
                 permission::record_foot(s, opened, card, &q, sheet.foot, window[1])
             })
         } else {
-            sections::foot(s, opened, sheet.foot, stop, connect_hint)
+            sections::foot(s, opened, sheet.foot, stop, connect_hint, None)
         };
         return surface(
             s,
@@ -801,7 +807,6 @@ pub(super) fn draw(s: &InWindow, opened: &Opened, window: [f32; 2]) -> crate::di
             agent.map_or(p.info_wash, |agent| p.ask_dialog_wash(agent)),
         );
     }
-    drop(recording);
     let head = header(
         s,
         &sheet.asker,
@@ -822,11 +827,10 @@ pub(super) fn draw(s: &InWindow, opened: &Opened, window: [f32; 2]) -> crate::di
         sections::CONNECT_TAB,
         &mut connect_hint,
     );
-    let recording = spoken::Scope::begin(s, opened, sheet.question.prompt);
     // A Spending Tracker card first says whose spend it is.
     let spend = quote
         .is_none()
-        .then(|| spend::lines(s, held.as_ref()))
+        .then(|| spend::lines(s, held.as_ref(), local_sign_in, opened.reserve_sign_in))
         .flatten();
     let question = question_with(
         s,
@@ -836,6 +840,25 @@ pub(super) fn draw(s: &InWindow, opened: &Opened, window: [f32; 2]) -> crate::di
             .and_then(|package| crate::panes::catalog::mark::package(s, package, 16.))
             .or_else(|| crate::panes::sign_ins::more_access_logo(s, opened)),
     );
+    let left_out = held
+        .as_ref()
+        .filter(|_| !gone)
+        .and_then(|card| sheet.left_out(card))
+        .map(|left| {
+            spoken::raw_values(left.heading, &left.values);
+            col()
+                .w_full()
+                .min_w(0.)
+                .px(S4)
+                .gap(S6)
+                .child(spoken::without(|| {
+                    words(s, left.heading, SMALL, p.ink_3).key("approval-left-out-note")
+                }))
+                .children(left.values.into_iter().enumerate().map(|(i, value)| {
+                    spoken::without(|| words(s, &value, crate::ui::scale::CODE_SMALL, p.ink))
+                        .key(format!("approval-left-out-{i}"))
+                }))
+        });
     let steps = held
         .as_ref()
         .filter(|card| card.kind == approval::SETTINGS_STEP_KIND)
@@ -845,10 +868,11 @@ pub(super) fn draw(s: &InWindow, opened: &Opened, window: [f32; 2]) -> crate::di
         .as_ref()
         .and_then(|quote| quote.crossings.as_ref())
         .map(|crossings| sections::media_crossings(s, crossings));
-    let warnings = quote_warnings
+    let warnings: Vec<_> = quote_warnings
         .iter()
         .enumerate()
-        .map(|(i, line)| warning(s, i, line));
+        .map(|(i, line)| warning(s, i, line))
+        .collect();
     let parts: Vec<El> = sheet
         .sections
         .into_iter()
@@ -867,6 +891,7 @@ pub(super) fn draw(s: &InWindow, opened: &Opened, window: [f32; 2]) -> crate::di
         .gap(INSET)
         .children(spend)
         .child(question)
+        .children(left_out)
         .children(quoted)
         .children(crossings)
         .children(warnings)
@@ -883,6 +908,17 @@ pub(super) fn draw(s: &InWindow, opened: &Opened, window: [f32; 2]) -> crate::di
                 .filter(|_| !gone)
                 .and_then(|card| preview::section(s, opened, card, preview_room(window[1]))),
         );
+    let returned = (!gone)
+        .then(|| {
+            let can_approve = target.as_ref().is_some_and(|target| {
+                matches!(target.stage, CardStage::Ready | CardStage::First(None))
+            });
+            settings_card::returned_line(s, &opened.id, can_approve)
+        })
+        .flatten();
+    if let Some(line) = &returned {
+        spoken::line(line);
+    }
     let description = recording.finish(
         s,
         opened,
@@ -902,7 +938,14 @@ pub(super) fn draw(s: &InWindow, opened: &Opened, window: [f32; 2]) -> crate::di
             let notice = sheet.foot.notice.as_ref().map(sheet::Notice::words);
             permission::automation_foot(s, opened, card, notice, window[1])
         }
-        None => sections::foot(s, opened, sheet.foot, stop, connect_hint),
+        None => sections::foot(
+            s,
+            opened,
+            sheet.foot,
+            stop,
+            connect_hint,
+            returned.as_deref(),
+        ),
     };
     surface(
         s,
@@ -1065,6 +1108,15 @@ fn fitted_surface(
         .approval_width_in(width, wide)
         .min((wide - 48.).max(0.));
     s.window().boxes.ask_width.set(width);
+    let reason = opened
+        .approval_check_refusal
+        .or(opened.exchange.failure.as_deref())
+        .or(opened.exchange.over.as_deref())
+        .or_else(|| permission::answer_refusal(s, s.id(), opened));
+    let description = match reason {
+        Some(reason) => spoken::describe(title, [reason.to_owned(), description]),
+        None => description,
+    };
     crate::dialog::Drawing::described(
         crate::dialog::Surface {
             width,

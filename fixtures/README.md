@@ -44,9 +44,8 @@ under `test-vectors/` at tag `v0.96.0`, commit `2a978227fd331e704cfe77555f0a85cb
 Each directory preserves the producer’s samples, README and `SHA256SUMS`.
 The [rollback recording](vault-recovery-transfer-undo-1229/) was supplied separately:
 it covers Approvals 0.95.0, 0.94.0, then 0.95.0 again on the same database.
-The Credential Vault’s owner provided the [local check recordings](recovery-transfer-allow-v1-pretag/)
-on 30 December 2026 as a preview of the version after 0.10.0, before a Git ref was available.
-That directory preserves the producer’s cases, README and manifest unchanged.
+The [local check recordings](recovery-transfer-allow-v1/) are Credential Vault’s
+tag `recovery-transfer-allow-v1` of version 0.11.0. That directory preserves the producer’s cases, README and manifest unchanged.
 
 ## Operator review sets
 
@@ -99,6 +98,7 @@ of `device-removal-other/v1` from Connected Devices' tag
 `desktop-device-removal-vectors-v1.0` (0.1.13), with their contract and
 checksum. The operation identities and browser links are invented examples.
 
-[`secret-copies-v1-pretag`](secret-copies-v1-pretag/) is the untagged Credential
-Vault handoff for the keys and passwords checklist. It preserves the producer’s
-README, manifest and every reply. The manifest’s digest starts with `09994d75`.
+[`secret-copies-v1`](secret-copies-v1/) is Credential Vault’s
+tag of the same name (version 0.11.0) for the keys and passwords checklist. It
+preserves the producer’s README and every reply. The manifest came with the
+handoff before the tag, which leaves it out; its digest starts with `09994d75`.

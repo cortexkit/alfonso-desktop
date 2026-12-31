@@ -16,7 +16,7 @@ fn until(rt: &mut Runtime<App>, ready: impl Fn(&Runtime<App>) -> bool) {
 
 fn recorded_programs() -> Vec<Program> {
     harness_programs::status(include_bytes!(
-        "../../../../fixtures/thalamus-harness-status-computer-v1.1-pretag/status.reply.json"
+        "../../../../fixtures/thalamus-harness-status-computer-v1.1/status.reply.json"
     ))
     .unwrap()
 }

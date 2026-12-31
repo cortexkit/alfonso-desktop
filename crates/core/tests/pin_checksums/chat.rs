@@ -5,6 +5,14 @@ use super::Pin;
 
 pub(super) const PINS: &[Pin] = &[
     Pin {
+        dir: "chat-restore-waiters-v1.2",
+        manifests: &[],
+        archived: &[(
+            "thal-waiters-v1.2-468628ae.json",
+            "d7bad8e927474bc90704e5326e58afe26b0651bf582cc6747a1aba7ac252a93b",
+        )],
+    },
+    Pin {
         dir: "chat-effort-refusal-1229",
         manifests: &[(
             "SHA256SUMS",

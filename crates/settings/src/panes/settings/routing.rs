@@ -134,7 +134,7 @@ pub fn stored_fallback(schema: &Schema, layer: Option<&Value>) -> Option<Value> 
 }
 
 /// The read-only reason beside the global fallback.
-pub const FALLBACK_READ_ONLY: &str = "Only each provider's own setting can allow pay-per-token fallback, so this can't be changed here.";
+pub const FALLBACK_READ_ONLY: &str = "Only each provider’s own setting can allow pay-per-token fallback, so this can’t be changed here.";
 
 /// The note on the Routing page while the global fallback is still stored.
 /// It names the stored value without saying it allows anything: the value
@@ -152,7 +152,7 @@ pub const FALLBACK_REMOVED_IN_DRAFT: &str =
 /// Why a draft holding a change to the global fallback can't be reviewed
 /// now: no control may set it, and only the routing provider, while it is
 /// known, may remove it.
-pub const FALLBACK_HELD: &str = "This draft changes pay-per-token fallback for all providers, which can't be reviewed now. Only the routing provider can remove that setting, while it is running. Discard the draft to change anything else.";
+pub const FALLBACK_HELD: &str = "This draft changes pay-per-token fallback for all providers, which can’t be reviewed now. Only the routing provider can remove that setting, while it is running. Discard the draft to change anything else.";
 
 /// The note's button, and its spoken label.
 pub const FALLBACK_REMOVE: &str = "Remove";
@@ -178,7 +178,7 @@ pub fn unlisted_choices(role: Role, field: &Field, path: &str) -> bool {
 
 /// Why an account choice without listed choices can't be changed here.
 pub fn unlisted_choices_reason(module: &str) -> String {
-    format!("{module} doesn't list the choices for this setting, so it can't be changed here.")
+    format!("{module} doesn’t list the choices for this setting, so it can’t be changed here.")
 }
 
 /// The pointer of the setting `field` follows while it isn't set, as its
@@ -700,7 +700,7 @@ impl ListRule {
         match self.task_words(&self.effect) {
             Some(does) => format!("This list {does}."),
             None => format!(
-                "This list's effect is unknown: the {} rule couldn't be read.",
+                "This list’s effect is unknown: the {} rule couldn’t be read.",
                 self.source()
             ),
         }
@@ -719,7 +719,7 @@ impl ListRule {
                 format!("Without this list, the {from} rule applies: it {does}.")
             }
             (Some(from), None) => {
-                format!("Without this list, the {from} rule applies, but it couldn't be read.")
+                format!("Without this list, the {from} rule applies, but it couldn’t be read.")
             }
             (None, Some(does)) => format!("Without this list, it {does}."),
             // A provider's list taken out leaves no list, which is never

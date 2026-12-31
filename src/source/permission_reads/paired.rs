@@ -29,6 +29,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
+use std::time::Instant;
 
 use alfonso_core::gate::Operation;
 use alfonso_core::panes::permissions::Removals;
@@ -239,11 +240,14 @@ impl Schedule {
     /// Whether the computer is read on the usual timer: a window wants its
     /// list, or one of its revokes is under way or waits to be applied.
     fn timed(&self) -> bool {
-        !self.interest.is_empty()
-            || !self.details.is_empty()
+        self.visible()
             || !self.sending.is_empty()
             || !self.shared.is_empty()
             || self.held.saved.iter().any(|saved| !saved.over)
+    }
+
+    fn visible(&self) -> bool {
+        !self.interest.is_empty() || !self.details.is_empty()
     }
 
     /// Whether the last read, begun over `route`'s link, failed.
@@ -293,15 +297,20 @@ impl Schedule {
     /// Starts the read due now over `route`, if any, and returns its
     /// ticket and the version it sends. A read over a link the rows weren't
     /// read over asks for the whole list.
-    fn begin(&mut self, route: &Route) -> Option<(Ticket, Option<String>)> {
+    fn begin(&mut self, route: &Route, now: Instant) -> Option<(Ticket, Option<String>)> {
         if self.out.is_some() {
             return None;
         }
         let link = route.link();
         let fresh = self.began_over.as_ref() != Some(&link);
-        if !self.owed
-            && !(self.timed() && (self.soon || fresh || self.held.due_after(REREAD_THERE)))
-        {
+        let timed = if self.visible() {
+            self.held
+                .next_read(now, REREAD_THERE)
+                .is_some_and(|at| at <= now)
+        } else {
+            self.timed() && self.held.due_after(REREAD_THERE)
+        };
+        if !(self.owed || timed || self.timed() && (self.soon || fresh)) {
             return None;
         }
         self.owed = false;
@@ -313,7 +322,7 @@ impl Schedule {
         if elsewhere {
             self.held.read_whole_next();
         }
-        let since = self.held.begin_read();
+        let since = self.held.begin_read_at(now);
         let ticket = Ticket {
             sequence: self.held.read_sequence(),
             link: link.clone(),
@@ -325,11 +334,9 @@ impl Schedule {
 }
 
 impl Schedules {
-    /// Whether some window wants a paired computer's list.
-    pub(super) fn interested(&self) -> bool {
-        self.machines
-            .values()
-            .any(|schedule| !schedule.interest.is_empty() || !schedule.details.is_empty())
+    #[cfg(test)]
+    fn interested(&self) -> bool {
+        self.machines.values().any(Schedule::visible)
     }
 
     /// Whether any paired computer's list is wanted for any reason.
@@ -557,9 +564,8 @@ fn sweep(data: &mut Data) {
 }
 
 /// Starts each paired computer's read due now, after stopping the revokes
-/// whose rows no longer stand. Says whether a read started for a computer
-/// some window wants, which reads again after the usual time.
-pub(super) fn poll(live: &Live, data: &mut Data) -> bool {
+/// whose rows no longer stand. Returns the next deadline for a visible list.
+pub(super) fn poll(live: &Live, data: &mut Data, now: Instant) -> Option<Instant> {
     follow_pairings(data);
     sweep(data);
     let machines: Vec<String> = data
@@ -569,7 +575,7 @@ pub(super) fn poll(live: &Live, data: &mut Data) -> bool {
         .keys()
         .cloned()
         .collect();
-    let mut timed = false;
+    let mut next = None;
     for machine in machines {
         let Some(route) = route_now(data, &machine) else {
             continue;
@@ -587,10 +593,15 @@ pub(super) fn poll(live: &Live, data: &mut Data) -> bool {
         let Some(schedule) = data.permission_reads.paired.machines.get_mut(&machine) else {
             continue;
         };
-        let Some((ticket, since)) = schedule.begin(&route) else {
+        let Some((ticket, since)) = schedule.begin(&route, now) else {
+            if schedule.visible() {
+                next = next
+                    .into_iter()
+                    .chain(schedule.held.next_read(now, REREAD_THERE))
+                    .min();
+            }
             continue;
         };
-        timed |= schedule.timed();
         let out = live.out.clone();
         live.runtime.spawn(async move {
             let reply = match route.permissions(&machine) {
@@ -603,7 +614,7 @@ pub(super) fn poll(live: &Live, data: &mut Data) -> bool {
             });
         });
     }
-    timed
+    next
 }
 
 /// Takes in the reply to `machine`'s read `ticket`. A reply to
@@ -633,13 +644,19 @@ fn landed(
     } else {
         alfonso_core::log_line!("permissions: a paired computer's list answered over a gone link");
         schedule.soon = true;
-        Err("The other computer's link changed before its list answered.".into())
+        Err("The other computer’s link changed before its list answered.".into())
     };
     let sequence = ticket.sequence;
     let whole = matches!(reply, Ok((InventoryRead::Full(_), _)));
+    let incomplete = schedule.held.catalog_since().is_some();
     let answered = reply.is_ok();
     let mut changed = schedule.held.apply_read(reply);
-    if whole {
+    let complete = schedule
+        .held
+        .inventory
+        .as_ref()
+        .is_some_and(|inventory| !inventory.catalog_incomplete);
+    if whole || (incomplete && complete) {
         if let Some(inventory) = &schedule.held.inventory {
             let (held, removals) = (&schedule.held, &mut schedule.removals);
             let before = super::drawn(held, removals, true);
@@ -647,7 +664,9 @@ fn landed(
             changed |= super::drawn(held, removals, true) != before;
         }
         if schedule.lost.is_some_and(|lost| sequence > lost) {
-            schedule.lost = None;
+            if complete {
+                schedule.lost = None;
+            }
             changed |= schedule.held.settle_lost();
         }
     }

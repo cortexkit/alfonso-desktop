@@ -1794,7 +1794,7 @@ fn other_refusals_stop_every_read_and_keep_what_is_shown() {
         refused("invalid_range"),
         // On a first page an invalid request can't be a stale cursor.
         refused("invalid_request"),
-        Failure::Unreadable("a runs list this app can't read".into()),
+        Failure::Unreadable("a runs list this app can’t read".into()),
     ];
     for failure in failures {
         let mut listing = Listing::new(scope());
@@ -1818,6 +1818,37 @@ fn other_refusals_stop_every_read_and_keep_what_is_shown() {
     assert_eq!(executions(&listing), 1);
     assert!(!listing.notice());
     assert_eq!(listing.next_read(), None);
+}
+
+#[test]
+fn a_damaged_runs_list_heals_on_the_next_watch_read() {
+    let held = runs("held", 2, 1_000);
+    let damage = crate::wire::DamagedRead::from_refusal(
+        "astrocyte",
+        "store_damaged",
+        "The run ledger is damaged.",
+    )
+    .unwrap();
+    for (mut listing, rows_before) in [(Listing::new(scope()), 0), (holding(&held), 2)] {
+        assert!(listing.notice());
+        let read = page_read(&mut listing);
+        assert!(
+            listing
+                .apply_page(read.0, Err(Failure::Damaged(damage.clone())))
+                .changed
+        );
+        assert_eq!(listing.next_read(), None);
+        assert_eq!(listing.len(), rows_before);
+
+        assert!(listing.reconnected());
+        let read = page_read(&mut listing);
+        assert_eq!(after(&read.1), None);
+        assert_eq!(listing.failure(), Some(&Failure::Damaged(damage.clone())));
+        assert_eq!(listing.next_read(), None);
+        give_page(&mut listing, read, &page(&rows_of(&held), &[], None, 1));
+        assert_eq!(listing.failure(), None);
+        assert_eq!(listing.len(), 2);
+    }
 }
 
 #[test]

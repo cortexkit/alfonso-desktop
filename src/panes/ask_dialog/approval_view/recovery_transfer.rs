@@ -162,7 +162,8 @@ pub(super) fn draw(
     } else {
         Vec::new()
     };
-    let recording = spoken::Scope::begin(s, opened, &card.prompt);
+    let asker = format!("{} asks", card.requester);
+    let recording = spoken::Scope::begin(s, opened, &card.prompt, &asker);
     let body = col()
         .key("approval-sections")
         .w_full()
@@ -205,7 +206,6 @@ pub(super) fn draw(
     } else {
         None
     };
-    let asker = format!("{} asks", card.requester);
     let head = header(s, &asker, deadline.as_ref(), None, &icons::SHIELD_CHECK);
     if let Some(line) = line {
         spoken::line(line);

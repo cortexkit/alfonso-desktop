@@ -4,8 +4,10 @@ The terminal and file tools shared the `today/` recordings on 30 December
 2026 in a folder named `shared-file-pages-1230`. There was no producer tag or
 checksum manifest for that set; the top-level `SHA256SUMS` pins those bytes.
 
-`v0.83.0/` is the final publication for the AFT 0.83.0 file pages, with its
-original manifest and files. Its read example has a root but no computer id,
+`v0.83.0/` is the publication for the AFT 0.83.0 file pages, renewed on 30
+December, with its original manifest and files. Since the renewal, a page shows
+the plain reply below its list again, unless the call's detail says
+`wholeOutput: true`. Its read example has a root but no computer id,
 as can happen when registration supplies no id.
 
 `today/` keeps the producer's template and sample envelope in each JSON file,

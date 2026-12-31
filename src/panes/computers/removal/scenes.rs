@@ -19,6 +19,11 @@ pub(crate) const SCENES: &[crate::Scene] = &[
         open_row(s, LAPTOP);
     }),
     ("remove-computer-question", |s| question(s, NAME)),
+    ("remove-computer-question-leaves-backup", |s| {
+        question(s, NAME);
+        let window = s.windows.first_id();
+        opened_mut(s, window).unwrap().leaves_backup = true;
+    }),
     ("remove-computer-sign-in", |s| {
         step(s, "browser_waiting_without_url", false, NAME)
     }),
@@ -141,7 +146,7 @@ fn device(name: &str) -> Device {
     }
 }
 
-fn question(s: &mut App, name: &str) {
+pub(super) fn question(s: &mut App, name: &str) {
     page(s, name);
     open_row(s, LAPTOP);
     let mut opened = Opened::new(device(name), Way::GitHub, true, None);

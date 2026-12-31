@@ -9,16 +9,6 @@ use std::collections::HashMap;
 
 use crate::wire::connections::bot as wire;
 
-/// Off until Credential Vault publicly supports resuming a bot by slug
-/// with `--continue`. Older versions can only create a new bot.
-const OFFERED: bool = false;
-
-/// [`OFFERED`], and always in tests. `sample` says the window draws the
-/// sample fleet, which the pictures of these screens are made from.
-pub fn offered(sample: bool) -> bool {
-    OFFERED || sample || cfg!(any(test, feature = "test-support"))
-}
-
 pub const GITHUB: &str = "GitHub";
 pub const CANCEL: &str = "Cancel";
 pub const CONTINUE_ON_GITHUB: &str = "Continue on GitHub";
@@ -195,10 +185,9 @@ pub struct Row {
 }
 
 /// The row for a Fonso that stands so on GitHub, or none while that isn't
-/// known or bots aren't `offered`.
-pub fn row(offered: bool, standing: Option<&Standing>) -> Option<Row> {
-    let standing = standing.filter(|_| offered)?;
-    let (words, quiet, needs, button) = match standing {
+/// known.
+pub fn row(standing: Option<&Standing>) -> Option<Row> {
+    let (words, quiet, needs, button) = match standing? {
         Standing::NoBot { key: true } => (
             "Writes as you".into(),
             Some("Its comments and commits on GitHub carry your name.".into()),

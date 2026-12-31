@@ -206,7 +206,7 @@ fn details_persona_picker_shows_the_pinned_catalog_and_hire_refusals() {
     for (sample, words) in [
         (
             include_str!("../../../../../fixtures/agent-persona-v1/refused-catalog.json"),
-            "That persona isn't available on this computer. Pick another.",
+            "That persona isn’t available on this computer. Pick another.",
         ),
         (
             include_str!("../../../../../fixtures/agent-persona-v1/refused-hire-in-progress.json"),
@@ -251,7 +251,7 @@ fn details_memory_uses_project_pack_words_and_distinguishes_absence() {
             pin!("set-missing"),
             "@example/project-memory",
             "@example/project-memory 1.0.0",
-            Some("Its files aren't on this computer."),
+            Some("Its files aren’t on this computer."),
         ),
         (
             pin!("set-local"),
@@ -296,7 +296,7 @@ fn details_memory_uses_project_pack_words_and_distinguishes_absence() {
             &Reading::Failed,
             ChatPack::of(Some(&chosen))
         ),
-        Memory::Notice("The memory pack can't be read right now.")
+        Memory::Notice("The memory pack can’t be read right now.")
     ));
     assert!(matches!(
         memory(
@@ -372,7 +372,7 @@ fn details_memory_with_no_recorded_pack_says_what_magic_context_uses() {
         said(CHOSEN),
         [
             "Built-in memory",
-            "Magic Context keeps this project's memories with its built-in pack for software projects. No other pack is set.",
+            "Magic Context keeps this project’s memories with its built-in pack for software projects. No other pack is set.",
             PROJECT,
         ]
     );
@@ -493,14 +493,14 @@ fn details_prompt_refusal_words_share_the_pinned_busy_outcome() {
         ),
         (
             "invalid_name",
-            "That name isn't allowed. Enter a different name.",
+            "That name isn’t allowed. Enter a different name.",
             false,
         ),
-        ("unknown_agent", "This Fonso couldn't be found.", false),
+        ("unknown_agent", "This Fonso couldn’t be found.", false),
         ("gone", "This Fonso has already been retired.", false),
         (
             "write_not_permitted",
-            "This change isn't allowed from here.",
+            "This change isn’t allowed from here.",
             false,
         ),
         (
@@ -510,7 +510,7 @@ fn details_prompt_refusal_words_share_the_pinned_busy_outcome() {
         ),
         (
             "invalid_request",
-            "When to change the persona wasn't accepted.",
+            "When to change the persona wasn’t accepted.",
             true,
         ),
         (

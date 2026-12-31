@@ -56,6 +56,30 @@ fn tap(rt: &mut Runtime<App>, key: &str) {
     settle(rt, 3);
 }
 
+/// The list of an update of every part goes on below its edge: it fades
+/// there, and the arrow keys reach the last part.
+#[test]
+fn a_long_list_of_parts_shows_that_it_goes_on_and_scrolls_by_the_keyboard() {
+    let mut rt = scene("update-review-many");
+    let last = "Alfonso Desktop";
+    let in_list = |rt: &Runtime<App>| {
+        let list = rect_of(rt, draw::PARTS).unwrap();
+        let row = rect_of(rt, &draw::part_key(18)).unwrap();
+        row[1] + row[3] <= list[1] + list[3] + 0.5
+    };
+    assert!(rect_of(&rt, &draw::part_key(18)).is_some(), "{last}");
+    assert!(!in_list(&rt), "the sample has to be too long for the list");
+    for _ in 0..30 {
+        rt.key(event(Key::Down));
+        settle(&mut rt, 2);
+    }
+    assert!(in_list(&rt), "the arrow keys reach {last}");
+    rt.key(event(Key::Home));
+    settle(&mut rt, 3);
+    assert!(!in_list(&rt));
+    assert!(crate::gate::take_attempted().is_empty());
+}
+
 fn event(key: Key) -> KeyEvent {
     KeyEvent {
         key,
@@ -131,7 +155,11 @@ fn every_update_scene_says_its_words() {
                 "Cancel",
             ],
         ),
-        ("update-review-no-room", &["There isn't enough room"]),
+        (
+            "update-review-many",
+            &["Update this computer?", "Agent Coordination"],
+        ),
+        ("update-review-no-room", &["There isn’t enough room"]),
         (
             "update-review-newer",
             &[
@@ -140,7 +168,7 @@ fn every_update_scene_says_its_words() {
             ],
         ),
         ("update-review-long", &["AVeryLongPartName"]),
-        ("update-cant-plan", &["couldn't be read", "Try again"]),
+        ("update-cant-plan", &["couldn’t be read", "Try again"]),
         ("update-too-old", &["too old to update", "ck upgrade"]),
         (
             "update-prompt",
@@ -292,7 +320,7 @@ fn every_update_scene_says_its_words() {
             "settings-updates-failed",
             &[
                 "The update failed",
-                "CortexKit couldn't install the update. Everything runs as it did before.",
+                "CortexKit couldn’t install the update. Everything runs as it did before.",
                 "Show",
             ],
         ),
@@ -300,7 +328,7 @@ fn every_update_scene_says_its_words() {
             "settings-updates-partly",
             &[
                 "Some parts weren’t updated",
-                "Credential Vault · Couldn't be updated; version 0.6.0 runs again",
+                "Credential Vault · Couldn’t be updated; version 0.6.0 runs again",
                 "Show",
             ],
         ),
@@ -800,7 +828,7 @@ fn an_update_that_failed_while_nobody_looked_waits_on_the_updates_page() {
     tap(&mut rt, CLOSE);
     rt.update(|s, _| s.update_run.play(failed(), 19, usize::MAX, Some(1)));
     settle(&mut rt, 5);
-    let why = "CortexKit couldn't install the update. Everything runs as it did before.";
+    let why = "CortexKit couldn’t install the update. Everything runs as it did before.";
     assert!(shows(&rt, "The update failed") && shows(&rt, why));
     assert!(!shows(&rt, "Updating"));
 

@@ -123,6 +123,20 @@ pub async fn read_pack(conn: &Conn, agent: &str, previous: Option<Pack>) -> Opti
     refreshed(&body, previous)
 }
 
+/// Says that a recording has begun, so that the speech model this computer
+/// would use is ready when the recording ends. It names no engine, because
+/// Voice & Media knows which one it would take, and carries nothing of the
+/// recording. No answer matters: without it, the text only comes later.
+pub async fn prepare(conn: &Conn) {
+    let _ = conn
+        .call(Op::ColliculusPrepare, &prepare_params(), call_options())
+        .await;
+}
+
+fn prepare_params() -> Value {
+    json!({ "kind": KIND })
+}
+
 /// This computer's recognizer, as routing weighs it beside remote engines.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LocalCandidate {

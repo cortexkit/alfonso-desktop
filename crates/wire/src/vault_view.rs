@@ -855,11 +855,13 @@ fn local_lines(local: &LocalUse) -> Vec<String> {
 
 /// What the agent says about sudo's command, as its own claims.
 fn local_claims(local: &LocalUse) -> Vec<String> {
+    // A Fonso may leave either empty.
+    let said = |words: &Option<String>| words.clone().filter(|words| !words.trim().is_empty());
     let mut claims = Vec::new();
-    if let Some(purpose) = &local.purpose {
+    if let Some(purpose) = said(&local.purpose) {
         claims.push(format!("The Fonso says: {purpose}"));
     }
-    if let Some(expects) = &local.expects {
+    if let Some(expects) = said(&local.expects) {
         claims.push(format!("The Fonso expects: {expects}"));
     }
     claims.extend(local.undoable.as_deref().map(|undoable| {
@@ -1240,6 +1242,26 @@ mod tests {
         assert_eq!(item.claims.len(), 3);
         assert!(item.claims[0].starts_with("The Fonso says: "));
         assert_eq!(item.durations, [Duration::Once]);
+    }
+
+    #[test]
+    fn a_fonsos_empty_words_make_no_claim() {
+        let said = |purpose: &str, expects: &str| {
+            local_claims(&LocalUse {
+                program: "sudo".into(),
+                command: "id".into(),
+                workdir: "/".into(),
+                target: LocalTarget::Sudo {
+                    user: "root".into(),
+                },
+                purpose: Some(purpose.into()),
+                expects: Some(expects.into()),
+                undoable: None,
+                key: None,
+            })
+        };
+        assert!(said("", " ").is_empty());
+        assert_eq!(said("", "A user id"), ["The Fonso expects: A user id"]);
     }
 
     /// An ssh key's card names its target in the question, has no secret

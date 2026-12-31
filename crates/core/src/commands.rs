@@ -9,6 +9,7 @@ use std::collections::HashSet;
 use crate::dnd::{HoldChoice, HoldKind, When};
 use crate::model::{Agent, Model, NeedsOrder, ago};
 use crate::panes::{
+    details_dialog::window::{Part, parts},
     needs,
     rail::{self, Choice, RailList},
 };
@@ -75,6 +76,8 @@ pub enum Action {
     Alfonso(String),
     /// Open the details dialog about this Alfonso.
     Details(String),
+    /// Open this page of its details.
+    DetailsPage(String, Part),
     /// Open the retirement review, without retiring the Alfonso.
     Retire(String),
     /// Open the archive review, without starting an archive.
@@ -207,6 +210,28 @@ pub fn details_row(agent: &Agent) -> Row {
         Lead::Creature(agent.id.clone()),
         Action::Details(agent.id.clone()),
     )
+}
+
+/// The heading over the commands that open one page of a Fonso's details.
+pub const DETAILS_PAGES: &str = "Details";
+
+/// Search-only commands for the pages of the details of the Fonso in view.
+/// They stand in a section of their own after the others, so that typing
+/// "permissions" still leads to the place of that name first. About is what
+/// [`details_row`] opens, and whether there is a page about GitHub is known
+/// only once the details are open.
+pub fn details_page_rows(agent: &Agent, mail: bool) -> Section<Row> {
+    let rows = parts(false, mail)
+        .filter(|part| *part != Part::About)
+        .map(|part| {
+            Row::new(
+                format!("{} of {}", part.words(), agent.name),
+                Lead::Creature(agent.id.clone()),
+                Action::DetailsPage(agent.id.clone(), part),
+            )
+        })
+        .collect();
+    Section::new(DETAILS_PAGES, rows)
 }
 
 /// A search-only command for the same retirement review as the details button.
@@ -673,6 +698,34 @@ mod tests {
             (&r.label, r.action.aliases())
         });
         assert_eq!(found[0].entries[0].label, "Remove project…");
+    }
+
+    #[test]
+    fn a_details_page_is_found_by_its_name_after_the_place_of_the_same_name() {
+        let agent = crate::dnd::test_agent();
+        let place = Action::View("Permissions".into());
+        let places = Section::new("Places", vec![Row::new("Permissions", Lead::Blank, place)]);
+        let sections = [places, details_page_rows(&agent, true)];
+        let found = |query: &str| {
+            filter(&sections, query, |row| (&row.label, row.action.aliases()))
+                .into_iter()
+                .flat_map(|section| section.entries)
+                .map(|row| row.label.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(found("mail"), ["Mail of Clio"]);
+        let permissions = found("permissions");
+        assert_eq!(permissions[0], "Permissions");
+        assert!(permissions.contains(&"Permissions of Clio".to_owned()));
+        assert!(found("about of").is_empty() && found("github of").is_empty());
+
+        let without = details_page_rows(&agent, false);
+        assert!(
+            without
+                .entries
+                .iter()
+                .all(|row| row.label != "Mail of Clio")
+        );
     }
 
     #[test]

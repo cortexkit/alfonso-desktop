@@ -4,7 +4,7 @@ const NAME: &str = "Mira";
 const BOT: &str = "mira-alfonso";
 
 fn shown(standing: Standing) -> (String, bool, Option<String>) {
-    let row = row(true, Some(&standing)).expect("a known state has its row");
+    let row = row(Some(&standing)).expect("a known state has its row");
     let words = match row.quiet {
         Some(quiet) => format!("{} · {quiet}", row.words),
         None => row.words,
@@ -98,11 +98,10 @@ fn a_count_that_isnt_known_is_left_out_and_one_is_a_repository() {
 }
 
 #[test]
-fn there_is_no_row_before_the_state_is_known_or_while_bots_arent_offered() {
+fn there_is_no_row_before_the_state_is_known() {
     let known = Standing::NoBot { key: true };
-    assert_eq!(row(true, None), None);
-    assert_eq!(row(false, Some(&known)), None);
-    assert!(row(true, Some(&known)).is_some());
+    assert_eq!(row(None), None);
+    assert!(row(Some(&known)).is_some());
 }
 
 fn accounts(own: Option<&str>, organizations: &[&str]) -> Accounts {

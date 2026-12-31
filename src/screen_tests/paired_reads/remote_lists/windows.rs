@@ -53,7 +53,7 @@ const REOPEN: &str = "Reopen the proposal to review it again.";
 const CLOSED: &str = "This proposal is closed.";
 const WAITING: &str = "Waiting for the answer\u{2026}";
 const UNCONFIRMED: &str =
-    "The hire hasn't been confirmed. Check the list of Fonsos before trying again.";
+    "The hire hasn’t been confirmed. Check the list of Fonsos before trying again.";
 /// The changed form's Making page while the hire is on its way, and once
 /// Shed says it started.
 const MAKING: &str = "Making paired-triage\u{2026}";

@@ -324,7 +324,7 @@ fn a_leave_by_someone_with_no_seat_says_they_are_no_longer_in_the_room() {
         // left long ago, or been removed.
         assert_eq!(
             feed.acted.as_deref(),
-            Some("You're no longer in this room."),
+            Some("You’re no longer in this room."),
             "{code}"
         );
         assert_eq!(
@@ -368,7 +368,7 @@ fn repeated_membership_receipts_refresh_both_views_without_an_event() {
         (
             Op::CoreRoomLeave,
             "committed-leave-after-leaving",
-            "You're no longer in this room.",
+            "You’re no longer in this room.",
         ),
     ] {
         let saved = lifecycle(name);
@@ -444,7 +444,7 @@ fn a_repeated_leave_has_one_dismissible_notice_in_either_arrival_order() {
             }
             assert_eq!(feed.acted, None);
             let notice = leave_notice(&feed, &writes, room);
-            assert_eq!(notice.line, "You're no longer in this room.");
+            assert_eq!(notice.line, "You’re no longer in this room.");
             assert_eq!(notice.reason, None);
             assert_eq!(notice.dismiss, Dismissal::new(room, send_id));
         }

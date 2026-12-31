@@ -26,6 +26,7 @@ pub(crate) const SCENES: &[crate::Scene] = &[
     ("permission-history-about-many", about_many),
     ("permission-history-computers", computers),
     ("permission-history-missing", missing),
+    ("permission-history-unpaired-computer", unpaired_computer),
     ("permission-history-empty", empty),
     ("permission-history-reading", reading),
     ("permission-history-delete", delete_question),
@@ -267,6 +268,11 @@ fn computers(s: &mut App) {
 }
 fn missing(s: &mut App) {
     two(s, Standing::Unreachable);
+}
+
+pub(in crate::panes::permissions) fn unpaired_computer(s: &mut App) {
+    two(s, Standing::Unreachable);
+    crate::panes::computers::desktop::scenes::one_app_pairing_missing(s);
 }
 fn empty(s: &mut App) {
     one(s, Answers::You, None, |s| {

@@ -68,6 +68,15 @@ pub(crate) fn read_pack(
     true
 }
 
+/// Lets Voice & Media get its speech model ready while the person speaks.
+/// Nothing waits for it.
+pub(crate) fn prepare(live: Option<&Live>) {
+    if let Some((live, conn)) = live.and_then(|live| Some((live, live.here_conn()?))) {
+        live.runtime
+            .spawn(async move { wire::prepare(&conn).await });
+    }
+}
+
 /// Only a preview: no audio, charge or routing decision. A late reply
 /// belongs to the press that requested it, not to the current composer.
 pub(crate) fn preview(

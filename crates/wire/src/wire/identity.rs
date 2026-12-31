@@ -48,7 +48,7 @@ fn decode(bytes: &[u8]) -> Result<Identity, Failure> {
 pub async fn read(consumer: &SubcConsumer) -> Result<Identity, Failure> {
     let (target, identity, body) = request(Op::CallosumIdentityRead, &json!({}));
     let sent = consumer.call(target.clone(), identity, body, call_options());
-    let bytes = super::copy_refused::seen(consumer, target, sent)
+    let bytes = super::copy_refused::seen_reply(consumer, target, sent)
         .await
         .map_err(|error| Failure::call(&error))?;
     decode(&bytes)

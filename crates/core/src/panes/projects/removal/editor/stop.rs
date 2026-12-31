@@ -89,7 +89,7 @@ impl Stop {
             "You can still take the project off your lists. Its records stay on every computer.";
         match self {
             Self::Roster | Self::Names | Self::Incomplete => format!(
-                "The computers with records of this project can't be listed right now. {KEPT}"
+                "The computers with records of this project can’t be listed right now. {KEPT}"
             ),
             Self::Expired => {
                 "This review expired. Close it and review the project again. Nothing was removed."
@@ -101,10 +101,10 @@ impl Stop {
             }
             Self::Unanswered(computers) => {
                 let whose = if computers.len() == 1 { "its" } else { "their" };
-                format!("{} didn't answer, so {whose} records of this project can't be reviewed. {KEPT}", names(computers))
+                format!("{} didn’t answer, so {whose} records of this project can’t be reviewed. {KEPT}", names(computers))
             }
             Self::ServiceRefused(computers) => format!(
-                "The records on {} can't be reviewed right now. {KEPT}", names(computers)
+                "The records on {} can’t be reviewed right now. {KEPT}", names(computers)
             ),
             Self::Blocked { name: Some(name), .. } => format!(
                 "{name} still works on this project. Move or retire {name} before removing the project. Nothing was removed."

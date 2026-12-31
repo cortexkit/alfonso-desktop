@@ -314,7 +314,7 @@ fn a_same_number_re_pair_retires_off_setup_and_discards_the_old_routes_reply() {
     w.rt.update(|s, _| {
         assert!(refresh(s, Some(A), true));
     });
-    w.until("the previous pairing's read is out", |_| {
+    w.until("the previous pairing’s read is out", |_| {
         reads(&a) == count + 1
     });
 
@@ -372,7 +372,7 @@ fn local_off_is_available_without_a_second_read_or_keyboard_focus() {
         report(s, daemon.consumer.current_epoch());
         crate::windows::focus(s, false, tx);
     });
-    w.until("the route's discovery read", |_| daemon.asked(LOCAL) == 1);
+    w.until("the route’s discovery read", |_| daemon.asked(LOCAL) == 1);
     w.list(None, &[ID]);
     w.open(ID);
     w.until("Decline while discovery is outstanding", |s| {
@@ -499,7 +499,7 @@ fn paired_bound_refresh_after_spent_visit_needs_a_separate_allow_press() {
     // Allow. It doesn't rearm the completed visit, either.
     a.replace_reply_when(PAIRED, json!({}), &positive(&w.approval));
     w.want_row();
-    w.until("ordinary row's success", |s| {
+    w.until("ordinary row’s success", |s| {
         reads(&a) == 3
             && settled(s, A)
             && keys(s).registration.permission(A) == Some(Permission::Eligible)

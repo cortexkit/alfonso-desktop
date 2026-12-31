@@ -451,7 +451,7 @@ mod tests {
                 "Must be a group of named values.",
             ),
             (json!({"type":"array"}), json!(2), "Must be a list."),
-            (json!({"type":"string"}), Value::Null, "Can't be empty."),
+            (json!({"type":"string"}), Value::Null, "Can’t be empty."),
             (json!({"minimum":3}), json!(2), "Must be at least 3."),
             (json!({"maximum":3}), json!(4), "Must be at most 3."),
             (

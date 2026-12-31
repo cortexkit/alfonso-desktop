@@ -43,6 +43,8 @@ fn recorded(sample: &str) -> Value {
     sample["replies"][0].clone()
 }
 
+const TOO_MANY: &str =
+    include_str!("../../../fixtures/import-run-app-v1/start-too-many-chats.json");
 const SCAN_ANEW: &[u8] = include_bytes!("../../../fixtures/mc-import-scan-v4/scan.reply.json");
 const START: &str = include_str!("../../../fixtures/import-run-app-v1/start-accepted.json");
 const LIST: &str = include_str!("../../../fixtures/import-run-app-v1/list.json");
@@ -316,7 +318,7 @@ fn until(rt: &mut Runtime<App>, what: &str, ready: impl Fn(&App) -> bool) {
     panic!("never reached: {what}");
 }
 
-fn refused_after_register(new_workspace: bool) -> (Runtime<App>, Sent) {
+fn refused_after_register(new_workspace: bool, refusal: &'static str) -> (Runtime<App>, Sent) {
     let (mut rt, sent) = window(Stage::Review, None, Watch::Unknown);
     let log = sent.clone();
     rt.update(move |s, _| {
@@ -336,9 +338,7 @@ fn refused_after_register(new_workspace: bool) -> (Runtime<App>, Sent) {
                 .into_bytes());
             }
             if op == Op::CoreImportStart {
-                return refused(include_str!(
-                    "../../../fixtures/import-run-app-v1/start-too-many-chats.json"
-                ));
+                return refused(refusal);
             }
             answer(op, params, &Watch::Unknown)
         }));
@@ -462,7 +462,7 @@ fn import_waits_for_the_list_of_projects_and_then_goes_with_every_choice_kept() 
 /// The folder we registered is now a project, not a missing review card.
 #[test]
 fn a_registered_folder_stays_in_the_review_when_projects_refreshes() {
-    let (mut rt, sent) = refused_after_register(true);
+    let (mut rt, sent) = refused_after_register(true, TOO_MANY);
     let projects = sent_of(&sent, Op::ProjectRegister);
     assert_eq!(projects.len(), 1);
     let mut added = projects[0].clone();
@@ -514,7 +514,7 @@ fn a_registered_folder_stays_in_the_review_when_projects_refreshes() {
 /// next press should send, even after a project was already registered.
 #[test]
 fn a_corrected_import_cannot_send_the_previous_selection() {
-    let (mut rt, sent) = refused_after_register(false);
+    let (mut rt, sent) = refused_after_register(false, TOO_MANY);
     let at =
         |s: &App, stage| opened(s, crate::state::FIRST).is_some_and(|sheet| sheet.stage == stage);
     let first = sent_of(&sent, Op::CoreImportStart);
@@ -755,26 +755,26 @@ fn a_refused_try_again_says_why_in_its_row() {
     .expect_err("a recorded refusal");
     assert_eq!(
         rows::retry_words(&refused),
-        "That row stopped for a reason trying again can't fix."
+        "That row stopped for a reason trying again can’t fix."
     );
     assert_eq!(
         rows::retry_words(&RetryFailure::Unanswered),
-        "Try again didn't go through. Try again in a moment."
+        "Try again didn’t go through. Try again in a moment."
     );
     for (code, expected) in [
-        ("import_not_found", "This import couldn't be found."),
-        ("row_not_found", "This chat isn't in the import any more."),
+        ("import_not_found", "This import couldn’t be found."),
+        ("row_not_found", "This chat isn’t in the import any more."),
         (
             "name_not_allowed",
-            "You can't change the name for this retry.",
+            "You can’t change the name for this retry.",
         ),
         (
             "tag_not_allowed",
-            "You can't change the tag for this retry.",
+            "You can’t change the tag for this retry.",
         ),
         (
             "unknown",
-            "Try again didn't go through. Try again in a moment.",
+            "Try again didn’t go through. Try again in a moment.",
         ),
     ] {
         let refusal = RetryFailure::Refused {
@@ -1323,17 +1323,7 @@ fn a_finished_import_that_was_seen_gives_way_to_the_next() {
     assert_eq!(done["state"], "done");
     let watch = Arc::new(Mutex::new(Watch::Run(going.clone())));
     let (mut rt, sent) = window_following(Stage::Import, Some(going), watch.clone());
-    rt.update(|s, _| {
-        let held = Shown::quiet(&mut s.data.import049);
-        let others = held.calls.take().unwrap();
-        held.calls = Some(Arc::new(move |op, params| {
-            let answered = others(op, params);
-            match op {
-                Op::McImportScan => Ok(SCAN_ANEW.into()),
-                _ => answered,
-            }
-        }));
-    });
+    scan_changes(&mut rt);
     let before = rt.state.data.import049.scan.clone();
     reopen(&mut rt);
     assert_eq!(stage(&rt.state), Some(Stage::Import), "it goes on");
@@ -1364,6 +1354,74 @@ fn a_finished_import_that_was_seen_gives_way_to_the_next() {
     let sheet = opened(&rt.state, crate::state::FIRST).unwrap();
     assert!(sheet.run.is_none());
     assert!(sent_of(&sent, Op::CoreImportStart).is_empty());
+}
+
+/// Answers a scan with another one than the first, everything else as before.
+fn scan_changes(rt: &mut Runtime<App>) {
+    rt.update(|s, _| {
+        let held = Shown::quiet(&mut s.data.import049);
+        let others = held.calls.take().unwrap();
+        held.calls = Some(Arc::new(move |op, params| {
+            let answered = others(op, params);
+            match op {
+                Op::McImportScan => Ok(SCAN_ANEW.into()),
+                _ => answered,
+            }
+        }));
+    });
+}
+
+/// The chat of a row that stopped after its Fonso was made has come, so it
+/// isn't offered once more.
+#[test]
+fn a_chat_whose_import_stopped_after_its_fonso_was_made_is_not_offered_again() {
+    let going = name_conflict_run();
+    let watch = Arc::new(Mutex::new(Watch::Run(going.clone())));
+    let (mut rt, sent) = window_following(Stage::Import, Some(going), watch.clone());
+    scan_changes(&mut rt);
+    let before = rt.state.data.import049.scan.clone();
+    reopen(&mut rt);
+    let earlier = sent_of(&sent, Op::McImportScan).len();
+    *watch.lock().unwrap() = Watch::Run(stopped_copy(true));
+    reopen(&mut rt);
+    until(&mut rt, "the stopped import", |s| {
+        s.data
+            .import049
+            .run(&recorded_import())
+            .is_some_and(|run| run.state.ended())
+    });
+    until(&mut rt, "the chats read anew", |s| {
+        let held = &s.data.import049;
+        !held.scanning && held.fresh_scan().is_some() && held.fresh_scan() != before.as_ref()
+    });
+    assert!(sent_of(&sent, Op::McImportScan).len() > earlier);
+}
+
+/// A chat that came meanwhile stays refused however often Import is pressed,
+/// so the review offers the scan in its place, and one press gets there.
+#[test]
+fn a_start_refused_for_a_chat_that_came_meanwhile_leads_to_a_new_scan() {
+    let (mut rt, sent) = refused_after_register(
+        false,
+        include_str!("../../../fixtures/import-run-app-v1/start-chat-already-imported.json"),
+    );
+    assert!(rect_of(&rt, IMPORT).is_none(), "the same start again");
+    settle(&mut rt, 4);
+    let texts: Vec<_> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+    assert!(
+        texts
+            .iter()
+            .any(|text| text == "A chat you picked was imported meanwhile."),
+        "{texts:?}"
+    );
+    let earlier = sent_of(&sent, Op::McImportScan).len();
+    press(&mut rt, SCAN);
+    assert_eq!(stage(&rt.state), Some(Stage::Found));
+    assert_eq!(sent_of(&sent, Op::McImportScan).len(), earlier + 1);
+    assert_eq!(sent_of(&sent, Op::CoreImportStart).len(), 1);
+    let sheet = opened(&rt.state, crate::state::FIRST).unwrap();
+    let attempt = sheet.launching.as_ref().unwrap();
+    assert!(attempt.failure.is_none(), "Import can be pressed again");
 }
 
 /// A sign-in made while the import was put away can give OpenCode models.
@@ -1454,7 +1512,7 @@ fn the_run_names_each_supervisor_by_id_and_stops_a_hire_whose_head_was_retired()
     says(
         &mut rt,
         "r-notes",
-        "Notes, Head, Waits for the project's knowledge",
+        "Notes, Head, Waits for the project’s knowledge",
     );
     says(&mut rt, "r-sync", "Sync, Reports to Notes, Waits for Notes");
     assert_eq!(
@@ -1487,7 +1545,7 @@ fn the_run_names_each_supervisor_by_id_and_stops_a_hire_whose_head_was_retired()
     says(
         &mut rt,
         "r-notes",
-        "Notes, Reports to Bea, Waits for the project's knowledge",
+        "Notes, Reports to Bea, Waits for the project’s knowledge",
     );
     says(&mut rt, "r-sync", "Sync, Hire, Waits for Notes");
 
@@ -1509,7 +1567,7 @@ fn the_run_names_each_supervisor_by_id_and_stops_a_hire_whose_head_was_retired()
     );
     assert_eq!(
         words_of(&rt, "import049-run-line").as_deref(),
-        Some("4 of 5 Fonsos are ready \u{b7} 1 couldn't come")
+        Some("4 of 5 Fonsos are ready \u{b7} 1 couldn’t come")
     );
     assert!(
         rect_of(&rt, &row_button_key("r-load")).is_none(),

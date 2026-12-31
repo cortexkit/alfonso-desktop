@@ -9,7 +9,7 @@ use subc_protocol::{ErrorBody, RouteTarget};
 
 fn cases() -> Vec<Value> {
     let vectors: Value = serde_json::from_str(include_str!(
-        "../../../../../fixtures/start-anew-v1-pretag/cases.json"
+        "../../../../../fixtures/start-anew-v2/cases.json"
     ))
     .unwrap();
     vectors["cases"].as_array().unwrap().clone()
@@ -49,6 +49,7 @@ async fn start_anew_writes_once_to_the_local_management_surface() {
     for id in [
         "starting_anew_restart_by_hand",
         "starting_anew_other_identity",
+        "starting_anew_absent_with_old_vault",
     ] {
         let manual = case(&cases, id);
         assert_eq!(manual["request"], automatic["request"]);
@@ -76,8 +77,8 @@ async fn start_anew_distinguishes_refusals_and_a_lost_answer() {
         let expected = match row["id"].as_str().unwrap() {
             "not_needed" | "identity_came_back" => Failure::NotNeeded,
             "busy" => Failure::Busy,
-            "declined" => Failure::Declined,
-            "could_not_ask" => Failure::ApprovalUnavailable,
+            "declined" | "operator_declined" => Failure::Declined,
+            "could_not_ask" | "operator_could_not_ask" => Failure::ApprovalUnavailable,
             "vault_full" => Failure::VaultFull,
             "vault_unavailable" => Failure::VaultUnavailable,
             "vault_too_old" => Failure::VaultUpgradeRequired,

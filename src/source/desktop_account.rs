@@ -516,6 +516,11 @@ impl Driver {
         matches!(self.state, Some(RuntimeState::NotJoined { .. }))
     }
 
+    /// Only a window with an account driver will get a local account state.
+    pub(crate) fn expects_opening_state(&self) -> bool {
+        self.connection.is_some() || self.state.is_some()
+    }
+
     pub(super) fn needs_name(&self) -> bool {
         self.name_for_join
             .as_ref()
@@ -1041,9 +1046,9 @@ impl Driver {
         } else if self.paired(target) {
             Some("this app is already paired with it")
         } else if self.target_key(target).is_none() {
-            Some("the account doesn't list it as a computer to pair with")
+            Some("the account doesn’t list it as a computer to pair with")
         } else if !cfg!(test) && (self.connection.is_none() || self.runtime.is_none()) {
-            Some("the account library isn't running")
+            Some("the account library isn’t running")
         } else {
             None
         }
@@ -1350,6 +1355,7 @@ pub(crate) fn observe_shared_permissions(s: &mut App) {
     let can = rules::signs_shared_permissions(
         joining.as_ref(),
         s.data.computers.inventory.as_ref(),
+        s.data.approval_keys.own_fingerprint(),
         |id| account.paired(id),
         |id| s.data.approval_keys.registration.last_permission(id),
     );
@@ -2155,7 +2161,7 @@ impl Driver {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn for_test(state: RuntimeState) -> Self {
         Self::offline(state)
     }
@@ -2370,7 +2376,7 @@ async fn start_login(
                 handle: start.login_handle,
                 page: Some(start.browser_url),
             }),
-        Way::Email => match login.start_email(address.unwrap_or_default().trim()).await {
+        Way::Email => match login.start_typed_email(address.unwrap_or_default()).await {
             Ok(start) if start.status == EmailStatus::Sent => Ok(Started::Browser {
                 handle: start.login_handle,
                 page: None,

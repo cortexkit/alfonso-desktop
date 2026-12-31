@@ -1771,3 +1771,35 @@ fn saved_installation_to_approval(from_button: bool) {
             if result.dialog.attempt_key() == Some(key.as_str())
     ));
 }
+#[test]
+fn catalog_mcp_servers_refused_as_damaged_keep_the_header() {
+    let mut rt = crate::screen_tests::window_of((1280., 800.));
+    rt.update(|s, _| {
+        s.show_view_keyed("Catalog");
+        s.windows.scene_mut().panes.catalog.chip = Chip::McpServers;
+        s.data.connections.overview = None;
+        s.data.connections.failed = true;
+        let body: serde_json::Value = serde_json::from_slice(include_bytes!(
+            "../../../fixtures/plexus-0.1.23-pretag/damaged-store-v1/list-of-removed-permissions.json"
+        )).unwrap();
+        let refusal = subc_client_rs::CallError::Module(serde_json::from_value(body["refused_call"].clone()).unwrap());
+        s.data.connections.damage = alfonso_core::wire::DamagedRead::from_call("plexus", &refusal);
+    });
+    crate::screen_tests::settle(&mut rt, 4);
+    let pane = rt
+        .state
+        .shown_panes(crate::state::FIRST)
+        .into_iter()
+        .find(|(_, component)| *component == crate::views::Component::Catalog)
+        .unwrap()
+        .0;
+    assert!(top_of(&rt, "MCP servers").is_some());
+    assert!(
+        top_of(
+            &rt,
+            "A list of removed permissions is damaged, so Service Connections can't start."
+        )
+        .is_some()
+    );
+    assert!(rect_of(&rt, &crate::panes::damaged_doctor_key(pane)).is_some());
+}

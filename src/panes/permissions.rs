@@ -49,6 +49,7 @@ mod restored;
 pub(crate) mod scenes;
 mod search;
 mod shared;
+mod unpaired;
 
 /// A list refresh can put another permission at the same position before
 /// the next key press. Only a shared permission has a stable record identity
@@ -638,6 +639,7 @@ pub(crate) fn tabs_through(s: &App, window: WindowId) -> bool {
             .inventory
             .as_ref()
             .is_some_and(|list| list.shown().any(|row| row.waiting || row.is_shared_no()))
+        || (s.data.permissions.inventory.is_some() && unpaired::has_computers(s))
 }
 
 fn allowed_now(s: &InWindow, pane: u64) -> Option<Drawn> {
@@ -685,9 +687,12 @@ fn allowed_now(s: &InWindow, pane: u64) -> Option<Drawn> {
             computer: held
                 .inventory
                 .as_ref()
-                .filter(|inventory| !inventory.last_read.is_empty())
-                .and_then(|_| s.data.this_label())
-                .filter(|_| !s.data.links.paired_computers().is_empty()),
+                .filter(|inventory| {
+                    inventory.catalog_incomplete
+                        || (!inventory.last_read.is_empty()
+                            && !s.data.links.paired_computers().is_empty())
+                })
+                .and_then(|_| s.data.this_label()),
             zone: s.zone(),
         },
         state.workers,
@@ -753,7 +758,7 @@ fn allowed_now(s: &InWindow, pane: u64) -> Option<Drawn> {
             list_rows.flagged.insert(at, identity);
         }
     }
-    if visible.is_some() && list_rows.cards.is_empty() {
+    if visible.is_some() && list_rows.cards.is_empty() && !shown.catalog_incomplete {
         list_rows
             .lines
             .push(Line::Nothing(rules::NOTHING_FOUND.into()));
@@ -840,7 +845,11 @@ fn allowed_now(s: &InWindow, pane: u64) -> Option<Drawn> {
     // Saved revokes are named over the list, outside the scrolling rows, so
     // their notice is in sight, and a screen reader hears it, wherever the
     // list is scrolled. Without one the pane keeps the list alone.
-    let body = if saved.is_empty() {
+    let unpaired = held
+        .inventory
+        .as_ref()
+        .and_then(|_| unpaired::line(s, pane, rules::unpaired::Entries::Permissions));
+    let body = if saved.is_empty() && unpaired.is_none() {
         list
     } else {
         col()
@@ -855,11 +864,19 @@ fn allowed_now(s: &InWindow, pane: u64) -> Option<Drawn> {
                     .enumerate()
                     .map(|(at, line)| saved_notice(line, pane, at, &s.palette)),
             )
+            .children(unpaired.map(|line| {
+                col()
+                    .w_full()
+                    .max_w(COLUMN + 2. * GUTTER)
+                    .min_w(0.)
+                    .px(GUTTER)
+                    .child(line)
+            }))
             .child(list)
     };
     Some(Drawn {
         body,
-        count: Some(shown.count),
+        count: (!shown.catalog_incomplete).then_some(shown.count),
         bare: false,
         trailing: None,
         recessed: true,

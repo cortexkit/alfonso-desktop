@@ -1608,6 +1608,7 @@ fn review_page(s: &InWindow, opened: &Opened, groups: &[Group], known: &Known) -
                     .all(|one| on_card(one).is_none())
         })
         .map(|refusal| refusal.words.clone());
+    let scan_is_old = refusal.is_some_and(|refusal| refusal.scan_is_old);
     // Without the list of projects nobody can say which folders are projects
     // already, so a press could send nothing.
     let unlisted = s.data.projects.registry.is_none();
@@ -1619,7 +1620,9 @@ fn review_page(s: &InWindow, opened: &Opened, groups: &[Group], known: &Known) -
         .or_else(|| {
             let stands = super::programs::stands(s, opened);
             review::no_model_words(&opened.setup, &s.data.import049.models, stands)
-        });
+        })
+        // Import isn't offered then, so what keeps it off doesn't matter.
+        .filter(|_| !scan_is_old);
     let setup_at_foot = refusal
         .and_then(|refusal| refusal.setup_first().map(|first| (&refusal.words, first)))
         .filter(|_| {
@@ -1645,6 +1648,20 @@ fn review_page(s: &InWindow, opened: &Opened, groups: &[Group], known: &Known) -
             today,
             Some(first),
         ));
+    }
+    if scan_is_old {
+        foot.actions = vec![
+            button(s, BACK, rules::BACK, Weight::Plain, true, back),
+            button(
+                s,
+                SCAN,
+                found::SCAN_AGAIN,
+                Weight::Primary,
+                true,
+                super::scan_after_refusal,
+            ),
+        ];
+        return (body, foot);
     }
     foot.actions = vec![
         button(s, BACK, rules::BACK, Weight::Plain, !sending, back),

@@ -114,9 +114,9 @@ pub fn about(setup: &Setup, groups: &[Group]) -> String {
         };
     }
     let whose = if projects == 1 {
-        "the project's"
+        "the project’s"
     } else {
-        "each project's"
+        "each project’s"
     };
     if alone == 0 {
         format!("{makes}, and brings {whose} knowledge.")

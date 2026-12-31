@@ -2,11 +2,12 @@
 
 use alfonso_core::panes::details_dialog::mail::{
     AccessLimit, Address, Addresses, Agent, Assignments, Availability, Change, Check, Computer,
-    Direction, Gap, Limit, Limits, Mailbox, Owner, Prepare, Prepared, Review, ReviewKey, Revision,
-    Rule, SavedAssignment, SignIn, Source, SourceRead, Status, Target, Unreachable, Waiting,
-    WaitingFor,
+    Direction, Gap, Limit, Limits, Mailbox, Owner, PermissionState, Prepare, Prepared, Review,
+    ReviewKey, Revision, Rule, SavedAssignment, SignIn, Source, SourceRead, Status, Target,
+    Unreachable, Waiting, WaitingFor,
 };
 use alfonso_core::panes::details_dialog::window::Part;
+use alfonso_core::wire::permission_setup::mail::Answer as PermissionAnswer;
 
 use super::super::scenes::{agent, held, page};
 use super::{Editor, draw, rule_box};
@@ -34,6 +35,12 @@ pub(in crate::dialog::details) const SCENES: &[Scene] = &[
     ("mail-waiting", |s| show(s, 17)),
     ("mail-long-narrow", long_narrow),
     ("mail-pick-accounts", |s| show(s, 19)),
+    ("mail-pick-unchecked", |s| show(s, 20)),
+    ("mail-automation-not-requested", |s| show(s, 21)),
+    ("mail-automation-denied", |s| show(s, 22)),
+    ("mail-picker-automation-turn-on", |s| show(s, 23)),
+    ("mail-picker-automation-settings", |s| show(s, 24)),
+    ("mail-picker-automation-allow", |s| show(s, 25)),
 ];
 
 pub(super) const BILLING: &str = "billing@example.com";
@@ -43,6 +50,7 @@ const OFFICE: &str = "office@example.net";
 const ORDERS: &str = "orders@example.com";
 const ADA: &str = "ada@example.org";
 const BO: &str = "bo@example.org";
+pub(super) const UNCHECKED: &str = "orders.and.returns@northwind-bakery.example";
 pub(super) const NOW: i64 = at(0, 9, 41);
 
 const fn at(day: i64, hour: i64, minute: i64) -> i64 {
@@ -50,6 +58,9 @@ const fn at(day: i64, hour: i64, minute: i64) -> i64 {
 }
 
 fn show(s: &mut App, picture: u8) {
+    if matches!(picture, 21..=25) {
+        s.pick_theme(alfonso_core::appearance::Theme::Light);
+    }
     s.pin_sample_time(NOW);
     s.data.mail.offer(true);
     page(s, Part::Mail);
@@ -67,7 +78,12 @@ fn show(s: &mut App, picture: u8) {
         .unwrap_or_else(|| "cedar".into());
     fill(s, &id, &cedar, picture);
     match picture {
-        2 | 3 | 19 => {
+        2 | 3 | 19 | 20 => {
+            if picture == 20 {
+                s.data
+                    .mail
+                    .source_answer(&id, Source::Gmail, Ok(unchecked(&id, &cedar)));
+            }
             if picture == 19 {
                 s.data
                     .mail
@@ -77,7 +93,7 @@ fn show(s: &mut App, picture: u8) {
                     .source_answer(&id, Source::Gmail, Ok(SourceRead::default()));
             }
             let opened = super::super::opened(s, SCENE).unwrap();
-            let picker = draw::addresses(s, opened);
+            let picker = draw::addresses(s, opened, s.windows.id_of(SCENE));
             *s.windows.scene_mut().picker =
                 picker::Window::scene(picker, if picture == 3 { "bil" } else { "" });
         }
@@ -88,8 +104,50 @@ fn show(s: &mut App, picture: u8) {
             }
             held(s).window.mail.editor = Some(editor);
         }
+        23..=25 => {
+            let answer = if picture == 24 {
+                PermissionAnswer::Denied
+            } else {
+                PermissionAnswer::NotRequested
+            };
+            let (read, computer) = missing_automation();
+            s.data.mail.source_answer_with_permission(
+                &id,
+                Source::AppleMail,
+                Ok(read),
+                Some((computer, answer)),
+            );
+            let window = s.windows.id_of(SCENE);
+            let opened = super::super::opened(s, SCENE).unwrap();
+            if picture == 25 {
+                let opening = opened.opening.clone();
+                s.data
+                    .mail
+                    .sample_picker_reply(&id, window, opening, answer);
+            } else {
+                let picker = draw::addresses(s, opened, window);
+                *s.windows.scene_mut().picker = picker::Window::scene(picker, "");
+            }
+        }
         _ => {}
     }
+}
+
+pub(super) fn missing_automation() -> (SourceRead, String) {
+    let computer = computer("Birch", true);
+    let id = computer.id.clone();
+    let mut read = SourceRead::default();
+    read.addresses.incomplete.push(computer);
+    (read, id)
+}
+
+/// Gmail's addresses, of which the first is long and couldn't be checked.
+pub(super) fn unchecked(id: &str, cedar: &str) -> SourceRead {
+    let (_, mut gmail, _) = replies(id, cedar, 2);
+    let first = &mut gmail.addresses.rows[0];
+    first.mailbox.address = UNCHECKED.into();
+    first.availability = Availability::Unknown;
+    gmail
 }
 
 pub(super) fn renamed_accounts() -> SourceRead {
@@ -244,7 +302,7 @@ pub(super) fn replies(
     let repairs_check = check(&repairs, Some(at(0, 9, 38)), vec![]);
     let billing_check = check(&billing, Some(at(0, 9, 41)), vec![]);
     assignments.rows = match picture {
-        1 => vec![],
+        1 | 23..=25 => vec![],
         6 => vec![assigned(
             "orders",
             ORDERS,
@@ -326,6 +384,17 @@ pub(super) fn replies(
         },
         checks: vec![repairs_check],
     };
+    if matches!(picture, 21 | 22) {
+        apple.checks[0].last_checked = None;
+        let state = match picture {
+            21 => PermissionState::NotRequested,
+            _ => PermissionState::Denied,
+        };
+        apple.checks[0].problems = vec![Status::PermissionMissing(Some(state))];
+        if picture == 22 {
+            assignments.rows[0].mailbox.address = UNCHECKED.into();
+        }
+    }
     if picture == 17 {
         for (id, address, source, status, last_checked) in [
             (
@@ -484,7 +553,11 @@ fn long_narrow(s: &mut App) {
     s.data.mail.assignment_answer(&id, Ok(assignments));
     s.data.mail.source_answer(&id, Source::Gmail, Ok(gmail));
     s.data.mail.source_answer(&id, Source::AppleMail, Ok(apple));
-    let picker = draw::addresses(s, super::super::opened(s, SCENE).unwrap());
+    let picker = draw::addresses(
+        s,
+        super::super::opened(s, SCENE).unwrap(),
+        s.windows.id_of(SCENE),
+    );
     *s.windows.scene_mut().picker = picker::Window::scene(picker, "");
     held(s).window.scene_width = Some(820.);
 }

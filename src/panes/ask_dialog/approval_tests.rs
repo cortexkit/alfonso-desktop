@@ -16,6 +16,8 @@ use super::*;
 mod access;
 mod connect;
 mod descriptions;
+#[cfg(target_os = "linux")]
+mod feedback;
 mod folders;
 mod grant_routes;
 mod media;

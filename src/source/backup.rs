@@ -123,6 +123,7 @@ pub enum Event {
     Overview(Overview),
     /// The overview's watch ended with a failure, in plain words.
     OverviewFailed(String),
+    OverviewDamaged(alfonso_core::wire::DamagedRead),
     Usage(Result<Usage, Failure>),
     Computers(Result<Page<Computer>, Failure>),
     History(Result<Page<Run>, Failure>),
@@ -196,8 +197,13 @@ pub struct Held {
     pub overview: Option<Overview>,
     /// Why the overview can't be shown, while the watch fails.
     pub overview_failure: Option<String>,
+    pub overview_damage: Option<alfonso_core::wire::DamagedRead>,
     pub usage: Option<Usage>,
     pub computers: Option<Vec<Computer>>,
+    /// The latest computer read failed; the prior list remains for display.
+    pub computers_failed: bool,
+    /// Whether the visible Computers page already asked for its first list.
+    removal_read_asked: bool,
     pub history: Option<Vec<Run>>,
     /// The restore points read so far; none before the first page answered.
     pub points: Option<Vec<RestorePoint>>,
@@ -268,7 +274,9 @@ pub struct Held {
 
 impl Held {
     pub fn page_ready(&self) -> bool {
-        (self.overview.is_some() || self.overview_failure.is_some())
+        (self.overview.is_some()
+            || self.overview_failure.is_some()
+            || self.overview_damage.is_some())
             && (self.points.is_some() || self.points_failure.is_some())
             && (self.usage.is_some() || self.side_answered & 1 != 0)
             && (self.computers.is_some() || self.side_answered & 2 != 0)
@@ -314,7 +322,7 @@ impl Held {
                     .is_err_and(|failure| failure.code() != Some("invalid_cursor"));
                 (Again::OlderPoints, failed)
             }
-            Event::OverviewFailed(_) => {
+            Event::OverviewFailed(_) | Event::OverviewDamaged(_) => {
                 self.overview_lost = true;
                 return;
             }
@@ -490,6 +498,24 @@ fn read_computers(s: &mut App) {
     });
 }
 
+/// Reads the shared list once while Computers offers account removal.
+pub(crate) fn account_removal_visible(s: &mut App, visible: bool) {
+    if !visible {
+        Shown::quiet(&mut s.data.backup).removal_read_asked = false;
+        return;
+    }
+    let held = Shown::peek(&s.data.backup);
+    if held.removal_read_asked
+        || held.computers.is_some()
+        || held.opening_calls & 2 != 0
+        || !can_call(s)
+    {
+        return;
+    }
+    Shown::quiet(&mut s.data.backup).removal_read_asked = true;
+    read_computers(s);
+}
+
 fn read_history(s: &mut App) {
     let held = Shown::quiet(&mut s.data.backup);
     held.opening_calls |= 4;
@@ -607,16 +633,14 @@ fn open_watch(s: &mut App) {
     #[cfg(any(test, feature = "test-support"))]
     if let Some(calls) = Shown::peek(&s.data.backup).calls.clone() {
         let (op, params) = backup::overview_watch();
-        let event = match calls(op, &params).map_err(backup::failure_of) {
+        let event = match calls(op, &params) {
             Ok(bytes) => match backup::body::<Overview>(&bytes, "overview") {
                 Ok(overview) => Event::Overview(overview),
                 Err(failure) => {
                     Event::OverviewFailed(jobs::read_failure("how backups stand", &failure))
                 }
             },
-            Err(failure) => {
-                Event::OverviewFailed(jobs::read_failure("how backups stand", &failure))
-            }
+            Err(error) => overview_failed(error),
         };
         Shown::quiet(&mut s.data.backup).events.push(event);
         s.wake_for_poll();
@@ -650,17 +674,23 @@ async fn watch_overview(conn: Conn, out: Out) {
         let pause = match ended {
             Ok(()) => REOPEN_AFTER,
             Err(error) => {
-                let failure = backup::failure_of(error);
-                deliver(
-                    &out,
-                    Event::OverviewFailed(jobs::read_failure("how backups stand", &failure)),
-                );
+                deliver(&out, overview_failed(error));
                 failures = failures.saturating_add(1);
                 retry_wait(failures)
             }
         };
         tokio::time::sleep(pause).await;
     }
+}
+
+fn overview_failed(error: subc_client_rs::CallError) -> Event {
+    if let Some(damage) = alfonso_core::wire::DamagedRead::from_call("engram", &error) {
+        return Event::OverviewDamaged(damage);
+    }
+    Event::OverviewFailed(jobs::read_failure(
+        "how backups stand",
+        &backup::failure_of(error),
+    ))
 }
 
 /// Follows job `id` until it ends, by its watch: the current status first,
@@ -1007,19 +1037,29 @@ fn apply(held: &mut Held, event: Event, prompt: Prompt, now: Instant) -> bool {
     match event {
         Event::Overview(overview) => {
             let cleared = held.overview_failure.take().is_some();
+            let healed = held.overview_damage.take().is_some();
             let setup = setup_rules::shown(overview.setup.clone());
             let turned = held.setup.notice_at(setup, now);
-            replace(&mut held.overview, overview) || cleared || turned
+            replace(&mut held.overview, overview) || cleared || healed || turned
         }
         Event::OverviewFailed(words) => {
             // The last overview stays: the watch opens again.
-            held.overview.is_none() && replace(&mut held.overview_failure, words)
+            let cleared = held.overview_damage.take().is_some();
+            (held.overview.is_none() && replace(&mut held.overview_failure, words)) || cleared
+        }
+        Event::OverviewDamaged(damage) => {
+            held.overview_failure = None;
+            replace(&mut held.overview_damage, damage)
         }
         // A failed read keeps what an earlier one said, and is in the log.
         Event::Usage(Ok(usage)) => replace(&mut held.usage, usage),
-        Event::Computers(Ok(page)) => replace(&mut held.computers, page.items),
+        Event::Computers(Ok(page)) => {
+            let failed = std::mem::replace(&mut held.computers_failed, false);
+            replace(&mut held.computers, page.items) || failed
+        }
         Event::History(Ok(page)) => replace(&mut held.history, page.items),
-        Event::Usage(Err(_)) | Event::Computers(Err(_)) | Event::History(Err(_)) => false,
+        Event::Computers(Err(_)) => !std::mem::replace(&mut held.computers_failed, true),
+        Event::Usage(Err(_)) | Event::History(Err(_)) => false,
         Event::Points(cursor, result) => {
             held.points_out = false;
             match result {

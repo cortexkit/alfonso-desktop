@@ -32,10 +32,17 @@ use crate::{
 pub(crate) mod live;
 pub(crate) mod results;
 pub(crate) mod review;
+mod scenes;
 
-pub(crate) const SCENES: &[crate::Scene] = &[("projects-removal-blocked-archived", |s| {
-    super::scenes::removal_stop(s, "blocked-archived")
-})];
+pub(crate) const SCENES: &[crate::Scene] = &[
+    ("projects-removal-blocked-archived", |s| {
+        super::scenes::removal_stop(s, "blocked-archived")
+    }),
+    ("projects-removal-records", |s| scenes::records(s, false)),
+    ("projects-removal-records-long", |s| {
+        scenes::records(s, true)
+    }),
+];
 
 /// Whether Remove project… opens the review that also deletes the project's
 /// chats, memories and other records instead of the review that removes only
@@ -575,13 +582,16 @@ fn confirm(s: &mut App, number: u64, tx: &mut Tx) {
 }
 
 fn review(s: &App, plan: &Plan) -> El {
+    let lines = rules::consequences(plan);
+    if matches!(plan.registration, Registration::Project { .. }) {
+        // An older Magic Context doesn't list its projects, so Memories
+        // can't show them.
+        let listed = s.data.magic_context.removed.lists() == Some(true);
+        return review::consequences(s, &lines, rules::left_behind(plan, listed));
+    }
     let p = &s.palette;
     let mut body = col().min_w(0.).w_full().gap(S12);
-    // An older Magic Context doesn't list its projects, so Memories can't
-    // show them.
-    let listed = s.data.magic_context.removed.lists() == Some(true);
-    let left = rules::left_behind(plan, listed);
-    for line in rules::consequences(plan).into_iter().chain(left) {
+    for line in lines {
         body = body.child(text(line).font(BODY).color(p.ink).min_w(0.).wrap_anywhere());
     }
     if let Registration::Workspace {
@@ -630,7 +640,7 @@ fn review(s: &App, plan: &Plan) -> El {
         body = body.child(group);
     }
     body.child(
-        text("This computer asks you to verify it\u{2019}s you.")
+        text(rules::VERIFY)
             .font(TEXT)
             .color(p.ink_2)
             .min_w(0.)
@@ -698,7 +708,10 @@ pub(crate) fn draw(s: &InWindow, opened: &Opened) -> Frame {
             let number = opened.number;
             foot.actions.push(
                 foot_action(s, "remove-registration-confirm", title, Weight::Danger)
-                    .bind(|el| {
+                    .bind(|mut el| {
+                        if project {
+                            el = el.label(format!("{title}. {}", rules::VERIFY));
+                        }
                         el.focusable(true)
                             .tab_index(BODY_TAB)
                             .press_on_return()
@@ -738,6 +751,11 @@ pub(crate) fn draw(s: &InWindow, opened: &Opened) -> Frame {
             "Workspace removed. No projects or files were deleted."
         }),
     };
+    let mut head = Head::new(s, title);
+    let project_review = project && matches!(opened.stage, Stage::Ready(_));
+    if project_review {
+        head.subtitle = Some(opened.name.clone());
+    }
     Frame {
         // The dialog keeps its width when the wider review takes its place.
         width: if opened.start.is_some() {
@@ -749,20 +767,20 @@ pub(crate) fn draw(s: &InWindow, opened: &Opened) -> Frame {
         ground: Ground::Flat(p.sheet),
         focus_surface: !opens_details,
         scroll: true,
-        head: Head::new(s, title),
+        head,
         body: col()
             .padding(S16)
             .w_full()
             .min_w(0.)
             .gap(S12)
-            .child(
+            .children((!project_review).then(|| {
                 text(opened.name.clone())
                     .font(HEADING)
                     .color(p.ink)
                     .min_w(0.)
                     .wrap_anywhere()
-                    .role("heading"),
-            )
+                    .role("heading")
+            }))
             .child(details),
         foot,
     }

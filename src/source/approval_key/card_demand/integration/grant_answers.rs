@@ -311,7 +311,7 @@ fn a_refused_answer_leaves_no_rows_in_its_review_while_a_reopened_one_gets_fresh
     // Opening the review again is a new review, with a fresh Decline.
     w.close();
     w.open(ID);
-    w.until("the reopened review's own Decline", |s| {
+    w.until("the reopened review’s own Decline", |s| {
         drawn(s).is_some_and(|drawn| {
             drawn.status != Some(Status::Refused)
                 && drawn.decline.is_some_and(|b| Some(b) != before.decline)

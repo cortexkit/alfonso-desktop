@@ -278,8 +278,8 @@ impl DndLayer {
     /// Who set the hold, as the person reads it in a tooltip.
     pub fn set_by(&self) -> &'static str {
         match self.layer.as_str() {
-            "user_fleet" => "You held every Fonso's notices",
-            "user_agent" => "You held this Fonso's notices",
+            "user_fleet" => "You held every Fonso’s notices",
+            "user_agent" => "You held this Fonso’s notices",
             "agent_self" => "It held its own notices",
             "move_hold" => "It is asleep",
             _ => "Its notices are held",

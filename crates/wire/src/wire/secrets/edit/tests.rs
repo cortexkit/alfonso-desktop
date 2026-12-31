@@ -1,14 +1,11 @@
 use super::*;
 use serde_json::json;
 
-const SCOPE: &str =
-    include_str!("../../../../../../fixtures/secret-edit-v1-pretag/desktop-scope.json");
-const VALUE: &str =
-    include_str!("../../../../../../fixtures/secret-edit-v1-pretag/desktop-value.json");
+const SCOPE: &str = include_str!("../../../../../../fixtures/secret-edit-v1/desktop-scope.json");
+const VALUE: &str = include_str!("../../../../../../fixtures/secret-edit-v1/desktop-value.json");
 const LOGIN_VALUE: &str =
-    include_str!("../../../../../../fixtures/secret-edit-v1-pretag/desktop-login-value.json");
-const REFUSALS: &str =
-    include_str!("../../../../../../fixtures/secret-edit-v1-pretag/refusals.json");
+    include_str!("../../../../../../fixtures/secret-edit-v1/desktop-login-value.json");
+const REFUSALS: &str = include_str!("../../../../../../fixtures/secret-edit-v1/refusals.json");
 
 fn sample(text: &str) -> Value {
     serde_json::from_str(text).unwrap()
@@ -56,7 +53,7 @@ fn secrets_edit_scope_uses_the_recorded_operator_request_and_result() {
     check_request(&body, &recorded);
     assert_eq!(reply(&recorded["result"]), Reply::Edited);
     let unchanged = sample(include_str!(
-        "../../../../../../fixtures/secret-edit-v1-pretag/no-change.json"
+        "../../../../../../fixtures/secret-edit-v1/no-change.json"
     ));
     assert_eq!(reply(&unchanged["result"]), Reply::Edited);
 }
@@ -161,11 +158,11 @@ fn secrets_edit_refusals_do_not_trust_server_words_or_guess_that_a_write_failed(
 #[test]
 fn secrets_edit_row_change_and_coverage_keep_the_list_projections() {
     let lost = sample(include_str!(
-        "../../../../../../fixtures/secret-edit-v1-pretag/desktop-row-lost.json"
+        "../../../../../../fixtures/secret-edit-v1/desktop-row-lost.json"
     ));
     assert_eq!(reply(&lost["result"]), Reply::Changed(None));
     let changed = sample(include_str!(
-        "../../../../../../fixtures/secret-edit-v1-pretag/desktop-mark-changed.json"
+        "../../../../../../fixtures/secret-edit-v1/desktop-mark-changed.json"
     ));
     let Reply::Changed(Some(row)) = reply(&changed["result"]) else {
         panic!("expected current row")
@@ -173,12 +170,12 @@ fn secrets_edit_row_change_and_coverage_keep_the_list_projections() {
     assert!(row.this_computer_only);
     assert_eq!(row.edit.revision, Some(1));
     let gate = sample(include_str!(
-        "../../../../../../fixtures/secret-edit-v1-pretag/desktop-scope-gate-changed.json"
+        "../../../../../../fixtures/secret-edit-v1/desktop-scope-gate-changed.json"
     ));
     assert_eq!(reply(&gate["result"]), Reply::Refused(Refusal::Rejected));
 
     let list = sample(include_str!(
-        "../../../../../../fixtures/secret-edit-v1-pretag/flow-coverage.json"
+        "../../../../../../fixtures/secret-edit-v1/flow-coverage.json"
     ));
     assert_eq!(
         entry(&list["list"]["after"]).fleet_grants.unwrap()[0]
@@ -189,7 +186,7 @@ fn secrets_edit_row_change_and_coverage_keep_the_list_projections() {
         Some(vec![])
     );
     let remote = sample(include_str!(
-        "../../../../../../fixtures/secret-edit-v1-pretag/flow-remote-coverage.json"
+        "../../../../../../fixtures/secret-edit-v1/flow-remote-coverage.json"
     ));
     let grant: super::super::FleetGrant =
         serde_json::from_value(remote["legacy_agent_grant"].clone()).unwrap();

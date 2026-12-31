@@ -288,7 +288,9 @@ impl Removals {
             .filter_map(|grant| Some((grant.identity()?, grant)))
             .collect();
         for operation in &mut self.operations {
-            if operation.awaiting.is_some_and(|after| sequence > after) {
+            if operation.awaiting.is_some_and(|after| sequence > after)
+                && (!inventory.catalog_incomplete || listed.contains_key(&operation.identity))
+            {
                 operation.awaiting = None;
             }
         }
@@ -296,6 +298,7 @@ impl Removals {
         // refusal lists its module completely.
         self.changed.retain(|changed| {
             sequence <= changed.after
+                || (inventory.catalog_incomplete && !listed.contains_key(&changed.identity))
                 || inventory
                     .missing
                     .iter()
@@ -351,7 +354,7 @@ impl Removals {
             let Some(grant) = listed.get(&unconfirmed.identity) else {
                 // Gone before a read settled it: its notice stays. Once
                 // settled, its sentence ends with the row.
-                return !unconfirmed.settled;
+                return inventory.catalog_incomplete || !unconfirmed.settled;
             };
             if sequence <= unconfirmed.after {
                 return true;
@@ -375,14 +378,18 @@ impl Removals {
         // one thing here that a row from an unreachable module's last read
         // counts for: it says what the row shows, and settles nothing.
         self.messages.retain(|identity, _| {
-            listed.contains_key(identity)
+            inventory.catalog_incomplete
+                || listed.contains_key(identity)
                 || inventory
                     .shown()
                     .any(|row| row.identity().as_ref() == Some(identity))
         });
         // A completed removal keeps only its identity once its row is gone.
-        self.operations
-            .retain(|operation| !operation.resolved || listed.contains_key(&operation.identity));
+        self.operations.retain(|operation| {
+            inventory.catalog_incomplete
+                || !operation.resolved
+                || listed.contains_key(&operation.identity)
+        });
     }
 
     /// A removal everywhere, as one read shows it.

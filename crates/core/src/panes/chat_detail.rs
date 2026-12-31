@@ -147,7 +147,7 @@ impl Panel {
         let name = level.name(sentences::Language::English);
         let show_reset = levels.changed(level);
         Self {
-            subtitle: format!("How much of {agent}'s work the chat shows."),
+            subtitle: format!("How much of {agent}’s work the chat shows."),
             level_caption: format!("{name}:"),
             level_description: if show_reset {
                 "changed by you.".into()
@@ -226,7 +226,7 @@ mod tests {
         };
         let mut levels = Levels::default();
         let panel = Panel::new("Focus", detail, Level::Work, &levels, false);
-        assert_eq!(panel.subtitle, "How much of Focus's work the chat shows.");
+        assert_eq!(panel.subtitle, "How much of Focus’s work the chat shows.");
         assert_eq!(panel.level_caption, "Work:");
         assert_eq!(
             panel.level_description,

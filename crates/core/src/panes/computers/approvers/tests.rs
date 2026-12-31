@@ -81,6 +81,26 @@ fn own_approver_uses_only_this_copys_registered_key_and_only_refines_on() {
     );
 }
 
+/// Two copies of the app on this computer, each with a key of its own: the
+/// second one's was just allowed.
+#[test]
+fn the_recorded_yes_for_this_computer_makes_this_copys_row_ready() {
+    const DEV: &str = "d8c6b0c7044fabbbfe6c30529fdea262f35a66bb454cd3235353f1dd3b5a4931";
+    let h = here(LocalState::On);
+    let held = open(reply(fixture!("approver-list-v1/allow-this-computer.json")));
+    for key in [OWN, DEV] {
+        assert_eq!(
+            words::here_row_with_approver(&h, held.own(key).as_ref()),
+            words::here_row(&h)
+        );
+    }
+    assert!(
+        rows(&held)
+            .iter()
+            .all(|row| ![OWN, DEV].contains(&row.id.as_str()))
+    );
+}
+
 #[test]
 fn own_approver_only_allows_the_current_revision_and_waits_for_the_read_back() {
     let h = here(LocalState::On);

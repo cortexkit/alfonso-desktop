@@ -60,12 +60,13 @@ pub fn revocable(held: &Permissions, grant: &Grant) -> bool {
             held.revoke_of(grant),
             None | Some(Revoke::Refused(_) | Revoke::CheckNotCompleted | Revoke::Unknown)
         )
-        && held
-            .inventory
-            .as_ref()
-            .is_some_and(|inventory| inventory.shown().any(|row| row == grant))
+        && held.inventory.as_ref().is_some_and(|inventory| {
+            !inventory.module_omitted(&grant.module) && inventory.shown().any(|row| row == grant)
+        })
 }
 
+#[cfg(test)]
+mod catalog_state_tests;
 #[cfg(test)]
 mod change_tests;
 mod email;
@@ -80,6 +81,7 @@ mod scoped;
 #[cfg(test)]
 mod secret_fleet;
 mod shared;
+mod starting;
 #[cfg(test)]
 mod went_back_tests;
 
@@ -297,12 +299,22 @@ pub struct Inventory {
     /// A module left out permissions it couldn't read. None of those is in
     /// force until they can be read, and nothing says how many there are.
     pub incomplete: bool,
+    /// The computer's module directory itself wasn't complete.
+    pub catalog_incomplete: bool,
+    /// Modules actually named in this reply, including ones with no rows.
+    pub named_modules: HashSet<String>,
     /// Omitted by older services or once the notice has been acknowledged.
     pub restored: Option<Restored>,
     pub version: String,
 }
 
 impl Inventory {
+    /// The incomplete reply said nothing about this module, even if its old
+    /// rows are still shown.
+    pub fn module_omitted(&self, module: &str) -> bool {
+        self.catalog_incomplete && !self.named_modules.contains(module)
+    }
+
     /// Checks the revoke address against the computer's whole inventory, not
     /// just the rows shown or eligible to revoke. A module that couldn't be
     /// read now proves nothing of its ids, whatever it listed before.
@@ -650,7 +662,10 @@ pub enum InventoryRead {
     Full(Inventory),
     /// Nothing changed since the version named. It stands only for the
     /// version the read sent, over an inventory held of that version.
-    Unchanged(String),
+    Unchanged {
+        version: String,
+        catalog_incomplete: bool,
+    },
 }
 
 /// A `permissions.list_all` reply: the inventory, or that nothing changed
@@ -658,8 +673,21 @@ pub enum InventoryRead {
 /// not read or can't act on.
 pub fn inventory(value: &Value) -> Result<(InventoryRead, Vec<String>), String> {
     let version = text(value, "version").ok_or("a list without its version")?;
+    let mut unreadable = Vec::new();
+    let catalog_incomplete = value.get("catalog_incomplete").is_some_and(|flag| {
+        if flag.as_bool() != Some(true) {
+            unreadable.push("catalog_incomplete must be true or absent".into());
+        }
+        true
+    });
     if value.get("unchanged").and_then(Value::as_bool) == Some(true) {
-        return Ok((InventoryRead::Unchanged(version), Vec::new()));
+        return Ok((
+            InventoryRead::Unchanged {
+                version,
+                catalog_incomplete,
+            },
+            unreadable,
+        ));
     }
     let restored = match value.get("went_back") {
         None => None,
@@ -679,9 +707,9 @@ pub fn inventory(value: &Value) -> Result<(InventoryRead, Vec<String>), String> 
     let mut held = Inventory {
         version,
         restored,
+        catalog_incomplete,
         ..Inventory::default()
     };
-    let mut unreadable = Vec::new();
     let mut rows = Rows::default();
     let mut named: HashMap<String, usize> = HashMap::new();
     for module in value
@@ -727,6 +755,7 @@ pub fn inventory(value: &Value) -> Result<(InventoryRead, Vec<String>), String> 
     // only what it gave now counts.
     held.last_read
         .retain(|kept| named.get(&kept.module) == Some(&1));
+    held.named_modules = named.into_keys().collect();
     Ok((InventoryRead::Full(held), unreadable))
 }
 
@@ -796,6 +825,9 @@ pub struct Permissions {
     /// The rows that a read last moved up, into the place of one that went, by
     /// their module and id, and when.
     moved_up: Option<(Instant, HashSet<(String, String)>)>,
+    starting: Option<starting::Starting>,
+    /// When the modules actually named in the current inventory last answered.
+    read_at_ms: Option<i64>,
 }
 
 /// How long the rows of a list stand in a new place before a press on one of
@@ -848,12 +880,38 @@ impl Permissions {
         !self.reading && !self.asked.is_some_and(|at| at.elapsed() < wait)
     }
 
+    /// The next visible-page read, including the shorter pauses while modules start.
+    pub fn next_read(&self, now: Instant, usual: Duration) -> Option<Instant> {
+        if self.reading {
+            return None;
+        }
+        if self.rushed && self.asked.is_none() {
+            return Some(now);
+        }
+        Some(self.starting.as_ref().map_or_else(
+            || self.asked.map_or(now, |at| at + usual),
+            starting::Starting::next,
+        ))
+    }
+
+    /// When the current incomplete stretch began, for use with the model's clock.
+    pub fn catalog_since(&self) -> Option<i64> {
+        self.starting.as_ref().map(|starting| starting.since)
+    }
+
     /// Records a read as under way, and returns the inventory version held,
     /// for a read that sends only what changed since: none when nothing is
     /// held, or when the whole inventory must be read again.
     pub fn begin_read(&mut self) -> Option<String> {
+        self.begin_read_at(Instant::now())
+    }
+
+    pub fn begin_read_at(&mut self, now: Instant) -> Option<String> {
         self.reading = true;
-        self.asked = Some(Instant::now());
+        self.asked = Some(now);
+        if let Some(starting) = &mut self.starting {
+            starting.begin(now);
+        }
         self.sequence += 1;
         self.sent = if self.whole_from.is_some() {
             None
@@ -888,35 +946,89 @@ impl Permissions {
     /// Otherwise it is a failure, and the next read asks for the whole
     /// inventory, at once the first time.
     pub fn apply_read(&mut self, result: Result<(InventoryRead, Vec<String>), String>) -> bool {
+        self.apply_read_on(result, Instant::now())
+    }
+
+    pub fn apply_read_on(
+        &mut self,
+        result: Result<(InventoryRead, Vec<String>), String>,
+        now: Instant,
+    ) -> bool {
+        self.apply_read_at(result, now, super::asks::now_ms())
+    }
+
+    pub fn apply_read_at(
+        &mut self,
+        result: Result<(InventoryRead, Vec<String>), String>,
+        now: Instant,
+        wall_ms: i64,
+    ) -> bool {
         self.reading = false;
+        if let Some(starting) = &mut self.starting {
+            starting.answered(now);
+        }
         match result {
             Ok((read, unreadable)) => {
                 for line in unreadable {
                     log_line!("permissions: {line}");
                 }
-                let inventory = match read {
+                let mut inventory = match read {
                     InventoryRead::Full(inventory) => inventory,
-                    InventoryRead::Unchanged(version) => {
-                        let held = self
-                            .inventory
-                            .as_ref()
-                            .is_some_and(|held| held.version == version);
-                        if held && self.sent.as_ref() == Some(&version) {
-                            return self.failed.take().is_some();
+                    InventoryRead::Unchanged {
+                        version,
+                        catalog_incomplete,
+                    } => {
+                        let held = self.inventory.as_mut().filter(|held| {
+                            held.version == version && self.sent.as_ref() == Some(&version)
+                        });
+                        if let Some(held) = held {
+                            if catalog_incomplete || !held.catalog_incomplete {
+                                let changed = held.catalog_incomplete != catalog_incomplete;
+                                held.catalog_incomplete = catalog_incomplete;
+                                self.read_at_ms = Some(wall_ms);
+                                if catalog_incomplete && self.starting.is_none() {
+                                    self.starting = Some(starting::Starting::new(now, wall_ms));
+                                }
+                                return self.failed.take().is_some() || changed;
+                            }
+                            // Same modules and rows, but absence now counts. Drop only
+                            // the rows kept here for modules the service didn't name.
+                            let mut complete = held.clone();
+                            complete.catalog_incomplete = false;
+                            complete
+                                .last_read
+                                .retain(|row| complete.named_modules.contains(&row.module));
+                            complete
+                                .missing
+                                .retain(|row| complete.named_modules.contains(&row.module));
+                            complete
+                        } else {
+                            // Any whole read clears it, unless a read whole
+                            // from a later read was already asked for.
+                            self.whole_from.get_or_insert(0);
+                            if !self.rushed {
+                                self.rushed = true;
+                                self.asked = None;
+                            }
+                            return self.fail(UNMATCHED.into());
                         }
-                        // Any whole read clears it, unless a read whole
-                        // from a later read was already asked for.
-                        self.whole_from.get_or_insert(0);
-                        if !self.rushed {
-                            self.rushed = true;
-                            self.asked = None;
-                        }
-                        return self.fail(UNMATCHED.into());
                     }
                 };
+                if inventory.catalog_incomplete {
+                    self.starting
+                        .get_or_insert_with(|| starting::Starting::new(now, wall_ms));
+                    if let Some(held) = &self.inventory {
+                        inventory.keep_omitted_from(held, self.read_at_ms.unwrap_or(wall_ms));
+                    }
+                } else {
+                    self.starting = None;
+                }
+                self.read_at_ms = Some(wall_ms);
                 // At most one read is on its way, so this reply is the
                 // last read begun's.
-                if self.whole_from.is_some_and(|from| self.sequence >= from) {
+                if !inventory.catalog_incomplete
+                    && self.whole_from.is_some_and(|from| self.sequence >= from)
+                {
                     self.whole_from = None;
                 }
                 self.rushed = false;
@@ -925,19 +1037,21 @@ impl Permissions {
                 // settle it. Once the requested full list lands, the row's
                 // own marker is authoritative: a removal may have ended
                 // without being applied, leaving the same grant in place.
-                let earlier = self.whole_from.is_some();
+                let earlier = self.whole_from.is_some_and(|from| self.sequence < from);
                 let mut ended = Vec::new();
                 self.revoking.retain(|module, outcomes| {
                     let before = outcomes.len();
                     outcomes.retain(|id, outcome| {
-                        let stays = if matches!(outcome, Revoke::Pending(_)) {
+                        let listed = inventory
+                            .grants
+                            .iter()
+                            .any(|g| g.module == *module && g.id == *id);
+                        let stays = if inventory.catalog_incomplete && !listed {
+                            true
+                        } else if matches!(outcome, Revoke::Pending(_)) {
                             earlier
                         } else {
-                            *outcome == Revoke::Sending
-                                || inventory
-                                    .grants
-                                    .iter()
-                                    .any(|g| g.module == *module && g.id == *id)
+                            *outcome == Revoke::Sending || listed
                         };
                         if !stays {
                             ended.push(((module.clone(), id.clone()), outcome.clone()));
@@ -961,6 +1075,8 @@ impl Permissions {
                 self.saved.retain(|saved| {
                     earlier
                         || saved.over
+                        || (inventory.catalog_incomplete
+                            && !inventory.grants.iter().any(|grant| saved.names(grant)))
                         || inventory
                             .missing
                             .iter()
@@ -976,9 +1092,11 @@ impl Permissions {
                     && held.missing == inventory.missing
                     && held.last_read == inventory.last_read
                     && held.incomplete == inventory.incomplete
+                    && held.catalog_incomplete == inventory.catalog_incomplete
                     && held.restored == inventory.restored
                 {
                     held.version = inventory.version;
+                    held.named_modules = inventory.named_modules;
                 } else {
                     let at = |list: &Inventory| -> HashMap<(String, String), usize> {
                         let rows = list.shown().map(|row| (row.module.clone(), row.id.clone()));
@@ -1031,9 +1149,17 @@ impl Permissions {
     /// its row offers the revoke again. Says whether there was one.
     pub fn settle_lost(&mut self) -> bool {
         let mut settled = false;
-        self.revoking.retain(|_, outcomes| {
-            outcomes.retain(|_, outcome| {
-                let lost = *outcome == Revoke::Unknown;
+        let inventory = self.inventory.as_ref();
+        self.revoking.retain(|module, outcomes| {
+            outcomes.retain(|id, outcome| {
+                let lost = *outcome == Revoke::Unknown
+                    && inventory.is_some_and(|inventory| {
+                        !inventory.catalog_incomplete
+                            || inventory
+                                .grants
+                                .iter()
+                                .any(|grant| grant.module == *module && grant.id == *id)
+                    });
                 settled |= lost;
                 !lost
             });
@@ -1197,6 +1323,7 @@ pub fn list_params(since: Option<String>) -> Value {
 /// couldn't read ([`Inventory::incomplete`]). Without it the list says
 /// nothing of them.
 const INCOMPLETE: &str = "incomplete-permissions";
+const CATALOG_STATE: &str = "permissions-catalog-state";
 
 /// Asks for the inventory with email scope details, and with the rows of a
 /// module that can't be reached as it was last read. Use a version from a read
@@ -1208,6 +1335,7 @@ pub fn list_params_with_features(since: Option<String>) -> Value {
         "email-scope-replies",
         last_read::FEATURE,
         INCOMPLETE,
+        CATALOG_STATE,
         "permissions-went-back"
     ]);
     params
@@ -1403,7 +1531,15 @@ pub mod tests {
                 vec![],
             ))
         };
-        let unchanged = |version: &str| Ok((InventoryRead::Unchanged(version.into()), vec![]));
+        let unchanged = |version: &str| {
+            Ok((
+                InventoryRead::Unchanged {
+                    version: version.into(),
+                    catalog_incomplete: false,
+                },
+                vec![],
+            ))
+        };
         let failed = || Err("offline".into());
         assert!(
             held.apply_read(unchanged("v0")),
@@ -1440,7 +1576,15 @@ pub mod tests {
     /// time, then only when next due, so it never loops.
     #[test]
     fn an_unchanged_reply_stands_only_for_the_version_its_read_sent() {
-        let unchanged = |version: &str| Ok((InventoryRead::Unchanged(version.into()), vec![]));
+        let unchanged = |version: &str| {
+            Ok((
+                InventoryRead::Unchanged {
+                    version: version.into(),
+                    catalog_incomplete: false,
+                },
+                vec![],
+            ))
+        };
         let whole = |version: &str| {
             Ok((
                 InventoryRead::Full(Inventory {
@@ -1521,7 +1665,13 @@ pub mod tests {
             serde_json::json!({}),
             "a whole reply to a read begun before doesn't count"
         );
-        held.apply_read(Ok((InventoryRead::Unchanged("v2".into()), vec![])));
+        held.apply_read(Ok((
+            InventoryRead::Unchanged {
+                version: "v2".into(),
+                catalog_incomplete: false,
+            },
+            vec![],
+        )));
         assert_eq!(held.begin_read(), None, "nor an unchanged reply");
         held.apply_read(Err("offline".into()));
         assert_eq!(held.begin_read(), None, "nor a failure");
@@ -1541,7 +1691,7 @@ pub mod tests {
     fn full_of(read: InventoryRead) -> Inventory {
         match read {
             InventoryRead::Full(inventory) => inventory,
-            InventoryRead::Unchanged(version) => panic!("nothing changed since {version}"),
+            InventoryRead::Unchanged { version, .. } => panic!("nothing changed since {version}"),
         }
     }
 
@@ -1675,12 +1825,13 @@ pub mod tests {
         );
         assert_eq!(
             super::inventory(&unchanged["reply"]).unwrap().0,
-            InventoryRead::Unchanged(
-                unchanged["request"]["since_version"]
+            InventoryRead::Unchanged {
+                version: unchanged["request"]["since_version"]
                     .as_str()
                     .unwrap()
-                    .into()
-            ),
+                    .into(),
+                catalog_incomplete: false,
+            },
             "the reply carries the version it says is unchanged"
         );
     }
@@ -1957,7 +2108,13 @@ pub mod tests {
         held.apply_read(Ok((InventoryRead::Full(waiting.clone()), vec![])));
         assert_eq!(held.saved.len(), 1, "kept while the row waits");
         let since = held.begin_read().unwrap();
-        held.apply_read(Ok((InventoryRead::Unchanged(since), vec![])));
+        held.apply_read(Ok((
+            InventoryRead::Unchanged {
+                version: since,
+                catalog_incomplete: false,
+            },
+            vec![],
+        )));
         assert_eq!(held.saved.len(), 1, "an unchanged read changes nothing");
 
         let applied = Inventory {

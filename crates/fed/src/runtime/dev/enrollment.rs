@@ -570,8 +570,8 @@ fn start_error(error: &EnrollmentError) -> RuntimeError {
             Some("enroll_limit") => RuntimeError::AccountFull,
             _ => RuntimeError::EnrollmentRefused,
         },
-        // The client reports these two answers as the end of the attempt, not as
-        // a refused start. They are as definite.
+        // The client reports these answers as the end of the attempt, not as a
+        // refused start. They are as definite.
         EnrollmentError::Terminal {
             reason: TerminalReason::AccountDeletionPending,
             ..
@@ -580,6 +580,10 @@ fn start_error(error: &EnrollmentError) -> RuntimeError {
             reason: TerminalReason::AccountDeleted,
             ..
         } => RuntimeError::AccountDeleted,
+        EnrollmentError::Terminal {
+            reason: TerminalReason::Refused | TerminalReason::AccountNotActive,
+            ..
+        } => RuntimeError::EnrollmentRefused,
         // The service can't prove its key right now and has done nothing.
         EnrollmentError::StartRefusal {
             status: 503, code, ..
@@ -796,6 +800,23 @@ mod account_key_tests {
         assert_eq!(
             start_error(&EnrollmentError::AppTooOld),
             RuntimeError::AppTooOld
+        );
+    }
+
+    #[test]
+    fn an_attempt_that_the_service_ended_is_refused_and_not_unknown() {
+        let end = |reason| {
+            start_error(&EnrollmentError::Terminal {
+                reason,
+                message: "made up".into(),
+            })
+        };
+        for reason in [TerminalReason::Refused, TerminalReason::AccountNotActive] {
+            assert_eq!(end(reason), RuntimeError::EnrollmentRefused);
+        }
+        assert_eq!(
+            end(TerminalReason::Unconfirmed),
+            RuntimeError::UnknownOutcome
         );
     }
 

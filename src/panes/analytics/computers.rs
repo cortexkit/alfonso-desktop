@@ -62,6 +62,11 @@ fn choose(s: &mut App, choice: Computers) {
 pub(super) fn tab(s: &App, pane: u64, reverse: bool, tx: &mut Tx) -> bool {
     let body = crate::holder::pane_key(pane);
     let picked = control(pane, s.data.analytics.computers());
+    if reverse && tx.focused() == Some(&crate::panes::damaged_doctor_key(pane)) {
+        tx.scroll_into_view_in(super::scroll_key(pane), picked.clone());
+        ui::focus(tx, picked);
+        return true;
+    }
     let swap = super::explore::swap_key(pane);
     let (from, to) = if s.data.analytics.tab == Tab::Explore
         && tx.focused() == Some(if reverse { &swap } else { &picked })

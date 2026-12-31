@@ -34,6 +34,8 @@ const CLOSE: &str = "update-close";
 const START: &str = "update-start";
 const STOP: &str = "update-stop";
 const BACKUP: &str = "update-backup";
+/// How far an arrow key moves the list of parts.
+const PARTS_STEP: f32 = 48.;
 
 pub struct Opened {
     /// The person unticked the backup.
@@ -232,9 +234,30 @@ fn page(s: &App) -> Page<'_> {
     rules::page(&read.plan, read.run.as_ref())
 }
 
+/// The keys that move the list of parts, wherever the keyboard is in the
+/// dialog: none of its controls takes them.
+fn scroll_parts(ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if ev.mods != Mods::default() {
+        return false;
+    }
+    match ev.key {
+        Key::Up => tx.scroll_by(draw::PARTS, 0., -PARTS_STEP),
+        Key::Down => tx.scroll_by(draw::PARTS, 0., PARTS_STEP),
+        Key::PageUp => tx.scroll_page(draw::PARTS, -1),
+        Key::PageDown => tx.scroll_page(draw::PARTS, 1),
+        Key::Home => tx.scroll_to_instant(draw::PARTS, 0., 0.),
+        Key::End => tx.scroll_to_bottom_instant(draw::PARTS),
+        _ => return false,
+    }
+    true
+}
+
 /// Return while the dialog itself has the keyboard presses the plan's main
 /// button, as the foot says. On every other page it does nothing.
 pub(super) fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if scroll_parts(ev, tx) {
+        return true;
+    }
     if ev.key != Key::Enter || ev.mods != Mods::default() || tx.focused() != Some(SURFACE) {
         return false;
     }

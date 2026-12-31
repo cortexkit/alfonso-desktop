@@ -401,7 +401,7 @@ fn a_covered_unserved_review_does_not_follow_a_lost_link_even_after_relisting() 
     // The account saw the link go and return even though the same allocation
     // is in the binding at the end of the drain.
     w.rt.update(|s, _| s.data.approval_keys.links_lost(&[COMPUTER.into()].into()));
-    w.until("the replacement's ordinary status", |s| {
+    w.until("the replacement’s ordinary status", |s| {
         let held = &keys(s).computers[COMPUTER];
         held.reading.is_none() && held.read_for.is_some()
     });

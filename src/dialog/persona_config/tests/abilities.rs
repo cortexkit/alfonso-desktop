@@ -68,7 +68,9 @@ fn mail_and_messages_ask_for_the_verified_reader_then_check_once_on_return() {
             "{ability} before check: {before:?}"
         );
         space(&mut rt, ability_key(ability, "check"));
-        let expected = if folders {
+        // On newer systems the reader gets one folder, on a page of its own.
+        let folder = format!("access the {} folder", reader.name());
+        let page = if folders {
             "Files & Folders"
         } else {
             "Full Disk Access"
@@ -77,9 +79,7 @@ fn mail_and_messages_ask_for_the_verified_reader_then_check_once_on_return() {
             unavailable::row(rt, ability)
                 .refused
                 .as_deref()
-                .is_some_and(|s| {
-                    s.contains(expected) && (!folders || !s.contains("Full Disk Access"))
-                })
+                .is_some_and(|s| s.contains(page) && s.contains(&folder) == folders)
         });
         wait_for(&mut rt, "the permission check for the reader", |rt| {
             rt.state
@@ -147,6 +147,24 @@ fn mail_and_messages_ask_for_the_verified_reader_then_check_once_on_return() {
             &mut rt,
             Answer::File(n, Err(alfonso_core::wire::permission_setup::NoFile::Failed)),
         );
+        // No file to drag: the list opens all the same, and the row says so.
+        let list = if folders {
+            "Privacy_FilesAndFolders"
+        } else {
+            "Privacy_AllFiles"
+        };
+        let opened_alone = crate::permission_card::take_opened_alone();
+        assert!(
+            matches!(opened_alone[..], [address] if address.ends_with(list)),
+            "{ability}: {opened_alone:?}"
+        );
+        wait_for(&mut rt, "the sentence about the missing app", |rt| {
+            element(rt, |e| {
+                e.text.as_deref()
+                    == Some(alfonso_core::panes::settings::computer_permissions::NOT_OFFERED)
+            })
+            .is_some()
+        });
         assert_eq!(sent(&calls, Op::AbilityAccessChoices).len(), 1);
         rt.update(|s, _| *s.windows.first_mut().window_active = false);
         settle(&mut rt, 2);
@@ -175,6 +193,178 @@ fn mail_and_messages_ask_for_the_verified_reader_then_check_once_on_return() {
         assert_eq!(sent(&calls, Op::AbilityAccessChoices).len(), 2);
         assert!(sent(&calls, Op::AbilityAccessGrant).is_empty());
     }
+}
+
+/// The card beside System Settings stays for as long as the reader asks for
+/// what the card explains, and goes with the first answer that no longer does:
+/// macOS itself never says whether a folder is allowed.
+#[cfg(unix)]
+#[test]
+fn the_card_goes_once_the_reader_no_longer_asks_for_system_settings() {
+    use crate::permission_card::open_for;
+    use crate::source::permission_setup::{Answer, tests as mac};
+    use alfonso_core::wire::ability_access::Reader;
+    let (mut rt, _, calls, listing, choosing) = stand_in("list.none", "setup_needed", "grant");
+    let ability = Reader::Mail.ability();
+    let mut list: Value = serde_json::from_str(&listing.borrow()).unwrap();
+    let first = &mut list["result"]["abilities"][0];
+    first["ability"] = json!(ability);
+    first["title"] = json!("Mail");
+    first["namespace"] = json!("mail");
+    *listing.borrow_mut() = list.to_string();
+    *choosing.borrow_mut() =
+        ability_scenes::reply("setup_needed").replace("calendar.read", "mail.read");
+    mac::on_mac(&mut rt);
+    rt.update(|s, _| crate::permission_card::tests::stand_in(s));
+    open_page(&mut rt);
+    mac::calls(&mut rt);
+    space(&mut rt, ability_key(ability, "check"));
+    wait_for(&mut rt, "the permission check for the reader", |rt| {
+        let calls = rt.state.data.permission_setup_reads.calls.as_ref();
+        calls.is_some_and(|calls| !calls.is_empty())
+    });
+    let (_, n) = mac::only(&mut rt);
+    mac::answer(&mut rt, Answer::Read(n, Ok(mac::checked())));
+    let guide = ability_key(ability, "full-disk-access");
+    wait_for(&mut rt, "the reader setup button", |rt| {
+        unavailable::shows(rt, &guide)
+    });
+    let focus = guide.clone();
+    rt.update(move |_, tx| crate::ui::focus(tx, focus));
+    wait_for(&mut rt, "keyboard focus on the button", |rt| {
+        element(rt, |e| e.key.as_deref() == Some(&guide) && e.focused).is_some()
+    });
+    crate::screen_tests::physical_return(&mut rt);
+    let (_, n) = mac::only(&mut rt);
+    let (path, file) = mac::file("reader-card");
+    mac::answer(&mut rt, Answer::File(n, Ok(file)));
+    assert!(open_for(&rt.state).is_some());
+
+    let back = |rt: &mut Runtime<App>, reads| {
+        rt.update(|s, _| *s.windows.first_mut().window_active = false);
+        settle(rt, 2);
+        rt.update(|s, _| *s.windows.first_mut().window_active = true);
+        wait_for(rt, "another read of the choices", |_| {
+            sent(&calls, Op::AbilityAccessChoices).len() == reads
+        });
+        settle(rt, 10);
+    };
+    back(&mut rt, 2);
+    assert!(
+        open_for(&rt.state).is_some(),
+        "it still asks for the folder"
+    );
+    let missing = choosing.borrow().replace("setup_needed", "source_missing");
+    *choosing.borrow_mut() = missing;
+    back(&mut rt, 3);
+    wait_for(&mut rt, "the card to go", |rt| {
+        open_for(&rt.state).is_none()
+    });
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+/// The person allowed Mail in System Settings, and the reader still can't read
+/// it. The row goes on asking for System Settings, so its button stays, too; and
+/// "Check again" keeps its place while it checks. Had it gone, the next row
+/// would come under the pointer, and a second click would press that one.
+#[test]
+fn a_reader_that_still_refuses_keeps_its_buttons_in_their_place() {
+    use crate::panes::settings::computer_permissions::scenes::{reading, usual};
+    use crate::source::permission_setup::{Answer, Call, tests as mac};
+    use crate::test_support::rect_of;
+    use alfonso_core::wire::ability_access::Reader;
+    let (mut rt, _, calls, listing, choosing) = stand_in("list.none", "setup_needed", "grant");
+    let ability = Reader::Mail.ability();
+    let mut list: Value = serde_json::from_str(&listing.borrow()).unwrap();
+    let first = &mut list["result"]["abilities"][0];
+    first["ability"] = json!(ability);
+    first["title"] = json!("Mail");
+    first["namespace"] = json!("mail");
+    *listing.borrow_mut() = list.to_string();
+    *choosing.borrow_mut() =
+        ability_scenes::reply("setup_needed").replace("calendar.read", "mail.read");
+    mac::on_mac(&mut rt);
+    open_page(&mut rt);
+    space(&mut rt, ability_key(ability, "check"));
+    wait_for(&mut rt, "the permission check for the reader", |rt| {
+        rt.state
+            .data
+            .permission_setup_reads
+            .calls
+            .as_ref()
+            .is_some_and(|calls| calls.iter().any(|call| matches!(call, Call::Check(_))))
+    });
+    let checks: Vec<u64> = mac::calls(&mut rt)
+        .into_iter()
+        .filter_map(|call| match call {
+            Call::Check(n) => Some(n),
+            _ => None,
+        })
+        .collect();
+    let [n] = checks[..] else {
+        panic!("one check, not {checks:?}")
+    };
+    // Before macOS's own answer both buttons have their places already.
+    let early = [
+        ability_key(ability, "full-disk-access"),
+        ability_key(ability, "read-again"),
+        ability_key("@cortexkit/ability-contacts", "row"),
+    ];
+    let early_places = |rt: &Runtime<App>| {
+        early
+            .each_ref()
+            .map(|key| rect_of(rt, key).map(|rect| [rect[0], rect[1]]))
+    };
+    wait_for(&mut rt, "both buttons before the answer", |rt| {
+        early_places(rt).iter().all(Option::is_some)
+    });
+    settle(&mut rt, 10);
+    let waiting = early_places(&rt);
+    mac::answer(&mut rt, Answer::Read(n, Ok(reading(&usual("granted")))));
+    let settings = ability_key(ability, "full-disk-access");
+    let again = ability_key(ability, "read-again");
+    wait_for(&mut rt, "both buttons", |rt| {
+        unavailable::shows(rt, &settings) && unavailable::shows(rt, &again)
+    });
+    settle(&mut rt, 10);
+    let next = ability_key("@cortexkit/ability-contacts", "row");
+    let places = |rt: &Runtime<App>| {
+        [&settings, &again, &next].map(|key| rect_of(rt, key).map(|rect| [rect[0], rect[1]]))
+    };
+    let before = places(&rt);
+    assert_eq!(before, waiting, "the answer moves nothing");
+    let reads = sent(&calls, Op::AbilityAccessChoices).len();
+    let pressed = again.clone();
+    rt.update(move |s, tx| {
+        s.data.agent_dialogs.held_choices = Some(Vec::new());
+        crate::ui::focus(tx, pressed)
+    });
+    settle(&mut rt, 2);
+    crate::screen_tests::physical_return(&mut rt);
+    let mut checking = false;
+    for frame in 0..20 {
+        settle(&mut rt, 1);
+        checking |= element(&rt, |e| {
+            e.key.as_deref() == Some(&again) && e.disabled && e.focused
+        })
+        .is_some();
+        assert_eq!(places(&rt), before, "frame {frame} of the check");
+    }
+    assert!(
+        checking,
+        "the button says that it checks, and keeps the keyboard"
+    );
+    rt.update(|s, _| {
+        for apply in s.data.agent_dialogs.held_choices.take().unwrap() {
+            apply(&mut s.data);
+        }
+    });
+    for frame in 0..5 {
+        settle(&mut rt, 1);
+        assert_eq!(places(&rt), before, "frame {frame} after the answer");
+    }
+    assert_eq!(sent(&calls, Op::AbilityAccessChoices).len(), reads + 1);
+    assert!(element(&rt, |e| e.key.as_deref() == Some(&again) && !e.disabled).is_some());
 }
 
 /// The details of the sample Alfonso, open, with Browser and Computer Use

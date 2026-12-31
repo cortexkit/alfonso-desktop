@@ -26,14 +26,13 @@
 //! apart ([`elsewhere`]).
 
 use std::collections::BTreeSet;
-use std::sync::Arc;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::Instant;
 
 use alfonso_core::panes::permissions::{Machines, Removals, SharedRow, shared_row};
 use alfonso_core::wire::permissions::{
-    self, Grant, Identity, InventoryRead, Permissions, REREAD, REREAD_THERE, RemovalScope, Revoke,
-    Scoped,
+    self, Grant, Identity, InventoryRead, Permissions, REREAD, RemovalScope, Revoke, Scoped,
 };
 use alfonso_core::wire::{Op, call, call_options, request};
 use serde_json::Value;
@@ -51,10 +50,9 @@ pub(crate) mod paired;
 
 #[derive(Default)]
 pub(super) struct Driver {
-    shown: Arc<AtomicBool>,
-    /// Whether some window wants a paired computer's permissions read,
-    /// for that computer's timed read.
-    paired: Arc<AtomicBool>,
+    shown: AtomicBool,
+    /// One wake for the next visible local or paired permissions read.
+    wake: Mutex<Option<(Instant, tokio::task::AbortHandle)>>,
 }
 
 use super::first_reads::Place as First;
@@ -197,13 +195,29 @@ impl Data {
     /// the read's ticket, which its reply comes back with, and what it
     /// sends.
     pub(crate) fn begin_permission_read(&mut self, shown: bool) -> Option<(Ticket, ListCall)> {
+        self.begin_permission_read_at(shown, Instant::now())
+    }
+
+    pub(crate) fn begin_permission_read_at(
+        &mut self,
+        shown: bool,
+        now: Instant,
+    ) -> Option<(Ticket, ListCall)> {
         let reads = &mut self.permission_reads;
         if reads.out.is_some() || reads.down {
             return None;
         }
         let owed = reads.owed;
         let first = self.first_reads.needs_call(First::Permissions);
-        if !(owed || first || shown && (reads.lost || self.permissions.due())) {
+        if !(owed
+            || first
+            || shown
+                && (reads.lost
+                    || self
+                        .permissions
+                        .next_read(now, REREAD)
+                        .is_some_and(|at| at <= now)))
+        {
             return None;
         }
         reads.owed = false;
@@ -211,7 +225,7 @@ impl Data {
         // Starting a read changes only its number, its time and the version
         // it sends: nothing a pane draws.
         let held = Shown::quiet(&mut self.permissions);
-        let since = held.begin_read();
+        let since = held.begin_read_at(now);
         let ticket = Ticket {
             sequence: held.read_sequence(),
             link: reads.link,
@@ -235,13 +249,22 @@ impl Data {
         ticket: Ticket,
         read: Result<(InventoryRead, Vec<String>), String>,
     ) {
+        self.permission_read_landed_at(ticket, read, Instant::now());
+    }
+
+    pub(crate) fn permission_read_landed_at(
+        &mut self,
+        ticket: Ticket,
+        read: Result<(InventoryRead, Vec<String>), String>,
+        now: Instant,
+    ) {
         if self.permission_reads.out.map(|(out, _)| out) != Some(ticket) {
             alfonso_core::log_line!("permissions: dropped the reply to an earlier list read");
             return;
         }
         self.permission_reads.out = None;
         self.first_reads.answered(First::Permissions, read.is_ok());
-        self.apply_permission_read(ticket.sequence, read);
+        self.apply_permission_read(ticket.sequence, read, now);
     }
 
     /// Applies the reply to the read numbered `sequence`. Only a whole list
@@ -251,13 +274,15 @@ impl Data {
         &mut self,
         sequence: u64,
         read: Result<(InventoryRead, Vec<String>), String>,
+        now: Instant,
     ) {
         let whole = matches!(read, Ok((InventoryRead::Full(_), _)));
+        let incomplete = Shown::peek(&self.permissions).catalog_since().is_some();
         let fresh = read.is_ok() && !self.permission_reads.owed;
         let changed = self.permission_reads.notice_current != fresh;
         self.permission_reads.notice_current = fresh;
         Shown::apply(&mut self.permissions, |held| {
-            held.apply_read(read)
+            held.apply_read_on(read, now)
                 || (changed
                     && held
                         .inventory
@@ -265,7 +290,11 @@ impl Data {
                         .is_some_and(|list| list.restored.is_some()))
         });
         let held: &Permissions = &self.permissions;
-        let Some(inventory) = held.inventory.as_ref().filter(|_| whole) else {
+        let Some(inventory) = held
+            .inventory
+            .as_ref()
+            .filter(|inventory| whole || (incomplete && !inventory.catalog_incomplete))
+        else {
             return;
         };
         let revoke_all = self.module_names.permissions_revoke_all();
@@ -283,7 +312,7 @@ impl Data {
         read: Result<(InventoryRead, Vec<String>), String>,
     ) {
         let sequence = self.permissions.read_sequence();
-        self.apply_permission_read(sequence, read);
+        self.apply_permission_read(sequence, read, Instant::now());
     }
 
     /// Owes one read after a revoke's reply or its loss, which starts once
@@ -445,40 +474,29 @@ impl Live {
         if driver.shown.swap(shown, Ordering::Relaxed) && !shown {
             Shown::apply(&mut data.permissions, Permissions::left);
         }
-        driver
-            .paired
-            .store(data.permission_reads.paired.interested(), Ordering::Relaxed);
-        if paired::poll(self, data) {
-            self.wake_after(REREAD_THERE, &driver.paired);
-        }
-        let Some(consumer) = self.consumer.get() else {
-            return;
-        };
-        let Some((ticket, read)) = data.begin_permission_read(shown) else {
-            return;
-        };
-        let out = self.out.clone();
-        let consumer = consumer.clone();
-        self.runtime.spawn(async move {
-            let read = read.send(&consumer).await;
-            out.change(move |data| data.permission_read_landed(ticket, read));
-        });
-        if shown {
-            self.wake_after(REREAD, &driver.shown);
-        }
-    }
-
-    /// Wakes the app once `wait` has passed, if `wanted` still holds then,
-    /// for the next timed read.
-    fn wake_after(&self, wait: Duration, wanted: &Arc<AtomicBool>) {
-        let wanted = wanted.clone();
-        let waker = self.out.waker.clone();
-        self.runtime.spawn(async move {
-            tokio::time::sleep(wait).await;
-            if wanted.load(Ordering::Relaxed) {
-                waker();
+        let now = Instant::now();
+        let paired = paired::poll(self, data, now);
+        let mut local = None;
+        if let Some(consumer) = self.consumer.get() {
+            if let Some((ticket, read)) = data.begin_permission_read_at(shown, now) {
+                let out = self.out.clone();
+                let consumer = consumer.clone();
+                self.runtime.spawn(async move {
+                    let read = read.send(&consumer).await;
+                    out.change(move |data| data.permission_read_landed(ticket, read));
+                });
+            } else if shown && !data.permission_reads.down {
+                local = Shown::peek(&data.permissions).next_read(now, REREAD);
             }
-        });
+        }
+        let next = local.into_iter().chain(paired).min();
+        let mut wake = driver.wake.lock().unwrap();
+        if wake.as_ref().map(|(at, _)| *at) != next {
+            if let Some((_, old)) = wake.take() {
+                old.abort();
+            }
+            *wake = next.map(|at| (at, self.wake_at(at)));
+        }
     }
 
     /// Sends one single-target revoke on the connection and records it
@@ -555,7 +573,13 @@ mod tests {
     }
 
     fn unchanged(version: &str) -> Read {
-        Ok((InventoryRead::Unchanged(version.into()), Vec::new()))
+        Ok((
+            InventoryRead::Unchanged {
+                version: version.into(),
+                catalog_incomplete: false,
+            },
+            Vec::new(),
+        ))
     }
 
     fn holding(reply: &Value) -> Data {

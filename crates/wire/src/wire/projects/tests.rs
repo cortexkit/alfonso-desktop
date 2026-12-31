@@ -605,7 +605,7 @@ fn the_folder_refusal_uses_only_a_known_reason_for_the_same_folder() {
         .find(|(row, _)| row["case"] == "approve-missing-folder")
         .unwrap();
     let write = write_from_sample(&row);
-    let generic = "This folder isn't linked to the project and wasn't approved.";
+    let generic = "This folder isn’t linked to the project and wasn’t approved.";
     for (reason, words) in [
         (
             "folder_unreadable",
@@ -828,14 +828,14 @@ fn projects_every_sampled_refusal_has_its_own_sentence() {
             "repository_owned",
             "Another project already uses this repository.",
         ),
-        ("root_not_found", "This folder couldn't be found."),
+        ("root_not_found", "This folder couldn’t be found."),
         (
             "write_not_permitted",
-            "This change isn't allowed from here.",
+            "This change isn’t allowed from here.",
         ),
         (
             "root_not_bound",
-            "This folder isn't linked to the project and wasn't approved.",
+            "This folder isn’t linked to the project and wasn’t approved.",
         ),
         (
             "root_replaced",
@@ -843,17 +843,17 @@ fn projects_every_sampled_refusal_has_its_own_sentence() {
         ),
         (
             "name_conflict",
-            "A Fonso's name is already in use in that workspace.",
+            "A Fonso’s name is already in use in that workspace.",
         ),
-        ("not_found", "The project or workspace couldn't be found."),
+        ("not_found", "The project or workspace couldn’t be found."),
         (
             "invalid_supervisor",
-            "The project's head reports to a workspace head here, so nothing was changed. \
-             Change that first, at Place in the head's details.",
+            "The project’s head reports to a workspace head here, so nothing was changed. \
+             Change that first, at Place in the head’s details.",
         ),
         (
             "workspace_required",
-            "Move or retire the project's Fonsos first, so nothing was changed.",
+            "Move or retire the project’s Fonsos first, so nothing was changed.",
         ),
         (
             "fleet_not_ready",
@@ -861,15 +861,15 @@ fn projects_every_sampled_refusal_has_its_own_sentence() {
         ),
         (
             "invalid_params",
-            "The details of this change weren't accepted.",
+            "The details of this change weren’t accepted.",
         ),
         (
             "not_absolute",
             "Choose a folder starting from the top of a drive.",
         ),
         ("not_a_directory", "Choose a folder, not a file."),
-        ("project_unknown", "This project couldn't be found."),
-        ("invalid_domain", "This kind isn't a valid choice."),
+        ("project_unknown", "This project couldn’t be found."),
+        ("invalid_domain", "This kind isn’t a valid choice."),
         (
             "request_key_conflict",
             "The earlier attempt had different details. Check the list.",

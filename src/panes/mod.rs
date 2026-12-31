@@ -5,6 +5,7 @@ use std::borrow::Cow;
 
 use alfonso_core::model::Agent;
 use alfonso_core::panes::empty::Empty;
+use alfonso_core::wire::DamagedRead;
 use alfonso_core::wire::quick_chat::QuickChatKey;
 use rune::{El, Icon, Key, KeyEvent, Mods, TextStyle, Tx, col, el, row, text};
 
@@ -442,6 +443,98 @@ fn note_words(words: &str, p: &Palette) -> El {
 /// beside its caption, as a strip draws its figures.
 pub(super) fn notice(s: &App, pane: u64, component: Component, words: &str) -> Drawn {
     notice_titled(s, pane, component.title(), words)
+}
+
+pub(super) fn damaged_doctor_key(pane: u64) -> String {
+    format!("damaged-doctor-{pane}")
+}
+
+/// Tab goes pane to pane unless a pane supplies a stop of its own. The
+/// doctor's button is a stop in the pages that use that traversal.
+pub(crate) fn damaged_tab(s: &App, component: Component, pane: u64, tx: &mut Tx) -> bool {
+    let local = match component {
+        Component::Analytics => {
+            analytics::page_damage(s).is_some_and(|(damage, _)| damage.is_local())
+        }
+        Component::Catalog => catalog::local_damage(s, tx.window_key()),
+        Component::Flows => flows::local_damage(s, tx.window_key(), pane),
+        _ => false,
+    };
+    let key = damaged_doctor_key(pane);
+    if local && tx.focused() != Some(&key) {
+        tx.scroll_into_view(key.clone());
+        crate::ui::focus_when_shown(tx, key);
+        return true;
+    }
+    false
+}
+
+/// A read's damaged-data notice below the page's own header and tabs.
+/// Put it in the page's scrolling body so long messages can still be read.
+/// With older values below it, omit the space reserved for an empty body.
+pub fn damaged_notice(
+    s: &InWindow,
+    pane: u64,
+    page: &'static str,
+    damage: &DamagedRead,
+    has_values: bool,
+) -> El {
+    use crate::dialog::doctor::ReturnTo;
+    use crate::ui::action::{self, Size, Weight};
+    use crate::ui::scale::{
+        DAMAGED_NOTICE_MAX_TOP, DAMAGED_NOTICE_TEXT, DAMAGED_NOTICE_TOP, DAMAGED_NOTICE_WIDTH,
+    };
+    use alfonso_core::panes::doctor::CalledFrom;
+
+    let words = damage.words();
+    let key = damaged_doctor_key(pane);
+    let button = damage.is_local().then(|| {
+        crate::ui::pressable(
+            action::button(
+                &s.palette,
+                "Call the doctor",
+                Weight::Plain,
+                Size::Form,
+                true,
+            )
+            .key(key.clone()),
+            move |s, tx| {
+                s.press_doctor(
+                    CalledFrom::DamagedRead { page },
+                    None,
+                    Some(ReturnTo::PaneNotice(key.clone())),
+                    tx,
+                );
+            },
+        )
+    });
+    let top = if has_values {
+        S12
+    } else {
+        room(pane).map_or(DAMAGED_NOTICE_TOP, |[_, h]| {
+            (h / 7.).clamp(S12, DAMAGED_NOTICE_MAX_TOP)
+        })
+    };
+    col()
+        .w_full()
+        .min_w(0.)
+        .min_h(0.)
+        .items_center()
+        .pt(top)
+        .pb(S16)
+        .px(S16)
+        .gap(S16)
+        .child(
+            text(words)
+                .w_full()
+                .min_w(0.)
+                .max_w(DAMAGED_NOTICE_WIDTH)
+                .font(DAMAGED_NOTICE_TEXT)
+                .color(s.palette.ink)
+                .wrap()
+                .align(rune::Align::Center),
+        )
+        .children(button)
 }
 
 /// [`notice`], always under the pane's header where the pane must keep it.

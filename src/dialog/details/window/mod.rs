@@ -42,7 +42,9 @@ pub(in crate::dialog) use inner::Content;
 pub(in crate::dialog::details) use mail::SCENES as MAIL_SCENES;
 pub(super) use mail::back as back_mail;
 pub(in crate::dialog) use mail::draw_help as mail_help;
-pub(crate) use mail::{poll as poll_mail, prepared as mail_prepared};
+pub(crate) use mail::{
+    list_shown as mail_list_shown, poll as poll_mail, prepared as mail_prepared,
+};
 
 /// The shown page, from its title to its foot. Going into it gives the
 /// keyboard to its first control.
@@ -256,6 +258,7 @@ pub(in crate::dialog) fn show(s: &mut App, part: Part, tx: &mut Tx) {
 /// Whether a row of About is open in its place.
 fn row_open(opened: &Opened) -> bool {
     matches!(opened.page, Page::Identity(_) | Page::Purpose(_))
+        || opened.pending_persona.question.is_some()
 }
 
 fn go(s: &mut App, which: WindowId, part: Part, tx: &mut Tx) {
@@ -265,7 +268,7 @@ fn go(s: &mut App, which: WindowId, part: Part, tx: &mut Tx) {
     };
     // A page visit's reads and pickers answer only that visit, so one with
     // nothing open in it is not ended.
-    if opened.archive.is_some() || !matches!(opened.page, Page::Rows) {
+    if opened.archive.is_some() || !matches!(opened.page, Page::Rows) || row_open(opened) {
         opened.change_page(Page::Rows);
     }
     if opened.window.part != part {

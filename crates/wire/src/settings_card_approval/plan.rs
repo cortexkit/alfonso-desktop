@@ -9,7 +9,9 @@ use std::sync::Arc;
 
 use serde_json::{Map, Value, json};
 
+mod change_key;
 mod parts;
+pub(super) use change_key::ChangeKey;
 pub use parts::{File, FileOperation, FileScope, Level, LevelChange, OwnChange, Parts, Replaced};
 
 /// The kind of card that asks for a change of a computer's settings.
@@ -190,6 +192,11 @@ impl Plan {
 
     pub fn has_digest(&self, digest: &str) -> bool {
         self.signable().is_ok_and(|plan| plan.digest == digest)
+    }
+
+    /// What the settings watch may name for this card's waiting plan.
+    pub(super) fn listed_digest(&self) -> Option<&str> {
+        self.served["plan_digest"].as_str()
     }
 
     /// A card can point to the local file review even when the card itself

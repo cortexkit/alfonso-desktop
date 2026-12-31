@@ -21,6 +21,7 @@ mod elsewhere;
 mod group;
 mod list;
 mod name;
+pub mod restore;
 mod scope;
 mod templates;
 mod values;
@@ -639,7 +640,14 @@ pub fn details_over<'a>(
     }
     let full = held.details.get(&flow.id);
     let set = values::values(held, flow, model, selection.clock);
-    let mut facts = vec![Fact::new("State", state_words_in_full(flow, model))];
+    let restore = restore::row_words(flow, source.computer.map(|_| source.name), model);
+    let mut facts = vec![Fact::new(
+        "State",
+        restore
+            .label
+            .as_ref()
+            .map_or_else(|| state_words_in_full(flow, model), sentences::text),
+    )];
     if let Some(update) = update_words(flow) {
         facts.push(Fact::new("Update", update.fact));
     }
@@ -686,7 +694,19 @@ pub fn details_over<'a>(
     if let Some(version) = flow.version {
         facts.push(Fact::new("Version", version.to_string()));
     }
-    if let Some((_, Some(reason))) = &flow.disabled
+    if restore.label.is_some() {
+        if let Some((Some(by), Some(reason))) = &flow.disabled
+            && by == "restore"
+        {
+            facts.push(Fact::new("Why", reason.clone()));
+        }
+        for cause in restore.causes {
+            facts.push(Fact::new("Why", sentences::text(&cause.text)));
+            if let Some(advice) = cause.advice {
+                facts.push(Fact::new("What you can do", sentences::text(&advice)));
+            }
+        }
+    } else if let Some((_, Some(reason))) = &flow.disabled
         && reason == MOVED_PENDING_APPROVAL
     {
         // The move is waiting for approval, not a pause requested by the owner.
@@ -695,15 +715,17 @@ pub fn details_over<'a>(
             format!("Waits for your approval on {}", source.place()),
         ));
     } else if let Some((Some(by), reason)) = &flow.disabled
-        && by == "move"
+        && let Some(otherwise) = match by.as_str() {
+            "move" => Some("It stopped when its Fonso moved here"),
+            "restore" => Some("It was brought back from a backup"),
+            _ => None,
+        }
     {
         // Nobody paused it. Automations says in a sentence of its own what the
-        // move left it waiting for.
+        // move left it waiting for, or that it stays off after a restore.
         facts.push(Fact::new(
             "Why",
-            reason
-                .clone()
-                .unwrap_or_else(|| "It stopped when its Fonso moved here".into()),
+            reason.clone().unwrap_or_else(|| otherwise.into()),
         ));
     } else if flow.paused_on_replacement {
         facts.push(Fact::new(
@@ -729,7 +751,9 @@ pub fn details_over<'a>(
             facts.push(Fact::new("Why", reason.to_string()));
         }
     }
-    if let Some(wait) = flow.resume {
+    if flow.restore.is_none()
+        && let Some(wait) = flow.resume
+    {
         facts.push(Fact::new("Resume", attempt::resume_words(wait).into()));
     }
     if !matches!(full, Some(Ok(_))) {
@@ -1219,6 +1243,7 @@ mod tests {
             audience,
             disabled: None,
             disabled_code: None,
+            restore: None,
             paused_on_replacement: false,
             resume: None,
             last_run: None,

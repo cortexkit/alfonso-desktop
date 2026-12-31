@@ -18,7 +18,7 @@ Closing a window asks first when that would lose something (`src/dialog/before_c
 
 ## Alfonso Setup
 
-**Alfonso Setup** installs CortexKit and Alfonso together. Each release builds a first-install download and a separate app update for each system. Setup uses the same window code as the app. On macOS it has a separate executable so that local network prompts name the app that asked. On Windows and Linux it uses the app executable under a different name. `is_setup_program` in `crates/wire/src/instance.rs` tells which one is running from how it is packed:
+**Alfonso Setup** installs CortexKit and Alfonso together. Each release builds a first-install download and a separate app update for each system. Setup uses a copy of the app executable. On macOS, `script/release/mac-setup-program.py` gives the copy a different build UUID before signing, so local network prompts name the app that asked. It also sets a marker that makes the copy exit if it runs outside the Setup bundle. On Windows and Linux only the executable's name changes. `is_setup_program` in `crates/wire/src/instance.rs` tells which one is running from how it is packed:
 
 | System | The setup program | Its `ck` |
 |---|---|---|
@@ -30,6 +30,8 @@ The app decides once at start (`Run` in `src/instance.rs`) and carries the answe
 
 The release scripts pack it beside the app, with a `ck` that `script/first-install/take-ck.py` took from the signed release index. That `ck` keeps its own signature.
 
+On a clean GitHub-hosted Mac, `script/release/first-install-macos.sh` checks the finished Setup archive, runs its bundled `ck` as Setup does, then checks the service and opens the installed Alfonso; that Alfonso comes from the public release list, not necessarily the archive's release. It takes Setup's offered postponements without entering credentials and does not test Touch ID or the dialog macOS may show when someone opens a downloaded file.
+
 ## Window appearance
 
 Alfonso Setup uses the system’s light or dark appearance. On first launch the regular app takes that preference from Rune before painting and saves it in `appearance.json`. A previous installation with saved windows or views but no appearance file keeps Light. After that, **Settings → Appearance & input** sets Light, Warm or Dark for all windows, independently of the system. PDFs and HTML pages keep their original colors.
@@ -39,7 +41,7 @@ Alfonso Setup uses the system’s light or dark appearance. On first launch the 
 `appearance.json` keeps the Settings pick. Only the regular app's own live window applies it through Rune, before opening the first window and at each pick.
 
 - **macOS:** `src/dock_icon.rs` shares the pictures and the pick with the Dock plug-in (`crates/dock-tile`). The app writes `AppIcon` in its preferences and notifies the plug-in by bundle identifier, so released and development bundles stay apart. Automatic leaves the tile to macOS, including its light, dark, tinted and clear styles. Nothing is written into the signed bundle or changes its Finder icon. `script/test-dock-tile.sh` checks the plug-in out of finished bundles.
-- **Windows and Linux:** `src/desktop_icon.rs` embeds each system's own artwork. It replaces only the icon file that setup's Start menu shortcut or desktop entry already names: `%LOCALAPPDATA%\Alfonso\app-icon.ico` or `$XDG_DATA_HOME/Alfonso/app-icon.png` (default `~/.local/share/Alfonso/app-icon.png`). It leaves an unchanged file alone, never makes the folder, and notifies Explorer after a replacement. Automatic restores the normal icon. Without a Wayland window icon protocol the desktop can use the icon from the desktop entry instead.
+- **Windows and Linux:** `src/desktop_icon.rs` embeds each system's own artwork. It replaces only the icon file that setup's Start menu shortcut or desktop entry already names: `%LOCALAPPDATA%\Alfonso\app-icon.ico` or `$XDG_DATA_HOME/Alfonso/app-icon.png` (default `~/.local/share/Alfonso/app-icon.png`). On Linux it also replaces `icons/hicolor/256x256/apps/io.cortexkit.alfonso-desktop.png` in the same data folder, where setup has put that picture: a desktop entry that names an icon instead of a file shows a new pick in GNOME's dock when Alfonso is opened the next time, while a fixed file keeps its first picture until the person signs in again. It leaves an unchanged file alone, never makes the folder, and notifies Explorer after a replacement. Automatic restores the normal icon. Without a Wayland window icon protocol the desktop can use the icon from the desktop entry instead.
 
 ## File pickers and the desktop's look on Linux
 

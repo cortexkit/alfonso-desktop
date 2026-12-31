@@ -15,13 +15,13 @@ pub const SCAN_AGAIN: &str = "Scan again";
 pub const PICK_CHATS: &str = "Pick chats";
 pub const NEED_SIGN_INS: &str =
     "No sign-in or key here works with the programs your Fonsos need. Add one, or sign in again.";
-pub const READING: &str = "Looking for Magic Context 0.49's chats\u{2026}";
+pub const READING: &str = "Looking for Magic Context 0.49’s chats\u{2026}";
 pub const AFTER: &str = "Subagent chats are never offered. Projects with knowledge but no chat you bring are left as they are.";
 /// The same, where a project can come with its memories and notes alone.
 pub const AFTER_MEMORIES: &str = "Subagent chats are never offered. Projects without a chat you bring are left as they are, unless you tick their memories.";
 pub const STORE_PLUGIN: &str =
-    "Magic Context 0.49's store, as the plugin left it. It is only read.";
-pub const STORE_NONE: &str = "There's no Magic Context 0.49 store on this computer.";
+    "Magic Context 0.49’s store, as the plugin left it. It is only read.";
+pub const STORE_NONE: &str = "There’s no Magic Context 0.49 store on this computer.";
 pub const STORE_UNREADABLE: &str = "The old Magic Context database on this computer can’t be read, so its chats and memories can’t be brought over.";
 pub const SCAN_LATER: &str = "Scan again to check.";
 pub const OPENCODE1: &str = "OpenCode 1";
@@ -121,11 +121,11 @@ pub fn failure(failure: &Failure) -> String {
             "Magic Context is busy. Scan again in a moment.".into()
         }
         Failure::Refused(code) if code == "caller_forbidden" => {
-            "Magic Context doesn't let this app read its old store.".into()
+            "Magic Context doesn’t let this app read its old store.".into()
         }
         Failure::Unreachable(words) => words.clone(),
         Failure::Refused(_) | Failure::Unreadable => {
-            "Magic Context's answer couldn't be read. Scan again in a moment.".into()
+            "Magic Context’s answer couldn’t be read. Scan again in a moment.".into()
         }
     }
 }
@@ -171,7 +171,7 @@ fn lines(chats: &[&Chat]) -> Vec<String> {
     }
     if unproven > 0 {
         lines.push(format!(
-            "{unproven} started on a release before 2.4 and can't come yet."
+            "{unproven} started on a release before 2.4 and can’t come yet."
         ));
     }
     // When none can be picked, this card is the only place to see why.
@@ -183,7 +183,7 @@ fn lines(chats: &[&Chat]) -> Vec<String> {
         ));
     }
     if unsupported > 0 {
-        lines.push(format!("{unsupported} can't come yet."));
+        lines.push(format!("{unsupported} can’t come yet."));
     }
     if imported > 0 {
         lines.push(format!(
@@ -211,7 +211,7 @@ fn unreached(name: String, who: &str) -> Card {
     Card {
         name,
         count: None,
-        lines: vec![format!("{who} couldn't list these chats.")],
+        lines: vec![format!("{who} couldn’t list these chats.")],
         say: Some(SCAN_LATER),
         quiet: true,
     }

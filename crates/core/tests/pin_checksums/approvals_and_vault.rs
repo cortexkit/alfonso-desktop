@@ -182,6 +182,16 @@ pub(super) const PINS: &[Pin] = &[
         archived: &[],
     },
     Pin {
+        // Handed over by Approvals before its tag: requests that close because
+        // the person stopped the Fonso.
+        dir: "consent-person-stopped-v1-pretag",
+        manifests: &[(
+            "SHA256SUMS",
+            "dfe0557126ec5df179cfaa0cdcfc72b77074f45bd678f3052bf347ababc8f6a0",
+        )],
+        archived: &[],
+    },
+    Pin {
         // Handed over by Approvals (cingulate): a card whose button opens a
         // service's sign-in again. The manifest covers the README too.
         dir: "consent-sign-in-v1",
@@ -345,10 +355,10 @@ pub(super) const PINS: &[Pin] = &[
         archived: &[],
     },
     Pin {
-        dir: "grant-card-batch-v2.3",
+        dir: "grant-card-batch-v2.1-pretag",
         manifests: &[(
             "SHA256SUMS",
-            "fc0dbde8eff5bdd20e42c18197ffbc88dc05a2c19e01bf2b6fbc5dc9cd76a164",
+            "0a46317bb028ad668ce44a95999c97c5d198c596a46e15a1ed1aeee9ce85a854",
         )],
         archived: &[],
     },
@@ -623,15 +633,15 @@ pub(super) const PINS: &[Pin] = &[
         archived: &[],
     },
     Pin {
-        dir: "recovery-transfer-v1-pretag",
+        dir: "recovery-transfer-v1",
         manifests: &[(
             "SHA256SUMS",
-            "bf82ca09015e0d40353861406b8978a8fecc7c0789042094beeb519fb59682ee",
+            "7c4e971b0f961cdf107677e68f85bb69aa865a0c043149b4e3f9b19a48f315c9",
         )],
         archived: &[],
     },
     Pin {
-        dir: "recovery-transfer-allow-v1-pretag",
+        dir: "recovery-transfer-allow-v1",
         manifests: &[(
             "SHA256SUMS",
             "c8900c7288021e0d7c35d381c227e3ddf61a6bd209d94bf5cb20ba4ab794c4ab",

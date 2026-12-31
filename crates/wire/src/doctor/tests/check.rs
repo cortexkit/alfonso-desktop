@@ -23,6 +23,89 @@ fn group<'a>(state: &'a CheckState, name: &str) -> &'a Group {
 }
 
 #[test]
+fn module_advice_keeps_line_breaks_and_command_order() {
+    let mut state = CheckState::default();
+    replay_at(&pretag_root(), "check/module-advice", Mode::Check, |line| {
+        state.apply(line)
+    });
+    let finding = &group(&state, "module:vault").findings[0];
+    assert_eq!(finding.sentence, "The store is damaged.");
+    assert_eq!(
+        finding.detail.as_deref(),
+        Some(
+            "The store can't be read, so nothing in it can be used.\nIf you have no backup, move it aside. The vault then starts with an empty one."
+        )
+    );
+    assert_eq!(
+        finding.commands.as_deref().unwrap(),
+        [
+            "ck module stop vault",
+            "mv ~/.local/share/cortexkit/vault/store.db ~/.local/share/cortexkit/vault/store.db.damaged",
+            "ck module start vault",
+        ]
+    );
+}
+
+#[test]
+fn missing_or_unreadable_advice_leaves_the_other_member_and_finding_intact() {
+    let mut base = json!({
+        "key":"test/issue", "sentence":"Something is wrong.", "severity":"error", "section":"attention",
+        "id":"issue", "owner":"test", "next":[], "explains_from":false, "fix":null
+    });
+    let decode = |finding: &Value| {
+        let line = line(
+            Mode::Check,
+            1,
+            "finding",
+            json!({"group":"module:test", "finding":finding}),
+        )
+        .unwrap();
+        let Event::Group(group) = line.event else {
+            panic!("expected a group event")
+        };
+        let GroupEvent::Finding(finding) = group.event else {
+            panic!("expected a finding")
+        };
+        assert_eq!(finding.sentence, "Something is wrong.");
+        (finding, line.unreadable_fields)
+    };
+    let (missing, unreadable) = decode(&base);
+    assert!(missing.detail.is_none() && missing.commands.is_none());
+    assert!(unreadable.is_empty());
+
+    base["commands"] = json!(["one"]);
+    for bad in [json!(["words"]), json!("é".repeat(1_001))] {
+        base["detail"] = bad;
+        let (finding, unreadable) = decode(&base);
+        assert_eq!(unreadable, ["finding.detail"]);
+        assert!(finding.detail.is_none());
+        assert_eq!(finding.commands.as_deref().unwrap(), ["one"]);
+    }
+
+    let long = "é".repeat(1_000);
+    base["detail"] = json!(&long);
+    for bad in [
+        json!("one"),
+        json!(["one", false]),
+        json!([]),
+        json!(vec!["x"; 5]),
+    ] {
+        base["commands"] = bad;
+        let (finding, unreadable) = decode(&base);
+        assert_eq!(unreadable, ["finding.commands"]);
+        assert!(finding.commands.is_none());
+        assert_eq!(finding.detail.as_deref(), Some(long.as_str()));
+    }
+
+    base["next"] = json!([{"label": "Keep the labelled command", "command": "one"}]);
+    base["commands"] = json!(["one", "one ", "two", "one"]);
+    let (finding, unreadable) = decode(&base);
+    assert!(unreadable.is_empty());
+    assert_eq!(finding.commands.as_deref().unwrap(), ["one ", "two"]);
+    assert_eq!(finding.next.unwrap()[0].label, "Keep the labelled command");
+}
+
+#[test]
 fn malformed_lines_keep_their_sequence_and_do_not_hide_later_groups() {
     let mut state = CheckState::default();
     state.apply(line(

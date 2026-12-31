@@ -8,7 +8,7 @@ use alfonso_core::panes::ask_dialog::approval::media;
 use alfonso_core::wire::consent::{Card, Spending};
 use rune::{El, col, row};
 
-use super::BODY;
+use super::{BODY, BODY_LINE};
 use crate::icons;
 use crate::state::App;
 use crate::ui::scale::{S4, S6};
@@ -34,24 +34,13 @@ pub(super) fn project_name(s: &App, id: &str) -> Option<String> {
         .filter(|name| !name.is_empty())
 }
 
-/// The sign-in a card names, by its vault id, from the vault's list as
-/// Settings last read it.
-pub(super) fn sign_in_name(s: &App, id: &str) -> Option<String> {
-    let (_, every) =
-        alfonso_core::panes::spending::sign_ins(s.data.settings.credential_keys.list()?);
-    every
-        .into_iter()
-        .find(|row| row.id == id)
-        .map(|row| row.name)
-}
-
 /// Spending Tracker names the requesting Fonso in the quote's scope,
 /// not in the usual asker field.
 pub(super) fn media_agent<'a>(s: &'a App, card: &Card) -> Option<&'a Agent> {
     s.model.agent(media::scope(card)?.agent_id.as_deref()?)
 }
 
-pub(super) fn media_quote(s: &App, card: &Card) -> Option<media::Quote> {
+pub(super) fn media_quote(s: &App, card: &Card, local_sign_in: bool) -> Option<media::Quote> {
     media::show(media::scope(card)?, |what, id| match what {
         "alfonso" => s.model.agent(id).map(|agent| agent.name.clone()),
         "project" => project_name(s, id),
@@ -65,13 +54,18 @@ pub(super) fn media_quote(s: &App, card: &Card) -> Option<media::Quote> {
             .iter()
             .find(|space| space.workspace_id.as_deref() == Some(id))
             .map(|space| space.name.trim().to_owned()),
-        "sign_in" => sign_in_name(s, id),
+        "sign_in" if local_sign_in => s.data.sign_in_name(id),
         _ => None,
     })
 }
 
 /// The card's own lines, before its question; none on other cards.
-pub(super) fn lines(s: &App, card: Option<&Card>) -> Option<El> {
+pub(super) fn lines(
+    s: &App,
+    card: Option<&Card>,
+    local_sign_in: bool,
+    reserve_sign_in: bool,
+) -> Option<El> {
     let scope = card.and_then(|card| card.spend_scope.as_ref())?;
     let p = &s.palette;
     let mut lines = Vec::new();
@@ -90,32 +84,38 @@ pub(super) fn lines(s: &App, card: Option<&Card>) -> Option<El> {
                 .child(words(s, &agent.name)),
         );
     }
+    let mut reserve = false;
     let named = match &scope.kind {
         Spending::Limit(limit) if limit == "project" => scope
             .project_id
             .as_deref()
             .and_then(|id| project_name(s, id))
             .map(|name| (&icons::FOLDER, name)),
-        Spending::Limit(limit) if limit == "sign_in" => scope
+        Spending::Limit(limit) if limit == "sign_in" && local_sign_in => scope
             .credential_id
             .as_deref()
-            .and_then(|id| sign_in_name(s, id))
+            .filter(|id| !id.is_empty())
+            .and_then(|id| {
+                reserve = reserve_sign_in;
+                s.data.sign_in_name(id)
+            })
             .map(|name| (&icons::KEY_ROUND, name)),
         _ => None,
     };
     if let Some((glyph, name)) = named {
         super::spoken::line(&name);
-        lines.push(
-            row()
-                .key("approval-spend-limit")
-                .min_w(0.)
-                .gap(S6)
-                .center_y()
-                .role("text")
-                .label(name.clone())
-                .child(icon(glyph, 14., p.ink_3))
-                .child(words(s, &name)),
-        );
+        let line = row()
+            .key("approval-spend-limit")
+            .min_w(0.)
+            .gap(S6)
+            .center_y()
+            .role("text")
+            .label(name.clone())
+            .child(icon(glyph, 14., p.ink_3))
+            .child(words(s, &name));
+        lines.push(if reserve { line.h(BODY_LINE) } else { line });
+    } else if reserve {
+        lines.push(row().key("approval-spend-limit").h(BODY_LINE));
     }
     (!lines.is_empty()).then(|| col().min_w(0.).gap(S4).children(lines))
 }

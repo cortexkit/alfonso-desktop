@@ -109,13 +109,18 @@ pub(super) fn drew_code(s: &InWindow, pane: u64, id: &str, under: &UnderCode) ->
 }
 
 /// What the person saw under that code, for the key of "They match".
-pub(super) fn drawn_code(s: &App, window: WindowId, pane: u64, id: &str) -> UnderCode {
+/// A changed note that hasn't been painted yet isn't the same as no note.
+pub(super) fn drawn_code(s: &App, window: WindowId, pane: u64, id: &str) -> Option<UnderCode> {
     drawn(s, window, pane, |drawing| {
-        let (computer, under) = drawing.code.as_ref()?;
-        (computer == id && drawing.under_code.painted()).then(|| under.clone())
+        if drawing.under_code.revision != 0 && !drawing.under_code.painted() {
+            return None;
+        }
+        match &drawing.code {
+            Some((computer, under)) => (computer == id).then(|| under.clone()),
+            None => Some(UnderCode::default()),
+        }
     })
     .flatten()
-    .unwrap_or_default()
 }
 
 /// Under a computer's facts: the computer it was paired through.

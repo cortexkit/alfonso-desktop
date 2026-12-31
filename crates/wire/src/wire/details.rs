@@ -2167,7 +2167,7 @@ mod tests {
         failing.begin_asks_more("a");
         let wait = failing.apply_asks_more(
             "a",
-            Err(("Agent Coordination isn't running.".into(), false)),
+            Err(("Agent Coordination isn’t running.".into(), false)),
         );
         assert!(wait.is_some());
         assert_eq!(failing.asks_more_request("a"), None, "a failed page waits");

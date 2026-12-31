@@ -482,11 +482,11 @@ fn a_new_request_under_the_same_id_shows_nothing_of_the_earlier_ones_unconfirmed
     w.rt.update(|s, _| {
         list_reply(s, Some(A), &list_of(&renewed));
     });
-    w.until("the earlier request's review closed", |s| {
+    w.until("the earlier request’s review closed", |s| {
         opened_serial(s) == 0
     });
     w.open(ID);
-    w.until("the new request's review", |s| drawn(s).is_some());
+    w.until("the new request’s review", |s| drawn(s).is_some());
     for _ in 0..5 {
         w.rt.frame(0.);
     }
@@ -506,7 +506,9 @@ fn a_new_request_under_the_same_id_shows_nothing_of_the_earlier_ones_unconfirmed
     assert_eq!(answers(&a), vec![decline_params()], "nothing is sent");
 
     w.list(Some(A), &[ID]);
-    w.until("the new request's review closed", |s| opened_serial(s) == 0);
+    w.until("the new request’s review closed", |s| {
+        opened_serial(s) == 0
+    });
     w.open(ID);
     let again = offered(&mut w);
     assert_ne!(again.token, earlier.token);

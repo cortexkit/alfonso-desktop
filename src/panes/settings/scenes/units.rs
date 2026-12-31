@@ -80,7 +80,7 @@ fn schema(marked: bool) -> Schema {
                         "launch_handshake_deadline_ms": time_limit(
                             marked,
                             "Browser start time limit",
-                            "How long the browser may take to start, including the system's first check of its signature.",
+                            "How long the browser may take to start, including the system’s first check of its signature.",
                             30_000,
                         ),
                         "termination_grace_period_ms": time_limit(

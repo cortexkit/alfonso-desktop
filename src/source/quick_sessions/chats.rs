@@ -292,6 +292,8 @@ pub(crate) struct Chats {
     speech: Vec<(u64, Settled)>,
     #[cfg(test)]
     settled: Vec<Settled>,
+    #[cfg(test)]
+    pub(crate) take_back_answers: Vec<Vec<String>>,
     /// The ids a test's messages and stops go out under, in order, in place
     /// of fresh ones, so what goes out can be compared with a recording.
     #[cfg(test)]

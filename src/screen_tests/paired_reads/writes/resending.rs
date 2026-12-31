@@ -5,6 +5,7 @@ use alfonso_core::wire::outbox::{CHAT_CHANGED_SINCE, MOVED_SINCE, SavedMessage, 
 use alfonso_core::wire::unsent::{CLOSED_WHILE_SENDING, COULDNT_BE_SENT};
 
 use super::*;
+use crate::state::chat_unsent::Onward;
 
 fn asleep() -> Arc<Recorder> {
     let computer = computer(&[&focus_agent()]);
@@ -108,6 +109,29 @@ fn a_waiting_message_goes_over_a_new_link_to_the_same_computer() {
         crate::gate::take_authorized().is_empty(),
         "the app's own try passed for a press"
     );
+}
+
+/// The first try after a reconnect can come before the new link has listed the
+/// chats. Who runs them isn't known then, which is no reason to give up.
+#[test]
+fn a_new_link_that_hasnt_listed_the_chats_keeps_the_message_waiting() {
+    let before = asleep();
+    let mut w = linked(&before);
+    sent_to_sleep(&mut w, &before);
+    let home = remote_home(&w.agent);
+    let agent = w.agent.clone();
+    hold_at(&mut w, AT_THE_WORKSHOP, &awake());
+    let link = message(&w.rt).unwrap().binding;
+    w.until("the new link", |rt| {
+        rt.state.data.chat_at(&agent).place.number() != link
+            && rt.state.data.chat_of(&agent) == Some(home.clone())
+    });
+    w.rt.update(|s, _| {
+        s.data.sessions_unanswered(&agent);
+        let sent = s.data.outbox.sent.last().unwrap().clone();
+        assert_eq!(s.data.chat_of(&agent), Some(home.clone()));
+        assert!(matches!(s.data.onward(&sent), Onward::Unknown));
+    });
 }
 
 #[test]

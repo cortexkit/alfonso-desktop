@@ -21,7 +21,7 @@ use crate::state::{App, WindowId};
 /// The card's sheet for window `which`, before its rows are settled.
 #[allow(
     clippy::too_many_arguments,
-    reason = "the sheet's own inputs, named once"
+    reason = "the sheet’s own inputs, named once"
 )]
 pub(super) fn sheet_for<'a>(
     s: &'a App,

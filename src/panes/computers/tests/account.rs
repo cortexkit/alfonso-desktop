@@ -95,6 +95,42 @@ fn sign_in_can_only_send_through_the_input_gate() {
     assert!(labelled(&rt, "Join your account").is_some());
 }
 
+/// "Sign in…" on another page, such as Backup & Restore.
+#[test]
+fn a_sign_in_from_elsewhere_shows_the_ways_at_once_and_sends_nothing() {
+    use crate::area::{Computers, Go, go};
+
+    let account = || Go::Computers {
+        on: Computers::Account,
+    };
+    let mut rt = account_window(RuntimeState::NotJoined { reason: None });
+    rt.update(|s, tx| {
+        *s.windows.first_mut().gate = Gate::settled(crate::gate::now(s));
+        s.press_view(crate::views::place_key("Fleet"), tx);
+    });
+    settle(&mut rt, 3);
+    assert!(labelled(&rt, "Passkey").is_none());
+    rt.update(|s, tx| go(s, account(), tx));
+    settle(&mut rt, 4);
+    assert!(labelled(&rt, "Passkey").is_some());
+    let pane = pane_id(&rt);
+    assert!(has_keyboard(&rt, &pane_key(pane)));
+    assert!(rt.state.panes.computers.account.requests.is_empty());
+    press(&mut rt, Key::Text("5".into()));
+    assert_eq!(
+        rt.state.panes.computers.account.requests,
+        [Action::Way(Way::Passkey)]
+    );
+    // A second "Sign in…" leaves the sign-in that is under way as it is.
+    rt.update(|s, tx| go(s, account(), tx));
+    settle(&mut rt, 4);
+    assert_eq!(rt.state.panes.computers.account.requests.len(), 1);
+    assert_ne!(
+        super::super::desktop::joining(&rt.state),
+        Some(Joining::Choosing)
+    );
+}
+
 #[test]
 fn sign_in_about_links_take_pointer_and_keyboard_without_sending_sign_in() {
     use crate::panes::document::outside::Action::Web;
@@ -202,6 +238,16 @@ fn trying_again_with_an_email_has_the_address_typed_before() {
             assert!(labelled(&rt, "Try again").is_some());
         }
     }
+    // The old address is selected, so another one takes its place.
+    rt.ime(rune::Ime::Commit("other@example.test".into()));
+    rt.frame(0.);
+    assert!(!holds(&rt));
+    let shows = |words: &str| {
+        rt.elements()
+            .iter()
+            .any(|e| e.text.as_deref() == Some(words))
+    };
+    assert!(shows("other@example.test"));
 }
 
 /// The card stands below every computer and phone, so on a small window its
@@ -278,7 +324,7 @@ fn leave_needs_the_full_hold_and_sends_only_once() {
 }
 
 const MAY_BE_LISTED: &str =
-    "This app may still be in your account's list of devices. You can remove it there.";
+    "This app may still be in your account’s list of devices. You can remove it there.";
 
 fn joined() -> RuntimeState {
     RuntimeState::Joined {
@@ -310,9 +356,12 @@ fn only_an_unsure_leave_says_the_account_may_still_list_the_app_until_it_joins_a
         }
         let words = top_of(
             &rt,
-            "Join your account to see the ones on your other computers too.",
+            "Join your account to see the chats, permissions and settings of your other computers too.",
         );
-        assert!(words < top_of(&rt, MAY_BE_LISTED), "the line stands below");
+        assert!(
+            words.unwrap() < top_of(&rt, MAY_BE_LISTED).unwrap(),
+            "the line stands below"
+        );
         // A second leave, to finish one that stopped halfway, has nothing
         // left to ask with and learns nothing new.
         leave(&mut rt, LeaveEnd::NotAsked);
@@ -1242,6 +1291,40 @@ mod address_has_account {
     }
 }
 
+/// A computer that said it takes no apps from this one isn't offered: the
+/// press would only be refused. Its row says what changes that.
+#[test]
+fn a_computer_that_takes_no_apps_says_so_before_the_press() {
+    let mut rt = window_of((1280., 900.));
+    rt.update(|s, _| super::desktop::scenes::moved_to_birch(s));
+    settle(&mut rt, 3);
+    assert!(labelled(&rt, "Pair this app").is_some());
+    let said = |rt: &mut Runtime<App>, takes: Option<Vec<String>>| {
+        rt.update(|s, _| {
+            let inventory = s.data.computers.inventory.as_mut().unwrap();
+            for device in &mut inventory.devices {
+                device.lets_us_add = takes.clone();
+            }
+        });
+        settle(rt, 3);
+    };
+    said(&mut rt, Some(vec!["phone".into()]));
+    assert!(labelled(&rt, "Pair this app").is_none());
+    let how = rt.elements().into_iter().any(|e| {
+        !e.exiting
+            && e.text.is_some_and(|text| {
+                text.starts_with("This app isn’t paired with Birch")
+                    && text.contains("Birch doesn’t let ")
+                    && text.contains("On Birch, turn on “Add desktop apps” for ")
+            })
+    });
+    assert!(how, "the row says what to change, and where");
+    said(&mut rt, Some(vec!["phone".into(), "app".into()]));
+    assert!(labelled(&rt, "Pair this app").is_some());
+    said(&mut rt, None);
+    assert!(labelled(&rt, "Pair this app").is_some(), "not known");
+}
+
 /// Whoever comes from the chat of a Fonso that moved to that computer finds
 /// what this app needs right under the row's head, over everything else.
 #[test]
@@ -1258,7 +1341,7 @@ fn what_this_app_needs_stands_first_in_a_paired_computers_row() {
             found.unwrap_or_else(|| panic!("{words:?} is drawn")).rect
         };
         let needs =
-            at("This app isn't paired with Birch, so it can't show its chats and approvals.");
+            at("This app isn’t paired with Birch, so it can’t show its chats and approvals.");
         let button = at("Pair this app");
         let middle = |[_, y, _, h]: [f32; 4]| y + h / 2.;
         assert!((middle(needs) - middle(button)).abs() < 1., "one line");

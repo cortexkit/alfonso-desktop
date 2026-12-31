@@ -112,7 +112,7 @@ impl LocalSlash {
 
     pub fn detail(self) -> &'static str {
         match self {
-            Self::Context => "What this chat's Fonso has in mind, and its notes",
+            Self::Context => "What this chat’s Fonso has in mind, and its notes",
             Self::Dreamer => "Nightly upkeep of this project, and Run now",
             Self::Unknown => "",
         }
@@ -775,7 +775,7 @@ pub const RETRY_HINT: &str = "Try again";
 
 /// The run was sent, or goes on after its answer, whether the sheet stays
 /// open or not.
-pub const KEEPS_GOING: &str = "Closing this doesn't stop it.";
+pub const KEEPS_GOING: &str = "Closing this doesn’t stop it.";
 
 /// The explanation and control at the bottom of the sheet.
 pub struct Footer<'a> {

@@ -315,6 +315,7 @@ fn lines(s: &App, opened: &Opened, name: &str, window: WindowId) -> Vec<Line> {
     if list.empty.is_some() {
         lines.push(Line::Text(format!("{name} has no permissions yet.")));
     } else if !query.is_empty()
+        && !list.catalog_incomplete
         && !lines
             .iter()
             .any(|line| matches!(line, Line::Permission(..) | Line::Workers(_)))

@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use super::*;
 
 const NAME: &str = "ada-example/bakery-orders";
-const NOT_HEARD: &str = "Your Fonsos don't hear about issues and pull requests here yet.";
+const NOT_HEARD: &str = "Your Fonsos don’t hear about issues and pull requests here yet.";
 
 macro_rules! recorded_reply {
     ($name:literal) => {
@@ -79,7 +79,7 @@ fn connect_github_distinguishes_an_ended_account_from_an_unchosen_repository() {
     answer(&mut rt, &sample, 0);
     assert!(shows(
         &rt,
-        "CortexKit's GitHub app is no longer connected to ada-example, because you are no longer an administrator there. An administrator of ada-example can connect it."
+        "CortexKit’s GitHub app is no longer connected to ada-example, because you are no longer an administrator there. An administrator of ada-example can connect it."
     ));
     assert!(!shows(&rt, "Choose repositories…"));
     let mut rt = project_page(CONNECTED);

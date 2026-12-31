@@ -122,6 +122,8 @@ pub(super) fn page(s: &InWindow, pane: u64) -> El {
     if let Some(page) = &own(s, s.id()).replacement {
         return page.draw(s, pane);
     }
+    let opening =
+        alfonso_desktop::area::opening_body(s, pane, alfonso_desktop::views::Component::Backup);
     let page = col()
         .key(format!("backup-{pane}"))
         .w_full()
@@ -132,7 +134,27 @@ pub(super) fn page(s: &InWindow, pane: u64) -> El {
         .pt(S24)
         .pb(20.)
         .gap(S16)
-        .child(head(s, pane));
+        .child(head(s, pane, opening.is_none()));
+    if let Some(body) = opening {
+        return page.child(body);
+    }
+    let page = if let Some(damage) = s.data.backup.overview_damage.as_ref() {
+        let has_values = s.data.backup.overview.is_some();
+        let notice =
+            alfonso_desktop::panes::damaged_notice(s, pane, "Backup & Restore", damage, has_values);
+        if !has_values {
+            return page.child(
+                col()
+                    .grow(1.)
+                    .min_h(0.)
+                    .scroll(ScrollSpec::default())
+                    .child(notice),
+            );
+        }
+        page.child(notice)
+    } else {
+        page
+    };
     if let Some(card) = setup::local_card(s, pane) {
         let gone = s
             .data
@@ -247,7 +269,7 @@ pub(super) fn page(s: &InWindow, pane: u64) -> El {
 
 // ---- The head ----
 
-fn head(s: &InWindow, pane: u64) -> El {
+fn head(s: &InWindow, pane: u64, show_answer: bool) -> El {
     let p = &s.palette;
     let held = &s.data.backup;
     let (now, zone) = (s.shown_now(), s.zone());
@@ -304,7 +326,8 @@ fn head(s: &InWindow, pane: u64) -> El {
     } else {
         (line, tone)
     };
-    let show_toggle = super::page_ready(s)
+    let show_toggle = show_answer
+        && super::page_ready(s)
         && unfinished.is_none()
         && held.overview.as_ref().is_some_and(rules::is_on);
     let toggle = &held.toggle;
@@ -344,7 +367,11 @@ fn head(s: &InWindow, pane: u64) -> El {
                 .min_w(0.)
                 .shrink()
                 .gap(S4)
-                .child(words(rules::TITLE, 22., 28., SEMIBOLD, p.ink).role("heading"))
+                .child(
+                    words(rules::TITLE, 22., 28., SEMIBOLD, p.ink)
+                        .key("backup-heading")
+                        .role("heading"),
+                )
                 .child(
                     row()
                         .min_w(0.)
@@ -354,15 +381,25 @@ fn head(s: &InWindow, pane: u64) -> El {
                         .child(
                             el().size(8., 8.)
                                 .radius(4.)
-                                .fill(tone_ink(tone, p))
+                                .fill(if show_answer {
+                                    tone_ink(tone, p)
+                                } else {
+                                    Color::TRANSPARENT
+                                })
                                 .a11y_hidden(),
                         )
                         .child(
-                            words(line, 13., 18., REGULAR, p.ink_2)
-                                .role("status")
-                                .min_w(0.)
-                                .shrink()
-                                .truncate(),
+                            words(
+                                if show_answer { line } else { String::new() },
+                                13.,
+                                18.,
+                                REGULAR,
+                                p.ink_2,
+                            )
+                            .role("status")
+                            .min_w(0.)
+                            .shrink()
+                            .truncate(),
                         ),
                 )
                 .children(refused),

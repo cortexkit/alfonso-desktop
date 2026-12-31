@@ -376,7 +376,7 @@ pub(super) fn draw(
     );
     let title_style = TextStyle::new(22., MEDIUM).lh(28.).family(SERIF);
     let (heading, title) = styled_text(s, opened, CodeSlot::Title, &view.title, title_style, p.ink);
-    let recording = super::spoken::Scope::begin(s, opened, &title);
+    let recording = super::spoken::Scope::begin(s, opened, &title, access::REQUESTER);
     if confirmation::waiting(s, opened) {
         let description =
             recording.finish(s, opened, deadline.as_ref(), record.no_answer.as_deref());

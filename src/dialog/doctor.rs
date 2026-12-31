@@ -27,7 +27,6 @@ pub(crate) use talk::poll as poll_talk;
 pub(crate) use talk::scenes as talk_scenes;
 #[cfg(test)]
 mod tests;
-pub(crate) use fix::poll;
 pub(super) use fix::{close, key_up};
 
 pub(super) fn release_fix_hold(s: &mut App, tx: &mut Tx) {
@@ -49,6 +48,7 @@ pub(crate) enum ReturnTo {
         message: String,
     },
     Notice,
+    PaneNotice(String),
 }
 
 impl ReturnTo {
@@ -63,6 +63,7 @@ impl ReturnTo {
                 crate::ui::focus_when_shown(tx, crate::module_health::DOCTOR_BUTTON);
             }
             Self::Notice => {}
+            Self::PaneNotice(key) => crate::ui::focus_when_shown(tx, key),
         }
     }
 }
@@ -75,6 +76,7 @@ pub struct Opened {
     tab: usize,
     folded_open: [bool; 3],
     cursor: Option<usize>,
+    copied_step: Option<findings::CopiedStep>,
     fix: fix::Controls,
     talk: talk::Fields,
 }
@@ -100,6 +102,7 @@ impl Opened {
             tab: 0,
             folded_open: [false; 3],
             cursor: None,
+            copied_step: None,
             fix: Default::default(),
             talk: Default::default(),
         }
@@ -112,6 +115,20 @@ impl Opened {
     fn context_path(&self) -> Option<&str> {
         self.context_file.as_ref().map(ContextFile::path)
     }
+}
+
+pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
+    let changed = fix::poll(s, tx);
+    let window = tx.window_key();
+    let expired = matches!(
+        &*s.windows.get(window).dialog,
+        Some(super::Dialog::Doctor(opened)) if opened.copied_step.as_ref().is_some_and(|step|
+            crate::shared_clock::now(s, tx).seconds() >= step.until)
+    );
+    if expired && let Some(opened) = active_mut(s, window) {
+        opened.copied_step = None;
+    }
+    changed || expired
 }
 
 const fn fold_slot(fold: Fold) -> usize {
@@ -619,7 +636,16 @@ fn tab(s: &App, opened: &Opened, tx: &mut Tx, narrow: bool, previous: bool) {
                             .into_iter()
                             .for_each(&mut push);
                     }
-                    (0..card.commands.len()).for_each(|j| push(findings::copy_key(i, j)));
+                    for (j, step) in card.steps.iter().enumerate() {
+                        if rules::command_copyable(step) {
+                            push(findings::step_copy_key(i, j));
+                        }
+                    }
+                    for (j, advice) in card.commands.iter().enumerate() {
+                        if rules::command_copyable(&advice.command) {
+                            push(findings::copy_key(i, j));
+                        }
+                    }
                 }
                 FindingRow::Fold(kind) => push(findings::fold_key(*kind).into()),
             }
@@ -748,7 +774,9 @@ pub(super) fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx, narrow: bool) -> bool
                             cancel: Some(_), ..
                         }) => fix::cancel(s, tx),
                         _ if !matches!(outcome, Some(Outcome::Fixed { .. })) => {
-                            if let Some(action) = card.commands.first() {
+                            if let Some(action) = card.commands.first()
+                                && rules::command_copyable(&action.command)
+                            {
                                 crate::panes::document::copy_text(s, action.command.clone(), tx);
                             }
                         }

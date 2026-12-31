@@ -254,7 +254,7 @@ fn an_unreadable_paired_fleet_card_still_declines_unsigned() {
     w.until("the notice in place of the request", |rt| {
         drawn(
             rt,
-            "This approval can't be read here, so it can only be declined.",
+            "This approval can’t be read here, so it can only be declined.",
         )
     });
     assert!(!drawn(&w.rt, "Issued by"), "an issuer was made up");
@@ -1724,7 +1724,7 @@ mod signed_allow {
 
         /// What a list declares while the app answers no fleet card, written
         /// out: such a list hides them.
-        const HIDING: [&str; 22] = [
+        const HIDING: [&str; 23] = [
             "option-group",
             "secret-use-approval",
             "sandbox-escape-approval",
@@ -1744,13 +1744,14 @@ mod signed_allow {
             "served-time",
             "secret-rule-port",
             "folder-choice",
+            "grant-card-batch-64",
             "option-grant",
             "config-plan",
             "config-plan-files",
         ];
 
         /// What it declares while the app answers them, written out.
-        const DECLARING: [&str; 28] = [
+        const DECLARING: [&str; 29] = [
             "option-group",
             "secret-use-approval",
             "sandbox-escape-approval",
@@ -1776,6 +1777,7 @@ mod signed_allow {
             "secret-sign-in",
             "secret-program-input",
             "folder-choice",
+            "grant-card-batch-64",
             "option-grant",
             "config-plan",
             "config-plan-files",

@@ -1609,7 +1609,7 @@ pub(super) mod approve_here {
         notice(&mut rt);
         until(
             &mut rt,
-            "this computer's readiness after the approval",
+            "this computer’s readiness after the approval",
             |rt| top_of(rt, "Waiting for Automations.").is_some(),
         );
         (rt, here)
@@ -1687,7 +1687,7 @@ pub(super) mod approve_here {
         notice(&mut rt);
         until(
             &mut rt,
-            "every computer and this computer's Review\u{2026}",
+            "every computer and this computer’s Review\u{2026}",
             |rt| {
                 rect_of(rt, "catalog-review-computer-2").is_some()
                     && rt.elements().iter().any(|e| {

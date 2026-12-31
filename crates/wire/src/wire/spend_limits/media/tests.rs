@@ -237,7 +237,7 @@ fn a_row_this_app_cannot_read_is_dropped_and_the_others_stand() {
         (
             1,
             |row| row["scope"] = json!("team"),
-            "a scope this app doesn't know",
+            "a scope this app doesn’t know",
         ),
         (1, |row| row["scope"] = json!(null), "scope is not a word"),
         (1, |row| remove(row, "id"), "a project rule names no id"),
@@ -250,7 +250,7 @@ fn a_row_this_app_cannot_read_is_dropped_and_the_others_stand() {
         (
             1,
             |row| row["covers"] = json!("3d"),
-            "a covers this app doesn't know",
+            "a covers this app doesn’t know",
         ),
         (
             1,
@@ -261,13 +261,13 @@ fn a_row_this_app_cannot_read_is_dropped_and_the_others_stand() {
         (
             3,
             |row| row["mode"] = json!("refuse"),
-            "a mode this app doesn't know",
+            "a mode this app doesn’t know",
         ),
         (3, |row| remove(row, "mode"), "no mode"),
         (
             1,
             |row| row["period"] = json!("week"),
-            "a period this app doesn't know",
+            "a period this app doesn’t know",
         ),
         (1, |row| remove(row, "period"), "no period"),
         (1, |row| remove(row, "limit_nanos"), "no limit_nanos"),
@@ -320,29 +320,29 @@ fn a_row_in_the_settings_form_or_an_ordinary_limit_is_the_wrong_layer() {
     let cases: [(Change, &str); 5] = [
         (
             |row| row["covers"] = json!("all"),
-            "covers is in the settings' form, not a report's",
+            "covers is in the settings’ form, not a report’s",
         ),
         (
             |row| {
                 let covers = row.as_object_mut().unwrap().remove("covers").unwrap();
                 row["kind"] = covers;
             },
-            "kind is in the settings' form, not a report's",
+            "kind is in the settings’ form, not a report’s",
         ),
         (
             |row| row["mode"] = json!({"limit": 6, "period": "day"}),
-            "mode is in the settings' form, not a report's",
+            "mode is in the settings’ form, not a report’s",
         ),
         (
             |row| row["scope"] = json!({"workspace": "example-workspace"}),
-            "scope is in the settings' form, not a report's",
+            "scope is in the settings’ form, not a report’s",
         ),
         (
             |row| {
                 remove(row, "limit_nanos");
                 row["limit"] = json!(6);
             },
-            "limit is in the settings' form, not a report's",
+            "limit is in the settings’ form, not a report’s",
         ),
     ];
     for (change, why) in cases {
@@ -389,8 +389,8 @@ fn rows_that_repeat_a_rule_id_or_a_target_and_kind_are_all_dropped() {
     assert_eq!(
         notes,
         [
-            "cannot read media row 3: it repeats another row's rule_id",
-            "cannot read media row 4: it repeats another row's rule_id",
+            "cannot read media row 3: it repeats another row’s rule_id",
+            "cannot read media row 4: it repeats another row’s rule_id",
         ]
     );
     // Two rules for one target and kind.
@@ -415,7 +415,7 @@ fn rows_that_repeat_a_rule_id_or_a_target_and_kind_are_all_dropped() {
         notes,
         [
             "cannot read media row 6: no scope",
-            "cannot read media row 5: it repeats another row's rule_id",
+            "cannot read media row 5: it repeats another row’s rule_id",
         ]
     );
 }

@@ -71,7 +71,7 @@ pub(super) fn chunk(body: &[u8]) -> Result<Chunk, Failure> {
     }
     let bytes = STANDARD
         .decode(raw.bytes.as_bytes())
-        .map_err(|error| Failure::Malformed(format!("a range's base64: {error}")))?;
+        .map_err(|error| Failure::Malformed(format!("a range’s base64: {error}")))?;
     if bytes.len() > CHUNK_MAX {
         return Err(Failure::TooLarge);
     }

@@ -110,6 +110,10 @@ impl Rig {
 
     /// [`Rig::with_service`] in a window `size` points wide and high.
     pub(crate) fn with_service_sized(size: (f32, f32)) -> Self {
+        Self::with_saved_drafts(size, None)
+    }
+
+    pub(crate) fn with_saved_drafts(size: (f32, f32), config: Option<&std::path::Path>) -> Self {
         let wakes = Arc::new(AtomicUsize::new(0));
         let counted = wakes.clone();
         let live = Live::for_avatar_benchmark(Arc::new(move || {
@@ -123,7 +127,19 @@ impl Rig {
         live.queue_for_test(move |data| {
             connection::connection_changed(data, ConnectionState::Restored { epoch });
         });
-        let mut rt = crate::screen_tests::window_of(size);
+        let mut rt = if let Some(config) = config {
+            let config = config.to_owned();
+            let options = crate::state::Options {
+                sample: true,
+                ..Default::default()
+            };
+            let _ = crate::state::OPTIONS.set(options.clone());
+            crate::app()
+                .init(move || App::with_config(options.clone(), Some(&config), false))
+                .headless_runtime(size, rune::Env::new(false, 1.))
+        } else {
+            crate::screen_tests::window_of(size)
+        };
         rt.update(|s, _| {
             s.data.links.stand_in_entries(&[], []);
             *s.live = Some(live);

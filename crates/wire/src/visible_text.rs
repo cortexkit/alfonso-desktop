@@ -24,6 +24,11 @@ pub fn confirmation(value: &str) -> String {
     render(value, control)
 }
 
+/// Show untrusted plain text exactly, except LF when the display allows lines.
+pub fn plain(value: &str, multiline: bool) -> String {
+    render(value, |c| !(shows(c) || multiline && c == '\n'))
+}
+
 fn render(value: &str, escape: impl Fn(char) -> bool) -> String {
     let mut result = String::with_capacity(value.len());
     let mut slashes = 0;
@@ -97,6 +102,16 @@ mod tests {
         assert_eq!(confirmation(r"\u{202E}"), r"\\u{202E}");
         assert_eq!(confirmation("\\\u{202e}"), r"\\\u{202E}");
         assert_eq!(confirmation(r"C:\Users\Ada"), r"C:\Users\Ada");
+    }
+
+    #[test]
+    fn doctor_detail_may_keep_line_feeds_but_not_other_invisible_characters() {
+        assert_eq!(
+            plain("a\n\t\u{200b}\u{202e}", true),
+            "a\n\\u{0009}\\u{200B}\\u{202E}"
+        );
+        assert_eq!(plain("a\nb", false), r"a\u{000A}b");
+        assert_eq!(plain(r"\u{202E}", false), r"\\u{202E}");
     }
 
     #[test]

@@ -143,6 +143,7 @@ pub struct State {
     pub home_computer_id: Option<String>,
     pub computer_id: Option<String>,
     pub permission: Option<String>,
+    pub permission_state: Option<String>,
     #[serde(default)]
     pub checks_less_often: bool,
 }

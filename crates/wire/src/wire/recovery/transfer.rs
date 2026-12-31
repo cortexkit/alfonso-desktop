@@ -162,11 +162,18 @@ pub struct Refusal {
     pub prompt_shown: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub retry_at_ms: Option<i64>,
+    /// Why this computer's check ended without a yes, from Credential Vault
+    /// 0.13.0 on: `backoff` when it asked a moment ago and so didn't ask again.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// With `backoff`: how long until it asks again.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retry_after_ms: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Failure {
-    Refused(Refusal),
+    Refused(Box<Refusal>),
     Call(CallFailure),
 }
 
@@ -205,7 +212,7 @@ fn decode<T: serde::de::DeserializeOwned>(reply: Result<&[u8], &CallError>) -> R
         }) => Ok(value),
         Ok(Envelope {
             result: Body::Refused { error },
-        }) => Err(Failure::Refused(error)),
+        }) => Err(Failure::Refused(Box::new(error))),
         Err(_) => Err(Failure::Call(CallFailure::Unreadable)),
     }
 }

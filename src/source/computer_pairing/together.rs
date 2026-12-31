@@ -43,6 +43,7 @@ struct Going {
     /// The connection to the daemon the person's yes is given on.
     epoch: Option<u64>,
     also_pairs: Vec<alfonso_core::wire::pairing::AlsoPair>,
+    take_place_of: Option<String>,
     /// The deadline the poll was last asked to run at.
     woken: Option<Instant>,
 }
@@ -74,6 +75,7 @@ impl Held {
             request_id: String::new(),
             epoch: None,
             also_pairs: Vec::new(),
+            take_place_of: None,
             woken: None,
         });
     }
@@ -86,6 +88,7 @@ pub(super) fn start(
     window: u64,
     along: Along,
     also_pairs: Vec<alfonso_core::wire::pairing::AlsoPair>,
+    take_place_of: Option<String>,
 ) {
     let Some(session) = s.data.computer_pairing.session.as_ref() else {
         return;
@@ -98,6 +101,7 @@ pub(super) fn start(
         request_id: alfonso_fed::batch::request_id(),
         epoch: s.data.sign_ins_transport_epoch,
         also_pairs,
+        take_place_of,
         woken: None,
     });
     let next = run(s, first);
@@ -320,12 +324,20 @@ fn run(s: &mut App, action: Action) -> Option<Event> {
             }
             s.data.approval_keys.make_for_pairing();
         }
-        Action::Confirm(allows) => {
-            if !super::still_matches(s, window, &going.also_pairs) {
+        Action::Confirm(mut allows) => {
+            // Preparing this app's keys or falling back without the app can
+            // take time. Neither can replace a pairing the person didn't see.
+            if !super::still_matches(s, window, &going.also_pairs, going.take_place_of.as_deref()) {
                 let generation = s.data.computer_pairing.generation();
-                answered(&mut s.data, generation, Ok(()), false);
+                s.data.computer_pairing.change(generation, |session| {
+                    if session.window == Some(window) {
+                        session.sending = false;
+                        session.confirming = false;
+                    }
+                });
                 return Some(Event::Stopped);
             }
+            allows.take_place_of = going.take_place_of.clone();
             answer(s, window, true, allows);
         }
         Action::NotSent => {

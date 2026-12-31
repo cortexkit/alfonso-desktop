@@ -739,6 +739,14 @@ impl Listing {
         if !self.active {
             return false;
         }
+        // A watch that comes back can report repaired data. Keep the
+        // refusal visible until a fresh first page answers.
+        if self.stopped && matches!(self.failure, Some(Failure::Damaged(_))) {
+            self.stopped = false;
+            self.epoch += 1;
+            self.restart_at_top();
+            return true;
+        }
         if self.computers == Computers::All {
             if self.stopped {
                 return false;
@@ -839,6 +847,9 @@ impl Listing {
     pub fn next_scoped_read(&mut self) -> Option<ScopedRead> {
         if !self.active || self.stopped {
             return None;
+        }
+        if matches!(self.failure, Some(Failure::Damaged(_))) {
+            return self.head_page();
         }
         self.head_page().or_else(|| self.tail_page()).or_else(|| {
             if self.computers == Computers::This {

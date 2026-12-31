@@ -95,20 +95,22 @@ impl Change {
 impl Opened {
     /// An answer to the open approval goes out.
     pub(super) fn answer_starts(&mut self) {
-        self.spoken_answer = self.approval_sending.and_then(|(row, round)| {
-            let held = self.approval_card.borrow();
-            let command = held.as_ref().and_then(|card| card.sandbox_escape.as_ref());
-            let label = if let Some(command) = command {
+        self.approval_check_refusal = None;
+        self.settings_sent = None;
+        self.exchange.start(true);
+        self.change.answer = Answer::OnItsWay;
+    }
+
+    pub(super) fn answer_label(&self) -> Option<(u64, String)> {
+        let (row, round) = self.approval_sending?;
+        let card = self.approval_card.borrow();
+        let label =
+            if let Some(command) = card.as_ref().and_then(|card| card.sandbox_escape.as_ref()) {
                 command.choices().get(row)?.label()
             } else {
                 &self.taken.options.get(row)?.label
             };
-            Some((round, label.to_owned()))
-        });
-        self.settings_sent = None;
-        self.spoken_wait.set(false);
-        self.exchange.start(true);
-        self.change.answer = Answer::OnItsWay;
+        Some((round, label.to_owned()))
     }
 }
 

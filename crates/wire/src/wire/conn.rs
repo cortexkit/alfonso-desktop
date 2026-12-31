@@ -457,6 +457,11 @@ pub trait PairedLink: Send + Sync {
         None
     }
 
+    /// Which restore review operations the paired computer offers on this link.
+    fn automation_restore_catalog(&self) -> Option<Box<dyn PairedCatalogWatch>> {
+        None
+    }
+
     fn call(
         &self,
         module: &'static str,
@@ -674,9 +679,9 @@ impl fmt::Display for PairedFailure {
             Self::Restoring => "paired computer is being restored",
             Self::CannotBeReached => "paired computer is not reachable",
             Self::AnswerGone => "the change ran on the other computer, but its answer is missing",
-            Self::ReadNotShared => "paired computer's catalog doesn't share this read",
+            Self::ReadNotShared => "paired computer’s catalog doesn’t share this read",
             Self::PermissionsNotShared => {
-                "paired computer doesn't share the list of its permissions or their removal"
+                "paired computer doesn’t share the list of its permissions or their removal"
             }
             Self::AppTooOld => "this app is too old for the paired computer",
             Self::ComputerTooOld => "paired computer is too old for this app",

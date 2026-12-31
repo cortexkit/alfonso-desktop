@@ -81,7 +81,14 @@ impl Guide {
     }
 
     pub fn draggable(self, permission: PermissionSetupPermission) -> bool {
-        self == Self::List && takes_file(permission)
+        match self {
+            Self::List => takes_file(permission),
+            // The list takes no file, but the window that its + opens does.
+            // The app is in a folder that Finder hides, so nobody would find
+            // it there.
+            Self::MailFolders | Self::MessageFolders => true,
+            Self::Listed | Self::Control | Self::Monitoring => false,
+        }
     }
 
     pub fn size(self) -> (f64, f64) {
@@ -96,17 +103,17 @@ impl Guide {
     pub fn steps(self) -> &'static [&'static str] {
         match self {
             Self::List | Self::Listed => &[],
+            // macOS puts the app on this list only once somebody adds it, and
+            // the folder window opens with all of Library chosen.
             Self::MailFolders => &[
-                "In Files & Folders, select the app above. If it’s missing, press + to add it.",
-                "Under Access to Protected Folders, press +. Press ⇧⌘G and enter ~/Library/Mail.",
-                "The app can read, change and delete files in this folder. To allow this, press Continue, then Allow.",
-                "Optional: add ~/Library/Accounts to show account names and addresses.",
+                "Press +, drag the app above into the window that opens, then press Add. If the app is in the list already, press the small i beside it.",
+                "Press + again. In the second column, scroll down to Mail and choose it. Don’t leave Library chosen.",
+                "Press Continue, then Allow, and enter your Mac’s password. The app can then read, change and delete files in this folder.",
             ],
             Self::MessageFolders => &[
-                "In Files & Folders, select the app above. If it’s missing, press + to add it.",
-                "Under Access to Protected Folders, press +. Press ⇧⌘G and enter ~/Library/Messages.",
-                "The app can read, change and delete files in this folder. To allow this, press Continue, then Allow.",
-                "Optional: add ~/Library/Application Support/AddressBook to show contact names.",
+                "Press +, drag the app above into the window that opens, then press Add. If the app is in the list already, press the small i beside it.",
+                "Press + again. In the second column, scroll down to Messages and choose it. Don’t leave Library chosen.",
+                "Press Continue, then Allow, and enter your Mac’s password. The app can then read, change and delete files in this folder.",
             ],
             Self::Monitoring => &[
                 "In Input Monitoring, switch on the app shown above.",
@@ -166,7 +173,9 @@ pub fn when_missing(
 
 /// What a screen reader says for the program's tile.
 pub fn tile_label(name: &str, permission: PermissionSetupPermission, guide: Guide) -> String {
-    if guide.draggable(permission) {
+    if matches!(guide, Guide::MailFolders | Guide::MessageFolders) {
+        format!("{name}. Drag into the window that + opens, or press to show in Finder.")
+    } else if guide.draggable(permission) {
         format!("{name}. Drag into the list, or press to show in Finder.")
     } else {
         format!("{name}. Press to show in Finder.")
@@ -236,6 +245,9 @@ pub fn list_address(permission: PermissionSetupPermission) -> &'static str {
 pub const LOCAL_NETWORK: &str =
     "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_LocalNetwork";
 
+pub const AUTOMATION: &str =
+    "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_Automation";
+
 /// A rectangle on the desktop.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Rect {
@@ -291,12 +303,23 @@ pub fn holds_the_lists(layer: i64, frame: Rect) -> bool {
 const BESIDE: f64 = 12.;
 /// The room between the card and the edge of the screen.
 const INSET: f64 = 8.;
+/// How far left of System Settings' window and above it the card for an app's
+/// folders stands, as measured on macOS 27.3. The window in which the app is
+/// chosen then lies under nearly all of the tile, so a hand that rests on the
+/// tile at the start of the drag rests over System Settings: macOS brings the
+/// app forward whose window a drag rests over. The card covers neither "+" nor
+/// the column with the folder to choose.
+const FOLDERS_LEFT: f64 = 179.;
+const FOLDERS_ABOVE: f64 = 12.;
 
 /// Where the card's top left corner goes: beside `settings`, the window of
 /// System Settings, on the screen that shows most of it. Right of it where
 /// there is room, else left of it. Where neither side has room the card
-/// stands at the screen's left edge, over the window's list of pages, so that
-/// the switches at the right of the open list stay in reach.
+/// stands in the screen's upper left corner, over the window's list of pages:
+/// the switches at the right of the open list stay in reach, and so does the
+/// "+" at the lower left of the window that macOS opens for an app's folders.
+/// The guides for an app's folders have a place of their own (`FOLDERS_LEFT`),
+/// and that same corner where the screen has no room for it.
 ///
 /// With no such window it stands at the left edge of the screen at `home` in
 /// `screens`, the one the app is on. `None` only when there is no screen.
@@ -319,18 +342,26 @@ pub fn place(
         let y = room.y + (room.height - height) / 2.;
         return Some((room.x + INSET, y));
     };
+    let lowest = room.bottom() - height - INSET;
+    if matches!(guide, Guide::MailFolders | Guide::MessageFolders) {
+        let x = frame.x - FOLDERS_LEFT;
+        if x < room.x + INSET {
+            return Some((room.x + INSET, room.y + INSET));
+        }
+        let y = (frame.y - FOLDERS_ABOVE).max(room.y + INSET).min(lowest);
+        return Some((x, y));
+    }
     let needed = width + BESIDE + INSET;
     let x = if room.right() - frame.right() >= needed {
         frame.right() + BESIDE
     } else if frame.x - room.x >= needed {
         frame.x - width - BESIDE
     } else {
-        room.x + INSET
+        return Some((room.x + INSET, room.y + INSET));
     };
     // Its middle stands about where the open list starts: a third of the way
     // down the window, and no further than 240 points in a tall one.
     let middle = frame.y + (frame.height * 0.35).min(240.);
-    let lowest = room.bottom() - height - INSET;
     let y = (middle - height / 2.).max(room.y + INSET).min(lowest);
     Some((x, y))
 }
@@ -577,10 +608,40 @@ mod tests {
                 "{card:?} covers the switches of {frame:?}"
             );
         }
+        // The window for an app's folders has its "+" 445 points down and 338
+        // to the right on such a screen, as measured on macOS 27.3.
+        let small = screen(0., 0., 1024., 768.);
+        let frame = Rect::new(142., 57., 741., 625.);
+        for guide in [Guide::MailFolders, Guide::MessageFolders] {
+            let (_, y) = super::place(Some(frame), &[small], 0, guide).unwrap();
+            assert!(y + guide.size().1 <= 430., "{guide:?} covers the +");
+        }
         // A window hanging far below the screen's edge.
         let low = Rect::new(0., 650., 735., 800.);
         let card = card(place(Some(low), &[screen(0., 0., 1728., 800.)], 0).unwrap());
         assert_eq!(card.bottom(), 720. - INSET);
+    }
+
+    /// Measured on macOS 27.3.1 on a screen 1280 points wide: System Settings
+    /// at (270, 102), its window for choosing an app from 128 points on, the
+    /// first "+" at 534 and the second one from 415.
+    #[test]
+    fn the_card_for_an_apps_folders_lies_over_the_window_that_takes_the_app() {
+        let display = screen(0., 0., 1280., 960.);
+        let frame = Rect::new(270., 102., 741., 625.);
+        for guide in [Guide::MailFolders, Guide::MessageFolders] {
+            let (x, y) = super::place(Some(frame), &[display], 0, guide).unwrap();
+            assert_eq!((x, y), (91., 90.), "{guide:?}");
+            assert!(x + guide.size().0 < 415., "{guide:?} covers a +");
+            // On a large screen the same place, not beside the window.
+            let large = screen(0., 0., 2560., 1440.);
+            let (x, y) = super::place(Some(frame), &[large], 0, guide).unwrap();
+            assert_eq!((x, y), (91., 90.), "{guide:?}");
+            // Hanging over the screen's lower edge.
+            let low = Rect::new(270., 700., 741., 625.);
+            let (_, y) = super::place(Some(low), &[display], 0, guide).unwrap();
+            assert_eq!(y + guide.size().1, display.room.bottom() - INSET);
+        }
     }
 
     #[test]

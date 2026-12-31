@@ -1,8 +1,9 @@
+use crate::wire::permission_setup::mail::Answer as PermissionAnswer;
 use crate::{clock::Zone, times};
 
 use super::{
-    AccessLimit, Address, Assignment, Availability, Change, Conflict, Limit, Prepared, Refusal,
-    Rule, SignIn, Source, Status, Unreachable, Waiting, WaitingFor,
+    AccessLimit, Address, Assignment, Availability, Change, Conflict, Limit, PermissionState,
+    Prepared, Refusal, Rule, SignIn, Source, Status, Unreachable, Waiting, WaitingFor,
 };
 
 pub const MAIL: &str = "Mail";
@@ -129,7 +130,8 @@ pub enum Action {
     SignIn { credential: String, address: String },
     ReconnectGmail { address: String },
     Open(Source),
-    Permissions,
+    AskAutomation,
+    OpenAutomationSettings,
 }
 
 impl Action {
@@ -138,7 +140,8 @@ impl Action {
             Self::SignIn { .. } => "Sign in…",
             Self::ReconnectGmail { .. } => "Connect Gmail again…",
             Self::Open(source) => source.open(),
-            Self::Permissions => "Open Settings…",
+            Self::AskAutomation => "Turn on…",
+            Self::OpenAutomationSettings => "Open System Settings…",
         }
     }
 }
@@ -196,6 +199,16 @@ impl Assignment {
     }
 
     pub fn row(&self, name: &str, limit: &Limit, clock: Clock) -> RowWords {
+        self.row_with_permission(name, limit, clock, None)
+    }
+
+    pub fn row_with_permission(
+        &self,
+        name: &str,
+        limit: &Limit,
+        clock: Clock,
+        permission: Option<PermissionAnswer>,
+    ) -> RowWords {
         let computer = &self.mailbox.computer.name;
         let address = &self.mailbox.address;
         let source = self.mailbox.source;
@@ -239,6 +252,14 @@ impl Assignment {
                     SignIn::Copy(on) => {
                         format!("Google wants you to sign in again on {}.", on.name)
                     }
+                    SignIn::Removed if source == Source::AppleMail => {
+                        if self.mailbox.computer.here {
+                            action = Some(Action::Open(source));
+                        }
+                        format!(
+                            "Mail on {computer} no longer offers this address. Check the account in Mail."
+                        )
+                    }
                     SignIn::Removed => {
                         action = Some(Action::ReconnectGmail {
                             address: address.clone(),
@@ -280,11 +301,20 @@ impl Assignment {
                 last_checked = None;
                 other_source(name, &works.name, source, computer, true)
             }
-            Status::PermissionMissing => {
+            Status::PermissionMissing(state) => {
+                tone = Tone::Stopped;
                 if self.mailbox.computer.here {
-                    action = Some(Action::Permissions);
+                    let (words, next) = permission_words(*state, permission);
+                    action = next;
+                    if permission == Some(PermissionAnswer::Granted) {
+                        tone = Tone::Waiting;
+                    }
+                    words.into()
+                } else {
+                    format!(
+                        "macOS on {computer} hasn’t allowed its mail to be read yet. Turn it on in Alfonso there."
+                    )
                 }
-                format!("Alfonso isn’t allowed to use Mail on {computer}.")
             }
             Status::TooOld => {
                 format!("Update CortexKit on {computer} to get mail to this address.")
@@ -300,6 +330,70 @@ impl Assignment {
             action,
             dismiss,
         }
+    }
+}
+
+fn permission_words(
+    state: Option<PermissionState>,
+    answer: Option<PermissionAnswer>,
+) -> (&'static str, Option<Action>) {
+    let denied = (
+        "macOS doesn’t allow it. Turn on Mail under Browser and Computer Use in System Settings → Privacy & Security → Automation.",
+        Some(Action::OpenAutomationSettings),
+    );
+    match answer {
+        Some(PermissionAnswer::Denied) => denied,
+        Some(PermissionAnswer::Granted) => ("Checks haven’t started yet.", None),
+        Some(PermissionAnswer::MailClosed) => (
+            "Open Mail first, then turn it on.",
+            Some(Action::Open(Source::AppleMail)),
+        ),
+        Some(PermissionAnswer::Unsupported) => {
+            ("Update Browser and Computer Use to turn this on.", None)
+        }
+        Some(PermissionAnswer::Failed) => (
+            "macOS couldn’t be asked. Try again.",
+            Some(Action::AskAutomation),
+        ),
+        None if state == Some(PermissionState::Denied) => denied,
+        None | Some(PermissionAnswer::NotRequested) => (
+            "macOS hasn’t allowed this computer’s mail to be read yet.",
+            Some(Action::AskAutomation),
+        ),
+    }
+}
+
+pub const PICKER_PERMISSION_UNAVAILABLE: &str =
+    "Update Browser and Computer Use to use Apple Mail.";
+
+pub fn picker_permission(answer: PermissionAnswer) -> Option<(&'static str, &'static str, Action)> {
+    match answer {
+        PermissionAnswer::NotRequested | PermissionAnswer::Failed => Some((
+            "Turn on Apple Mail…",
+            "macOS asks whether its mail may be read.",
+            Action::AskAutomation,
+        )),
+        PermissionAnswer::Denied => Some((
+            "Open System Settings…",
+            "Turn on Mail under Browser and Computer Use, in Privacy & Security → Automation.",
+            Action::OpenAutomationSettings,
+        )),
+        PermissionAnswer::MailClosed => Some((
+            "Open Mail…",
+            "Apple Mail can be read while it’s open.",
+            Action::Open(Source::AppleMail),
+        )),
+        PermissionAnswer::Unsupported | PermissionAnswer::Granted => None,
+    }
+}
+
+pub fn picker_permission_reply(answer: PermissionAnswer) -> Option<&'static str> {
+    match answer {
+        PermissionAnswer::Granted => None,
+        PermissionAnswer::NotRequested => {
+            Some("Choose Allow in macOS’s question, then assign the address.")
+        }
+        other => Some(permission_words(None, Some(other)).0),
     }
 }
 

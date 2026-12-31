@@ -231,7 +231,7 @@ fn computer(at: usize, entry: &Value, unreadable: &mut Vec<String>) -> Computer 
         };
     };
     let mut bad = |name: &str| {
-        unreadable.push(format!("cannot read computer {at}'s {name}"));
+        unreadable.push(format!("cannot read computer {at}’s {name}"));
     };
     let mut text = |name: &str| match members.get(name) {
         None | Some(Value::Null) => None,
@@ -270,7 +270,7 @@ fn computer(at: usize, entry: &Value, unreadable: &mut Vec<String>) -> Computer 
         time_zone,
         written_at_ms: stamp(
             members.get("written_at_ms"),
-            &format!("computer {at}'s written_at_ms"),
+            &format!("computer {at}’s written_at_ms"),
             unreadable,
         ),
         stale,

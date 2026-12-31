@@ -65,7 +65,7 @@ fn the_target_check_passes_the_runners_question_independently_of_the_cost_count(
         ("same-model", false, true, [0, 0]),
     ] {
         let path = format!(
-            "{}/../../fixtures/thalamus-model-change-costs-v1-pretag-2/{name}.reply.json",
+            "{}/../../fixtures/thalamus-model-change-costs-v1/{name}.reply.json",
             env!("CARGO_MANIFEST_DIR")
         );
         let raw: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();

@@ -953,7 +953,7 @@ fn steps_show_only_what_prefrontal_reported() {
     let steps = hire.steps();
     assert_eq!(
         steps[3].note.as_deref(),
-        Some("Its first note didn't arrive.")
+        Some("Its first note didn’t arrive.")
     );
     assert_eq!(steps[2].words, "Start its first chat on OpenCode 2");
     // Try again is the very request that failed, under its key.
@@ -1018,7 +1018,7 @@ fn a_hire_that_another_installation_holds_up_says_so() {
     ));
     assert_eq!(
         hire.refused().as_deref(),
-        Some("Another installation on this computer hasn't finished yet. Try again once it has.")
+        Some("Another installation on this computer hasn’t finished yet. Try again once it has.")
     );
 }
 
@@ -1069,7 +1069,7 @@ fn only_a_refusal_before_any_step_says_nothing_was_created() {
     assert!(partial.refused().is_none());
     assert_eq!(
         partial.steps()[2].note.as_deref(),
-        Some("The hire couldn't be made.")
+        Some("The hire couldn’t be made.")
     );
     assert_eq!(
         partial.summary().as_deref(),
@@ -1081,9 +1081,9 @@ fn only_a_refusal_before_any_step_says_nothing_was_created() {
     for (agent, says) in [
         (
             Some("agent_00000004"),
-            "hiree exists, but isn't set up yet.",
+            "hiree exists, but isn’t set up yet.",
         ),
-        (None, "hiree isn't made yet."),
+        (None, "hiree isn’t made yet."),
     ] {
         let mut early = making(None);
         assert!(early.finish(
@@ -1451,7 +1451,7 @@ fn a_project_with_no_folder_starts_in_a_private_folder_and_a_workspace_head_work
     assert_eq!(folder_words(&cto), "/work");
     assert_eq!(
         WORKS_IN_NOTE,
-        "The workspace's folder. It reads every Fonso's board, asks and work here, and starts \
+        "The workspace’s folder. It reads every Fonso’s board, asks and work here, and starts \
          no workers."
     );
     assert_eq!(Form::new(cto, 0, None).starts_in(), None);
@@ -1501,7 +1501,7 @@ fn a_code_with_several_causes_takes_the_sentence_that_came_with_it() {
             says("placement_taken", none),
             "That place already has a Fonso in it."
         );
-        assert_eq!(says("start_failed", none), "Its first chat didn't start.");
+        assert_eq!(says("start_failed", none), "Its first chat didn’t start.");
     }
 }
 

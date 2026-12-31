@@ -121,9 +121,15 @@ impl Data {
         let Some(key) = self.chat_of(agent) else {
             return Onward::Unknown;
         };
-        if (&key.0, &key.1) != (&sent.harness, &sent.session)
-            || self.chat_runner(agent, &key).as_deref() != sent.runner()
-        {
+        if (&key.0, &key.1) != (&sent.harness, &sent.session) {
+            return changed(outbox::CHAT_CHANGED_SINCE);
+        }
+        // Over a new link the chats held before are kept until its first list
+        // arrives, which alone says who runs them now.
+        let Some(runner) = self.runner_now(agent, &key) else {
+            return Onward::Unknown;
+        };
+        if runner.as_deref() != sent.runner() {
             return changed(outbox::CHAT_CHANGED_SINCE);
         }
         Onward::Same(Some(number))
@@ -190,11 +196,16 @@ impl App {
         }
     }
 
-    /// Makes the drafts file hold every Alfonso's messages Occipital hasn't
-    /// taken yet, as they stand now; the file saves a change at once.
+    /// Keeps the outgoing messages of Fonsos and quick sessions together so
+    /// the same snapshot holds their ids, state and original files.
     pub(crate) fn keep_chat_sent(&mut self) {
         let mut kept = self.data.outbox.kept();
+        let quick = &self.data.quick_sessions.chats;
+        for (chat, messages) in quick.sent.kept() {
+            kept.entry(chat).or_default().extend(messages);
+        }
         self.withdrawals.keep(&mut kept);
+        quick.forget_retired(&mut kept);
         let drafts = Shown::quiet(&mut self.drafts);
         let gone: Vec<String> = drafts
             .sent()

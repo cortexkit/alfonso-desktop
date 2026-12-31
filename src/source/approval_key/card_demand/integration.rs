@@ -264,6 +264,7 @@ fn list_params(continuation: Option<Value>) -> Value {
             "secret-sign-in",
             "secret-program-input",
             "folder-choice",
+            "grant-card-batch-64",
             "option-grant"
         ])
     } else {
@@ -287,6 +288,7 @@ fn list_params(continuation: Option<Value>) -> Value {
             "served-time",
             "secret-rule-port",
             "folder-choice",
+            "grant-card-batch-64",
             "option-grant"
         ])
     };
@@ -648,7 +650,7 @@ fn local_review_uses_the_reported_consumer_without_a_paired_computer() {
     });
     w.until("the ordinary local read", |_| daemon.asked(LOCAL) == 3);
     daemon.release(2);
-    w.until("Check again's reply taken", |s| {
+    w.until("Check again’s reply taken", |s| {
         keys(s).test_local_answers() == taken + 2
     });
     assert_eq!(
@@ -677,7 +679,7 @@ fn local_review_uses_the_reported_consumer_without_a_paired_computer() {
     replacement.hold();
     assert_eq!(replacement.consumer.current_epoch(), epoch);
     w.rt.update(|s, _| install_local(s, &replacement));
-    w.until("the replacement consumer's own initial read", |_| {
+    w.until("the replacement consumer’s own initial read", |_| {
         replacement.asked(LOCAL) == 1
     });
     assert_eq!(proof(w.state(), None), None);
@@ -905,7 +907,7 @@ fn replacement_trace(
             *s.data.computer_bindings = ComputerBindings::default();
         }
     });
-    w.until("the replacement's held ordinary read", |s| {
+    w.until("the replacement’s held ordinary read", |s| {
         keys(s).background_read_out(A) && reads(&new) == 1
     });
     assert_eq!(number(w.state(), A) == number_before, equal_number);
@@ -923,7 +925,7 @@ fn replacement_trace(
     let taken = keys(w.state()).background_answers_taken;
     queued.send(()).unwrap();
     w.until(
-        "the old read's negative reply taken after the replacement",
+        "the old read’s negative reply taken after the replacement",
         |s| keys(s).background_answers_taken == taken + 1,
     );
     assert!(
@@ -932,7 +934,7 @@ fn replacement_trace(
     );
     assert_eq!(keys(w.state()).view(A), pending);
     release.send(()).unwrap();
-    w.until("the replacement's ordinary status settled", |s| {
+    w.until("the replacement’s ordinary status settled", |s| {
         settled(s, A)
     });
     w.no_card_read(&new, 1);
@@ -1007,7 +1009,7 @@ fn a_row_opened_during_a_card_flight_shares_success_but_gets_its_own_read_otherw
         let card_reply = link.pause_reply(PAIRED);
         w.list(Some(A), &[ID]);
         w.open(ID);
-        w.until("the card's held read", |s| {
+        w.until("the card’s held read", |s| {
             keys(s).card_read_out(A) && reads(&link) == baseline + 1
         });
         assert_eq!(
@@ -1098,7 +1100,7 @@ fn a_card_reply_from_the_replaced_link_cannot_consume_the_current_row_read() {
     let before = saved(w.state());
     let taken = keys(w.state()).paired_answers_taken;
     old_reply.send(()).unwrap();
-    w.until("the original card's answer taken", |s| {
+    w.until("the original card’s answer taken", |s| {
         keys(s).paired_answers_taken == taken + 1
     });
     assert!(keys(w.state()).background_read_out(A));

@@ -57,7 +57,7 @@ pub fn ids(bytes: &[u8]) -> Result<(Ids, Vec<String>), String> {
     let mut read = |value: &Value| match Row::deserialize(value) {
         Ok(row) if !row.machine.is_empty() && !row.fingerprint.is_empty() => Some(row),
         _ => {
-            unreadable.push(format!("a computer's ids this app cannot read: {value}"));
+            unreadable.push(format!("a computer’s ids this app cannot read: {value}"));
             None
         }
     };

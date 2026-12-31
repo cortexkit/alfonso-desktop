@@ -151,6 +151,12 @@ fn app(settings: Option<Rect>) -> (Runtime<App>, Arc<Asked>) {
     (rt, asked)
 }
 
+/// Answers for the system in a test of another page, whose press opens the
+/// card.
+pub(crate) fn stand_in(s: &mut App) {
+    Shown::quiet(&mut s.permission_card).system = Some(Arc::new(Asked::default()));
+}
+
 fn cards(rt: &Runtime<App>) -> Vec<String> {
     rt.shared_window_keys()
         .into_iter()
@@ -304,12 +310,12 @@ fn mail_and_messages_open_the_folder_list_with_distinct_instructions() {
         (
             Feature::Mail,
             rules::Guide::MailFolders,
-            "~/Library/Messages",
+            "scroll down to Messages",
         ),
         (
             Feature::Messages,
             rules::Guide::MessageFolders,
-            "~/Library/Mail",
+            "scroll down to Mail",
         ),
     ] {
         let program = Program::CerebellumFda;
@@ -342,8 +348,14 @@ fn mail_and_messages_open_the_folder_list_with_distinct_instructions() {
                 "{:?}",
                 name.rect
             );
-            assert!(!control(w, TILE).drag_out);
-            assert!(!says(w, "Full Disk Access"));
+            // The window that + opens takes the app; the list itself doesn't.
+            assert!(control(w, TILE).drag_out);
+            assert_eq!(
+                control(w, TILE).label.as_deref(),
+                Some(
+                    "Mail and Messages for Fonsos. Drag into the window that + opens, or press to show in Finder."
+                )
+            );
             let [_, _, width, height] = control(w, "permission-card").rect;
             for step in expected.steps() {
                 assert!(!step.contains(other));

@@ -1345,15 +1345,15 @@ pub fn refusal_sentence(code: &str) -> Option<&'static str> {
         }
         "plan_refused" => "The module refused part of this change, so none of it applied.",
         "approval_surface_unavailable" => {
-            "There is no way to approve this change right now: neither this computer's prompt \
+            "There is no way to approve this change right now: neither this computer’s prompt \
              nor your phone can take it."
         }
         "owner_required" => "Only the user that CortexKit runs as can change its settings.",
         "config_gate_inactive" => "CortexKit keeps no settings on this computer.",
-        "plan_in_review" => "This change is being approved right now, so it can't be discarded.",
-        "unknown_module" => "CortexKit doesn't know this module.",
-        "module_ungated" => "This module isn't managed here yet.",
-        "layer_not_served" => "Workspace and project settings can't be changed here yet.",
+        "plan_in_review" => "This change is being approved right now, so it can’t be discarded.",
+        "unknown_module" => "CortexKit doesn’t know this module.",
+        "module_ungated" => "This module isn’t managed here yet.",
+        "layer_not_served" => "Workspace and project settings can’t be changed here yet.",
         _ => return None,
     })
 }
@@ -3776,13 +3776,13 @@ mod tests {
             ),
             (
                 "plan_in_review",
-                "This change is being approved right now, so it can't be discarded.",
+                "This change is being approved right now, so it can’t be discarded.",
             ),
-            ("unknown_module", "CortexKit doesn't know this module."),
-            ("module_ungated", "This module isn't managed here yet."),
+            ("unknown_module", "CortexKit doesn’t know this module."),
+            ("module_ungated", "This module isn’t managed here yet."),
             (
                 "layer_not_served",
-                "Workspace and project settings can't be changed here yet.",
+                "Workspace and project settings can’t be changed here yet.",
             ),
         ] {
             assert_eq!(refusal_sentence(code), Some(sentence));

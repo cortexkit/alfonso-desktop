@@ -353,12 +353,12 @@ pub fn refusal(failure: &StartFailure, projects: &BTreeMap<String, String>) -> S
             "An earlier import is still making a head for {}. Open it from Settings or Projects.",
             project("a project")
         ),
-        "chat_already_imported" => "A chat you picked was imported meanwhile. Scan again.".into(),
+        "chat_already_imported" => "A chat you picked was imported meanwhile.".into(),
         "too_many_chats" => "Pick up to 21 chats per project and 50 in all.".into(),
-        "invalid_params" => "The import details weren't accepted.".into(),
+        "invalid_params" => "The import details weren’t accepted.".into(),
         "request_key_conflict" => "The earlier attempt had different details.".into(),
         "projects_unavailable" => {
-            "The project list can't be read right now, so nothing was started. Try again in a moment."
+            "The project list can’t be read right now, so nothing was started. Try again in a moment."
                 .into()
         }
         "project_not_found" => "One of the chosen projects no longer exists.".into(),
@@ -385,6 +385,9 @@ pub struct Refusal {
     /// This computer can't ask the person anything, so the review also gives
     /// the advice the settings have for that.
     pub cannot_ask: bool,
+    /// The chats have to be scanned again: another press on Import would send
+    /// the same ones and be refused for the same reason.
+    pub scan_is_old: bool,
 }
 
 /// What the card of a project that stopped the import says.
@@ -506,6 +509,7 @@ impl Refusal {
             cards: Vec::new(),
             write: false,
             cannot_ask: false,
+            scan_is_old: false,
         }
     }
 
@@ -539,6 +543,10 @@ impl Refusal {
         Self {
             cards,
             cannot_ask,
+            scan_is_old: matches!(
+                failure,
+                StartFailure::Refused { code, .. } if code == "chat_already_imported"
+            ),
             ..Self::saying(words)
         }
     }
@@ -729,7 +737,7 @@ fn unanswered(write: &Pending, name: &str) -> String {
     }
 }
 
-const AGAIN: &str = "The import couldn't start. Try again in a moment.";
+const AGAIN: &str = "The import couldn’t start. Try again in a moment.";
 
 /// The person declined the computer's check, or it ran out of time or couldn't
 /// be asked for: the refusal's code doesn't tell these apart.

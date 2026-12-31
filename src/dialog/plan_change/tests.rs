@@ -29,6 +29,80 @@ const PENDING: &str =
 const RUNNING: &str = include_str!("../../../fixtures/plan-change-view-v1/flush-running.json");
 const IDLE: &str = include_str!("../../../fixtures/plan-change-view-v1/flush-idle.json");
 
+#[test]
+fn plan_mark_leaves_room_for_the_model_then_shows_only_its_dot() {
+    const WORDS: &str = alfonso_core::panes::plan_change::MARK;
+    for (pane_width, dot_only) in [(420., false), (202., true)] {
+        let mut rt = window_of((840., 720.));
+        rt.update(|s, _| super::scenes::plan_composer(s, pane_width));
+        let element = |rt: &Runtime<App>, key: &str| {
+            rt.elements()
+                .into_iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+        };
+        for _ in 0..60 {
+            rt.frame(1. / 60.);
+            if let Some(mark) = element(&rt, "plan-mark")
+                && (mark.help.as_deref() == Some(WORDS))
+                && element(&rt, "plan-mark-words").is_none() == dot_only
+                && element(&rt, "model-mark").is_some()
+            {
+                break;
+            }
+        }
+        let mark = element(&rt, "plan-mark").expect("plan mark");
+        let model = element(&rt, "model").expect("model control");
+        let send = element(&rt, "composer-buttons").expect("composer buttons");
+        if let Some(name) = element(&rt, "model-words") {
+            assert!(name.text_cut, "the long model’s name should give way");
+            assert!(name.rect[0] + name.rect[2] <= mark.rect[0]);
+        } else {
+            assert!(
+                dot_only,
+                "the model name should appear beside the full mark"
+            );
+        }
+        assert!(model.rect[0] + model.rect[2] <= mark.rect[0]);
+        assert!(mark.rect[0] + mark.rect[2] <= send.rect[0]);
+        assert_eq!(element(&rt, "plan-mark-words").is_none(), dot_only);
+        if dot_only {
+            let composer = rt
+                .elements()
+                .into_iter()
+                .find(|e| {
+                    !e.exiting
+                        && e.key
+                            .as_deref()
+                            .and_then(|key| key.strip_prefix("prompt-"))
+                            .is_some_and(|pane| pane.parse::<u64>().is_ok())
+                })
+                .expect("the composer");
+            assert!(
+                (145. ..=195.).contains(&composer.rect[2]),
+                "{:?}",
+                composer.rect
+            );
+            assert_eq!(mark.label.as_deref(), Some(WORDS));
+            assert_eq!(mark.help.as_deref(), Some(WORDS));
+            let glyph = element(&rt, "model-mark").expect("the model keeps the provider’s glyph");
+            assert_eq!(glyph.visible, glyph.rect, "no clipped provider glyph");
+            let full = model.label.as_deref().expect("model’s spoken name");
+            assert!(
+                full.contains("LongContextMultispectralObservatory"),
+                "{full:?}"
+            );
+            assert_eq!(model.help.as_deref(), Some(full));
+            let tree = rt.accessibility_tree();
+            assert!(
+                tree.nodes
+                    .iter()
+                    .any(|(_, node)| node.author_id() == Some("plan-mark")
+                        && node.label() == Some(WORDS))
+            );
+        }
+    }
+}
+
 /// What the recorded Prefrontal answers to Apply now.
 #[derive(Clone, Copy)]
 enum Flush {

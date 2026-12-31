@@ -1434,7 +1434,15 @@ fn composer(
             &made
         }
     };
-    let prompt = alfonso_prompt(s, pane, agent, (composer, own), &tones, approval);
+    let prompt = alfonso_prompt(
+        s,
+        pane,
+        agent,
+        (composer, own),
+        &tones,
+        approval,
+        column - 2. * side,
+    );
     Some(below(
         col()
             .w_full()
@@ -1807,7 +1815,12 @@ pub(crate) fn call_doctor(
     if sent.agent != agent || !alfonso_core::wire::outbox::offers_doctor(&sent.state) {
         return;
     }
-    let Some(alfonso) = s.agent(agent).map(|agent| agent.name.clone()) else {
+    let quick = s.quick_chat_of(tx.window_key(), agent).and_then(|chat| {
+        crate::source::quick_sessions::area::visit(s, tx.window_key())
+            .filter(|visit| visit.chat_shown() == Some(pane) && visit.shown.chat == chat)
+            .and_then(|visit| visit.known.as_ref().map(|head| head.title.clone()))
+    });
+    let Some(alfonso) = quick.or_else(|| s.agent(agent).map(|agent| agent.name.clone())) else {
         return;
     };
     let context = sent.refusal().map(|refusal| refusal.context());
@@ -1833,24 +1846,38 @@ pub(crate) fn call_doctor(
 pub(crate) fn return_from_doctor(s: &mut App, pane: u64, agent: &str, message: &str, tx: &mut Tx) {
     use super::going::{Request, Ring, Stand, Target};
 
-    let still_refused =
-        s.data.outbox.for_agent(agent).any(|sent| {
-            sent.id == message && alfonso_core::wire::outbox::offers_doctor(&sent.state)
-        });
+    let quick = s.quick_chat_of(tx.window_key(), agent);
+    let outbox = if quick.is_some() {
+        &s.data.quick_sessions.chats.sent
+    } else {
+        &s.data.outbox
+    };
+    let still_refused = outbox
+        .for_agent(agent)
+        .any(|sent| sent.id == message && alfonso_core::wire::outbox::offers_doctor(&sent.state));
     // A row of a list is named after the message's entry.
-    let row = match s.data.chat_of(agent) {
+    let row = match quick
+        .as_ref()
+        .map(|chat| chat.listed())
+        .or_else(|| s.data.chat_of(agent))
+    {
         Some(_) => alfonso_chat::list::thing::key(message, Kind::Person),
         None => message.to_owned(),
     };
     let to_call = Request {
         window: s.windows.id_of(tx.window_key()),
         pane,
-        subject: Subject::Alfonso(agent.to_owned()),
+        subject: quick
+            .as_ref()
+            .map_or_else(|| Subject::Alfonso(agent.to_owned()), Subject::quick),
         target: Target::Stop(super::ring::status_id(&row, Does::CallDoctor)),
         stand: Stand::InSight,
         ring: Ring::Moves,
     };
     if still_refused && super::going::go(s, to_call, tx) {
+        crate::ui::focus_when_shown(tx, crate::holder::pane_key(pane));
+    } else if quick.is_some() {
+        s.pick_chat_ring(tx.window_key(), pane, agent, None);
         crate::ui::focus_when_shown(tx, crate::holder::pane_key(pane));
     } else {
         s.pick_chat_ring(tx.window_key(), pane, agent, None);
@@ -2323,6 +2350,7 @@ fn alfonso_prompt(
     (chat, own): (&Composer, &crate::state::window::boxes::ChatBox),
     c: &Tones,
     approval: Option<El>,
+    width: f32,
 ) -> El {
     let window = s.id();
     let (drop, hover, picker) = (agent.id.clone(), agent.id.clone(), agent.id.clone());
@@ -2345,7 +2373,16 @@ fn alfonso_prompt(
             super::speed::beside(s, pane, place, (hosted, reader.as_ref()), c)
         }
     };
-    let under = model(s, pane, agent, fallback.as_ref(), c)
+    let plan = plan_mark(s, agent, c, width);
+    let compact_model = plan.is_some() && compact_plan(width);
+    let under = model(s, pane, agent, fallback.as_ref(), compact_model, c)
+        .map(|model| {
+            if plan.is_some() {
+                model.clip_rounded(RADIUS_CARD)
+            } else {
+                model
+            }
+        })
         .into_iter()
         .chain(speed)
         .chain(
@@ -2353,7 +2390,7 @@ fn alfonso_prompt(
                 .as_ref()
                 .and_then(|fallback| super::fallback::card(s, pane, agent, fallback)),
         )
-        .chain(plan_mark(s, agent, c))
+        .chain(plan)
         .chain(summarizer_line(s, agent, c))
         .collect();
     let at = crate::composer_mentions::BoxAt::Chat {
@@ -2947,6 +2984,7 @@ fn model(
     pane: u64,
     agent: &Agent,
     fallback: Option<&super::fallback::Shown>,
+    compact: bool,
     c: &Tones,
 ) -> Option<El> {
     use alfonso_core::panes::model_dialog as rules;
@@ -2965,6 +3003,9 @@ fn model(
             crate::dialog::model::open(s, &id, tx)
         }));
     }
+    if compact {
+        return Some(compact_model_label(pane, agent, named, opens, c));
+    }
     let line = model_label(named, c).help(rules::chat_hint(hosted));
     // The model of an Alfonso read from another computer is chosen there.
     Some(if opens {
@@ -2979,6 +3020,15 @@ fn model(
 /// for a chat whose model can be changed from here. The keyboard stays where
 /// the person was writing when it is pressed.
 pub(super) fn model_button(line: El, c: &Tones, open: impl Fn(&mut App, &mut Tx) + 'static) -> El {
+    model_action(line, c, true, open)
+}
+
+fn model_action(
+    line: El,
+    c: &Tones,
+    arrow: bool,
+    open: impl Fn(&mut App, &mut Tx) + 'static,
+) -> El {
     line.role("button")
         .label(alfonso_core::panes::model_dialog::CHAT_LABEL)
         .focusable(true)
@@ -2987,8 +3037,71 @@ pub(super) fn model_button(line: El, c: &Tones, open: impl Fn(&mut App, &mut Tx)
         .press_on_return()
         .cursor(rune::Cursor::Pointer)
         .hover(c.hover)
-        .child(icon(&icons::CHEVRON_UP, 12., c.ink_4))
+        .children(arrow.then(|| icon(&icons::CHEVRON_UP, 12., c.ink_4).key("model-chevron")))
         .on_press(open)
+}
+
+/// A model next to the dot can be the last control with room left to give.
+/// Keep its glyph until nothing but the button itself fits; the description
+/// of the model does not depend on which pieces are painted.
+fn compact_model_label(
+    pane: u64,
+    agent: &Agent,
+    named: alfonso_core::panes::model_dialog::ChatModel,
+    opens: bool,
+    c: &Tones,
+) -> El {
+    let full = named.provider.as_ref().map_or_else(
+        || named.words.clone(),
+        |provider| format!("{provider} {}", named.words),
+    );
+    let style = scale::ACTION_LABEL;
+    let short: String = named.words.chars().take(4).collect();
+    let least = if short.len() < named.words.len() {
+        format!("{short}…")
+    } else {
+        short
+    };
+    let text_room = rune::text::measure(&least, &[], style, None).0;
+    let room = super::fallback::room(pane).unwrap_or_default() - 2. * S4;
+    let mark = named.mark.is_some() && room >= 12.;
+    let words_at = text_room + if mark { 12. + S6 } else { 0. };
+    let words = words_at <= room;
+    let arrow = opens && words_at + 12. + S6 <= room;
+    let line = row()
+        .key("model")
+        .h(CONTROL_REGULAR)
+        .min_w(0.)
+        .shrink()
+        .gap(S6)
+        .center_y()
+        .radius(RADIUS_CARD)
+        .px(S4)
+        .children(
+            named
+                .mark
+                .filter(|_| mark)
+                .map(|mark| model_mark(mark, c.ink_3)),
+        )
+        .children(words.then(|| {
+            text(named.words)
+                .key("model-words")
+                .font(style)
+                .color(c.ink_2)
+                .truncate()
+                .min_w(0.)
+                .shrink()
+        }))
+        .help(full.clone());
+    if opens {
+        let id = agent.id.clone();
+        model_action(line, c, arrow, move |s, tx| {
+            crate::dialog::model::open(s, &id, tx)
+        })
+        .label(full)
+    } else {
+        line.role("label").label(full)
+    }
 }
 
 /// The line of a chat whose model `name` can't be used, in place of the one
@@ -3042,11 +3155,20 @@ pub(super) fn gone_model(
 /// its model can't answer any more. For a quick session `agent` is its chat's
 /// name, and the picker is the one over the session the window shows.
 pub(crate) fn choose_model(s: &mut App, pane: u64, agent: &str, tx: &mut Tx) {
-    if s.quick_chat_of(tx.window_key(), agent).is_some() {
-        super::quick::open_model(s, tx);
+    if let Some(chat) = s.quick_chat_of(tx.window_key(), agent) {
+        use crate::source::quick_sessions::{area, chats};
+        if chats::writes_in(s, tx.window_key(), &chat)
+            && area::visit(s, tx.window_key()).is_some_and(|visit| visit.chat_shown() == Some(pane))
+        {
+            super::quick::open_model(s, tx);
+        }
     } else if model_picker(s, tx.window_key(), pane, agent) {
         crate::dialog::model::open(s, agent, tx);
     }
+}
+
+pub(crate) fn quick_model_picker(s: &App, which: impl crate::state::Which) -> bool {
+    super::quick::changes_model(s, which)
 }
 
 /// The model `named` in the message box's bottom row: its provider's mark
@@ -3083,24 +3205,35 @@ pub(super) fn model_label(named: alfonso_core::panes::model_dialog::ChatModel, c
 /// A quiet mark after the model while the person can still choose when
 /// to apply a plan. A press opens what changed. An Alfonso a paired
 /// computer holds shows the plan that computer reports, applied there.
-fn plan_mark(s: &App, agent: &Agent, c: &Tones) -> Option<El> {
+fn compact_plan(width: f32) -> bool {
+    // At this width the paperclip, microphone and send controls leave
+    // little room for both the model’s provider and the full plan mark.
+    width < 236.
+}
+
+fn plan_mark(s: &App, agent: &Agent, c: &Tones, width: f32) -> Option<El> {
     use alfonso_core::panes::plan_change as rules;
     let plan = s.data.plan_offered(agent)?;
     let id = agent.id.clone();
     let drawn = crate::dialog::plan_change::Drawn::of(s, &id, plan);
+    let dot_only = compact_plan(width);
     Some(
         row()
             .key("plan-mark")
             .h(CONTROL_REGULAR)
-            .min_w(0.)
-            .shrink()
+            .shrink_by(0.)
             .ml(4.)
             .gap(S6)
             .center_y()
             .radius(8.)
             .px(S8)
             .role("button")
-            .label(rules::mark_label(plan))
+            .label(if dot_only {
+                rules::MARK.to_owned()
+            } else {
+                rules::mark_label(plan)
+            })
+            .help(rules::MARK)
             .focusable(true)
             .keyboard_focus_only()
             .preserve_focus_on_press(true)
@@ -3113,21 +3246,27 @@ fn plan_mark(s: &App, agent: &Agent, c: &Tones) -> Option<El> {
                     .fill(s.palette.info)
                     .a11y_hidden(),
             )
-            .child(
+            .children((!dot_only).then(|| {
                 text(rules::MARK)
+                    .key("plan-mark-words")
                     .font(TextStyle::new(12., 500.).lh(16.))
                     .color(c.ink_2)
-                    .nowrap(),
-            )
-            .children(rules::mark_note(plan).map(|note| {
-                text(format!("\u{b7} {note}"))
-                    .font(scale::TEXT)
-                    .color(c.ink_3)
                     .nowrap()
-                    .min_w(0.)
-                    .shrink()
-                    .truncate()
             }))
+            .children(
+                (!dot_only)
+                    .then(|| rules::mark_note(plan))
+                    .flatten()
+                    .map(|note| {
+                        text(format!("\u{b7} {note}"))
+                            .font(scale::TEXT)
+                            .color(c.ink_3)
+                            .nowrap()
+                            .min_w(0.)
+                            .shrink()
+                            .truncate()
+                    }),
+            )
             .on_press(move |s: &mut App, tx: &mut Tx| {
                 crate::dialog::plan_change::open_drawn(s, &id, &drawn, tx)
             }),

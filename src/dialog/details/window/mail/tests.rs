@@ -209,6 +209,53 @@ fn mail_picker_speaks_both_names_when_the_same_address_can_be_picked_twice() {
 }
 
 #[test]
+fn mail_opens_from_the_command_list_at_its_own_page() {
+    let (mut rt, id, _) = window();
+    rt.update(|s, tx| {
+        s.data.mail.offer(true);
+        crate::dialog::details::open_at(s, &id, Part::Mail, tx);
+    });
+    wait(&mut rt, "the page Mail", |rt| {
+        shown(&rt.state, FIRST).is_some()
+    });
+}
+
+#[test]
+fn mail_says_under_an_address_why_it_cant_be_picked() {
+    let (mut rt, id, _) = window();
+    set_up(&mut rt, &id, 2);
+    rt.update(|s, _| {
+        s.data.mail.source_answer(
+            &id,
+            rules::Source::Gmail,
+            Ok(scenes::unchecked(&id, "cedar")),
+        );
+    });
+    control(&mut rt, ASSIGN);
+    press(&mut rt, ASSIGN);
+    let why = "Can’t check this address";
+    appears(&mut rt, why);
+    let elements = rt.elements();
+    let top = |words: &str| {
+        elements
+            .iter()
+            .find(|el| !el.exiting && el.text.as_deref() == Some(words))
+            .map(|el| el.rect[1])
+            .unwrap_or_else(|| panic!("{words} isn't drawn"))
+    };
+    assert!(top(why) > top(scenes::UNCHECKED));
+    // The words are its description, so a screen reader says them once.
+    assert!(elements.iter().any(|el| {
+        !el.exiting
+            && el.description.as_deref() == Some(why)
+            && el
+                .label
+                .as_deref()
+                .is_some_and(|label| label.contains(scenes::UNCHECKED) && !label.contains(why))
+    }));
+}
+
+#[test]
 fn mail_first_read_and_source_failure_do_not_look_empty_or_move_a_row() {
     let (mut rt, id, _) = window();
     rt.update(|s, _| s.data.mail.offer(true));
@@ -476,6 +523,405 @@ fn mail_unassign_has_a_separate_review_and_cannot_commit_from_a_look_only_window
     press(&mut rt, FINAL);
     assert!(take(&mut rt).is_empty());
     appears(&mut rt, "Unassign billing@example.com?");
+}
+
+#[test]
+fn mail_automation_one_gated_press_asks_once_and_each_answer_changes_the_line() {
+    use alfonso_core::wire::permission_setup::mail::Answer as PermissionAnswer;
+
+    for (answer, words, button) in [
+        (
+            PermissionAnswer::Granted,
+            "Checks haven’t started yet.",
+            None,
+        ),
+        (
+            PermissionAnswer::Denied,
+            "macOS doesn’t allow it. Turn on Mail under Browser and Computer Use in System Settings → Privacy & Security → Automation.",
+            Some("Open System Settings…"),
+        ),
+        (
+            PermissionAnswer::NotRequested,
+            "macOS hasn’t allowed this computer’s mail to be read yet.",
+            Some("Turn on…"),
+        ),
+        (
+            PermissionAnswer::MailClosed,
+            "Open Mail first, then turn it on.",
+            Some("Open Mail"),
+        ),
+        (
+            PermissionAnswer::Unsupported,
+            "Update Browser and Computer Use to turn this on.",
+            None,
+        ),
+        (
+            PermissionAnswer::Failed,
+            "macOS couldn’t be asked. Try again.",
+            Some("Turn on…"),
+        ),
+    ] {
+        let (mut rt, id, _) = window();
+        set_up(&mut rt, &id, 21);
+        appears(&mut rt, "Turn on…");
+        assert!(take(&mut rt).is_empty());
+        crate::gate::take_authorized();
+        press(&mut rt, "mail-action-repairs");
+        let calls = take(&mut rt);
+        assert_eq!(calls.len(), 1);
+        assert!(matches!(calls[0].request, Request::AskAutomation { .. }));
+        let gated = crate::gate::take_authorized();
+        assert_eq!(gated.len(), 1);
+        assert_eq!(gated[0].kind, "permission.request");
+        assert_eq!(gated[0].choice, "automation");
+
+        reply(&mut rt, &calls[0], Answer::Automation(answer));
+        appears(&mut rt, words);
+        if let Some(button) = button {
+            appears(&mut rt, button);
+        } else {
+            assert!(rect_of(&rt, "mail-action-repairs").is_none());
+        }
+        if matches!(
+            answer,
+            PermissionAnswer::MailClosed | PermissionAnswer::Granted
+        ) {
+            rt.update(|s, _| {
+                let (_, _, mut read) = scenes::replies(&id, "cedar", 21);
+                if answer == PermissionAnswer::Granted {
+                    // Repeating the old state can’t establish that checking works.
+                    s.data
+                        .mail
+                        .source_answer(&id, rules::Source::AppleMail, Ok(read.clone()));
+                    assert_eq!(
+                        s.data
+                            .mail
+                            .inbox(&id)
+                            .unwrap()
+                            .automation(
+                                &s.data
+                                    .mail
+                                    .inbox(&id)
+                                    .unwrap()
+                                    .overview
+                                    .as_ref()
+                                    .unwrap()
+                                    .assignments[0]
+                            )
+                            .unwrap()
+                            .reply,
+                        Some(PermissionAnswer::Granted)
+                    );
+                    read.checks[0].problems = vec![Status::Ok];
+                }
+                s.data
+                    .mail
+                    .source_answer(&id, rules::Source::AppleMail, Ok(read));
+            });
+            if answer == PermissionAnswer::Granted {
+                appears(&mut rt, "All new mail");
+            } else {
+                appears(&mut rt, "Turn on…");
+            }
+        }
+        assert!(take(&mut rt).is_empty(), "none of the answers asks again");
+    }
+}
+
+#[test]
+fn mail_first_address_offers_the_local_repair_and_keeps_other_failures() {
+    use alfonso_core::wire::permission_setup::mail::Answer as Permission;
+
+    for (state, row, detail) in [
+        (
+            Permission::NotRequested,
+            Some("Turn on Apple Mail…"),
+            "macOS asks whether its mail may be read.",
+        ),
+        (
+            Permission::Failed,
+            Some("Turn on Apple Mail…"),
+            "macOS asks whether its mail may be read.",
+        ),
+        (
+            Permission::Denied,
+            Some("Open System Settings…"),
+            "Turn on Mail under Browser and Computer Use, in Privacy & Security → Automation.",
+        ),
+        (
+            Permission::MailClosed,
+            Some("Open Mail…"),
+            "Apple Mail can be read while it’s open.",
+        ),
+        (
+            Permission::Unsupported,
+            None,
+            "Update Browser and Computer Use to use Apple Mail.",
+        ),
+    ] {
+        let (mut rt, id, _) = window();
+        set_up(&mut rt, &id, 1);
+        press(&mut rt, ASSIGN);
+        let calls = take(&mut rt);
+        let apple = calls
+            .iter()
+            .find(|call| {
+                matches!(
+                    call.request,
+                    Request::Addresses {
+                        source: rules::Source::AppleMail,
+                        ..
+                    }
+                )
+            })
+            .unwrap();
+        let (read, computer) = scenes::missing_automation();
+        reply(
+            &mut rt,
+            apple,
+            Answer::AppleAddresses {
+                read,
+                computer,
+                permission: state,
+            },
+        );
+        appears(&mut rt, detail);
+        assert!(!text(&rt, "Alfonso couldn’t check addresses on Birch."));
+        let Some(row) = row else {
+            assert!(!text(&rt, "Turn on Apple Mail…"));
+            assert!(!text(&rt, "Open System Settings…"));
+            assert!(!text(&rt, "Open Mail…"));
+            continue;
+        };
+        let key = element(&rt, |el| {
+            el.label
+                .as_deref()
+                .is_some_and(|label| label.ends_with(row))
+                && el.description.as_deref() == Some(detail)
+                && !el.disabled
+        })
+        .unwrap()
+        .key
+        .unwrap();
+        let gmail = calls
+            .iter()
+            .find(|call| {
+                matches!(
+                    call.request,
+                    Request::Addresses {
+                        source: rules::Source::Gmail,
+                        ..
+                    }
+                )
+            })
+            .unwrap();
+        let mut read = rules::SourceRead::default();
+        read.addresses
+            .incomplete
+            .push(scenes::computer("Birch", true));
+        reply(&mut rt, gmail, Answer::Addresses(Ok(read)));
+        appears(&mut rt, "Alfonso couldn’t check addresses on Birch.");
+        assert!(take(&mut rt).is_empty());
+        if matches!(state, Permission::Denied | Permission::MailClosed) {
+            crate::gate::take_attempted();
+            let key = element(&rt, |el| {
+                el.label
+                    .as_deref()
+                    .is_some_and(|label| label.ends_with(row))
+                    && !el.disabled
+            })
+            .unwrap()
+            .key
+            .unwrap();
+            press(&mut rt, &key);
+            assert!(!picker::open_from(&rt.state, FIRST, ASSIGN));
+            assert!(crate::gate::take_attempted().is_empty());
+            assert!(take(&mut rt).is_empty());
+        } else {
+            assert!(key.starts_with("picker-row-"));
+        }
+    }
+}
+
+#[test]
+fn mail_first_address_press_asks_once_and_its_line_lasts_until_reopening() {
+    use alfonso_core::wire::permission_setup::mail::Answer as Permission;
+
+    for (answer, words) in [
+        (
+            Permission::NotRequested,
+            Some("Choose Allow in macOS’s question, then assign the address."),
+        ),
+        (
+            Permission::Denied,
+            Some(
+                "macOS doesn’t allow it. Turn on Mail under Browser and Computer Use in System Settings → Privacy & Security → Automation.",
+            ),
+        ),
+        (
+            Permission::MailClosed,
+            Some("Open Mail first, then turn it on."),
+        ),
+        (
+            Permission::Unsupported,
+            Some("Update Browser and Computer Use to turn this on."),
+        ),
+        (
+            Permission::Failed,
+            Some("macOS couldn’t be asked. Try again."),
+        ),
+        (Permission::Granted, None),
+    ] {
+        let (mut rt, id, _) = window();
+        set_up(&mut rt, &id, 1);
+        rt.update(|s, _| {
+            let (read, computer) = scenes::missing_automation();
+            s.data.mail.source_answer_with_permission(
+                &id,
+                rules::Source::AppleMail,
+                Ok(read),
+                Some((computer, Permission::NotRequested)),
+            );
+        });
+        press(&mut rt, ASSIGN);
+        let initial = take(&mut rt);
+        assert_eq!(initial.len(), 2);
+        appears(&mut rt, "Turn on Apple Mail…");
+        let key = element(&rt, |el| {
+            el.label
+                .as_deref()
+                .is_some_and(|label| label.ends_with("Turn on Apple Mail…"))
+                && !el.disabled
+        })
+        .unwrap()
+        .key
+        .unwrap();
+        crate::gate::take_authorized();
+        press(&mut rt, &key);
+        assert!(!picker::open_from(&rt.state, FIRST, ASSIGN));
+        let calls = take(&mut rt);
+        assert_eq!(calls.len(), 1);
+        assert!(matches!(calls[0].request, Request::AskAutomation { .. }));
+        let gated = crate::gate::take_authorized();
+        assert_eq!(gated.len(), 1);
+        assert_eq!(gated[0].kind, "permission.request");
+        assert_eq!(gated[0].choice, "automation");
+        reply(&mut rt, &calls[0], Answer::Automation(answer));
+        if let Some(words) = words {
+            appears(&mut rt, words);
+        }
+        assert!(take(&mut rt).is_empty());
+
+        press(&mut rt, ASSIGN);
+        if let Some(words) = words {
+            assert!(!text(&rt, words));
+        }
+        let fresh = take(&mut rt);
+        assert_eq!(fresh.len(), 2);
+        assert!(
+            fresh
+                .iter()
+                .all(|call| matches!(call.request, Request::Addresses { .. }))
+        );
+        assert!(
+            fresh
+                .iter()
+                .all(|call| initial.iter().all(|first| first.ticket != call.ticket))
+        );
+        let apple = fresh
+            .iter()
+            .find(|call| {
+                matches!(
+                    call.request,
+                    Request::Addresses {
+                        source: rules::Source::AppleMail,
+                        ..
+                    }
+                )
+            })
+            .unwrap();
+        reply(
+            &mut rt,
+            apple,
+            Answer::Addresses(Ok(scenes::renamed_accounts())),
+        );
+        appears(&mut rt, "orders@example.org");
+        assert!(!text(&rt, "Turn on Apple Mail…"));
+    }
+}
+
+#[test]
+fn mail_first_address_look_only_picker_does_not_ask() {
+    let (mut rt, id, _) = window();
+    set_up(&mut rt, &id, 1);
+    rt.update(|s, _| {
+        let (read, computer) = scenes::missing_automation();
+        let answer = alfonso_core::wire::permission_setup::mail::Answer::NotRequested;
+        s.data.mail.source_answer_with_permission(
+            &id,
+            rules::Source::AppleMail,
+            Ok(read),
+            Some((computer, answer)),
+        );
+    });
+    press(&mut rt, ASSIGN);
+    take(&mut rt);
+    appears(&mut rt, "Turn on Apple Mail…");
+    let key = element(&rt, |el| {
+        el.label
+            .as_deref()
+            .is_some_and(|label| label.ends_with("Turn on Apple Mail…"))
+            && !el.disabled
+    })
+    .unwrap()
+    .key
+    .unwrap();
+    rt.update(|s, _| s.windows.first_mut().gate.look_only());
+    crate::gate::take_attempted();
+    press(&mut rt, &key);
+    assert!(crate::gate::take_attempted().is_empty());
+    assert!(take(&mut rt).is_empty());
+}
+
+#[test]
+fn mail_automation_a_look_only_window_or_replaced_row_does_not_ask() {
+    let (mut rt, id, _) = window();
+    set_up(&mut rt, &id, 21);
+    appears(&mut rt, "Turn on…");
+    rt.update(|s, _| s.windows.first_mut().gate.look_only());
+    press(&mut rt, "mail-action-repairs");
+    assert!(take(&mut rt).is_empty());
+    rt.update(|s, tx| {
+        *s.windows.first_mut().gate = Gate::settled(crate::gate::now(s));
+        let opened = shown(s, FIRST).unwrap();
+        let row = s
+            .data
+            .mail
+            .inbox(&id)
+            .unwrap()
+            .overview
+            .as_ref()
+            .unwrap()
+            .assignments[0]
+            .clone();
+        let drawn = draw::DrawnAction {
+            row,
+            agent: id.clone(),
+            opening: opened.opening.clone(),
+            press: None,
+            action: Action::AskAutomation,
+        };
+        let (mut assignments, _, _) = scenes::replies(&id, "cedar", 21);
+        assignments.rows[0].key.revision = "replaced".into();
+        s.data.mail.assignment_answer(&id, Ok(assignments));
+        crate::gate::take_attempted();
+        draw::row_action(s, &drawn, tx);
+        assert!(
+            crate::gate::take_attempted().is_empty(),
+            "a stale row must not reach the gate"
+        );
+    });
+    assert!(take(&mut rt).is_empty());
 }
 
 #[test]

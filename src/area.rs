@@ -57,6 +57,9 @@ pub struct Areas {
 pub struct AreaPane {
     pub component: Component,
     pub draw: fn(&InWindow, u64) -> Option<Drawn>,
+    /// Whether the pane's first body has the answers it needs, including
+    /// refusals. A pane that supplies this draws its title around [`opening_body`].
+    pub opening_ready: Option<fn(&App, WindowId) -> bool>,
     /// A key pressed in the pane. Says whether the pane took it.
     pub key: fn(&mut App, u64, &KeyEvent, &mut Tx) -> bool,
     /// The keys the status bar names.
@@ -133,6 +136,20 @@ pub(crate) fn draws(component: Component) -> bool {
 /// The pane an area gives for `component`; none for one the library draws.
 pub(crate) fn pane(component: Component) -> Option<&'static AreaPane> {
     table().pane(component)
+}
+
+pub(crate) fn opening_ready(component: Component) -> Option<fn(&App, WindowId) -> bool> {
+    table()
+        .panes
+        .iter()
+        .find(|pane| pane.component == component)?
+        .opening_ready
+}
+
+/// The body of a pane while its opening answers are still on their way.
+/// The pane keeps its own title and keyboard controls outside this body.
+pub fn opening_body(s: &InWindow, pane: u64, component: Component) -> Option<rune::El> {
+    crate::panes::first_picture::area_body(s, pane, component)
 }
 
 /// Whether a pane of an area that the window shows leaves Tab to Rune.
@@ -366,7 +383,7 @@ pub enum Recovery {
 pub enum Computers {
     /// The page, with the keyboard on its list.
     List,
-    /// The button that joins the person's account.
+    /// The ways to sign in to the person's account, or the sign-in under way.
     Account,
     /// The row of one paired computer, by its fingerprint, opened.
     Computer(String),

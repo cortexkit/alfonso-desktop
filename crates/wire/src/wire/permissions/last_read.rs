@@ -16,7 +16,7 @@
 
 use serde_json::Value;
 
-use super::{Grant, Inventory, read_rows};
+use super::{Grant, Inventory, Missing, read_rows};
 
 /// What the list read declares in `clientFeatures` to be given these rows.
 pub(super) const FEATURE: &str = "last-read-permissions";
@@ -55,7 +55,7 @@ pub(super) fn read(
     let rows = value.get("grants").and_then(Value::as_array);
     let (Some(read_at_ms), Some(rows), false) = (read_at_ms, rows, name.trim().is_empty()) else {
         unreadable.push(format!(
-            "{name}: skipped its last read, which can't be read"
+            "{name}: skipped its last read, which can’t be read"
         ));
         return None;
     };
@@ -72,6 +72,42 @@ pub(super) fn read(
 }
 
 impl Inventory {
+    /// An incomplete directory says nothing of unnamed modules. Carry their
+    /// rows as last-read rows, never as evidence from this reply.
+    pub(super) fn keep_omitted_from(&mut self, held: &Self, read_at_ms: i64) {
+        let before = self.grants.len();
+        let mut keep = |mut last: LastRead| {
+            if self.named_modules.contains(&last.module) || last.grants.is_empty() {
+                return;
+            }
+            self.missing.push(Missing {
+                module: last.module.clone(),
+                status: "unreachable".into(),
+            });
+            last.before = before;
+            self.last_read.push(last);
+        };
+        let mut live: Vec<LastRead> = Vec::new();
+        for grant in &held.grants {
+            if self.named_modules.contains(&grant.module) {
+                continue;
+            }
+            if let Some(last) = live.iter_mut().find(|last| last.module == grant.module) {
+                last.grants.push(grant.clone());
+            } else {
+                live.push(LastRead {
+                    module: grant.module.clone(),
+                    read_at_ms,
+                    grants: vec![grant.clone()],
+                    before,
+                });
+            }
+        }
+        for last in live.into_iter().chain(held.last_read.iter().cloned()) {
+            keep(last);
+        }
+    }
+
     /// Every row the page lists, in the list's own order: those the modules
     /// gave in this read, and those of a module that can't be reached as it was
     /// last read. For showing rows and for pressing on one, never for

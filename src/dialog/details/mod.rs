@@ -27,6 +27,7 @@ mod folders;
 pub(crate) mod harness;
 mod hold;
 pub(in crate::dialog) mod own_bot;
+mod pending_persona;
 mod place;
 pub(crate) mod questions;
 pub(crate) mod remote;
@@ -43,7 +44,7 @@ pub(crate) use window::permissions::{
     review_mut as permission_review_mut,
 };
 pub(crate) use window::scenes::permission_sample as linked_permissions_sample;
-pub(crate) use window::{mail_prepared, poll_mail};
+pub(crate) use window::{mail_list_shown, mail_prepared, poll_mail};
 
 pub(crate) const RENAME: &str = "details-rename";
 pub(crate) const NAME: &str = "details-name";
@@ -81,6 +82,7 @@ pub struct Opened {
     /// which its answer comes back with: an answer to an earlier change is
     /// never taken for this one.
     persona_write: Option<(Persona, usize)>,
+    pending_persona: pending_persona::State,
     /// Where the Alfonso was shown from when its purpose or persona editor
     /// last opened. The edit, and a persona change it sent, belong to that
     /// computer and binding alone: once the details show the Alfonso from
@@ -178,6 +180,7 @@ impl Opened {
             folders: rules::folders::Folders::default(),
             persona_choices: rules::ChoiceRead::default(),
             persona_write: None,
+            pending_persona: Default::default(),
             edit_for: None,
             assistive_ready: false,
             avatar: avatar::State::default(),
@@ -228,6 +231,7 @@ impl Opened {
     /// pointer holds the Questions row's knob.
     pub(super) fn form_stays(&self) -> bool {
         !matches!(self.page, Page::Rows)
+            || self.pending_persona.question.is_some()
             || self.archive.is_some()
             || self.folders.picked().is_some()
             || self.questions.changed()
@@ -258,6 +262,7 @@ impl Opened {
         self.assistive_ready = false;
         self.assistive_review = None;
         self.archive = None;
+        self.pending_persona.question = None;
         self.retire_hold = None;
         self.refocus_add = false;
         self.browse_catalog = None;
@@ -395,18 +400,28 @@ fn local_agent(s: &App, id: &str) -> bool {
 
 /// Opens the details of `id` at About.
 pub(crate) fn open(s: &mut App, id: &str, tx: &mut Tx) {
+    open_at(s, id, Part::About, tx);
+}
+
+/// Opens the details of `id` at `part`, or at About when it has no such page.
+pub(crate) fn open_at(s: &mut App, id: &str, part: Part, tx: &mut Tx) {
     // Opening those of the same Fonso again reads everything afresh, unless
     // changes would be lost with it: then the window shows them.
     let drafts = opened(s, tx.window_key()).is_some_and(|opened| opened.made_of().holds_draft());
     if drafts && shown_agent(s, tx.window_key()) == Some(id) {
-        window::show(s, Part::About, tx);
+        window::show(s, part, tx);
         return;
     }
     if !can_open(s, id) {
         return;
     }
     let id = id.to_owned();
-    window::leave(s, tx, move |s, tx| put_in_place(s, &id, tx));
+    window::leave(s, tx, move |s, tx| {
+        put_in_place(s, &id, tx);
+        if part != Part::About && shown_agent(s, tx.window_key()) == Some(id.as_str()) {
+            window::show(s, part, tx);
+        }
+    });
 }
 
 /// Puts the details of `id` in the place of whatever dialog is open.
@@ -651,6 +666,7 @@ fn open_persona_into(
 ) {
     let Some(opened) = opened(s, tx.window_key()).filter(|opened| {
         opened.persona_write.is_none()
+            && !opened.pending_persona.writing()
             && elsewhere::can_press(s, opened, Change::Persona)
             && opens_as_drawn(s, opened, drawn)
     }) else {
@@ -822,6 +838,9 @@ pub(super) fn back(s: &mut App, tx: &mut Tx) -> bool {
     }
     if opened(s, tx.window_key()).is_some_and(|opened| browse::picker(opened).is_some()) {
         return browse::close(s, tx);
+    }
+    if pending_persona::cancel(s, tx) {
+        return true;
     }
     let focus = match opened(s, tx.window_key()).map(|opened| &opened.page) {
         Some(Page::Identity(_)) => RENAME,
@@ -1054,7 +1073,8 @@ fn follow_versions(s: &mut App, which: WindowId) -> bool {
 pub(super) fn poll(s: &mut App, tx: &mut Tx) -> bool {
     let window = s.windows.id_of(tx.window_key());
     let typed = questions::settle_typing(s, window) | questions::settle_idle(s, window);
-    let pictures_changed = avatar::poll(s, tx.window_key()) || typed;
+    let pending_changed = pending_persona::settle(s, tx);
+    let pictures_changed = avatar::poll(s, tx.window_key()) || typed || pending_changed;
     let archive_changed = archive::poll(s, tx.window_key());
     // A scene has no link and holds the state it was given; see
     // `source::send` for what a look-only window with a link may do.
@@ -1283,6 +1303,9 @@ pub(super) fn answered(s: &mut App, which: WindowId, reply: Reply, tx: &mut Tx) 
         Answer::Browsed(request, browsed) => {
             return browse::browsed(s, which, reply.phase, request, browsed, tx);
         }
+        Answer::PendingApplied(serial, result) => {
+            return pending_persona::answered(s, which, serial, result, tx);
+        }
         Answer::Applied(result) => return applied(s, which, reply.phase, result, tx),
         Answer::PersonaSaved(result) => {
             if !edit_moved
@@ -1507,6 +1530,7 @@ pub(in crate::dialog) fn instructions_saved(
     if let Some(opened) = opened_mut(s, which).filter(|opened| opened.agent() == id) {
         opened.persona_choices = rules::ChoiceRead::default();
     }
+    pending_persona::saved_instructions(s, which, id, &persona);
     note_pending_persona(s, id, Some(persona));
 }
 

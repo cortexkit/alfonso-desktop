@@ -195,6 +195,65 @@ impl App {
         source::media_approvals::poll(live, &mut self.data, agents, self.model.now)
     }
 
+    /// Spending cards and writable chats can name a key in this computer's vault.
+    pub(crate) fn spend_sign_ins_in_sight(&self) -> bool {
+        use alfonso_core::wire::consent::Spending;
+
+        let paused = |key: &Key| {
+            self.data.chat_now(key).is_some_and(|now| {
+                now.ending_run()
+                    .and_then(|run| run.spend_limit_paused())
+                    .is_some_and(|limit| {
+                        limit.scope == "sign_in"
+                            && limit.id.as_deref().is_some_and(|id| !id.is_empty())
+                    })
+            })
+        };
+        self.windows.ids().into_iter().any(|which| {
+            let window = self.windows.get(which);
+            if !window.on_screen || window.gate.looks_only() {
+                return false;
+            }
+            if let Some(crate::dialog::Dialog::Ask(opened)) = &*window.dialog
+                && opened.is_approval()
+                && !opened.read_only()
+                && self.data.approvals.computer_of(&opened.id).is_none()
+                && self
+                    .data
+                    .approvals
+                    .cards
+                    .get(&opened.id)
+                    .and_then(|card| card.spend_scope.as_ref())
+                    .is_some_and(|scope| {
+                        scope
+                            .credential_id
+                            .as_deref()
+                            .is_some_and(|id| !id.is_empty())
+                            && match &scope.kind {
+                                Spending::Limit(limit) => limit == "sign_in",
+                                Spending::Media(_) => true,
+                                Spending::Unreadable => false,
+                            }
+                    })
+            {
+                return true;
+            }
+            if crate::module_health::hides_panes(self, which) {
+                return false;
+            }
+            self.own_chat_panes(which)
+                .into_iter()
+                .any(|(agent, key)| !self.data.elsewhere(&agent) && paused(&key))
+                || source::quick_sessions::area::visit(self, which).is_some_and(|visit| {
+                    let chat = &visit.shown.chat;
+                    visit.chat_shown().is_some()
+                        && source::stats_reads::quick_place(&self.data, chat)
+                            == Some(alfonso_core::panes::stats::reads::Place::Here)
+                        && paused(&chat.listed())
+                })
+        })
+    }
+
     /// The run, chart-step and work transcripts every window shows.
     pub(super) fn transcripts_in_sight(&self) -> Vec<(Subject, Key)> {
         self.in_sight(|window| self.shown_transcripts(window))

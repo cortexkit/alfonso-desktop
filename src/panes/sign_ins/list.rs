@@ -105,7 +105,17 @@ pub(super) fn draw(s: &InWindow, pane: u64) -> El {
     if storyboard_narrow {
         root = root.max_w(560.);
     }
+    let damage = s.data.connections.damage.as_ref();
     let root = root
+        .children(damage.map(|damage| {
+            super::super::damaged_notice(
+                s,
+                pane,
+                super::TITLE,
+                damage,
+                vault.rows().is_some() || s.data.connections.overview.is_some(),
+            )
+        }))
         .children(crate::panes::computers::removal::keys_lines(s))
         .children(vault.unrecognised().then(|| unavailable(s)))
         .children(vault.list_failure().map(|message| note(s, message)))
@@ -154,7 +164,11 @@ pub(super) fn draw(s: &InWindow, pane: u64) -> El {
             None => None,
         })
         .children((github && vault.rows().is_none()).then(|| inventory(s, pane, &[], narrow)))
-        .children(super::outside::unread(s).map(|words| note(s, words)));
+        .children(
+            super::outside::unread(s)
+                .filter(|_| damage.is_none())
+                .map(|words| note(s, words)),
+        );
     crate::ui::sight::scroller(viewport(pane, viewport_key(pane)))
         .items_center()
         .child(root)

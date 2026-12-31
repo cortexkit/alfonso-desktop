@@ -433,7 +433,7 @@ fn doctor_talk_suggestions_fit_the_check_and_stop_after_first_question() {
     );
     assert_eq!(
         talk.column().suggestions(0, &CalledFrom::CantReach),
-        ["Why can't Alfonso reach CortexKit?"]
+        ["Why can’t Alfonso reach CortexKit?"]
     );
     assert_eq!(
         talk.column().suggestions(1, &CalledFrom::CommandList),
@@ -479,5 +479,5 @@ fn doctor_talk_formats_sizes_and_keeps_streaming_label_stable() {
     let label = |n| replay(sample, n, |_, _| {}).column().entries[1].spoken();
     assert_eq!(label(4), "The doctor is writing");
     assert_eq!(label(5), label(4));
-    assert_eq!(label(6), "The doctor's answer");
+    assert_eq!(label(6), "The doctor’s answer");
 }

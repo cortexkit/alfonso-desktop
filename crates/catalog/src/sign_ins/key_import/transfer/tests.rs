@@ -1,4 +1,5 @@
 use super::*;
+use crate::wire::recovery::transfer::{Failure, decode_start};
 
 const UNREACHABLE: &str = "Studio can’t be reached right now. Try again in a moment.";
 const CONNECTION: &str = "The connection to Studio has changed. Try again.";
@@ -15,6 +16,8 @@ macro_rules! refusals {
                 origin: $origin,
                 prompt_shown: None,
                 retry_at_ms: None,
+                reason: None,
+                retry_after_ms: None,
             };
             assert_eq!(refusal_face(&refusal, "Studio", false), $face);
         }
@@ -62,6 +65,29 @@ refusals! {
     vault_update_needed_13269: VaultUpdateNeeded, Permanent, Some(Origin::Sender) => line(UPDATE);
 }
 
+/// The computer's own check waits a while after one that ended without a yes.
+/// Nobody was asked this time, so the usual "you didn't confirm" would be odd.
+#[test]
+fn a_check_that_waits_after_the_last_one_says_when_to_try_again() {
+    let after = |retry: &str| {
+        let reply = format!(
+            r#"{{"result":{{"error":{{"code":"approval_declined","class":"permanent","origin":"local","prompt_shown":false,"reason":"backoff"{retry}}}}}}}"#
+        );
+        let Err(Failure::Refused(refusal)) = decode_start(Ok(reply.as_bytes())) else {
+            panic!("{reply}");
+        };
+        refusal_face(&refusal, "Studio", false)
+    };
+    let said = "This computer asked you a moment ago, so it doesn’t ask again yet. Try again in";
+    assert_eq!(
+        after(r#","retry_after_ms":24000"#),
+        line(&format!("{said} half a minute."))
+    );
+    for longer in [r#","retry_after_ms":180000"#, ""] {
+        assert_eq!(after(longer), line(&format!("{said} a few minutes.")));
+    }
+}
+
 #[test]
 fn recovery_transfer_unknown_codes_follow_their_class_and_repeated_changes_point_to_computers() {
     let mut refusal = Refusal {
@@ -70,6 +96,8 @@ fn recovery_transfer_unknown_codes_follow_their_class_and_repeated_changes_point
         origin: None,
         prompt_shown: None,
         retry_at_ms: None,
+        reason: None,
+        retry_after_ms: None,
     };
     assert_eq!(refusal_face(&refusal, "Studio", false), line(TEMPORARY));
     refusal.class = Class::Permanent;
@@ -85,7 +113,7 @@ fn recorded(name: &str) -> Status {
     use crate::wire::recovery::transfer::decode_status;
     use serde_json::Value;
     let rows: Vec<Value> = serde_json::from_str(include_str!(
-        "../../../../../../fixtures/recovery-transfer-v1-pretag/desktop-replies.json"
+        "../../../../../../fixtures/recovery-transfer-v1/desktop-replies.json"
     ))
     .unwrap();
     let row = rows.iter().find(|row| row["case"] == name).unwrap();

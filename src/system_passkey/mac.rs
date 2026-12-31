@@ -134,7 +134,7 @@ fn begin_open(open: Open, answer: Answer, mtm: MainThreadMarker) {
 fn challenge() -> Result<Retained<NSData>, Made> {
     user_handle()
         .map(|bytes| NSData::with_bytes(&bytes))
-        .map_err(|error| Made::Failed(format!("Couldn't generate a passkey challenge: {error}")))
+        .map_err(|error| Made::Failed(format!("Couldn’t generate a passkey challenge: {error}")))
 }
 
 struct Flow {
@@ -166,7 +166,7 @@ impl Flow {
         }
         let Some(anchor) = NSApplication::sharedApplication(mtm).keyWindow() else {
             answer(Made::Failed(
-                "There's no key window for the passkey sheet".into(),
+                "There’s no key window for the passkey sheet".into(),
             ));
             return None;
         };

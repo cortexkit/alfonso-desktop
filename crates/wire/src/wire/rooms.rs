@@ -2212,7 +2212,7 @@ pub mod tests {
         feed.apply_follow(
             &mut writes,
             &room.id,
-            Err("Agent Coordination isn't running.".into()),
+            Err("Agent Coordination isn’t running.".into()),
             None,
         );
         let first = feed.retry_at().expect("a failed read waits");
@@ -2268,8 +2268,8 @@ pub mod tests {
         assert!(rooms.set_counts(&id, 2, 0));
         assert!(rooms.set_counts(&id, 2, 1));
         assert!(!rooms.set_counts(&id, 2, 1));
-        assert!(rooms.apply(Update::Failed("Rooms didn't answer.".into())));
-        assert!(!rooms.apply(Update::Failed("Rooms didn't answer.".into())));
+        assert!(rooms.apply(Update::Failed("Rooms didn’t answer.".into())));
+        assert!(!rooms.apply(Update::Failed("Rooms didn’t answer.".into())));
         assert!(
             rooms.apply(Update::All {
                 rows: vec![rooms.rows[&id].clone()],

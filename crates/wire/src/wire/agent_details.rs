@@ -254,6 +254,17 @@ impl Persona {
             _ => None,
         }
     }
+
+    /// What a pending selection can be sent back as. A private name on its
+    /// own could select a newer version than the details report.
+    pub fn pending_selector(&self) -> Option<Value> {
+        if self.is_private() {
+            let selector = json!({"package": self.id, "version": self.digest()?});
+            names_version(&selector, &self.id, None).then_some(selector)
+        } else {
+            (!self.id.trim().is_empty()).then(|| json!(self.id))
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]

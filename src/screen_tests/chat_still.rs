@@ -20,6 +20,7 @@ mod nothing_new;
 mod refused_effort;
 mod refused_reset;
 mod restore_unknown;
+mod restore_waiters;
 mod stopped;
 
 const FRAME: f64 = 1. / 60.;

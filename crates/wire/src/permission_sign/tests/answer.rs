@@ -580,7 +580,7 @@ fn older_approvals_card_still_accepts_an_unsigned_answer() {
     let asked = crate::wire::consent::asked_features_for_tests(true);
     assert_eq!(
         asked.strip_prefix(list_features()),
-        Some(&["folder-choice", answer::FEATURE][..])
+        Some(&["folder-choice", "grant-card-batch-64", answer::FEATURE][..])
     );
     let mut served = served(&case("option"));
     assert!(read_card(&served).lasting.is_some());

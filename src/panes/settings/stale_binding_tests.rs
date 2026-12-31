@@ -666,7 +666,7 @@ fn stale_binding_to_a_renamed_project() {
         }
     }
     bench.listing = renamed.clone();
-    bench.press_after(&drawn, "the project's old name", move |s, _| {
+    bench.press_after(&drawn, "the project’s old name", move |s, _| {
         take_registry(&mut s.data, Some(renamed));
     });
     let state = &bench.rt.state;

@@ -752,7 +752,14 @@ pub struct Switch {
     pub action: &'static str,
     /// Whether that button is pressed or held.
     pub control: Control,
+    /// A quiet line under the label, for what else follows from it being on.
+    pub note: Option<&'static str>,
 }
+
+/// Under "Add desktop apps" of a computer whose own Alfonso needs no pairing
+/// here: a permission given in it for both computers is taken here, too. It
+/// ends with that switch.
+pub const OWN_APP_COUNTS: &str = "What you allow in its Alfonso counts here, too.";
 
 /// Whether a press turns a share on: off shares and on shares needing review both turn on.
 pub fn turns_on(share: &Share) -> bool {
@@ -783,6 +790,7 @@ pub fn share_switch(share: &Share, changing: bool) -> Switch {
         tone,
         action,
         control,
+        note: None,
     }
 }
 
@@ -831,6 +839,8 @@ pub fn permission_switches(
                 tone,
                 action,
                 control,
+                note: (on && class == Class::App && device.is_some_and(|d| d.own_app_counts))
+                    .then_some(OWN_APP_COUNTS),
             },
         )
     })

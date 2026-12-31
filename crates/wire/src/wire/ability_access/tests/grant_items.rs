@@ -1,7 +1,7 @@
 //! A grant of several abilities in one call (`params.items`) and what
 //! Browser and Computer Use's list says of it (`grant_items`), against the
 //! pre-tag samples in `fixtures/ability-access-grant-items-v1-pre3` and
-//! `fixtures/ability-access-pretag-b56a756c`.
+//! `fixtures/ability-access-v1`.
 
 use super::*;
 
@@ -99,7 +99,7 @@ fn the_list_says_how_many_abilities_one_grant_may_name() {
         super::listed(items_sample("list").as_bytes()).unwrap()
     );
     for name in ["list.granted", "list.none", "list.unavailable"] {
-        let path = format!("ability-access-pretag-b56a756c/management/{name}.reply.json");
+        let path = format!("ability-access-v1/management/{name}.reply.json");
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures");
         let body = std::fs::read(root.join(&path)).unwrap();
         let listed = listing(&body).unwrap();

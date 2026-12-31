@@ -267,7 +267,7 @@ impl List {
         let mut cursor: Option<String> = None;
         loop {
             if asked.len() == MOST_PAGES || !asked.insert(cursor.clone()) {
-                return Err("the list's cursors don't come to an end".into());
+                return Err("the list’s cursors don’t come to an end".into());
             }
             let reply = fetch(self.request(cursor.as_deref())).await?;
             let page = match reply.status {
@@ -282,7 +282,7 @@ impl List {
                     let held = self
                         .pages
                         .get(&cursor)
-                        .ok_or("the catalog answered 304 for a page the app doesn't hold")?;
+                        .ok_or("the catalog answered 304 for a page the app doesn’t hold")?;
                     next.insert(cursor.clone(), held.clone());
                     held.1.clone()
                 }

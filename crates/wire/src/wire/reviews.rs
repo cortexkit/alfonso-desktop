@@ -1316,7 +1316,7 @@ pub fn round_refusal(op: Op, error: &CallError) -> NotSent {
             concat!(crate::module_name!(PREFRONTAL), " can\u{2019}t read this file, so the notes weren\u{2019}t sent.").into()
         }
         "attachment_digest_mismatch" => {
-            concat!(crate::module_name!(PREFRONTAL), "'s copy of this file differs from the one shown. Your notes are kept; close the file and open it again.")
+            concat!(crate::module_name!(PREFRONTAL), "’s copy of this file differs from the one shown. Your notes are kept; close the file and open it again.")
                 .into()
         }
         "invalid_subject" => "Only text documents take notes.".into(),
@@ -1890,7 +1890,7 @@ pub mod tests {
             };
             let refusal = round_refusal(Op::CoreReviewRound, &error);
             if code == "attachment_digest_mismatch" {
-                assert_eq!(refusal, NotSent::Refused("Agent Coordination's copy of this file differs from the one shown. Your notes are kept; close the file and open it again.".into()));
+                assert_eq!(refusal, NotSent::Refused("Agent Coordination’s copy of this file differs from the one shown. Your notes are kept; close the file and open it again.".into()));
             }
             notes.sent(Err(refusal), 1);
             assert_eq!(notes.drafts, drafts, "{code} must keep every draft");

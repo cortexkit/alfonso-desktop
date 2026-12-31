@@ -568,11 +568,7 @@ mod tests {
     #[test]
     fn other_computers_replacement_samples_distinguish_kept_and_waiting() {
         for (body, kept, waiting) in [
-            (
-                fixture!("key-replace-kept-v1-pretag/login-replacement.json"),
-                1,
-                0,
-            ),
+            (fixture!("key-replace-kept-v1/login-replacement.json"), 1, 0),
             (
                 fixture!("key-replace-done-v1/confirmed-replacement.json"),
                 1,

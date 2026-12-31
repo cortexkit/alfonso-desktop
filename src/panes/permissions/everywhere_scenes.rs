@@ -343,9 +343,9 @@ fn page_long(s: &mut App) {
     entries[0].subject = "Printmaking workshop registrations and supplies";
     entries[0].scope = "read and change every page, database and comment in the workspace \
                         willow-street-studio-and-printmaking-workshop";
-    entries[1].subject = "Send email with the Willow Street studio's shared Gmail account";
+    entries[1].subject = "Send email with the Willow Street studio’s shared Gmail account";
     entries[3].scope = "to anyone at a-very-long-organisation-name-for-press-enquiries.example.com";
-    entries[3].sentence = "No Fonso may send email with the Willow Street studio's shared Gmail \
+    entries[3].sentence = "No Fonso may send email with the Willow Street studio’s shared Gmail \
                            account to anyone at \
                            a-very-long-organisation-name-for-press-enquiries.example.com.";
     show(s, &entries);

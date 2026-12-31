@@ -2,6 +2,7 @@
 
 use alfonso_core::panes::computer_check;
 use alfonso_core::panes::computers::{Control, shared_permissions as rules};
+use alfonso_core::wire::Op;
 use rune::{El, Tx, col, row};
 
 use super::main_computer::{note, stands, words};
@@ -19,6 +20,7 @@ tests_in! { computers: mod tests; }
 const CARD: &str = "shared-permissions";
 const ALLOW: &str = "shared-permissions/allow";
 const DONE: &str = "shared-permissions/done";
+const ALLOWING: &str = "Allowing saved keys and permissions…";
 
 pub(super) fn stops(s: &App) -> Option<&'static str> {
     match s.data.shared_permissions.card()? {
@@ -83,36 +85,62 @@ pub(super) fn draw(s: &InWindow, pane: u64) -> Option<El> {
     let (title, body) = match s.data.shared_permissions.card()? {
         Card::Paused(line) => {
             let badge = computer_check::badge();
+            let show =
+                crate::source::verification_words::announce(s, Op::CallosumSharedPermissionsUse);
             let button = local_card::ring(
                 s,
                 pane,
                 CARD,
                 ALLOW,
                 control(rules::ALLOW, &Control::Primary, Size::Form, p),
-            )
-            .label(format!(
-                "{}, {}",
-                rules::ALLOW,
-                computer_check::badge_spoken(badge)
-            ));
+            );
+            let button = if show {
+                button.label(format!(
+                    "{}, {}",
+                    rules::ALLOW,
+                    computer_check::badge_spoken(badge)
+                ))
+            } else {
+                button
+            };
             let button = match review {
                 Some(review) => {
                     button.on_press(move |s: &mut App, tx: &mut Tx| allow(s, pane, review, tx))
                 }
                 None => button.disabled(true),
             };
+            // The button keeps the same room even when the note is absent.
+            const MARK: f32 = 14.;
             let verify = row()
                 .min_w(0.)
                 .shrink()
                 .gap(S4)
                 .center_y()
-                .a11y_hidden()
-                .child(crate::ui::icon(
-                    crate::dialog::presence::fingerprint(),
-                    14.,
-                    p.ink_3,
-                ))
-                .child(words(badge, TEXT, p.ink_3).shrink());
+                .w(MARK
+                    + S4
+                    + crate::dialog::line_width(badge, TEXT.size, TEXT.line_height, TEXT.weight))
+                .h(TEXT.line_height.max(MARK))
+                .a11y_hidden();
+            let verify = if show {
+                verify
+                    .child(crate::ui::icon(
+                        crate::dialog::presence::fingerprint(),
+                        MARK,
+                        p.ink_3,
+                    ))
+                    .child(words(badge, TEXT, p.ink_3).shrink())
+            } else {
+                verify
+            };
+            let line = if s.data.shared_permissions.sending() {
+                Some(if show {
+                    computer_check::WAITING
+                } else {
+                    ALLOWING
+                })
+            } else {
+                line
+            };
             (
                 rules::PAUSED,
                 col()

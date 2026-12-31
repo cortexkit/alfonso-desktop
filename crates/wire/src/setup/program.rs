@@ -37,40 +37,49 @@ pub fn packed_ck(system: System, program: &str) -> Option<String> {
     }
 }
 
-/// The folder CortexKit's setup installs the regular app in, which holds
-/// that app and nothing else; on macOS the bundle itself. `data_home` is
-/// LOCALAPPDATA on Windows and XDG_DATA_HOME on Linux; macOS uses only
-/// `home`. None when the folder it is made from isn't known.
-pub fn app_folder(system: System, data_home: Option<&str>, home: Option<&str>) -> Option<String> {
+/// The folders CortexKit's setup installs the regular app in, the usual one
+/// first. Each holds that app and nothing else; on macOS it is the bundle
+/// itself. `data_home` is LOCALAPPDATA on Windows and XDG_DATA_HOME on Linux;
+/// macOS uses only `home`. A folder made from one that isn't known is left
+/// out.
+///
+/// On macOS an account that may not write to the computer's Applications
+/// folder has the app in its own one, where every setup before core 0.25.73
+/// placed it.
+pub fn app_folders(system: System, data_home: Option<&str>, home: Option<&str>) -> Vec<String> {
     let data_home = data_home.filter(|dir| !dir.is_empty());
     let home = home
         .filter(|dir| !dir.is_empty())
         .map(|dir| dir.trim_end_matches('/'));
     match system {
-        System::MacOs => Some(format!("{}/Applications/Alfonso.app", home?)),
-        System::Windows => {
-            let local = data_home?.trim_end_matches(['\\', '/']);
-            Some(format!(r"{local}\Programs\Alfonso"))
-        }
-        System::Linux => {
-            let data = match data_home {
-                Some(dir) => dir.trim_end_matches('/').to_owned(),
-                None => format!("{}/.local/share", home?),
-            };
-            Some(format!("{data}/cortexkit/apps/alfonso-desktop"))
-        }
+        System::MacOs => std::iter::once("/Applications/Alfonso.app".to_owned())
+            .chain(home.map(|home| format!("{home}/Applications/Alfonso.app")))
+            .collect(),
+        System::Windows => data_home
+            .map(|dir| dir.trim_end_matches(['\\', '/']))
+            .map(|local| format!(r"{local}\Programs\Alfonso"))
+            .into_iter()
+            .collect(),
+        System::Linux => data_home
+            .map(|dir| dir.trim_end_matches('/').to_owned())
+            .or_else(|| home.map(|home| format!("{home}/.local/share")))
+            .map(|data| format!("{data}/cortexkit/apps/alfonso-desktop"))
+            .into_iter()
+            .collect(),
     }
 }
 
-/// What is there once the regular app is installed: the bundle on macOS, its
-/// main program in [`app_folder`] elsewhere.
-pub fn app_place(system: System, data_home: Option<&str>, home: Option<&str>) -> Option<String> {
-    let folder = app_folder(system, data_home, home)?;
-    Some(match system {
-        System::MacOs => folder,
-        System::Windows => format!(r"{folder}\Alfonso.exe"),
-        System::Linux => format!("{folder}/alfonso-desktop"),
-    })
+/// What is there once the regular app is installed, for each of
+/// [`app_folders`]: the bundle on macOS, its main program elsewhere.
+pub fn app_places(system: System, data_home: Option<&str>, home: Option<&str>) -> Vec<String> {
+    app_folders(system, data_home, home)
+        .into_iter()
+        .map(|folder| match system {
+            System::MacOs => folder,
+            System::Windows => format!(r"{folder}\Alfonso.exe"),
+            System::Linux => format!("{folder}/alfonso-desktop"),
+        })
+        .collect()
 }
 
 /// Whether `program`, a path with links followed, stands in the regular
@@ -109,11 +118,11 @@ pub const ALREADY: &str = "CortexKit is installed";
 pub const REVIEW_SETUP: &str =
     "To finish setup or change what’s installed, open Alfonso and go to Settings → Setup.";
 /// Its sentence when CortexKit was set up without the app.
-pub const NO_ALFONSO: &str = "Alfonso isn't on this computer yet.";
+pub const NO_ALFONSO: &str = "Alfonso isn’t on this computer yet.";
 /// The button that adds the app ([`super::inputs::Entry::Alfonso`]).
 pub const INSTALL_ALFONSO: &str = "Install Alfonso";
 
 /// Shown where the installed `ck` is needed and isn't there, can't be
 /// started or is too old. The packed one never takes its place without a
 /// press: the button under this sentence starts the ordinary first install.
-pub const NOT_COMPLETE: &str = "CortexKit isn't complete on this computer. Set it up again.";
+pub const NOT_COMPLETE: &str = "CortexKit isn’t complete on this computer. Set it up again.";

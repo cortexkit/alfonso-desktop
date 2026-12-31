@@ -93,7 +93,7 @@ impl Card {
                 .approval_keys
                 .shared_description(Some((epoch, MACHINE.into())));
         });
-        w.until("this computer's own route", |s| {
+        w.until("this computer’s own route", |s| {
             let target = keys(s).here_target.as_ref();
             target.is_some_and(|target| target.computer == FILER)
         });
@@ -517,7 +517,7 @@ fn a_signature_that_does_not_fit_is_never_sent() {
         c.both();
         c.rest();
         assert_eq!(status(&c.w).as_deref(), Some(Status::NotSent.words()));
-        c.sent_nothing("a signature that doesn't fit");
+        c.sent_nothing("a signature that doesn’t fit");
     }
 }
 

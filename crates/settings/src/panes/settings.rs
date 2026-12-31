@@ -535,7 +535,7 @@ pub const SETUP_ROWS: [(&str, &str, &str); 2] = [
     ),
     (
         "Run setup again",
-        "Asks setup's questions again: this computer, its safety level, the search models. Nothing changes until you approve its plan.",
+        "Asks setup’s questions again: this computer, its safety level, the search models. Nothing changes until you approve its plan.",
         "Run setup…",
     ),
 ];
@@ -571,7 +571,7 @@ pub const THEME_LABEL: &str = "Theme";
 pub const THEMES: [Theme; 3] = [Theme::Light, Theme::Warm, Theme::Dark];
 pub const ACCENT_LABEL: &str = "Accent";
 pub const ACCENT_DESCRIPTION: &str =
-    "The color of what is picked, of the keyboard's ring and of links.";
+    "The color of what is picked, of the keyboard’s ring and of links.";
 pub const ACCENTS: [Accent; 3] = [Accent::Ink, Accent::Blue, Accent::Violet];
 
 /// The name printed on the chip and spoken by a screen reader.

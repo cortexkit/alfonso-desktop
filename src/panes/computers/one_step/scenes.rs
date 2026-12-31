@@ -177,7 +177,14 @@ fn this_app(s: &mut App, mine: Mine) {
         check: Some(Action::Check("example".into())),
     };
     let (step, standings, linked) = match mine {
-        Mine::Rest => (Step::Rest { others: 3 }, None, 0),
+        Mine::Rest => (
+            Step::Rest {
+                others: 3,
+                name: None,
+            },
+            None,
+            0,
+        ),
         Mine::Declined => (Step::Again(Again::NotConfirmed), None, 0),
         Mine::Confirming => (
             Step::Confirming,

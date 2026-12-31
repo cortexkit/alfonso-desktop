@@ -1494,7 +1494,7 @@ fn a_refused_plan_or_apply_says_why_in_subconsciouss_words() {
     let mut world = World::new();
     let attempt = world.press();
     world.plan_answers(attempt, plan_answer(Err(&refusal("module_ungated"))));
-    assert_eq!(world.why().words(), "This module isn't managed here yet.");
+    assert_eq!(world.why().words(), "This module isn’t managed here yet.");
     assert_eq!(world.calls, calls(0, 1, 0, 0));
 
     let mut world = World::new();

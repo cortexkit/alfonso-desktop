@@ -90,7 +90,7 @@ fn pressed() -> (
 ) {
     use crate::source::approval_key::grant::First;
     let (mut w, service, prompt, runtime) = opened();
-    w.until("the review's own Allow painted", |s| {
+    w.until("the review’s own Allow painted", |s| {
         input::button_key(s, Some(RowAction::SetUp)).is_some()
     });
     settle_gate(&mut w);

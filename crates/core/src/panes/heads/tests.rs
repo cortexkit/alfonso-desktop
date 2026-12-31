@@ -425,12 +425,12 @@ fn each_sampled_refusal_has_plain_words() {
     for (name, words) in [
         (
             "invalid-supervisor",
-            "It can't report to that Fonso: it reports only to a workspace head in its own \
+            "It can’t report to that Fonso: it reports only to a workspace head in its own \
              workspace.",
         ),
         (
             "cycle",
-            "It can't report to that Fonso: that would make a loop in who reports to whom.",
+            "It can’t report to that Fonso: that would make a loop in who reports to whom.",
         ),
         (
             "set-declined",
@@ -442,7 +442,7 @@ fn each_sampled_refusal_has_plain_words() {
         ),
         (
             "supervisor-field-required",
-            "The details of this change weren't accepted.",
+            "The details of this change weren’t accepted.",
         ),
         (
             "spoof-refused",

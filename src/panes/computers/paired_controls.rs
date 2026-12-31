@@ -147,6 +147,8 @@ fn line_with(s: &InWindow, item: &Switch, face: El, feedback: Option<(&str, bool
                 .gap(S8)
                 .center_y()
                 .min_h(32.)
+                // Two lines get the room above and below that one line has.
+                .py(if item.note.is_some() { S8 } else { 0. })
                 .child(
                     col()
                         .min_w(0.)
@@ -157,6 +159,10 @@ fn line_with(s: &InWindow, item: &Switch, face: El, feedback: Option<(&str, bool
                                 .font(COMPUTER_PERMISSION)
                                 .color(p.ink)
                                 .wrap_anywhere(),
+                        )
+                        .children(
+                            item.note
+                                .map(|note| text(note).font(META).color(p.ink_3).wrap()),
                         )
                         .children(matches!(item.tone, SwitchTone::Review).then(|| {
                             text(item.status)

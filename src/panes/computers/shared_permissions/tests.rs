@@ -15,7 +15,7 @@ type Calls = Rc<RefCell<Vec<(Op, Value, Option<Duration>)>>>;
 
 fn result(case: &str) -> Vec<u8> {
     let vectors: Value = serde_json::from_str(include_str!(
-        "../../../../fixtures/shared-permissions-use-v1-pretag/cases.json"
+        "../../../../fixtures/shared-permissions-use-v1/cases.json"
     ))
     .unwrap();
     let row = vectors["cases"]
@@ -28,10 +28,15 @@ fn result(case: &str) -> Vec<u8> {
 }
 
 fn window(result: Result<Vec<u8>, subc_client_rs::CallError>) -> (Runtime<App>, Calls) {
+    window_with_reply(Some(result))
+}
+
+fn window_with_reply(
+    mut answer: Option<Result<Vec<u8>, subc_client_rs::CallError>>,
+) -> (Runtime<App>, Calls) {
     let mut rt = window_of((1440., 900.));
     let calls = Calls::default();
     let seen = calls.clone();
-    let mut answer = Some(result);
     rt.update(|s, _| {
         storyboard(s, Storyboard::Rest);
         catalog(&mut s.data, true);
@@ -73,6 +78,22 @@ fn until(rt: &mut Runtime<App>, text: &str, visible: bool) {
 
 fn spoken() -> String {
     format!("{}, then verify it’s you", rules::ALLOW)
+}
+
+#[test]
+fn verification_words_shared_permissions_prompt_shows_both_notices() {
+    let (mut rt, calls) = window_with_reply(None);
+    rt.update(|s, _| {
+        crate::source::verification_words::pictured(&mut s.data, "prompt");
+        health(&mut s.data, "callosum", "work_not_confirmed", 10);
+    });
+    until(&mut rt, computer_check::VERIFY, true);
+    rt.frame(0.6);
+    let button = labelled(&rt, &spoken()).unwrap();
+    click(&mut rt, button);
+    until(&mut rt, computer_check::WAITING, true);
+    assert!(top_of(&rt, ALLOWING).is_none());
+    assert_eq!(calls.borrow().len(), 1);
 }
 
 fn key(rt: &mut Runtime<App>, key: Key) {

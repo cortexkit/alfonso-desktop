@@ -461,14 +461,14 @@ fn one_fonsos_permissions_say_so_and_give_way_to_everybodys() {
     wait(&mut rt, "that Marble has none", |rt| {
         top_of(rt, none).is_some()
     });
-    assert!(shows(&rt, "Only Marble's permissions"));
+    assert!(shows(&rt, "Only Marble’s permissions"));
     assert!(!shows(&rt, "No standing permissions"));
     assert!(!shows(&rt, "Review bot"), "Mika's isn't Marble's");
     let find = part(PANE, "find-fonso");
     click_key(&mut rt, &find);
     click_key(&mut rt, "picker-row-0");
     wait(&mut rt, "everybody's permissions", |rt| {
-        shows(rt, "Review bot") && !shows(rt, "Only Marble's permissions")
+        shows(rt, "Review bot") && !shows(rt, "Only Marble’s permissions")
     });
     assert!(top_of(&rt, none).is_none());
 
@@ -479,7 +479,7 @@ fn one_fonsos_permissions_say_so_and_give_way_to_everybodys() {
     press(&mut rt, Key::Text("cedar".into()));
     press(&mut rt, Key::Enter);
     wait(&mut rt, "Cedar's permissions", |rt| {
-        shows(rt, "Orchard bot") && shows(rt, "Only Cedar's permissions")
+        shows(rt, "Orchard bot") && shows(rt, "Only Cedar’s permissions")
     });
     assert!(!shows(&rt, "Review bot"));
     let history = labelled(&rt, "History").unwrap();
@@ -502,7 +502,7 @@ fn one_fonsos_permissions_say_so_and_give_way_to_everybodys() {
     wait(
         &mut rt,
         "everybody’s permissions after clearing the filter",
-        |rt| shows(rt, "Review bot") && !shows(rt, "Only Cedar's permissions"),
+        |rt| shows(rt, "Review bot") && !shows(rt, "Only Cedar’s permissions"),
     );
 }
 

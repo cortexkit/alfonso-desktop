@@ -32,8 +32,8 @@ use super::super::{
     send_snapshot_end, snapshot_wanted,
 };
 use super::{
-    Op, Overview, Scope, SnapshotEvent, describe_for, overview, overview_notice, overview_params,
-    text,
+    Op, Overview, OverviewEvent, Scope, SnapshotEvent, describe_for, overview, overview_notice,
+    overview_params, text,
 };
 
 const OP: Op = Op::BasalFlowOverviewWatch;
@@ -107,7 +107,7 @@ impl Sent {
     /// Takes the watch's next frame and gives what it says. An error means a
     /// frame is missing, as one that can't be read is: nothing later on this
     /// watch can be relied on.
-    fn take(&mut self, bytes: &[u8]) -> Result<SnapshotEvent<Overview>, String> {
+    fn take(&mut self, bytes: &[u8]) -> Result<OverviewEvent, String> {
         let before = self.0.take();
         let unreadable = |error| format!("an unreadable update: {error}");
         let kind: Kind = serde_json::from_slice(bytes).map_err(unreadable)?;
@@ -168,7 +168,7 @@ pub async fn watch_list(
     refused: Arc<Refused>,
     scope: Scope,
     wanted: Arc<AtomicI64>,
-    tx: UnboundedSender<SnapshotEvent<Overview>>,
+    tx: UnboundedSender<OverviewEvent>,
 ) {
     let conn = Conn::Here(consumer.clone());
     let link = move || consumer.current_epoch();
@@ -183,7 +183,7 @@ pub async fn watch_list_there(
     refused: Arc<Refused>,
     scope: Scope,
     wanted: Arc<AtomicI64>,
-    tx: UnboundedSender<SnapshotEvent<Overview>>,
+    tx: UnboundedSender<OverviewEvent>,
 ) {
     watch_over(conn, move || link, &refused, &scope, &wanted, &tx).await;
 }
@@ -194,7 +194,7 @@ async fn watch_over(
     refused: &Refused,
     scope: &Scope,
     wanted: &AtomicI64,
-    tx: &UnboundedSender<SnapshotEvent<Overview>>,
+    tx: &UnboundedSender<OverviewEvent>,
 ) {
     let open = move |params: Value| {
         let conn = conn.clone();
@@ -225,7 +225,7 @@ async fn follow<F: Future<Output = Result<Watch, CallError>>>(
     refused: &Refused,
     scope: &Scope,
     wanted: &AtomicI64,
-    tx: &UnboundedSender<SnapshotEvent<Overview>>,
+    tx: &UnboundedSender<OverviewEvent>,
 ) {
     let mut retry = SnapshotRetry::default();
     // The connection over which basal has just refused the params with
@@ -298,7 +298,7 @@ async fn follow<F: Future<Output = Result<Watch, CallError>>>(
 }
 
 /// Waits for `wait`, or until nothing shows the overview any longer.
-async fn pause(wait: Duration, wanted: &AtomicI64, tx: &UnboundedSender<SnapshotEvent<Overview>>) {
+async fn pause(wait: Duration, wanted: &AtomicI64, tx: &UnboundedSender<OverviewEvent>) {
     let until = Instant::now() + wait;
     while snapshot_wanted(wanted) && !tx.is_closed() {
         let left = until.saturating_duration_since(Instant::now());

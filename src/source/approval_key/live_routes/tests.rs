@@ -463,7 +463,7 @@ fn an_answer_about_another_pairing_is_set_aside_unapplied() {
     let before = reads(&w.workshop);
     check_again(&mut w, WORKSHOP);
     let recorder = w.workshop.clone();
-    w.until("Check again's read", |_| reads(&recorder) == before + 1);
+    w.until("Check again’s read", |_| reads(&recorder) == before + 1);
 }
 
 /// Check again on `computer`'s row, which must not be held up.

@@ -208,7 +208,7 @@ fn a_real_filing_is_allowed_with_one_signature_on_both_routes() {
     press(&mut w, "permission-answer-1");
     asked_once(&mut w, &prompt);
     prompt.answer(CheckOutcome::Approved);
-    closes(&mut w, "the paired computer's accepted answer");
+    closes(&mut w, "the paired computer’s accepted answer");
     assert_eq!(writes(&link), [VAULT, ANSWER]);
     let answer = &answers(&link)[0];
     assert_eq!(answer["choiceId"], "approve");
@@ -222,7 +222,7 @@ fn a_real_filing_is_allowed_with_one_signature_on_both_routes() {
     press(&mut w, "permission-answer-1");
     asked_once(&mut w, &prompt);
     prompt.answer(CheckOutcome::Approved);
-    closes(&mut w, "this computer's accepted answer");
+    closes(&mut w, "this computer’s accepted answer");
     let question = "Approve the automation daily-fetch? (1 key, 1 connection)";
     let here = alfonso_core::panes::approval_key::THIS_COMPUTER;
     assert_eq!(prompt.actions(), [approve_for_computer(here, question)]);
@@ -329,7 +329,7 @@ fn a_paired_automation_that_leaves_the_list_first_keeps_the_review_until_its_rep
     w.until("one answer in transport", |_| answers(&link).len() == 1);
     leaves_before_reply(&mut w, Some(FILER));
     release.send(()).unwrap();
-    closes(&mut w, "the paired computer's accepted answer");
+    closes(&mut w, "the paired computer’s accepted answer");
     assert_eq!(writes(&link), [ANSWER]);
     assert_eq!(answers(&link)[0]["choiceId"], "approve");
 }
@@ -359,7 +359,7 @@ fn connections_alone_here_are_asked_about_by_the_vault_itself() {
     idle(&mut w);
     read(&mut w);
     press(&mut w, "permission-answer-1");
-    closes(&mut w, "this computer's accepted answer");
+    closes(&mut w, "this computer’s accepted answer");
     assert_eq!(prompt.asked(), 0, "the vault asks, not this app");
     let vault = &daemon.params(VAULT)[0];
     assert_eq!(vault["card_ref"], CARD);

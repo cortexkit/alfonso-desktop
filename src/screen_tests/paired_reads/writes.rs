@@ -111,7 +111,7 @@ fn a_message_goes_only_to_the_bound_holder() {
     let workshop = computer(&[&focus_agent()]);
     workshop.reply(SEND, TAKEN);
     let mut w = linked(&workshop);
-    assert!(!drawn(&w.rt, "can't act on it yet"));
+    assert!(!drawn(&w.rt, "can’t act on it yet"));
     draft(&mut w);
     press(&mut w, "send");
     w.until("the message's receipt", |rt| {

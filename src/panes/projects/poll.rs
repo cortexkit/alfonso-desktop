@@ -659,7 +659,7 @@ fn written(s: &mut App, pending: Pending, result: Result<(), Failure>) {
             advanced = true;
         } else if is_workspace && step == Some(Op::ProjectAssignWorkspace) {
             let first = format!(
-                "{} was added, but workspace {} wasn't created.",
+                "{} was added, but workspace {} wasn’t created.",
                 form.project_name.text.trim(),
                 form.workspace_name.text.trim()
             );

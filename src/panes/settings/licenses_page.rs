@@ -155,8 +155,8 @@ fn start(s: &App) -> Receiver<Option<Licenses>> {
         .spawn(move || {
             let read = match &file {
                 Some(file) => Licenses::read(file)
-                    .map_err(|why| format!("{} can't be read: {why}", file.display())),
-                None => Err("the app's own program has no file it can name".to_owned()),
+                    .map_err(|why| format!("{} can’t be read: {why}", file.display())),
+                None => Err("the app’s own program has no file it can name".to_owned()),
             };
             let read = read
                 .map_err(|why| alfonso_core::log_line!("licenses page: {why}"))

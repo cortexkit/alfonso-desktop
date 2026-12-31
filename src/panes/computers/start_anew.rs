@@ -2,6 +2,7 @@
 
 use alfonso_core::panes::computer_check;
 use alfonso_core::panes::computers::{Control, start_anew as rules};
+use alfonso_core::wire::{Op, start_anew::IdentityError};
 use rune::{El, Tx, col, row};
 
 use super::main_computer::{note, stands, words};
@@ -23,6 +24,12 @@ const CARD: &str = "start-anew";
 const OPEN: &str = "start-anew/open";
 const COPY: &str = "start-anew/copy";
 const DONE: &str = "start-anew/done";
+const STARTING: &str = "Starting as a new computer…";
+
+fn announces(s: &App, review: Review) -> bool {
+    review.issue == IdentityError::AnotherComputer
+        || crate::source::verification_words::announce(s, Op::CallosumStartAnew)
+}
 
 pub(super) fn stops(s: &App) -> impl Iterator<Item = &'static str> {
     let restart =
@@ -107,6 +114,18 @@ pub(super) fn draw(s: &InWindow, pane: u64) -> Option<El> {
             } else {
                 button.disabled(true)
             };
+            let line = s
+                .data
+                .start_anew
+                .sending()
+                .filter(|review| review.issue == IdentityError::Missing)
+                .map_or(line, |review| {
+                    Some(if announces(s, review) {
+                        computer_check::WAITING
+                    } else {
+                        STARTING
+                    })
+                });
             (
                 title,
                 col()
@@ -183,14 +202,19 @@ impl AreaDialog for Question {
         let review = self.review;
         let ready = !self.gone(s);
         let badge = computer_check::badge();
+        let show = announces(s, review);
         let confirm = dialog::foot_action(s, dialog::CONFIRM, rules::CONFIRM, Weight::Primary)
             .bind(|button| {
-                button
-                    .label(format!(
+                let button = if show {
+                    button.label(format!(
                         "{}, {}",
                         rules::CONFIRM,
                         computer_check::badge_spoken(badge)
                     ))
+                } else {
+                    button
+                };
+                button
                     .tab_index(dialog::BODY_TAB)
                     .focusable(ready)
                     .disabled(!ready)
@@ -203,10 +227,15 @@ impl AreaDialog for Question {
                     })
             });
         let mut frame = dialog::held_question(s, rules::QUESTION, rules::CONSEQUENCE, confirm);
-        frame.foot.actions.insert(
-            1,
-            dialog::permission_review::footer(s, badge).bind(|el| el.a11y_hidden()),
-        );
+        let note = if review.issue == IdentityError::AnotherComputer {
+            dialog::permission_review::footer(s, badge)
+        } else {
+            dialog::permission_review::footer_slot(s, badge, show)
+        };
+        frame
+            .foot
+            .actions
+            .insert(1, note.bind(|el| el.a11y_hidden()));
         frame.into()
     }
 

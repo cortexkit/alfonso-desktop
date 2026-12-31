@@ -402,7 +402,7 @@ fn slash_context_status_opens_focus_at_this_fonso() {
     assert_eq!(w.rt.state.windows.first().view.template_name(), "Fleet");
     w.focus();
     w.type_text("/ctx-status");
-    assert!(w.words("What this chat's Fonso has in mind, and its notes"));
+    assert!(w.words("What this chat’s Fonso has in mind, and its notes"));
     assert!(!w.has("chat-slash-row-1"));
     w.key(Key::Enter);
     let window = w.rt.state.windows.first();
@@ -597,7 +597,7 @@ fn a_reversible_command_runs_on_one_press_but_not_twice_while_waiting() {
     w.click(RUN);
     assert_eq!(w.calls.runs().len(), 1);
     assert!(w.words("Running…"));
-    assert!(w.words("Closing this doesn't stop it."));
+    assert!(w.words("Closing this doesn’t stop it."));
     w.key(Key::Enter);
     assert_eq!(w.calls.runs().len(), 1);
 }
@@ -1001,5 +1001,5 @@ fn an_approval_hold_says_what_it_waits_for_and_focus_loss_cancels_an_unfinished_
     w.time(3.2);
     assert_eq!(w.calls.runs().len(), 1);
     assert!(w.words("Waiting for approval on this computer"));
-    assert!(w.words("Closing this doesn't stop it."));
+    assert!(w.words("Closing this doesn’t stop it."));
 }

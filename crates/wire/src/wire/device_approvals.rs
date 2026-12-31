@@ -127,14 +127,14 @@ fn card(value: &Value) -> Result<Card, String> {
         Some("removal") => Kind::Removal,
         other => {
             return Err(format!(
-                "device approval {id} is waiting, of a kind this version doesn't show: {other:?}"
+                "device approval {id} is waiting, of a kind this version doesn’t show: {other:?}"
             ));
         }
     };
     let computer_pair = value.get("computer_pair").and_then(Value::as_bool) == Some(true);
     if computer_pair && kind != Kind::Join {
         return Err(format!(
-            "device approval {id} marks a computer joining on a card that isn't a join"
+            "device approval {id} marks a computer joining on a card that isn’t a join"
         ));
     }
     let code =
@@ -875,7 +875,7 @@ pub mod tests {
         };
         assert!(
             line.contains(
-                "01ARZ3NDEKTSV4RRFFQ69G5LNK is waiting, of a kind this version doesn't show"
+                "01ARZ3NDEKTSV4RRFFQ69G5LNK is waiting, of a kind this version doesn’t show"
             ),
             "{line}"
         );

@@ -160,7 +160,10 @@ fn target(
 fn this_apps_card_opens_with_a_fresh_id_and_names_computers_from_the_account() {
     let seen = Seen::default();
     let mut rt = window(&seen, true, 2);
-    assert!(shows(&rt, "This app shows only the Fonsos on mac-garden."));
+    assert!(shows(
+        &rt,
+        "This app can’t open the chats on your other computers yet."
+    ));
     letter(&mut rt, "p");
     assert_eq!(seen.ops()[0], Op::CallosumRemotePairingBatchOpen);
     let open = seen.params(0);

@@ -265,7 +265,7 @@ fn seed_programs(s: &mut App, pane: u64, scene: Scene) {
     use alfonso_core::wire::harness_programs::status;
 
     let rows = if scene == Scene::ProgramFailed {
-        status(include_bytes!("../../../../fixtures/thalamus-harness-status-computer-v1.1-pretag/status.reply.json"))
+        status(include_bytes!("../../../../fixtures/thalamus-harness-status-computer-v1.1/status.reply.json"))
     } else {
         status(br#"{"result":{"harnesses":[{"harness":"claude-code","state":"ready","version":"2.1.401"},{"harness":"opencode","state":"ready","version":"1.0"}]}}"#)
     }.expect("a status reply");

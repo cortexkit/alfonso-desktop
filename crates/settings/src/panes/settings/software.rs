@@ -10,6 +10,7 @@ use super::updates::{
 use crate::{
     app_update::{APP_NEEDS_NEWER_SYSTEM, Placement, needs_newer_system_sentence, waiting},
     module_names,
+    setup::upgrade::still_to_do,
     wire::updates::Reading,
 };
 
@@ -147,6 +148,13 @@ fn checked(report: &subc_control::UpgradeCheckReport) -> Computer {
     Computer {
         pending,
         skipped: held.chain(unmanaged).collect(),
+        still_to_do: still_to_do(report.extra.get("still_to_do"))
+            .into_iter()
+            .map(|left| Skipped {
+                name: left.name,
+                reason: left.sentence,
+            })
+            .collect(),
     }
 }
 
@@ -346,7 +354,7 @@ mod tests {
     /// The service's own recording of a report that names what's new.
     #[test]
     fn a_recorded_report_shows_each_parts_changes() {
-        let status = fixture_bytes!("updates-v1-68-pretag/daemon-changelogs.json");
+        let status = fixture_bytes!("updates-v1-0.25.69/daemon-changelogs.json");
         let shown = projected(&serde_json::from_slice(status).unwrap()).computer();
         let of = |id: &str| {
             let part = shown.pending.iter().find(|part| part.id == id);
@@ -935,6 +943,46 @@ mod tests {
             titles(&page(Some("1.2.4"), None, "1.2.4", "waiting")),
             [("Alfonso 1.2.4 is ready".to_owned(), true)]
         );
+    }
+
+    /// The list stands beside what the check found and takes nothing from it:
+    /// the software is as current as without it, and no button comes.
+    #[test]
+    fn what_an_update_left_to_do_is_listed_under_a_current_computer() {
+        let with = |list: serde_json::Value| {
+            let mut report: UpgradeCheckReport =
+                serde_json::from_slice(fixture_bytes!("updates-v1/ck-current.json")).unwrap();
+            report.extra.insert("still_to_do".into(), list);
+            projected(&UpdatesStatus::new(Some(report), false))
+        };
+        let none = with(json!([]));
+        assert_eq!(none.still_to_do(), None);
+
+        let page = with(json!([
+            {"code": "chrome_extension", "module_id": "cerebellum",
+             "name": "Browser and Computer Use", "sentence": "Open Chrome once."},
+            {"code": "a_later_code", "name": "A later part", "sentence": "Do this."},
+            {"code": "chrome_extension", "name": "Without a sentence"},
+            {"code": "chrome_extension", "name": "Empty", "sentence": " "},
+        ]));
+        assert_eq!(page.computer_report(true), none.computer_report(true));
+        assert!(!page.title_entry());
+        let left = page.still_to_do().unwrap();
+        assert_eq!(left.heading, super::super::updates::STILL_TO_DO);
+        assert_eq!(left.all, None);
+        let rows: Vec<_> = left
+            .rows
+            .iter()
+            .map(|row| (row.title.as_deref().unwrap(), row.detail.as_str()))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                ("Browser and Computer Use", "Open Chrome once."),
+                ("A later part", "Do this."),
+            ]
+        );
+        assert!(left.rows.iter().all(|row| row.action.is_none()));
     }
 
     #[test]

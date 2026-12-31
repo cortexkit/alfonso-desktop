@@ -17,12 +17,15 @@ macro_rules! sample {
 }
 
 pub(super) const FINDINGS: &str = sample!("findings");
+pub(super) const ADVICE: &str =
+    include_str!("../../../fixtures/ck-doctor-stream-v1-0.25.69/check/module-advice.stdout.jsonl");
 const AT: i64 = 1_792_837_440_000;
 
 #[cfg(test)]
 pub(crate) const NAMES: &[&str] = &[
     "doctor-checking",
     "doctor-found",
+    "doctor-advice",
     "doctor-explains",
     "doctor-healthy",
     "doctor-daemon-down",
@@ -77,6 +80,7 @@ pub(crate) fn show(s: &mut App, name: &str) {
     let (recording, from) = match name {
         "doctor-checking" => (short(None), refused("Stella")),
         "doctor-found" | "doctor-fine-open" => (stream(FINDINGS, 1), refused("Stella")),
+        "doctor-advice" => (stream(ADVICE, 1), CommandList),
         "doctor-explains" => (stream(sample!("explains-from"), 1), refused("vault")),
         "doctor-healthy" => (stream(sample!("healthy"), 0), CommandList),
         "doctor-daemon-down" => {

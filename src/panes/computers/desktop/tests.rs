@@ -11,6 +11,101 @@ const PAGE: &str = "https://example.test/device";
 const PRIMARY: &str = "Copy code and open GitHub";
 const REOPEN: &str = "Open GitHub’s page again";
 
+#[test]
+fn permissions_only_names_computers_the_joined_app_can_pair_with() {
+    use alfonso_core::wire::computers::{Candidates, Device, Inventory};
+    use alfonso_fed::{PairingTarget, PublicKey};
+
+    let mut rt = window_of((1200., 900.));
+    rt.update(|s, _| {
+        let key = PublicKey::try_from_bytes([1; 32]).unwrap();
+        let id = key.fingerprint();
+        let candidate = Candidate {
+            fingerprint: id.clone(),
+            name: "Garden shed".into(),
+            platform: "linux".into(),
+            state: "paired".into(),
+            online: Some(true),
+            last_seen_ms: None,
+        };
+        let list = |candidate: Candidate| Candidates {
+            registry: "synced".into(),
+            devices: vec![candidate],
+            automatic_shares: None,
+        };
+        let peer = Device {
+            fingerprint: id.clone(),
+            class: "computer".into(),
+            trust: Some("verified".into()),
+            tunnel: "established".into(),
+            ..Device::default()
+        };
+        s.data.computers.read = Some(Ok(list(candidate.clone())));
+        s.data.computers.inventory = Some(Inventory {
+            devices: vec![peer.clone()],
+            ..Inventory::default()
+        });
+        let account = |state| {
+            let mut account = Driver::for_test(state);
+            account.targets_for_test(vec![PairingTarget {
+                key,
+                name: candidate.name.clone(),
+                direct: vec![],
+                relay: true,
+            }]);
+            account
+        };
+        s.panes.computers.account = account(RuntimeState::NotJoined { reason: None });
+        assert!(pairable_in_account(s).is_empty(), "the app has not joined");
+        s.panes.computers.account = account(RuntimeState::Joined {
+            device_list_revision: 1,
+            pairing: None,
+        });
+        assert_eq!(pairable_in_account(s), [&candidate]);
+
+        s.data.computers.read = None;
+        assert!(pairable_in_account(s).is_empty(), "candidate read pending");
+        s.data.computers.read = Some(Err("could not read computers".into()));
+        assert!(pairable_in_account(s).is_empty(), "candidate read failed");
+        s.data.computers.read = Some(Ok(list(candidate.clone())));
+        s.data.computers.inventory = None;
+        assert!(pairable_in_account(s).is_empty(), "devices read pending");
+        s.data.computers.inventory = Some(Inventory::default());
+        assert!(pairable_in_account(s).is_empty(), "an account entry alone");
+        s.data
+            .computers
+            .inventory
+            .as_mut()
+            .unwrap()
+            .devices
+            .push(peer);
+        for state in ["available", "unavailable"] {
+            s.data.computers.read = Some(Ok(list(Candidate {
+                state: state.into(),
+                ..candidate.clone()
+            })));
+            assert!(pairable_in_account(s).is_empty(), "candidate is {state}");
+        }
+        s.data.computers.read = Some(Ok(list(candidate)));
+        s.data.computers.inventory.as_mut().unwrap().devices[0].tunnel =
+            "closed:fed_suspended".into();
+        assert!(pairable_in_account(s).is_empty(), "removed computer");
+        s.data.computers.inventory.as_mut().unwrap().devices[0].tunnel =
+            "closed:not_running".into();
+        assert!(pairable_in_account(s).is_empty(), "unconnected computer");
+        s.panes.computers.account.paired_for_test(vec![id]);
+        assert!(
+            pairable_in_account(s).is_empty(),
+            "offline and already paired"
+        );
+        s.data.computers.inventory.as_mut().unwrap().devices[0].tunnel = "established".into();
+        assert!(
+            pairable_in_account(s).is_empty(),
+            "online and already paired"
+        );
+    });
+}
+
 fn press(rt: &mut Runtime<App>, label: &str) {
     let button = labelled(rt, label).unwrap_or_else(|| panic!("missing {label} button"));
     click(rt, button);

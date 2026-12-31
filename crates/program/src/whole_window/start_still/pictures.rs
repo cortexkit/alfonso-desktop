@@ -21,7 +21,14 @@ fn document_opening_frames() {
         ("fleet", places::FLEET),
         ("catalog", places::CATALOG),
         ("analytics", places::ANALYTICS),
+        ("backup", places::BACKUP),
+        ("computers", places::COMPUTERS),
     ] {
+        if std::env::var("ALFONSO_OPENING_PLACES")
+            .is_ok_and(|wanted| !wanted.split(',').any(|place| place == name))
+        {
+            continue;
+        }
         let mut frames = Vec::new();
         replay(
             &place,

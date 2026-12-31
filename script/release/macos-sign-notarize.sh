@@ -11,8 +11,8 @@
 #   script/release/macos-sign-notarize.sh --commit "$(git rev-parse HEAD)" --notary-profile 'Alfonso-notary' /path/to/alfonso-desktop
 # Replace Alfonso-notary with the saved profile's name. The archive and its
 # checksum go in dist/ unless --dist names another directory.
-# For Alfonso Setup, also build the installer and put it beside alfonso-desktop:
-#   cargo build --locked --release -p alfonso-program --features mac-setup --bin alfonso-setup --target "$TARGET"
+# For Alfonso Setup, prepare a copy beside alfonso-desktop before signing:
+#   python3 script/release/mac-setup-program.py /path/to/alfonso-desktop /path/to/alfonso-setup
 # Pass alfonso-setup as the executable and --setup-ck CK for the program
 # verified by script/first-install/take-ck.py.
 # Keep this script compatible with macOS's Bash 3.2.

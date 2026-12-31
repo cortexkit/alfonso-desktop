@@ -13,7 +13,7 @@ use rune::{El, Tx, col, row};
 use super::super::draw::{button, purpose_editor, wrap};
 use super::super::{
     PERSONA, PURPOSE_CHANGE, RENAME, REPORTS_OPEN, avatar, computer, elsewhere, harness, open_name,
-    open_persona, open_purpose, open_supervisor, place, questions, supervisor,
+    open_persona, open_purpose, open_supervisor, pending_persona, place, questions, supervisor,
 };
 use super::cards::{ART, card, fact, glyph, listed, title, under};
 use super::{Opened, PROJECT};
@@ -22,6 +22,8 @@ use crate::icons;
 use crate::state::{App, InWindow, WindowId};
 use crate::ui::icon;
 use crate::ui::scale::{DETAILS_ROW_GAP, DETAILS_ROW_PAD, S4, S12, S16, TEXT};
+
+mod pending;
 
 /// How many lines a purpose takes in its row; the whole of it is its help.
 const PURPOSE_LINES: usize = 3;
@@ -38,7 +40,7 @@ pub(super) fn cards(
     let who = [
         name(s, opened, agent),
         purpose(s, opened, tab),
-        persona(s, opened, tab),
+        persona(s, opened, &agent.name, tab),
     ];
     let mut works = vec![computer::section(s, opened, agent, tab)];
     if !agent.harness.is_empty() || harness::shows(s, opened, agent) {
@@ -68,11 +70,21 @@ pub(super) fn keys(s: &App, held: &Opened, which: WindowId) -> Vec<String> {
     if shows(Change::Purpose) {
         keys.push(PURPOSE_CHANGE.to_owned());
     }
-    if shows(Change::Persona) {
-        keys.push(PERSONA.to_owned());
-    }
-    if instructions::offered(s, held.agent()) {
-        keys.push(instructions::OPEN.to_owned());
+    if pending_persona::question(s, held, which).is_some() {
+        keys.push(pending_persona::CANCEL.to_owned());
+        if !held.pending_persona.writing() {
+            keys.push(pending_persona::CONFIRM.to_owned());
+        }
+    } else {
+        if shows(Change::Persona) {
+            keys.push(PERSONA.to_owned());
+        }
+        if instructions::offered(s, held.agent()) {
+            keys.push(instructions::OPEN.to_owned());
+        }
+        if pending_persona::target(s, held, which).is_some() {
+            keys.push(pending_persona::LINK.to_owned());
+        }
     }
     if questions::has_change(s, held) {
         keys.push(questions::FIELD.to_owned());
@@ -210,7 +222,7 @@ fn purpose(s: &InWindow, opened: &Opened, tab: i32) -> El {
     )
 }
 
-fn persona(s: &InWindow, opened: &Opened, tab: i32) -> El {
+fn persona(s: &InWindow, opened: &Opened, agent_name: &str, tab: i32) -> El {
     let p = &s.palette;
     let details = s.data.details.by_agent.get(opened.agent());
     let persona = details.and_then(|details| details.persona.as_ref());
@@ -223,6 +235,14 @@ fn persona(s: &InWindow, opened: &Opened, tab: i32) -> El {
         }
         _ => Versions::Reading,
     };
+    let waiting = pending_persona::words(s, opened, &versions, agent_name);
+    if let Some((waiting, question)) =
+        waiting
+            .as_ref()
+            .zip(pending_persona::question(s, opened, s.id()))
+    {
+        return pending::question(s, opened, waiting, question.clone(), agent_name, tab);
+    }
     let source = details_rules::persona_subtitle(persona);
     let (name, words) = match persona.map(|persona| versions.title(persona)) {
         Some(name) => (name, rules::persona_line(source.as_deref())),
@@ -247,7 +267,7 @@ fn persona(s: &InWindow, opened: &Opened, tab: i32) -> El {
                 PERSONA,
                 rules::CHANGE,
                 Weight::Plain,
-                enabled && opened.persona_write.is_none(),
+                enabled && opened.persona_write.is_none() && !opened.pending_persona.writing(),
                 move |s, tx| open_persona(s, drawn.as_ref(), tx),
             )
             .control
@@ -264,11 +284,12 @@ fn persona(s: &InWindow, opened: &Opened, tab: i32) -> El {
             instructions::OPEN,
             alfonso_core::panes::persona_for_fonso::OPEN,
             Weight::Plain,
-            opened.persona_write.is_none(),
+            opened.persona_write.is_none() && !opened.pending_persona.writing(),
             move |s, tx| {
                 if super::super::opened(s, tx.window_key()).is_some_and(|open| {
                     open.agent() == agent
                         && open.persona_write.is_none()
+                        && !open.pending_persona.writing()
                         && super::super::opens_as_drawn(s, open, drew.as_ref())
                 }) && s
                     .data
@@ -297,21 +318,34 @@ fn persona(s: &InWindow, opened: &Opened, tab: i32) -> El {
     } else {
         action
     };
-    let later = pending.map(|chosen| {
-        wrap(
-            details_rules::pending_persona(chosen, &versions),
-            TEXT.size,
-            p.ink_2,
+    let link = waiting
+        .as_ref()
+        .and_then(|waiting| waiting.link)
+        .zip(pending_persona::target(s, opened, s.id()))
+        .map(|(label, target)| pending::link(s, label, target, tab));
+    let note =
+        pending_persona::note(s, opened, s.id()).map(|words| wrap(words, TEXT.size, p.danger));
+    if let Some(waiting) = waiting {
+        let heading = col().gap(1.).child(title(s, name)).child(under(s, words));
+        pending::row_of(
+            s,
+            heading,
+            action,
+            [wrap(waiting.sentence, TEXT.size, p.ink).mt(S4)]
+                .into_iter()
+                .chain(link)
+                .chain(note),
         )
-    });
-    fact(
-        s,
-        "details-persona-row",
-        glyph(s, &icons::USER),
-        name,
-        [under(s, words)].into_iter().chain(later),
-        action,
-    )
+    } else {
+        fact(
+            s,
+            "details-persona-row",
+            glyph(s, &icons::USER),
+            name,
+            [under(s, words)],
+            action,
+        )
+    }
 }
 
 /// Its project, or its workspace where it has none, whom it reports to, and

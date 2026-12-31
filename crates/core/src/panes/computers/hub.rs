@@ -30,7 +30,7 @@ use crate::wire::pairing::{Pairing, Step};
 use super::pairing::session;
 
 /// The pairing card's title.
-pub const UNPAIRED_TITLE: &str = "This computer isn't paired with your main computer";
+pub const UNPAIRED_TITLE: &str = "This computer isn’t paired with your main computer";
 /// Its title when the two were paired and the pairing was ended here.
 pub const NO_LONGER_PAIRED_TITLE: &str =
     "This computer is no longer paired with your main computer";
@@ -48,7 +48,7 @@ pub const CLOSING: &str = "The command lists the Fonsos and projects that come a
                            on the main computer first.";
 /// Said in place of the commands while this computer's daemon doesn't list
 /// the capability that says `ck hub join` is installed.
-pub const NOT_YET: &str = "Choosing one main computer isn't in this version of CortexKit yet. \
+pub const NOT_YET: &str = "Choosing one main computer isn’t in this version of CortexKit yet. \
                            Both computers keep working on their own.";
 /// The cursor's stop on the pairing card's button, before the list's rows.
 pub const PAIR_STOP: &str = "hub-pair";
@@ -271,13 +271,13 @@ fn conflict(
     let here = held.names().here();
     let cost = match (members, hub_label) {
         ([only], _) if only.fingerprint == hub => {
-            "These two each use their own, so what one shares doesn't reach the other.".to_owned()
+            "These two each use their own, so what one shares doesn’t reach the other.".to_owned()
         }
         _ => {
             let uses = if members.len() == 1 { "uses" } else { "use" };
             let whom = hub_label.unwrap_or("another computer");
             format!(
-                "{others} {uses} {whom} as the main computer, so what one shares doesn't reach \
+                "{others} {uses} {whom} as the main computer, so what one shares doesn’t reach \
                  the other."
             )
         }

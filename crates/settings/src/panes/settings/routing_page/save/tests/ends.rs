@@ -58,7 +58,7 @@ fn a_plan_with_refusals_says_why_and_is_given_back() {
     rig.plan(plan_answer(refused));
     let reasons = vec![
         "Quality at 100: must be a whole number".into(),
-        "Workspace and project settings can't be changed here yet.".into(),
+        "Workspace and project settings can’t be changed here yet.".into(),
     ];
     kept(rig, NotSaved::Refused(reasons), 1).keeps_the_draft();
 

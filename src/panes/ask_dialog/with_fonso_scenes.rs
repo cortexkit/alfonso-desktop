@@ -56,7 +56,7 @@ fn long_names(s: &mut App) {
         if agent.id == asker {
             agent.name = "Bartholomew of the Northern Ridge Observatory".into();
         } else if agent.id == fonso {
-            agent.name = "Wilhelmina of the Harbour Master's Office".into();
+            agent.name = "Wilhelmina of the Harbour Master’s Office".into();
         }
     }
 }
@@ -78,7 +78,7 @@ pub(super) fn reply(s: &App, recorded: &str, id: &str) -> Value {
         // The name in the recording stays: the fleet's own goes before it.
         ask["recipient"]["agentId"] = fonso.into();
     }
-    ask["whyItMatters"] = "The next step takes the harbour's old chart away.".into();
+    ask["whyItMatters"] = "The next step takes the harbour’s old chart away.".into();
     ask["defaultDecision"] = "Wait".into();
     ask["attachments"] = json!([
         {"kind": "file", "artifactId": "art_chart", "title": "harbour-chart.md",

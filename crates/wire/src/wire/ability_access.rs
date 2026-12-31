@@ -22,7 +22,7 @@
 //! several abilities in one grant (`params.items`, at most `grant_items.max`
 //! of them), under one check for them all. It saves all of them or none.
 //! Pinned by the pre-tag samples in `fixtures/ability-access-grant-items-v1-pre3` and
-//! `fixtures/ability-access-pretag-b56a756c`.
+//! `fixtures/ability-access-v1`.
 //!
 //! On a computer that can keep it, a grant may also let the Alfonso make
 //! changes, such as creating an event, not only read. Such a list gives each

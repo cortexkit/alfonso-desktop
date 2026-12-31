@@ -31,7 +31,7 @@ use alfonso_core::wire::asks::{self, Asks, PhotoSend, Refused};
 use alfonso_core::wire::avatars::Genomes;
 use alfonso_core::wire::bindings::{Bindings, ComputerBindings};
 use alfonso_core::wire::board::Boards;
-use alfonso_core::wire::conn::Conn;
+use alfonso_core::wire::conn::{Conn, Write};
 use alfonso_core::wire::consent::Answered;
 use alfonso_core::wire::consent::Approvals;
 use alfonso_core::wire::context::{Breakdowns, Metas, Overlays, SessionRef, WindowMoves};
@@ -90,7 +90,7 @@ pub(crate) mod chat_files;
 mod chat_limits;
 #[allow(
     dead_code,
-    reason = "No pane draws from a chat's one list yet, so nothing outside the tests shows one"
+    reason = "No pane draws from a chat’s one list yet, so nothing outside the tests shows one"
 )]
 pub(crate) mod chat_list;
 pub(crate) mod chat_messages;
@@ -187,6 +187,7 @@ pub(crate) mod stats_reads;
 pub(crate) mod status_page;
 mod step_feed;
 mod subjects;
+pub(crate) mod verification_words;
 #[cfg(test)]
 tests_in! { source: mod tests; }
 pub(crate) mod unfinished;
@@ -262,6 +263,8 @@ pub struct Data {
     pub(crate) review_moves: Shown<review_moves::ReviewMoves>,
     /// The account list and the inventory of this computer's paired devices.
     pub computers: Shown<alfonso_core::wire::computers::Computers>,
+    /// The inventory watch refused before giving its first snapshot.
+    pub(crate) computer_inventory_failed: Shown<bool>,
     pub(crate) approvers: Shown<alfonso_core::panes::computers::approvers::List>,
     /// What each computer was called at the last look, in a cell of its own:
     /// nearly every pane names a computer, and only a name that changes may
@@ -354,6 +357,8 @@ pub struct Data {
     pub(crate) flows_there: ShownBy<String, flow_reads::Stores>,
     /// What the Flows place calls the computers whose flows it lists.
     pub(crate) flow_computers: Shown<flow_reads::Roster>,
+    /// What each computer asks about its automations after a restore.
+    pub(crate) flow_restore: Shown<flow_reads::restore::Held>,
     pub settings: Shown<alfonso_core::panes::settings::state::SettingsState>,
     settings_reads: Shown<settings_reads::Inbox>,
     pub(crate) remote_builds: Shown<settings_reads::eligibility::Read>,
@@ -367,6 +372,7 @@ pub struct Data {
     /// Settings' Safety level page: its reads, the level picked, and the
     /// Apply or Undo under way.
     pub(crate) settings_safety: Shown<settings_safety::Inbox>,
+    pub(crate) verification_words: Shown<verification_words::Setting>,
     /// AI Model Routing's own settings page: its draft, a save of it, and
     /// what each window asked about on it.
     pub(crate) routing_page: Shown<routing_page::Inbox>,
@@ -707,6 +713,7 @@ impl Data {
             reviews,
             review_moves,
             computers,
+            computer_inventory_failed,
             approvers,
             computer_names,
             moved_away,
@@ -739,6 +746,7 @@ impl Data {
             flows,
             flows_there,
             flow_computers,
+            flow_restore,
             settings,
             settings_reads,
             remote_builds,
@@ -746,6 +754,7 @@ impl Data {
             settings_waiting,
             settings_approval,
             settings_safety,
+            verification_words,
             routing_page,
             settings_check,
             settings_browser,
@@ -872,6 +881,16 @@ impl Data {
         self.module_names.display_name(id)
     }
 
+    /// The display name from the latest list read from this computer's Credential Vault.
+    pub(crate) fn sign_in_name(&self, id: &str) -> Option<String> {
+        let (_, every) =
+            alfonso_core::panes::spending::sign_ins(self.settings.credential_keys.list()?);
+        every
+            .into_iter()
+            .find(|row| row.id == id)
+            .map(|row| row.name)
+    }
+
     /// The latest measurement reported by Subconscious, if it had one.
     pub(crate) fn disk_reading(&self) -> Option<&alfonso_core::wire::disk::DiskStatus> {
         self.disk.as_ref()
@@ -920,6 +939,7 @@ impl Data {
             reviews: Default::default(),
             review_moves: Default::default(),
             computers: Default::default(),
+            computer_inventory_failed: Default::default(),
             approvers: Default::default(),
             computer_names: Default::default(),
             computer_id_reads: Default::default(),
@@ -957,6 +977,7 @@ impl Data {
             flows: Default::default(),
             flows_there: Default::default(),
             flow_computers: Default::default(),
+            flow_restore: Default::default(),
             settings: Default::default(),
             settings_reads: Default::default(),
             remote_builds: Default::default(),
@@ -964,6 +985,7 @@ impl Data {
             settings_waiting: Default::default(),
             settings_approval: Default::default(),
             settings_safety: Default::default(),
+            verification_words: Default::default(),
             routing_page: Default::default(),
             settings_check: Default::default(),
             settings_browser: Default::default(),
@@ -1167,9 +1189,21 @@ impl Data {
 
     /// The host already named by the session watch, when it has answered.
     pub(crate) fn chat_runner(&self, agent: &str, key: &Key) -> Option<String> {
-        ShownBy::of(&self.sessions, agent)
-            .runner(agent, &key.0, &key.1)
-            .flatten()
+        self.runner_now(agent, key).flatten()
+    }
+
+    /// The same, with none only while the session watch hasn't answered, as
+    /// over a link that was just opened. A chat that no runner hosts gives
+    /// `Some(None)`.
+    pub(crate) fn runner_now(&self, agent: &str, key: &Key) -> Option<Option<String>> {
+        ShownBy::of(&self.sessions, agent).runner(agent, &key.0, &key.1)
+    }
+
+    /// Puts the session watch of `agent` back to before its first answer
+    /// over a new link.
+    #[cfg(test)]
+    pub(crate) fn sessions_unanswered(&mut self, agent: &str) {
+        ShownBy::quiet(&mut self.sessions).read_over(agent);
     }
 
     /// Whether another runner, the program that hosts a chat, has the chat of
@@ -1937,6 +1971,12 @@ impl Live {
         let Some(write) = self.write_for_ask(data, id) else {
             return false;
         };
+        if send.op == Op::CoreAskClarify
+            && write.conn().paired_fingerprint().is_none()
+            && self.consumer.asking()
+        {
+            return false;
+        }
         if !data.begin_question_write(id) {
             return false;
         }
@@ -2650,8 +2690,23 @@ impl Live {
                 .unreached(id, alfonso_core::wire::reconnect::NO_LINK_REASON.into());
             return;
         };
+        self.dispatch_outgoing(data, write, sent, kept, clock, |data| &mut data.outbox);
+    }
+
+    /// Delivers an outbox message over the route its caller already checked.
+    /// A quick session's outbox keeps the listed key, but the outgoing copy
+    /// names the session as its computer knows it.
+    pub(crate) fn dispatch_outgoing(
+        &self,
+        data: &mut Data,
+        write: Write,
+        sent: outbox::Sent,
+        kept: Option<Queued>,
+        clock: crate::scene_clock::Clock,
+        outbox: fn(&mut Data) -> &mut Outbox,
+    ) {
         let limit = data.chat_limit_for_send(write.conn());
-        let (out, id) = (self.out.clone(), id.to_string());
+        let (out, id) = (self.out.clone(), sent.id.clone());
         self.runtime.spawn(async move {
             // A send that stops short may still have left this computer, so
             // it is recorded as one that may have arrived.
@@ -2660,7 +2715,7 @@ impl Live {
                 // The window keeps the new id, then says what to wait for.
                 let (keeps, queued) = tokio::sync::oneshot::channel();
                 window.change(move |data| {
-                    data.outbox.goes_again_as(&first, new, uploads);
+                    outbox(data).goes_again_as(&first, new, uploads);
                     data.goes_again.push(keeps);
                 });
                 match tokio::time::timeout(BEFORE_A_SEND, queued).await {
@@ -2701,7 +2756,7 @@ impl Live {
             let wait = delivery.wait;
             out.change(move |data| {
                 data.publish_chat_limits();
-                data.outbox.apply_delivery(&id, delivery);
+                outbox(data).apply_delivery(&id, delivery);
             });
             // Try again comes back when the wait the runner named is over,
             // so the window draws again then.
@@ -2947,10 +3002,13 @@ async fn connect(
             let consumer = Arc::new(consumer);
             let modules = catalog.modules.len();
             let ready = catalog.modules.iter().filter(|m| m.ready).count();
+            // Watch what modules answer before any of the readers start.
+            let again = connection::Again::of(&checked, platform, &slot, &consumer);
+            if platform == Platform::MacOs {
+                connection::watch_refusals(&consumer, &out);
+            }
             // Pane reads borrow this same connection once their Alfonso is in view.
             let _ = slot.set(consumer.clone());
-            // Before the first request to a module.
-            connection::watch_refusals(&consumer, &out);
             if checked.recognised {
                 out.change(|data| data.recognised = true);
             }
@@ -2961,7 +3019,7 @@ async fn connect(
                 epoch,
                 catalog,
                 readiness,
-                connection::Again::of(&checked, platform, &slot),
+                again,
             ));
             follow(consumer, &out);
             Link::Connected { modules, ready }

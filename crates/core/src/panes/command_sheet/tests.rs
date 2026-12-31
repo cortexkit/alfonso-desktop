@@ -418,7 +418,7 @@ fn command_outcomes_and_tables_keep_their_controls_words_and_tones() {
         waiting.control,
         RunControl::Busy("Waiting for approval on this computer")
     ));
-    assert_eq!(waiting.hint, "Closing this doesn't stop it.");
+    assert_eq!(waiting.hint, "Closing this doesn’t stop it.");
     let stale = callout(Some(&AttemptState::Stale)).unwrap();
     assert_eq!(stale.tone, Tone::Warning);
     assert_eq!(

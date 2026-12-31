@@ -257,7 +257,7 @@ pub const RULES_NOT_APPLIED: &str = "The page\u{2019}s load rules didn\u{2019}t 
 /// The native host did not receive an X11 window handle on Linux.
 pub const NEED_X11: &str = "The page view needs an X11 window.";
 /// The native host could not open its X11 connection.
-pub const X11_CONNECT: &str = "The page view couldn't connect to X11.";
+pub const X11_CONNECT: &str = "The page view couldn’t connect to X11.";
 /// GTK did not realize its own child window.
 pub const NO_GTK_WINDOW: &str = "GTK did not realize a window.";
 /// GTK did not start on the app's X11 backend.
@@ -351,7 +351,7 @@ mod tests {
             "The page’s load rules didn’t take effect."
         );
         assert_eq!(NEED_X11, "The page view needs an X11 window.");
-        assert_eq!(X11_CONNECT, "The page view couldn't connect to X11.");
+        assert_eq!(X11_CONNECT, "The page view couldn’t connect to X11.");
         assert_eq!(NO_GTK_WINDOW, "GTK did not realize a window.");
         assert_eq!(NO_GTK_X11, "GTK did not start on X11.");
         assert_eq!(NEED_APPKIT, "The page view needs an AppKit window.");

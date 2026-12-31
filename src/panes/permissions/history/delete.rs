@@ -230,7 +230,7 @@ pub(crate) fn draw(s: &InWindow, opened: &Opened) -> Frame {
         rules::delete_failed(ended)
     } else {
         link.is_none()
-            .then(|| format!("{} can't be reached right now.", name(s, &at)))
+            .then(|| format!("{} can’t be reached right now.", name(s, &at)))
     };
     let line = |words: String, ink| text(words).font(TEXT).color(ink).min_w(0.).wrap_anywhere();
     draw_frame(

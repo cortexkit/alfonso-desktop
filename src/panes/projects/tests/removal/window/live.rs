@@ -321,8 +321,7 @@ impl Desk {
         later(&mut self.w.rt);
         press(&mut self.w.rt, SHARED_MEMORIES);
         self.w.until("the choice previewed", |rt| {
-            words_of(rt, COUNT).as_deref() == Some("1 group selected for deletion")
-                && enabled(rt, CONFIRM)
+            count_of(rt).as_deref() == Some("1 group selected for deletion") && enabled(rt, CONFIRM)
         });
     }
 
@@ -809,8 +808,7 @@ fn a_new_review_keeps_neither_old_choices_nor_their_late_answer() {
     desk.until(STUDIO_REFUSED);
     use_stop_button(&mut desk, TRY_REVIEW, false);
     desk.w.until("the new review has no choices", |rt| {
-        enabled(rt, CONFIRM)
-            && words_of(rt, COUNT).as_deref() == Some("No data selected for deletion")
+        enabled(rt, CONFIRM) && count_of(rt).as_deref() == Some("No data selected for deletion")
     });
     let preview_reads = desk.asked(Op::ProjectRemovePreview);
     desk.w
@@ -820,7 +818,7 @@ fn a_new_review_keeps_neither_old_choices_nor_their_late_answer() {
     assert!(old.is_empty());
     assert!(enabled(&desk.w.rt, CONFIRM));
     assert_eq!(
-        words_of(&desk.w.rt, COUNT).as_deref(),
+        count_of(&desk.w.rt).as_deref(),
         Some("No data selected for deletion")
     );
     assert_eq!(desk.asked(Op::ProjectRemovePreview), preview_reads);
@@ -1009,7 +1007,7 @@ fn removal_setup_offer_reads_a_new_preview_and_leaves_the_write_to_the_person() 
         assert_eq!(desk.removals(), 1);
         if records {
             assert_eq!(
-                words_of(&desk.w.rt, COUNT).as_deref(),
+                count_of(&desk.w.rt).as_deref(),
                 Some("1 group selected for deletion")
             );
         }

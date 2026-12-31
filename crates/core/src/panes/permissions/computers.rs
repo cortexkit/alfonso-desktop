@@ -20,10 +20,13 @@ use crate::wire::permissions::{Computer, Inventory, RemovalWord, ScopeKind, Stat
 /// The fewest characters of a machine id shown, unless the id is shorter.
 const SHORTEST: usize = 8;
 
-/// The one `name_source` whose name the app takes for a computer that
-/// Connected Devices doesn't know: the name a paired computer gave itself. Every other value, including `unknown`, leaves
-/// the computer unnamed.
-const PAIRED: &str = "paired";
+/// Whether the app takes a name with this `name_source` for a computer that
+/// Connected Devices doesn't know: the name a paired computer gave itself, or
+/// the last one of a computer that has left the account since. Every other
+/// value, including `unknown`, leaves the computer unnamed.
+pub(super) fn names_a_computer(source: Option<&str>) -> bool {
+    matches!(source, Some("paired" | "last_known"))
+}
 
 /// What a computer is called when the service gives no name the app
 /// trusts.
@@ -138,7 +141,7 @@ fn trusted(computer: &Computer) -> Option<&str> {
     computer
         .name
         .as_deref()
-        .filter(|name| !name.is_empty() && computer.name_source.as_deref() == Some(PAIRED))
+        .filter(|name| !name.is_empty() && names_a_computer(computer.name_source.as_deref()))
 }
 
 /// What one computer's answer to the grant reads as. An answer the app

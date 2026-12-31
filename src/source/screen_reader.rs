@@ -1304,15 +1304,19 @@ impl Missed {
 
     fn speak(self, s: &mut App, tx: &mut Tx) {
         if self == Self::RequestChanged {
-            return announce(s, tx, "This request changed. Read it again.");
+            let window = s.windows.id_of(tx.window_key());
+            return feedback::queue(s, window, self.words());
         }
-        let words = match self {
+        speak(s, tx, self.words());
+    }
+
+    fn words(self) -> &'static str {
+        match self {
             Self::Send => NOT_SENT,
             Self::Cancelled => CANCELLED,
             Self::Unavailable => UNAVAILABLE,
-            Self::RequestChanged => unreachable!(),
-        };
-        speak(s, tx, words);
+            Self::RequestChanged => "This request changed. Read it again.",
+        }
     }
 }
 
@@ -1320,6 +1324,14 @@ impl Missed {
 /// can miss an announcement made while the password prompt still has focus.
 fn finish(s: &mut App, tx: &mut Tx, pending: &Pending, missed: Missed) -> bool {
     stop_timers(tx, pending.serial);
+    if let Continuation::CardAnswer(opening, _) = &pending.commit {
+        crate::panes::ask_dialog::return_focus::check_refused(
+            s,
+            pending.window,
+            *opening,
+            missed.words(),
+        );
+    }
     if missed.can_speak(s, pending.window) {
         missed.speak(s, tx);
     } else {

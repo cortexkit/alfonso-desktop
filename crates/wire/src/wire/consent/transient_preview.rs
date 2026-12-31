@@ -108,7 +108,7 @@ pub(super) fn marker(value: &Value, options: &[Value]) -> Option<Result<Marker, 
             once,
         })
     };
-    Some(read().ok_or_else(|| "a temporary preview this app can't read".into()))
+    Some(read().ok_or_else(|| "a temporary preview this app can’t read".into()))
 }
 
 /// The features an answer to a card with a temporary preview declares: the

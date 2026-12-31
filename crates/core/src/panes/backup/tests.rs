@@ -532,6 +532,8 @@ fn backup_groups_put_this_computer_first_and_each_newest_first() {
         restore_points: Some(9),
         state: None,
         machine: None,
+        leaves_with_account: None,
+        fingerprint: None,
         removed: false,
         key_change_owed: false,
         replaced_by: None,

@@ -320,7 +320,9 @@ pub fn route(op: Op) -> Route {
         | Op::BasalFlowUninstall
         | Op::BasalFlowDisable
         | Op::BasalFlowEnable
-        | Op::BasalFlowTemplates => Route::Nowhere,
+        | Op::BasalFlowTemplates
+        | Op::BasalFlowRestoreStatus
+        | Op::BasalFlowRestoreResume => Route::Nowhere,
         // A Catalog review names the computer it approves on; Details
         // never sends one to the computer that holds the Alfonso.
         Op::CatalogReviewPrepare

@@ -179,7 +179,7 @@ fn device_access_unsaved_long_refusals_scroll_separately_from_switches() {
             );
         })
     });
-    wait_for(&mut rt, "Can't turn on another requested use.");
+    wait_for(&mut rt, "Can’t turn on another requested use.");
     let details = details_key(pane, PHONE);
     let save = write_key(pane, PHONE, Control::Save);
     let save_at =
@@ -212,7 +212,7 @@ fn device_access_unsaved_long_refusals_scroll_separately_from_switches() {
     let last = |node: &rune::ElementInfo| {
         node.text
             .as_deref()
-            .is_some_and(|text| text.starts_with("Can't turn on Example use 6."))
+            .is_some_and(|text| text.starts_with("Can’t turn on Example use 6."))
     };
     for _ in 0..15 {
         press_key(&mut rt, Key::End);
@@ -235,7 +235,7 @@ fn device_access_unsaved_long_refusals_scroll_separately_from_switches() {
             editor.previewed(&ticket, Err(Failure::Unknown));
         })
     });
-    let problem = "Couldn't check these changes.";
+    let problem = "Couldn’t check these changes.";
     wait_for(&mut rt, problem);
     shown(&rt, |node| node.text.as_deref() == Some(problem));
     assert_eq!(rt.scroll_at_bottom(&details), Some(false));

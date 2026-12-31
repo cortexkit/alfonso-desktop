@@ -109,7 +109,7 @@ fn hub_pending_create_and_post_resume_their_ordinary_words() {
         saved["reply"]["result"]["pending"][0]["reason"] = json!("terminal");
         assert_eq!(
             post_line(&saved),
-            "Couldn't be sent",
+            "Couldn’t be sent",
             "hub outage must not hide rejection"
         );
     }
@@ -317,6 +317,6 @@ fn a_rejected_invite_receipt_never_says_the_invitation_was_done() {
         false,
         &Dismissals::default(),
     );
-    assert_eq!(notices[0].line, "Alma couldn't be added.");
+    assert_eq!(notices[0].line, "Alma couldn’t be added.");
     assert_eq!(notices[0].reason, Some("The room has closed."));
 }

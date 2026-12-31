@@ -587,7 +587,7 @@ fn magic_context_opened_run_keyboard_links_changed_memory_and_undoes_once() {
 /// while the details show; one Magic Context says is gone is not.
 #[test]
 fn magic_context_a_run_memory_that_could_not_be_read_is_read_again() {
-    const UNREAD: &str = "Rewritten “A memory that can't be read now”";
+    const UNREAD: &str = "Rewritten “A memory that can’t be read now”";
     const READ: &str = "Rewritten “The provider caps a request at 200 000 tokens.”";
     let refuses = Rc::new(std::cell::Cell::new(true));
     let asked = Rc::new(RefCell::new(Vec::new()));
@@ -677,7 +677,7 @@ fn magic_context_not_applied_summaries_are_shown_verbatim() {
                 let words = match id {
                     4 => "“Call the long-lived agent the head, never the main agent.”",
                     7 => "“Never push to main without a review.”",
-                    9 => "A memory that can't be read now",
+                    9 => "A memory that can’t be read now",
                     _ => "Reading…",
                 };
                 format!("{summary} · {words}")

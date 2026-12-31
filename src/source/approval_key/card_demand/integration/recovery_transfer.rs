@@ -12,7 +12,7 @@ const CHECK: &str = "approver.transfer_allow";
 const FILING: i64 = 1_700_000_000_000;
 const REQUEST: i64 = FILING + 240_000;
 const LOCAL_VAULT: &str =
-    include_str!("../../../../../fixtures/recovery-transfer-allow-v1-pretag/cases.json");
+    include_str!("../../../../../fixtures/recovery-transfer-allow-v1/cases.json");
 
 fn recorded(name: &str) -> Value {
     let vectors: Value = serde_json::from_str(include_str!(

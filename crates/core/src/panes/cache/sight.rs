@@ -20,6 +20,8 @@ pub struct Sight {
     rows: Option<Range<usize>>,
     /// The steps the chart was last drawn with.
     pub chart: Range<usize>,
+    /// How many bars the chart has room for.
+    pub room: usize,
     /// The person tried to go further back than what is held.
     tried: bool,
     /// The table is about to scroll to what the chart already shows.
@@ -205,17 +207,18 @@ impl Sight {
         self.sideways = 0.;
     }
 
-    /// Whether older steps are to be read: some are stored, the person has
-    /// moved, and what is in sight comes near the oldest held. A page that
-    /// was only opened reads none.
+    /// Whether older steps are to be read: some are stored, and either the
+    /// chart has room for more than are held, or the person has moved and
+    /// what is in sight comes near the oldest held. The feed brings only a
+    /// chat's last fifty steps, which would leave a wide chart half empty.
     pub fn wants_older(&self, ledger: &Ledger, table: &Rows) -> bool {
         let near_rows = self
             .rows
             .as_ref()
             .is_some_and(|rows| rows.end + ROWS_BEFORE_EDGE >= table.len());
+        let near = near_rows || self.chart.start < STEPS_BEFORE_EDGE;
         ledger.edge == Some(Edge::More)
-            && (self.tried || self.moved_back())
-            && (near_rows || self.chart.start < STEPS_BEFORE_EDGE)
+            && (ledger.len() < self.room || (self.tried || self.moved_back()) && near)
     }
 
     pub fn edge_line(&self, ledger: &Ledger, table: &Rows) -> Option<EdgeLine> {

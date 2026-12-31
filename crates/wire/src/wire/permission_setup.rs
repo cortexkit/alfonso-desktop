@@ -11,9 +11,12 @@
 use std::path::{Path, PathBuf};
 
 mod check;
+pub mod mail;
 mod request;
 mod watch;
-pub use check::{Calls, Gone, Names, NoFile, Reading, VerifiedRow, check, list, resolve};
+pub use check::{
+    Calls, Gone, Names, NoFile, Reading, VerifiedRow, check, list, resolve, resolve_pressed,
+};
 pub use request::{Pair, RequestAnswer, ask_permission};
 pub use watch::Feed;
 

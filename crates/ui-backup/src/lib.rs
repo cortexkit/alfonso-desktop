@@ -29,7 +29,7 @@ use alfonso_desktop::shared_clock;
 use alfonso_desktop::shown::Shown;
 use alfonso_desktop::source::backup::{self as source, Wanted};
 use alfonso_desktop::state::window::WindowState;
-use alfonso_desktop::state::{App, InWindow, Which};
+use alfonso_desktop::state::{App, InWindow, Which, WindowId};
 use alfonso_desktop::ui::open_failure::SlotChange;
 use alfonso_desktop::views::Component;
 
@@ -117,6 +117,7 @@ impl AreaState for State {
 pub const PANE: AreaPane = AreaPane {
     component: Component::Backup,
     draw: pane,
+    opening_ready: Some(opening_ready),
     key,
     hints,
     stops: stops::of,
@@ -164,6 +165,16 @@ pub(crate) fn shows_setup(s: &App, which: impl Which) -> bool {
 
 fn page_ready(s: &App) -> bool {
     s.data.backup.page_ready()
+}
+
+fn opening_ready(s: &App, _: WindowId) -> bool {
+    let held = &s.data.backup;
+    // The overview carries the local backup and enrollment state. If it
+    // selects a setup card, only that card's answers matter; otherwise the
+    // first page of restore points and the three side cards must be ready.
+    held.overview_failure.is_some()
+        || held.overview_damage.is_some()
+        || (held.overview.is_some() && (setup::local_face(s).is_some() || page_ready(s)))
 }
 
 fn account_maximum(s: &App) -> Option<u64> {

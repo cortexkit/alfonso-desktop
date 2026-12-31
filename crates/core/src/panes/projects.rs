@@ -23,7 +23,7 @@ pub use pack::*;
 
 pub const TITLE: &str = "Projects & Workspaces";
 /// What every place that needs the list of projects says without it.
-pub const LIST_UNREAD: &str = "The list of projects can't be read right now.";
+pub const LIST_UNREAD: &str = "The list of projects can’t be read right now.";
 /// What the side beside the list says while nothing is picked.
 pub const PICK_ONE: &str = "Pick a project or a workspace to see it in full.";
 
@@ -49,7 +49,7 @@ pub fn pack_words(read: &PackRead) -> Option<PackWords> {
     let note = match (read.status.as_ref(), read.blocked()) {
         (_, Some(true)) => Some("This version is blocked."),
         (Some(_), None) => None,
-        _ if read.local == Some(false) => Some("Its files aren't on this computer."),
+        _ if read.local == Some(false) => Some("Its files aren’t on this computer."),
         _ => None,
     };
     Some(PackWords {

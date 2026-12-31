@@ -1,7 +1,7 @@
 use serde_json::{Value, json};
 
 use super::*;
-use crate::panes::details_dialog::mail::{Clock, Read, SourceRead, Sources, words};
+use crate::panes::details_dialog::mail::{Assignment, Clock, Read, SourceRead, Sources, words};
 
 const MIRA: &str = "agent_0123456789abcdef";
 const CEDAR: &str = "agent_1123456789abcdef";
@@ -415,6 +415,153 @@ fn mail_served_gmail_picker_and_check_states_reach_the_page() {
             assert!(decode::<wire::GapAcknowledged>(&gmail("gap-seen.json")).is_ok());
         }
     }
+}
+
+#[test]
+fn mail_automation_source_reads_recorded_states() {
+    use crate::panes::details_dialog::mail::PermissionState;
+
+    macro_rules! recording {
+        ($name:literal) => {
+            include_bytes!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../fixtures/permission-mail-automation-v1-pretag/",
+                $name
+            ))
+        };
+    }
+    let key = Revision {
+        assignment_id: "first-assignment".into(),
+        revision: "2".into(),
+    };
+    assert_eq!(
+        key.source_request()
+            .unwrap()
+            .request(wire::Provider::AppleMail)
+            .2,
+        recording!("source-state-request.json")
+    );
+    for (bytes, state) in [
+        (
+            recording!("source-not-requested-response.json").as_slice(),
+            PermissionState::NotRequested,
+        ),
+        (
+            recording!("source-denied-response.json").as_slice(),
+            PermissionState::Denied,
+        ),
+    ] {
+        let value = wire::decode(bytes).unwrap();
+        let check = check(&key, value, Source::AppleMail, &NamesRead).unwrap();
+        assert_eq!(check.problems, [Status::PermissionMissing(Some(state))]);
+    }
+}
+
+#[test]
+fn mail_automation_source_distinguishes_denied_from_optional_or_unknown_state() {
+    use crate::panes::details_dialog::mail::{Action, PermissionState, Tone};
+
+    let key = Revision {
+        assignment_id: "00000000000000000000000000000004".into(),
+        revision: "7".into(),
+    };
+    let clock = Clock {
+        now: 1798586540000,
+        zone: crate::clock::Zone::Utc,
+    };
+    for (wire_state, expected) in [
+        (Some("not_requested"), Some(PermissionState::NotRequested)),
+        (Some("denied"), Some(PermissionState::Denied)),
+        (None, None),
+        (Some("new_state"), None),
+    ] {
+        let mut state = json!({"code": "permission_missing", "permission": "automation"});
+        if let Some(value) = wire_state {
+            state["permission_state"] = json!(value);
+        }
+        let value = json!({"result": {
+            "assignment_id": key.assignment_id, "revision": "7", "last_checked_ms": null,
+            "next_check_ms": null, "state": state,
+        }});
+        let check = check(&key, decode(&value).unwrap(), Source::AppleMail, &NamesRead).unwrap();
+        assert_eq!(check.problems, [Status::PermissionMissing(expected)]);
+        let mut row = Assignment {
+            key: key.clone(),
+            mailbox: Mailbox {
+                source: Source::AppleMail,
+                address: "office@example.com".into(),
+                computer: NamesRead.computer(HERE),
+            },
+            rule: Rule::default(),
+            last_checked: None,
+            checks_less_often: false,
+            state: check.problems[0].clone(),
+        };
+        let words = row.row("Mira", &Default::default(), clock);
+        assert!(words.tone == Tone::Stopped);
+        if expected == Some(PermissionState::Denied) {
+            assert_eq!(
+                words.line,
+                "macOS doesn’t allow it. Turn on Mail under Browser and Computer Use in System Settings → Privacy & Security → Automation."
+            );
+            assert!(words.action == Some(Action::OpenAutomationSettings));
+        } else {
+            assert_eq!(
+                words.line,
+                "macOS hasn’t allowed this computer’s mail to be read yet."
+            );
+            assert!(words.action == Some(Action::AskAutomation));
+        }
+        row.mailbox.computer.here = false;
+        let words = row.row("Mira", &Default::default(), clock);
+        assert_eq!(
+            words.line,
+            "macOS on Birch hasn’t allowed its mail to be read yet. Turn it on in Alfonso there."
+        );
+        assert!(words.action.is_none());
+        assert!(words.tone == Tone::Stopped);
+    }
+}
+
+/// Mail signs in by itself, so nothing here can bring its account back.
+#[test]
+fn mail_for_an_account_that_apple_mail_lost_sends_the_person_to_mail() {
+    let key = Revision {
+        assignment_id: "00000000000000000000000000000004".into(),
+        revision: "7".into(),
+    };
+    let row = |here: &str| {
+        let gone = decode(&gmail("state-sign-in-removed.json")).unwrap();
+        let state = check(&key, gone, Source::AppleMail, &NamesRead)
+            .unwrap()
+            .problems
+            .remove(0);
+        let assigned = Assignment {
+            key: key.clone(),
+            mailbox: Mailbox {
+                source: Source::AppleMail,
+                address: "office@example.com".into(),
+                computer: NamesRead.computer(here),
+            },
+            rule: Rule::default(),
+            last_checked: None,
+            checks_less_often: false,
+            state,
+        };
+        let clock = Clock {
+            now: 1798586540000,
+            zone: crate::clock::Zone::Utc,
+        };
+        assigned.row("Mira", &Default::default(), clock)
+    };
+    use crate::panes::details_dialog::mail::Action;
+    let here = row(HERE);
+    assert_eq!(
+        here.line,
+        "Mail on Birch no longer offers this address. Check the account in Mail."
+    );
+    assert!(here.action == Some(Action::Open(Source::AppleMail)));
+    assert!(row("elsewhere").action.is_none());
 }
 
 #[test]

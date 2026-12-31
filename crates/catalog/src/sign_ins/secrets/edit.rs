@@ -10,7 +10,7 @@ use crate::wire::secrets::{Entry, Failure, HostRule, Kind, PutRequest, Unusable,
 
 pub const MAX_WEBSITES: usize = 8;
 pub const TOO_MANY_ADDITIONS: &str = "Add fewer websites at once.";
-pub const ROW_GONE: &str = "This key doesn't exist any more.";
+pub const ROW_GONE: &str = "This key doesn’t exist any more.";
 
 const REPLACE_LOGIN: bool = true;
 
@@ -324,9 +324,9 @@ pub fn refusal(error: wire::Refusal) -> Option<Cow<'static, str>> {
             },
         ),
         ApprovalStale | Rejected => {
-            "The Credential Vault couldn't save this. Nothing was changed.".into()
+            "The Credential Vault couldn’t save this. Nothing was changed.".into()
         }
-        Unknown => "The Credential Vault couldn't save this.".into(),
+        Unknown => "The Credential Vault couldn’t save this.".into(),
     })
 }
 

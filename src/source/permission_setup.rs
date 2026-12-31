@@ -45,6 +45,8 @@ pub(crate) struct Held {
     found: Option<Result<Reading, Gone>>,
     /// What the last conclusive inventory said about a Settings list entry.
     listed: Option<bool>,
+    /// Whether the list has been empty for so long that waiting won't fill it.
+    still_empty: bool,
     /// Whether a check is on its way. The last states stay meanwhile.
     pub(crate) checking: bool,
     presses: Presses,
@@ -112,6 +114,17 @@ impl Held {
         self.waiting
     }
 
+    /// Whether the page offers the doctor: the list stayed empty for longer
+    /// than any restart takes.
+    pub(crate) fn still_empty(&self) -> bool {
+        self.still_empty && self.found == Some(Err(Gone::Empty))
+    }
+
+    /// The same for a scene.
+    pub(crate) fn hold_still_empty(&mut self) {
+        self.still_empty = true;
+    }
+
     /// Stands in for a check's answer and this Mac's system in a scene or a
     /// test, which have neither.
     pub(crate) fn hold(&mut self, found: Result<Reading, Gone>, macos: i64) {
@@ -167,6 +180,11 @@ impl Held {
             .flatten()
             .flat_map(|held| held.lines)
             .any(|line| line.asks_macos && line.press.as_ref() == Some(row))
+    }
+
+    /// Whether the last press on `row`'s permission did nothing.
+    pub(crate) fn press_failed(&self, row: &VerifiedRow) -> bool {
+        self.presses.failed.as_ref() == Some(row)
     }
 
     fn contains(&self, row: &VerifiedRow) -> bool {
@@ -276,11 +294,15 @@ pub(crate) struct Reads {
     /// again. Right after CortexKit starts, its parts are still coming up and
     /// the list is empty, so a page that is open then must not stay so.
     retry: Retry,
+    /// Since when every check found the list empty.
+    empty_since: Option<Instant>,
     seen: Vec<(WindowId, Sight)>,
     hinted: bool,
     /// What macOS's lists call the installed programs, as the checks learned.
     names: wire::Names,
     press: Option<Press>,
+    /// The reader whose row opened the card beside System Settings.
+    guided: Option<mail_access::Target>,
     followup: request::Followup,
     watch: Option<Watch>,
     inbox: Vec<Answer>,
@@ -298,7 +320,7 @@ pub(crate) struct Reads {
 
 impl Reads {
     /// Whether this system keeps such permissions at all.
-    fn on_macos(&self) -> bool {
+    pub(crate) fn on_macos(&self) -> bool {
         #[cfg(any(test, feature = "test-support"))]
         if let Some(macos) = self.test_macos {
             return macos;
@@ -492,6 +514,14 @@ fn follow_windows(s: &mut App, tx: &mut Tx) -> Vec<WindowId> {
             |(window, sight): &(WindowId, Sight)| *window == owner && (sight.page || sight.mail);
         if s.data.permission_setup_reads.seen.iter().any(shows) && !now.iter().any(shows) {
             crate::permission_card::close(s);
+        }
+        // macOS doesn't say whether a folder is allowed; only the reader
+        // finds out. Once it no longer asks for System Settings, the card is
+        // done, and would only stand in front of the page.
+        let guided = s.data.permission_setup_reads.guided.as_ref();
+        if guided.is_some_and(|reader| !reader.needs_settings(s, owner)) {
+            crate::permission_card::close(s);
+            s.data.permission_setup_reads.guided = None;
         }
     }
     let reads = &mut s.data.permission_setup_reads;
@@ -713,6 +743,13 @@ fn take_read(s: &mut App, serial: u64, found: Result<Reading, Gone>) {
         // Once, not for each check that finds nothing again.
         alfonso_core::log_line!("computer permissions: CortexKit listed nothing that needs one");
     }
+    let still_empty = if matches!(found, Err(Gone::Empty)) {
+        let since = *reads.empty_since.get_or_insert_with(Instant::now);
+        since.elapsed() >= rules::EMPTY_FOR_LONG
+    } else {
+        reads.empty_since = None;
+        false
+    };
     if whole && matches!(found, Err(Gone::Empty | Gone::Unreadable)) {
         reads.retry.0.failed((), Instant::now());
     } else {
@@ -735,6 +772,7 @@ fn take_read(s: &mut App, serial: u64, found: Result<Reading, Gone>) {
             held.presses.requested.clear();
         }
         new |= held.remember_listing(&found);
+        new |= std::mem::replace(&mut held.still_empty, still_empty) != still_empty;
         let found = Some(found);
         new |= held.found != found;
         held.found = found;
@@ -811,7 +849,13 @@ fn resolve_press(
         return;
     }
     let held = Shown::peek(&s.data.permission_setup);
-    if held.waiting || !held.offers(&row, to) {
+    // An ability's row leads to the list as long as its reader refuses, also
+    // when the permission itself was last seen as allowed.
+    let offered = match &ability {
+        Some(_) => held.contains(&row),
+        None => held.offers(&row, to),
+    };
+    if held.waiting || !offered {
         return;
     }
     let reads = &mut s.data.permission_setup_reads;
@@ -841,7 +885,9 @@ fn resolve(s: &mut App, serial: u64, row: VerifiedRow) {
     send(
         s,
         Call::Resolve(serial, row.clone()),
-        move |consumer| async move { Answer::File(serial, wire::resolve(&*consumer, &row).await) },
+        move |consumer| async move {
+            Answer::File(serial, wire::resolve_pressed(&*consumer, &row).await)
+        },
     );
 }
 
@@ -866,6 +912,7 @@ fn take_press(s: &mut App, answer: Answer, tx: &mut Tx) {
                     change(s, |held| std::mem::take(&mut held.waiting));
                     return;
                 }
+                s.data.permission_setup_reads.guided = press.ability.clone();
                 let handoff = press.row.handoff(file);
                 if press.listed {
                     crate::permission_card::open_listed(handoff, true, s, tx);
@@ -896,6 +943,13 @@ fn take_press(s: &mut App, answer: Answer, tx: &mut Tx) {
             }
         },
     };
+    // The list opens without the card, too, so that a press is never without
+    // an answer. The row says that the app couldn't be offered.
+    if why.is_some() && press.ability.is_some() {
+        let guide =
+            Shown::peek(&s.data.permission_setup).guide(press.row.feature, press.row.permission);
+        crate::permission_card::open_without_card(guide.address(press.row.permission), s);
+    }
     change(s, |held| {
         held.waiting = false;
         match why {

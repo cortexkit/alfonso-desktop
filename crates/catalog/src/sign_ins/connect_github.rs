@@ -12,16 +12,16 @@ pub const KEY: &str = "apikey:github";
 fn ended(account: &str, cause: Ended) -> String {
     match cause {
         Ended::AdminLeft => format!(
-            "CortexKit's GitHub app is no longer connected to {account}, because you are no longer an administrator there. An administrator of {account} can connect it."
+            "CortexKit’s GitHub app is no longer connected to {account}, because you are no longer an administrator there. An administrator of {account} can connect it."
         ),
         Ended::AppRemoved => format!(
-            "CortexKit's GitHub app was removed from {account} on GitHub. Install it there again to hear about its repositories."
+            "CortexKit’s GitHub app was removed from {account} on GitHub. Install it there again to hear about its repositories."
         ),
         Ended::Moved => format!("{account} is connected to another CortexKit account now."),
         Ended::Disconnected => format!(
-            "{account} was disconnected from CortexKit's GitHub app. Connect it again to hear about its repositories."
+            "{account} was disconnected from CortexKit’s GitHub app. Connect it again to hear about its repositories."
         ),
-        Ended::Unknown => format!("CortexKit's GitHub app is no longer connected to {account}."),
+        Ended::Unknown => format!("CortexKit’s GitHub app is no longer connected to {account}."),
     }
 }
 
@@ -176,9 +176,9 @@ pub struct ProjectLine {
 }
 
 const WAITING: &str = "Waiting for GitHub…";
-const COULD_NOT_CONNECT: &str = "Couldn't connect";
+const COULD_NOT_CONNECT: &str = "Couldn’t connect";
 const NOT_WORKING: &str = "Not working right now";
-const SERVER: &str = "Issues, comments and pull requests pass through CortexKit's server.";
+const SERVER: &str = "Issues, comments and pull requests pass through CortexKit’s server.";
 /// Disconnecting ends the connection on this side alone. GitHub sends events
 /// for as long as CortexKit's app is installed there.
 pub const STILL_SENT: &str =
@@ -191,12 +191,8 @@ pub const INSTALLATIONS: &str = "https://github.com/settings/installations";
 /// of them reads the repository only after the person has asked a Fonso to
 /// watch it. So where GitHub is connected this says what is left to do.
 pub const ASK_TO_WATCH: &str = "A Fonso reads new issues and pull requests once you ask it to, for example: “Watch our GitHub repository.”";
-/// What the person can say, as [`ASK_TO_WATCH`] quotes it.
-pub const WATCH: &str = "Watch our GitHub repository.";
-/// The button that writes [`WATCH`] into a message box.
-pub const PUT_IN_CHAT: &str = "Put it in the chat";
 const WATCHED_BY_OTHER: &str = "Another of your computers watches GitHub right now.";
-const NOT_WATCHED: &str = "Your Fonsos don't hear about issues and pull requests here yet.";
+const NOT_WATCHED: &str = "Your Fonsos don’t hear about issues and pull requests here yet.";
 
 impl State {
     /// Whether some place offers `action` in this state. A button drawn for
@@ -249,7 +245,7 @@ impl State {
                     Dot::None
                 },
                 Words {
-                    line: Some("Finish on GitHub's page. This goes on by itself."),
+                    line: Some("Finish on GitHub’s page. This goes on by itself."),
                     buttons: &[A::OpenAgain, A::Cancel],
                     ..Words::default()
                 },
@@ -289,7 +285,7 @@ impl State {
                 },
             ),
             Self::NotDisconnected { sentence } => (
-                "Couldn't disconnect".into(),
+                "Couldn’t disconnect".into(),
                 Dot::NeedsSomething,
                 Words {
                     line: said(sentence),
@@ -327,7 +323,7 @@ impl State {
             },
             Self::Waiting | Self::Choosing => Words {
                 title: Some(WAITING),
-                line: Some("Finish on GitHub's page. Your repositories appear here by themselves."),
+                line: Some("Finish on GitHub’s page. Your repositories appear here by themselves."),
                 buttons: &[A::OpenAgain],
                 ..Words::default()
             },
@@ -376,29 +372,13 @@ impl State {
             {
                 Some(ProjectLine {
                     button: Some(Action::OpenSignIns),
-                    ..only("Your GitHub key can't read this repository.".into())
+                    ..only("Your GitHub key can’t read this repository.".into())
                 })
             }
             Reason::NotReadable | Reason::NoSignIn | Reason::NotChosen => self.not_heard(),
         }
     }
 
-    /// Whether a project's page says [`ASK_TO_WATCH`] of a repository that
-    /// `coverage` is known of: GitHub is connected, and its news of the
-    /// repository comes, or comes soon by itself. Then nothing but the
-    /// person's word is missing, and [`State::project`] says nothing.
-    pub fn asks_to_watch(&self, coverage: &Coverage) -> bool {
-        matches!(
-            self,
-            Self::Connected { .. } | Self::Choosing | Self::NotDisconnected { .. }
-        ) && matches!(
-            coverage,
-            Coverage::Covered | Coverage::NotCovered(Reason::NotWatchedYet)
-        )
-    }
-
-    /// The line for a repository that the connection could bring, with what
-    /// helps where the connection stands.
     fn not_heard(&self) -> Option<ProjectLine> {
         let (line, quiet, button) = match self {
             Self::Unknown | Self::NotWorking { .. } | Self::Refused { .. } => return None,
@@ -466,7 +446,7 @@ pub fn already_in(project: &str) -> String {
 
 const ASK_DISCONNECT: Words<'static> = Words {
     title: None,
-    line: Some("Your Fonsos won't hear from GitHub any more, unless a key or a bot watches there."),
+    line: Some("Your Fonsos won’t hear from GitHub any more, unless a key or a bot watches there."),
     // The vault copies the connection between computers that share their keys.
     quiet: Some("Your other computers that share their keys with this one won’t either."),
     uninstall: true,
@@ -481,7 +461,7 @@ fn said(sentence: &str) -> Option<&str> {
 fn refused<'a>(code: &str, sentence: &'a str) -> Words<'a> {
     let (line, buttons) = match code {
         "account_login_required" => (
-            Some("Sign in to CortexKit first. GitHub's messages come to your account."),
+            Some("Sign in to CortexKit first. GitHub’s messages come to your account."),
             &[Action::SignIn][..],
         ),
         UPDATE_FIRST => (Some("Update CortexKit first."), &[][..]),

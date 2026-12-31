@@ -184,7 +184,7 @@ use subc_client_rs::{CallOptions, CallReply, ConsumerOptions, SubcConsumer};
 pub use subc_protocol::{BindIdentity, RouteTarget};
 
 mod verification;
-pub use verification::operation_options;
+pub use verification::{OperationPrompt, operation_options, operation_prompt};
 
 pub use conn::Reach;
 
@@ -878,6 +878,8 @@ pub enum Op {
     BasalFlowDisable,
     BasalFlowEnable,
     BasalFlowTemplates,
+    BasalFlowRestoreStatus,
+    BasalFlowRestoreResume,
     /// Pairing with one of them: opening a window, its states, pushed, the
     /// person's answer to the code, and cancelling.
     CallosumPairOpen,
@@ -1037,6 +1039,9 @@ pub enum Op {
     McProjectRemovalStatus,
     /// Settings checks what a voice message model needs on this computer.
     ColliculusEngines,
+    /// Tells Voice & Media that a recording has begun, so that its model is
+    /// ready when the recording ends. Starts no job.
+    ColliculusPrepare,
     /// Turning a voice message into text through Voice & Media: an
     /// Alfonso's word list and privacy, the recording's upload, the job
     /// that transcribes it, its state and its text.
@@ -1367,7 +1372,9 @@ impl Op {
             | Self::BasalFlowUninstall
             | Self::BasalFlowDisable
             | Self::BasalFlowEnable
-            | Self::BasalFlowTemplates => Reach::Holder,
+            | Self::BasalFlowTemplates
+            | Self::BasalFlowRestoreStatus
+            | Self::BasalFlowRestoreResume => Reach::Holder,
             Self::UsageRunsList
             | Self::UsageRunsRows
             | Self::UsageRunsDetail
@@ -1660,6 +1667,7 @@ impl Op {
             | Self::McDreamerRun
             | Self::McSessionsPage
             | Self::ColliculusEngines
+            | Self::ColliculusPrepare
             | Self::ColliculusContextForAgent
             | Self::ColliculusUploadBegin
             | Self::ColliculusUploadAppend
@@ -1886,7 +1894,9 @@ impl Op {
             | Self::BasalFlowUninstall
             | Self::BasalFlowDisable
             | Self::BasalFlowEnable
-            | Self::BasalFlowTemplates => Some("basal"),
+            | Self::BasalFlowTemplates
+            | Self::BasalFlowRestoreStatus
+            | Self::BasalFlowRestoreResume => Some("basal"),
             Self::UsageRunsList
             | Self::UsageRunsRows
             | Self::UsageRunsDetail
@@ -2176,6 +2186,7 @@ impl Op {
             | Self::McDreamerRun
             | Self::McSessionsPage
             | Self::ColliculusEngines
+            | Self::ColliculusPrepare
             | Self::ColliculusContextForAgent
             | Self::ColliculusUploadBegin
             | Self::ColliculusUploadAppend
@@ -2510,7 +2521,9 @@ impl Op {
             | Op::BasalFlowTemplates
             | Op::BasalFlowUninstall
             | Op::BasalFlowDisable
-            | Op::BasalFlowEnable => "basal",
+            | Op::BasalFlowEnable
+            | Op::BasalFlowRestoreStatus
+            | Op::BasalFlowRestoreResume => "basal",
             Op::ConsentList
             | Op::ConsentGet
             | Op::ConsentPickedGrants
@@ -2641,6 +2654,7 @@ impl Op {
             // routing: that module's settings are not the ones on the page.
             Op::RoutingSettingsPage | Op::RoutingSettingsSimulate => "striatum",
             Op::ColliculusEngines
+            | Op::ColliculusPrepare
             | Op::ColliculusContextForAgent
             | Op::ColliculusUploadBegin
             | Op::ColliculusUploadAppend
@@ -3204,6 +3218,8 @@ impl Op {
             Op::BasalFlowDisable => "flow.disable",
             Op::BasalFlowEnable => "flow.enable",
             Op::BasalFlowTemplates => "flow.templates",
+            Op::BasalFlowRestoreStatus => "flow.restore_status",
+            Op::BasalFlowRestoreResume => "flow.restore_resume",
             Op::CallosumPairOpen => "callosum.pairing_computer_open",
             Op::CallosumPairWatch => "callosum.pairing_computer_watch",
             Op::CallosumPairConfirm => "callosum.pairing_computer_confirm",
@@ -3274,6 +3290,7 @@ impl Op {
             Op::McProjectRemovalReview => "project.removal_review",
             Op::McProjectRemovalStatus => "project.removal_status",
             Op::ColliculusEngines => "colliculus.engines",
+            Op::ColliculusPrepare => "media.prepare",
             Op::ColliculusContextForAgent => "context.for_agent",
             Op::ColliculusUploadBegin => "media.upload_begin",
             Op::ColliculusUploadAppend => "media.upload_append",
@@ -3641,6 +3658,9 @@ pub fn not_shared(computer: Option<&str>) -> String {
 pub const PAIRED_ANSWER_GONE: &str =
     "The change ran on the other computer, but its answer is missing.";
 
+mod damaged_read;
+pub use damaged_read::DamagedRead;
+
 /// Why the named module could not be asked, in words for the person, for a call the
 /// module never answered, as when it is restarting: the client's own wording
 /// of the failure goes to the log, not into a pane. The log line is written
@@ -3667,8 +3687,8 @@ pub fn out_of_reach(module_id: &str, error: &subc_client_rs::CallError) -> Strin
     match error {
         // It runs, and refuses every call until its data is repaired or put
         // back: "right now" would promise that waiting helps.
-        CallError::Module(refusal) if refusal.code == "store_damaged" => {
-            format!("The data of {who} is damaged.")
+        CallError::Module(refusal) if damaged_read::is_damaged(&refusal.code) => {
+            damaged_read::fallback(who, None)
         }
         CallError::NotSent(source)
             if source
@@ -3854,7 +3874,7 @@ async fn call_with_reply(
         |target, options| {
             let sent =
                 consumer.call_with_reply(target.clone(), identity.clone(), body.clone(), options);
-            copy_refused::seen(consumer, target, sent)
+            copy_refused::seen_reply(consumer, target, sent)
         },
         opening_dropped,
     )
@@ -4203,12 +4223,12 @@ pub const REOPEN_AFTER: Duration = Duration::from_secs(1);
 
 /// Full list updates share one queue so a watch and an explicit read cannot
 /// overtake one another on their way to the window.
-pub enum SnapshotEvent<T> {
-    Read(Result<(T, Vec<String>), String>),
+pub enum SnapshotEvent<T, E = String> {
+    Read(SnapshotResult<T, E>),
     Notice(T, Vec<String>),
     Versioned(Op, T, Vec<String>, String),
     Hint(Op, String),
-    HintRead(Op, String, SnapshotResult<T>),
+    HintRead(Op, String, SnapshotResult<T, E>),
     WatchDown(Op, Option<String>),
     WatchStopped(Op),
     /// The module answered that it doesn't offer this watch at all, so the
@@ -4218,9 +4238,9 @@ pub enum SnapshotEvent<T> {
     Stopped,
 }
 
-type SnapshotResult<T> = Result<(T, Vec<String>), String>;
+type SnapshotResult<T, E = String> = Result<(T, Vec<String>), E>;
 
-impl<T> SnapshotEvent<T> {
+impl<T, E> SnapshotEvent<T, E> {
     pub fn source(&self) -> Option<Op> {
         match self {
             Self::Versioned(op, ..)
@@ -4240,8 +4260,8 @@ const LIST_UNWANTED_AFTER: Duration = Duration::from_secs(device_approvals::RERE
 
 /// One app-wide list watch, kept alive by visible panes. The queue outlives
 /// individual subscriptions so explicit reads use the same arrival order.
-pub struct SnapshotWatch<T> {
-    updates: Option<tokio::sync::mpsc::UnboundedSender<SnapshotEvent<T>>>,
+pub struct SnapshotWatch<T, E = String> {
+    updates: Option<tokio::sync::mpsc::UnboundedSender<SnapshotEvent<T, E>>>,
     wanted: std::sync::Arc<std::sync::atomic::AtomicI64>,
     running: bool,
     live: bool,
@@ -4249,7 +4269,7 @@ pub struct SnapshotWatch<T> {
     hint_reading: bool,
 }
 
-impl<T> Default for SnapshotWatch<T> {
+impl<T, E> Default for SnapshotWatch<T, E> {
     fn default() -> Self {
         Self {
             updates: None,
@@ -4262,7 +4282,7 @@ impl<T> Default for SnapshotWatch<T> {
     }
 }
 
-impl<T> SnapshotWatch<T> {
+impl<T, E> SnapshotWatch<T, E> {
     /// Notes demand without changing observed UI state on every draw.
     pub fn want(&self) {
         renew_snapshot(&self.wanted);
@@ -4274,7 +4294,9 @@ impl<T> SnapshotWatch<T> {
     }
 
     /// Creates the single receiver, once for the lifetime of the list.
-    pub fn receiver(&mut self) -> Option<tokio::sync::mpsc::UnboundedReceiver<SnapshotEvent<T>>> {
+    pub fn receiver(
+        &mut self,
+    ) -> Option<tokio::sync::mpsc::UnboundedReceiver<SnapshotEvent<T, E>>> {
         if self.updates.is_some() {
             return None;
         }
@@ -4283,7 +4305,7 @@ impl<T> SnapshotWatch<T> {
         Some(rx)
     }
 
-    pub fn sender(&self) -> tokio::sync::mpsc::UnboundedSender<SnapshotEvent<T>> {
+    pub fn sender(&self) -> tokio::sync::mpsc::UnboundedSender<SnapshotEvent<T, E>> {
         self.updates
             .as_ref()
             .expect("list receiver installed")
@@ -4291,7 +4313,10 @@ impl<T> SnapshotWatch<T> {
     }
 
     /// Related lists can share the queue used by their combined explicit read.
-    pub fn share_sender(&mut self, sender: tokio::sync::mpsc::UnboundedSender<SnapshotEvent<T>>) {
+    pub fn share_sender(
+        &mut self,
+        sender: tokio::sync::mpsc::UnboundedSender<SnapshotEvent<T, E>>,
+    ) {
         assert!(self.updates.is_none());
         self.updates = Some(sender);
     }
@@ -4327,7 +4352,7 @@ impl<T> SnapshotWatch<T> {
     }
 
     /// Lifecycle updates never replace the last good list.
-    pub fn status(&mut self, event: &SnapshotEvent<T>) {
+    pub fn status(&mut self, event: &SnapshotEvent<T, E>) {
         match event {
             SnapshotEvent::Notice(..) => self.live = true,
             SnapshotEvent::Versioned(_, _, _, digest) => {
@@ -4471,6 +4496,14 @@ pub fn read_snapshot<T>(
     bytes: &[u8],
     decode: fn(&[u8]) -> SnapshotResult<T>,
 ) -> Result<SnapshotEvent<T>, String> {
+    read_snapshot_with(bytes, op, decode)
+}
+
+fn read_snapshot_with<T, E>(
+    bytes: &[u8],
+    op: Op,
+    decode: fn(&[u8]) -> SnapshotResult<T>,
+) -> Result<SnapshotEvent<T, E>, String> {
     let frame = serde_json::from_slice::<ReadFrame>(bytes)
         .map_err(|error| format!("an unreadable update: {error}"))?;
     match frame {
@@ -4560,11 +4593,11 @@ pub async fn watch_snapshot_params<T>(
     });
 }
 
-fn send_snapshot_end<T>(
+fn send_snapshot_end<T, E>(
     op: Op,
     framed: bool,
     result: Result<(), WatchFailure>,
-    tx: &tokio::sync::mpsc::UnboundedSender<SnapshotEvent<T>>,
+    tx: &tokio::sync::mpsc::UnboundedSender<SnapshotEvent<T, E>>,
 ) -> bool {
     let reason = match result {
         Ok(()) => None,

@@ -69,7 +69,7 @@ mod tests {
     fn computers_programs_use_the_apps_order_except_the_one_that_cannot_start() {
         let mut rows = status(include_bytes!(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../../fixtures/thalamus-harness-status-computer-v1.1-pretag/status.reply.json"
+            "/../../fixtures/thalamus-harness-status-computer-v1.1/status.reply.json"
         )))
         .unwrap();
         rows.extend(

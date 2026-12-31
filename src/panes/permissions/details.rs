@@ -42,9 +42,12 @@ pub(crate) fn view(s: &App, window: WindowId, agent: &str, workers: Workers, que
         computer: held
             .inventory
             .as_ref()
-            .filter(|inventory| !inventory.last_read.is_empty())
-            .and_then(|_| s.data.this_label())
-            .filter(|_| !s.data.links.paired_computers().is_empty()),
+            .filter(|inventory| {
+                inventory.catalog_incomplete
+                    || (!inventory.last_read.is_empty()
+                        && !s.data.links.paired_computers().is_empty())
+            })
+            .and_then(|_| s.data.this_label()),
         zone: s.zone(),
     };
     let now = s.fleet_model().now;

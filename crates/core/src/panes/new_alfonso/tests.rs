@@ -628,7 +628,7 @@ async fn a_failed_place_write_says_what_was_made_and_that_nobody_was_hired() {
         .unwrap_err();
     assert_eq!(
         place_refused(&place, &failure, &garden(), &new_project()),
-        "planting wasn't added. This folder already belongs to another project. No Fonso \
+        "planting wasn’t added. This folder already belongs to another project. No Fonso \
          was hired."
     );
     let mut place = place_writes(&garden(), &new_project(), &ids, keys()).unwrap();
@@ -640,7 +640,7 @@ async fn a_failed_place_write_says_what_was_made_and_that_nobody_was_hired() {
     assert_eq!(place.next_op(), Some(Op::ProjectAssignWorkspace));
     assert_eq!(
         place_refused(&place, &failure, &garden(), &new_project()),
-        "planting was added, but workspace Garden wasn't created. A Fonso's name is \
+        "planting was added, but workspace Garden wasn’t created. A Fonso’s name is \
          already in use in that workspace. No Fonso was hired."
     );
     let lost = place_refused(&place, &Failure::Unanswered, &garden(), &new_project());
@@ -845,12 +845,12 @@ fn a_failed_move_says_so_and_that_nobody_was_hired() {
     };
     assert_eq!(
         said(&studio(), &refused),
-        "Field Notes wasn't moved to Studio. Verifying it’s you didn’t complete, so nothing was \
+        "Field Notes wasn’t moved to Studio. Verifying it’s you didn’t complete, so nothing was \
          changed. No Fonso was hired."
     );
     assert_eq!(
         said(&garden(), &refused),
-        "Workspace Garden wasn't created. Verifying it’s you didn’t complete, so nothing was \
+        "Workspace Garden wasn’t created. Verifying it’s you didn’t complete, so nothing was \
          changed. No Fonso was hired."
     );
     assert_eq!(

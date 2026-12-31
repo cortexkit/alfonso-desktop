@@ -390,7 +390,7 @@ pub(crate) fn ask_picked(s: &mut App, opening: u64, number: u64, request: Reques
     }
     let arrived = move |result| CatalogEvent::Review(Event::Picked(opening, number, result));
     if !write(s, request, arrived) {
-        let lost = CallError::OutcomeUnknown("no connection to this computer's service".into());
+        let lost = CallError::OutcomeUnknown("no connection to this computer’s service".into());
         Shown::quiet(&mut s.data.cloud_catalog)
             .reviews
             .picked
@@ -434,7 +434,7 @@ pub(crate) fn ask_updates(s: &mut App, opening: u64, asked: Asked) {
         CatalogEvent::Review(Event::Arrived(updates(answered, ticket, result), None))
     });
     if !sent {
-        let lost = CallError::OutcomeUnknown("no connection to this computer's service".into());
+        let lost = CallError::OutcomeUnknown("no connection to this computer’s service".into());
         let arrival = updates(unsent, ticket, Err(lost));
         Shown::quiet(&mut s.data.cloud_catalog)
             .events

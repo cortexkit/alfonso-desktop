@@ -16,8 +16,14 @@ pub struct RemovedProject {
     pub project_id: String,
     /// Absent for a removal from before names were kept with it.
     pub name: Option<String>,
-    /// Absent where only the name is known.
+    /// Absent where only the name is known; some builds of Fonsos and Projects
+    /// send 0 there, which is no time.
+    #[serde(default, deserialize_with = "a_time")]
     pub removed_at_ms: Option<i64>,
+}
+
+fn a_time<'de, D: serde::Deserializer<'de>>(value: D) -> Result<Option<i64>, D::Error> {
+    Ok(Option::<i64>::deserialize(value)?.filter(|at| *at > 0))
 }
 
 /// The list in its reply, the project removed last first. A row that can't be
@@ -68,6 +74,18 @@ mod tests {
             ]
         );
         assert_eq!(reply(EMPTY).unwrap(), []);
+    }
+
+    #[test]
+    fn a_removal_without_a_real_time_has_none() {
+        let list = |at: Value| {
+            let row = json!({"project_id": "pj-pearfold", "name": "pearfold", "removed_at_ms": at});
+            let rows = reply(&serde_json::to_vec(&json!({"result": {"projects": [row]}})).unwrap());
+            rows.unwrap()[0].removed_at_ms
+        };
+        assert_eq!(list(json!(0)), None);
+        assert_eq!(list(Value::Null), None);
+        assert_eq!(list(json!(1_798_700_000_000_i64)), Some(1_798_700_000_000));
     }
 
     /// The recorded refusal is what the connection hands over as the module's

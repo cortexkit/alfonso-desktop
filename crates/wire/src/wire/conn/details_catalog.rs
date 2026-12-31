@@ -264,6 +264,19 @@ impl CatalogOp {
             kind,
         })
     }
+
+    /// Restore review operations as advertised on a paired computer's link.
+    pub fn automation_restore() -> [Self; 2] {
+        [
+            (Op::BasalFlowRestoreStatus, CatalogKind::Query),
+            (Op::BasalFlowRestoreResume, CatalogKind::Mutate),
+        ]
+        .map(|(op, kind)| Self {
+            module: op.module(),
+            method: op.name(),
+            kind,
+        })
+    }
 }
 
 pub trait PairedCatalogWatch: Send {

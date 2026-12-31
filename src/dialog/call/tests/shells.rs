@@ -356,7 +356,7 @@ fn a_shell_without_a_kept_result_does_not_watch_after_its_terminal_read() {
     reached(&mut rt, |_| watch.is_closed());
     assert!(has_text(&rt, "Starting… "));
     letter(&mut rt, "2");
-    reached(&mut rt, |rt| has_text(rt, "This result wasn't kept."));
+    reached(&mut rt, |rt| has_text(rt, "This result wasn’t kept."));
     assert!(!has_text(&rt, NOTE));
     assert_eq!(count_exact(&rt), 2);
 }

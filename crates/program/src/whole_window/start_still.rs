@@ -22,6 +22,8 @@ enum Order {
     NamesLast,
     Missing,
     Prompt,
+    Quick,
+    Late,
 }
 
 impl Order {
@@ -34,7 +36,7 @@ impl Order {
 
     fn schedule(self, mut replies: Vec<&Reply>) -> Vec<(u32, &Reply)> {
         match self {
-            Self::AsAsked | Self::Prompt => {}
+            Self::AsAsked | Self::Prompt | Self::Quick | Self::Late => {}
             Self::Reversed => replies.reverse(),
             Self::NamesLast => replies.sort_by_key(|r| r.names),
             Self::Missing => {
@@ -50,10 +52,12 @@ impl Order {
             .into_iter()
             .enumerate()
             .map(|(i, reply)| {
-                let at = if i == last && !matches!(self, Self::Prompt) {
-                    925
-                } else {
-                    35 + i as u32 * 65
+                let at = match self {
+                    Self::Quick => 20 + i as u32 * 20,
+                    Self::Prompt => 35 + i as u32 * 65,
+                    Self::Late if i == last => 1065,
+                    _ if i == last => 925,
+                    _ => 35 + i as u32 * 65,
                 };
                 (at, reply)
             })
@@ -86,19 +90,19 @@ fn observe(rt: &Runtime<App>, before: &mut Picture, at: Witness, found: &mut Fin
 }
 
 fn looks_like_a_result(words: &str) -> bool {
+    let words = words.to_lowercase().replace('\'', "’");
     [
         "no ",
         "nothing ",
         "up to date",
         "couldn’t ",
-        "couldn't ",
-        "can't read ",
+        "can’t read ",
         "not available",
         "unavailable",
         "failed to ",
     ]
     .iter()
-    .any(|start| words.to_lowercase().starts_with(start))
+    .any(|start| words.starts_with(start))
 }
 
 fn click_place(rt: &mut Runtime<App>, place: &Place) {

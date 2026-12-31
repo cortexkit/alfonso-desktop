@@ -61,7 +61,7 @@ fn decode(value: &Value) -> Result<SignIn, &'static str> {
                 && label.chars().count() <= MOST_LABEL
                 && !label.chars().any(char::is_control)
         })
-        .ok_or("its words can't be shown")?;
+        .ok_or("its words can’t be shown")?;
     let id = text("id")
         .filter(|id| {
             (1..=MOST_ID).contains(&id.len()) && id.bytes().all(|byte| byte.is_ascii_graphic())
@@ -73,22 +73,22 @@ fn decode(value: &Value) -> Result<SignIn, &'static str> {
         (server::PROVIDER, Some(address)) => {
             most = MOST_SERVER_SCOPES;
             let address = address.as_str().filter(|address| usable(address));
-            Some(address.ok_or("its address can't be used")?)
+            Some(address.ok_or("its address can’t be used")?)
         }
         (server::PROVIDER, None) => return Err("it names no address"),
         (GOOGLE_WORKSPACE | SLACK, None) => None,
-        (GOOGLE_WORKSPACE | SLACK, Some(_)) => return Err("it names an address it can't have"),
+        (GOOGLE_WORKSPACE | SLACK, Some(_)) => return Err("it names an address it can’t have"),
         _ => return Err("its provider is unknown"),
     };
     if !is_of(id, provider) {
-        return Err("its saved sign-in is another provider's");
+        return Err("its saved sign-in is another provider’s");
     }
     Ok(SignIn {
         label: label.into(),
         provider: provider.into(),
         id: id.into(),
         resource: resource.map(str::to_owned),
-        scopes: scopes(value, most).ok_or("its permissions can't be read")?,
+        scopes: scopes(value, most).ok_or("its permissions can’t be read")?,
     })
 }
 

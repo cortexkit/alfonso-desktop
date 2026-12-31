@@ -410,7 +410,7 @@ pub(super) fn asked_stage(s: &mut App, cannot: bool) -> u64 {
 }
 
 const CANNOT_ASK: &str =
-    "This computer can't ask whether it's you. Run ck setup operator-prompt. No change was made.";
+    "This computer can’t ask whether it’s you. Run ck setup operator-prompt. No change was made.";
 
 fn link(name: &str) -> UseRef {
     UseRef {

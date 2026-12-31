@@ -121,7 +121,7 @@ pub struct Failure {
 pub fn reply(body: &[u8]) -> Result<Reply, Failure> {
     let unreadable = |cause: String| Failure {
         not_offered: false,
-        cause: format!("an answer this app can't read: {cause}"),
+        cause: format!("an answer this app can’t read: {cause}"),
         words: Some(format!(
             "{} sent figures this app can\u{2019}t read.",
             crate::module_names::ASTROCYTE

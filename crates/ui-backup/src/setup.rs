@@ -100,9 +100,13 @@ impl<'a> About<'a> {
     }
 }
 
+pub(super) fn local_face(s: &App) -> Option<Card> {
+    enrollment(s).or_else(|| local_setup(s).and_then(|_| About::here(s).face(s)))
+}
+
 pub(super) fn local_card(s: &InWindow, pane: u64) -> Option<El> {
     let about = About::here(s);
-    let face = enrollment(s).or_else(|| local_setup(s).and_then(|_| about.face(s)))?;
+    let face = local_face(s)?;
     // The `copied` card draws its own buttons and line inside `body`, so
     // that its paired dialog and this page draw it the same way.
     let copied = matches!(face.body, Body::Copied(_));
@@ -792,7 +796,7 @@ fn pressed(s: &mut App, button: Button, computer: Option<&str>, helper: Option<&
         | Button::Cancel => {
             send(s, button, computer, helper, tx);
         }
-        // The person presses the button that joins the account themselves.
+        // It shows the ways to sign in; the person picks one there.
         Button::SignIn => area::go(
             s,
             Go::Computers {

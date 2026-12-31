@@ -71,7 +71,7 @@ fn options(op: Op) -> CallOptions {
 /// Sends one read over `conn`.
 pub async fn read(conn: &Conn, request: &Request) -> Result<Vec<u8>, CallError> {
     if !allowed(request.op()) {
-        return Err(withheld("not a read of a project's removal review"));
+        return Err(withheld("not a read of a project’s removal review"));
     }
     conn.call(request.op(), request.params(), options(request.op()))
         .await

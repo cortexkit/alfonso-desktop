@@ -240,7 +240,7 @@ pub(super) fn not_signed(
         }
         (AnswerError::Sign(SignError::Failed), _) => Some(coded(words::UNSENT, "signing failed")),
         (AnswerError::SignatureDoesNotVerify, _) => {
-            Some(coded(words::UNSENT, "signature didn't verify"))
+            Some(coded(words::UNSENT, "signature didn’t verify"))
         }
         // The request changed or left while the check was open; its own
         // state says so.

@@ -587,7 +587,7 @@ fn desktop_account_cancelled_join_without_an_answer_says_where_to_look() {
     );
     let note = Some(Joining::NotJoined {
         ended: Some(
-            "Your request may still be in your account's list of devices. You can remove it there.",
+            "Your request may still be in your account’s list of devices. You can remove it there.",
         ),
     });
     assert_eq!(account.joining(None), note);

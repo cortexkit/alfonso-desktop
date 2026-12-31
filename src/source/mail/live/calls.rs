@@ -64,6 +64,10 @@ pub(super) enum Job {
     Commit(mail::Commit, Offer),
     Result(mail::ResultRequest, Offer),
     Gap(mail::GapSeen, Source, Offer),
+    AskAutomation {
+        epoch: Option<u64>,
+        until: std::time::Instant,
+    },
     Refused(Answer),
 }
 
@@ -74,6 +78,7 @@ pub(super) enum Reply {
     Commit(ReadReply<mail::Outcome>),
     Result(ReadReply<mail::Outcome>),
     Gap(ReadReply<mail::GapAcknowledged>),
+    Automation(wire::permission_setup::mail::Answer),
     Refused(Answer),
 }
 
@@ -87,6 +92,7 @@ pub(super) struct SourceBatch {
     source: Source,
     machine: String,
     addresses: ReadReply<mail::Addresses>,
+    permission: Option<wire::permission_setup::mail::Answer>,
     fleet: Option<mail::Assignments>,
     checks: Vec<(page::Revision, Option<ReadReply<mail::SourceState>>)>,
 }
@@ -104,6 +110,10 @@ impl Job {
             _ => None,
         });
         match &call.request {
+            Request::AskAutomation { epoch, until } => Self::AskAutomation {
+                epoch: *epoch,
+                until: *until,
+            },
             Request::Overview { agent } => Self::Overview(
                 mail::Scope {
                     agent_id: Some(agent.clone()),
@@ -185,6 +195,18 @@ impl Job {
 
     pub(super) async fn run(self, consumer: &SubcConsumer, epoch: u64) -> Reply {
         match self {
+            Self::AskAutomation {
+                epoch: pressed,
+                until,
+            } => {
+                use wire::permission_setup::mail;
+                let answer = if pressed == Some(epoch) {
+                    mail::ask(consumer, epoch, until).await
+                } else {
+                    mail::Answer::Failed
+                };
+                Reply::Automation(answer)
+            }
             Self::Overview(scope, offer) => {
                 Reply::Overview(send(consumer, epoch, scope.read(), offer, false).await)
             }
@@ -233,12 +255,26 @@ impl Reply {
     pub(super) fn land(self, s: &App, call: &Call) -> Answer {
         let names = Names(s);
         match self {
+            Self::Automation(answer) => Answer::Automation(answer),
             Self::Overview(value) => Answer::Overview(
                 value
                     .map_err(|error| service::refusal(&error, &names))
                     .and_then(|value| service::assignments(&call.agent, value, &names)),
             ),
-            Self::Addresses(batch) => Answer::Addresses(Ok(batch.land(s, &call.agent))),
+            Self::Addresses(batch) => {
+                let permission = batch
+                    .permission
+                    .map(|answer| (batch.machine.clone(), answer));
+                let read = batch.land(s, &call.agent);
+                match permission {
+                    Some((computer, permission)) => Answer::AppleAddresses {
+                        read,
+                        computer,
+                        permission,
+                    },
+                    None => Answer::Addresses(Ok(read)),
+                }
+            }
             Self::Prepared(result) => {
                 let PreparedReply {
                     request,
@@ -340,13 +376,17 @@ impl Checks {
             }
             checks
         };
-        let (addresses, fleet, checks) = tokio::join!(
-            send(
-                consumer,
-                epoch,
-                mail::addresses_request(source),
-                self.picker,
-                false
+        let ((addresses, permission), fleet, checks) = tokio::join!(
+            picker_addresses(
+                cfg!(target_os = "macos") && self.source == Source::AppleMail,
+                move || send(
+                    consumer,
+                    epoch,
+                    mail::addresses_request(source),
+                    self.picker,
+                    false,
+                ),
+                move || wire::permission_setup::mail::status(consumer, epoch),
             ),
             fleet,
             state,
@@ -355,9 +395,39 @@ impl Checks {
             source: self.source,
             machine,
             addresses,
+            permission,
             fleet,
             checks,
         }
+    }
+}
+
+async fn picker_addresses<AddressRead, PermissionRead>(
+    look_up_permission: bool,
+    mut addresses: impl FnMut() -> AddressRead,
+    permission: impl FnOnce() -> PermissionRead,
+) -> (
+    ReadReply<mail::Addresses>,
+    Option<wire::permission_setup::mail::Answer>,
+)
+where
+    AddressRead: Future<Output = ReadReply<mail::Addresses>>,
+    PermissionRead: Future<Output = wire::permission_setup::mail::Answer>,
+{
+    use wire::permission_setup::mail::Answer as Permission;
+
+    let first = addresses().await;
+    if look_up_permission
+        && matches!(&first, Err(mail::Error::Refused(error)) if error.code == mail::RefusalCode::PermissionMissing)
+    {
+        match permission().await {
+            // Permission may have changed between the two reads. If the second
+            // read still fails, report it without starting the lookup over.
+            Permission::Granted => (addresses().await, None),
+            answer => (first, Some(answer)),
+        }
+    } else {
+        (first, None)
     }
 }
 
@@ -481,5 +551,50 @@ async fn send<T: DeserializeOwned>(
             error.detail,
         ))),
         Err(_) => Err(mail::Error::Unreadable),
+    }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn mail_picker_checks_status_only_for_local_permission_and_retries_a_grant_once() {
+    use std::cell::Cell;
+    use wire::permission_setup::mail::Answer as Permission;
+
+    for (local_apple, code, granted, reads, statuses) in [
+        (true, "permission_missing", true, 2, 1),
+        (true, "permission_missing", false, 1, 1),
+        (true, "source_unavailable", true, 1, 0),
+        (false, "permission_missing", true, 1, 0),
+    ] {
+        let address_calls = Cell::new(0);
+        let status_calls = Cell::new(0);
+        // Even if the second read repeats the refusal, there is no third read.
+        let (reply, permission) = picker_addresses(
+            local_apple,
+            || async {
+                address_calls.set(address_calls.get() + 1);
+                mail::decode(
+                    format!(r#"{{"error":{{"code":"{code}","message":"refused"}}}}"#).as_bytes(),
+                )
+            },
+            || async {
+                status_calls.set(status_calls.get() + 1);
+                if granted {
+                    Permission::Granted
+                } else {
+                    Permission::Denied
+                }
+            },
+        )
+        .await;
+        assert!(
+            matches!(reply, Err(mail::Error::Refused(error)) if error.code == mail::RefusalCode::from(code.to_owned()))
+        );
+        assert_eq!(address_calls.get(), reads);
+        assert_eq!(status_calls.get(), statuses);
+        assert_eq!(
+            permission,
+            (statuses == 1 && !granted).then_some(Permission::Denied)
+        );
     }
 }

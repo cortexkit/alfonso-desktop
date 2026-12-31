@@ -75,7 +75,7 @@ fn a_waiting_card_words_the_deadline_and_offers_the_code_by_key() {
             "Approve this computer on your phone, or below under Device approvals.".to_owned(),
         ];
         if let Some(when) = when {
-            expected.push(format!("Without an answer, it's added by itself {when}."));
+            expected.push(format!("Without an answer, it’s added by itself {when}."));
         }
         expected.push("[Show the code]".into());
         assert_eq!(read(&shown), expected);
@@ -134,7 +134,7 @@ fn approved_unknown_and_cancelled_requests_say_what_happened() {
             JoinState::Unknown,
             [
                 "This computer asked to join your account",
-                "How the request stands couldn't be checked. Alfonso asks again by itself.",
+                "How the request stands couldn’t be checked. Alfonso asks again by itself.",
             ],
         ),
     ] {

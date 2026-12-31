@@ -162,7 +162,7 @@ fn a_running_or_offline_service_never_shows_the_welcome() {
     assert!(shows_text(&with(|s| here(s, Here::Unknown)), NO_LINK));
     assert!(shows_text(
         &with(|s| here(s, Here::NotRunning)),
-        "CortexKit isn't running"
+        "CortexKit isn’t running"
     ));
 }
 

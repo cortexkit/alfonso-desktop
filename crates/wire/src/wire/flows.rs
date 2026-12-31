@@ -117,6 +117,8 @@ pub struct Flow {
     pub disabled: Option<(Option<String>, Option<String>)>,
     /// Automations' optional, extensible code for why a moved flow stopped.
     pub disabled_code: Option<String>,
+    /// BASAL's review projection, read by the shared automation review rules.
+    pub restore: Option<Value>,
     /// `by: operator` also identifies who may resume an automation that
     /// paused automatically when its computer was replaced.
     pub paused_on_replacement: bool,
@@ -282,6 +284,7 @@ fn flow(value: &Value) -> Result<Flow, String> {
             .filter(|d| !d.is_null())
             .map(|d| (text(d, "by"), text(d, "reason"))),
         disabled_code: value.get("disabled").and_then(|d| text(d, "code")),
+        restore: value.get("restore").filter(|row| row.is_object()).cloned(),
         paused_on_replacement: value["disabled"]["causes"]
             .as_array()
             .is_some_and(|causes| {
@@ -357,7 +360,7 @@ pub fn details(reply: &Value) -> Result<(Details, Vec<String>), String> {
         Some(Ok(words)) => Some(words),
         Some(Err(error)) => {
             unreadable.push(format!(
-                "an author's explanation this app cannot read: {error}"
+                "an author’s explanation this app cannot read: {error}"
             ));
             None
         }
@@ -474,13 +477,35 @@ fn describe_for(error: &CallError, uninstalling: bool, what: &str, retries: bool
 /// by its registry id.
 pub type Scope = Option<String>;
 
+#[derive(Debug)]
+pub enum OverviewFailure {
+    Damaged(super::DamagedRead),
+    Other(String),
+}
+
+impl From<String> for OverviewFailure {
+    fn from(words: String) -> Self {
+        Self::Other(words)
+    }
+}
+
+impl From<&str> for OverviewFailure {
+    fn from(words: &str) -> Self {
+        Self::Other(words.into())
+    }
+}
+
+pub type OverviewAnswer = Result<(Overview, Vec<String>), OverviewFailure>;
+pub type OverviewEvent = SnapshotEvent<Overview, OverviewFailure>;
+
 /// What the app has read of the flows.
 #[derive(Default)]
 pub struct Flows {
     /// Each installed overview, by scope.
     pub lists: HashMap<Scope, Result<Overview, String>>,
+    pub overview_damage: HashMap<Scope, super::DamagedRead>,
     /// One demand-driven overview watch and arrival queue per scope.
-    pub watches: HashMap<Scope, SnapshotWatch<Overview>>,
+    pub watches: HashMap<Scope, SnapshotWatch<Overview, OverviewFailure>>,
     /// Each flow read in full, by id.
     pub details: HashMap<String, Result<Details, String>>,
     /// The flow explicitly picked in the place, by id.
@@ -591,13 +616,26 @@ impl Flows {
     /// since it began. What was read before stays; a list never read says
     /// why.
     pub fn apply_list(&mut self, scope: Scope, result: Result<(Overview, Vec<String>), String>) {
+        self.apply_overview(scope, result.map_err(OverviewFailure::Other));
+    }
+
+    fn apply_overview(&mut self, scope: Scope, result: OverviewAnswer) {
         if self.timed_read_ends(&scope, result.is_ok()) {
             self.apply_snapshot(scope, result);
         }
     }
 
     /// Takes an overview that counts, or keeps the last one beside a failure.
-    fn apply_snapshot(&mut self, scope: Scope, result: Result<(Overview, Vec<String>), String>) {
+    fn apply_snapshot(&mut self, scope: Scope, result: OverviewAnswer) {
+        let damage = match &result {
+            Err(OverviewFailure::Damaged(damage)) => Some(damage),
+            _ => None,
+        };
+        if let Some(damage) = damage {
+            self.overview_damage.insert(scope.clone(), damage.clone());
+        } else {
+            self.overview_damage.remove(&scope);
+        }
         match result {
             Ok((overview, unreadable)) => {
                 for line in unreadable {
@@ -616,7 +654,11 @@ impl Flows {
                 self.takes_force(&scope, &overview);
                 self.lists.insert(scope, Ok(overview));
             }
-            Err(reason) => {
+            Err(failure) => {
+                let reason = match failure {
+                    OverviewFailure::Damaged(damage) => damage.words(),
+                    OverviewFailure::Other(reason) => reason,
+                };
                 log_line!("flows: {reason}");
                 if !matches!(self.lists.get(&scope), Some(Ok(_))) {
                     self.lists.insert(scope, Err(reason));
@@ -626,7 +668,7 @@ impl Flows {
     }
 
     /// Watch and request bookkeeping alone does not redraw the place.
-    pub fn snapshot_changes(&self, scope: &Scope, event: &SnapshotEvent<Overview>) -> bool {
+    pub fn snapshot_changes(&self, scope: &Scope, event: &OverviewEvent) -> bool {
         let current = self.lists.get(scope);
         match event {
             SnapshotEvent::Read(_) if self.worthless(scope, false) => false,
@@ -636,11 +678,22 @@ impl Flows {
             | SnapshotEvent::Read(Ok((overview, _)))
             | SnapshotEvent::HintRead(_, _, Ok((overview, _))) => {
                 !self.is_in_force(scope)
+                    || self.overview_damage.contains_key(scope)
                     || current.and_then(|read| read.as_ref().ok()) != Some(overview)
                     || self.confirms_toggle(scope, overview)
             }
-            SnapshotEvent::Read(Err(reason)) | SnapshotEvent::HintRead(_, _, Err(reason)) => {
-                current.is_none_or(|read| read.as_ref().err().is_some_and(|held| held != reason))
+            SnapshotEvent::Read(Err(failure)) | SnapshotEvent::HintRead(_, _, Err(failure)) => {
+                match failure {
+                    OverviewFailure::Damaged(damage) => {
+                        self.overview_damage.get(scope) != Some(damage)
+                    }
+                    OverviewFailure::Other(reason) => {
+                        self.overview_damage.contains_key(scope)
+                            || current.is_none_or(|read| {
+                                read.as_ref().err().is_some_and(|held| held != reason)
+                            })
+                    }
+                }
             }
             _ => false,
         }
@@ -649,7 +702,7 @@ impl Flows {
     /// Applies the shared read/watch queue; a new hint requests one unary
     /// read whose result must return through the same queue. An answer that
     /// something newer replaced changes nothing.
-    pub fn apply_event(&mut self, scope: Scope, event: SnapshotEvent<Overview>) -> Option<String> {
+    pub fn apply_event(&mut self, scope: Scope, event: OverviewEvent) -> Option<String> {
         if matches!(event, SnapshotEvent::HintRead(..)) && !self.hinted_read_ends(&scope) {
             return None;
         }
@@ -660,7 +713,7 @@ impl Flows {
                 self.watch_down.remove(&scope);
                 return self.hinted(&scope, digest);
             }
-            SnapshotEvent::Read(result) => self.apply_list(scope, result),
+            SnapshotEvent::Read(result) => self.apply_overview(scope, result),
             SnapshotEvent::HintRead(_, _, result) => {
                 if result.is_err() {
                     self.watch_down.insert(scope.clone());
@@ -1087,8 +1140,8 @@ pub fn overview_reply(bytes: &[u8]) -> Result<(Overview, Vec<String>), String> {
 
 /// A frame of the overview's watch that stands by itself: a whole overview,
 /// or a hint to read one. Basal sends both bare, as app-read-watch-v1 has it.
-pub fn overview_notice(bytes: &[u8]) -> Result<SnapshotEvent<Overview>, String> {
-    super::read_snapshot(Op::BasalFlowOverviewWatch, bytes, overview_reply)
+pub fn overview_notice(bytes: &[u8]) -> Result<OverviewEvent, String> {
+    super::read_snapshot_with(bytes, Op::BasalFlowOverviewWatch, overview_reply)
 }
 
 /// Reads the list for `scope` from basal.
@@ -1097,6 +1150,18 @@ pub async fn fetch_list(
     scope: &Scope,
 ) -> Result<(Overview, Vec<String>), String> {
     overview_answer(call_overview(consumer, overview_params(scope)).await)
+}
+
+/// Keeps the refusal for the page's overview without changing the
+/// post-write read that only checks whether a change took effect.
+pub async fn fetch_overview(consumer: &SubcConsumer, scope: &Scope) -> OverviewAnswer {
+    let answer = call_overview(consumer, overview_params(scope)).await;
+    if let Err(error) = &answer
+        && let Some(damage) = super::DamagedRead::from_call("basal", error)
+    {
+        return Err(OverviewFailure::Damaged(damage));
+    }
+    overview_answer(answer).map_err(OverviewFailure::Other)
 }
 
 /// Reads the page of removed flows after `cursor`, or the first. `refused`
@@ -1212,13 +1277,8 @@ mod tests {
         serde_json::from_str(text).unwrap()
     }
 
-    fn watch_notice(frame: &Value) -> SnapshotEvent<Overview> {
-        super::super::read_snapshot(
-            Op::BasalFlowOverviewWatch,
-            &serde_json::to_vec(frame).unwrap(),
-            overview_reply,
-        )
-        .unwrap()
+    fn watch_notice(frame: &Value) -> OverviewEvent {
+        overview_notice(&serde_json::to_vec(frame).unwrap()).unwrap()
     }
 
     #[test]
@@ -1266,7 +1326,11 @@ mod tests {
         );
         flows.apply_event(
             None,
-            SnapshotEvent::HintRead(Op::BasalFlowOverviewWatch, digest.into(), result),
+            SnapshotEvent::HintRead(
+                Op::BasalFlowOverviewWatch,
+                digest.into(),
+                result.map_err(Into::into),
+            ),
         );
         assert_eq!(flows.lists[&None].as_ref().unwrap().as_of, 1777593600001);
         assert_eq!(flows.apply_event(None, watch_notice(&hint)), None);
@@ -1359,10 +1423,16 @@ mod tests {
         assert!(flows.list_reading(&None));
         assert!(!flows.watches[&None].live());
         // The snapshot came after this read began, so its answer is no news.
-        flows.apply_event(None, SnapshotEvent::Read(overview(&sample["changedRead"])));
+        flows.apply_event(
+            None,
+            SnapshotEvent::Read(overview(&sample["changedRead"]).map_err(Into::into)),
+        );
         assert!(!flows.list_reading(&None));
         assert_eq!(flows.lists[&None].as_ref().unwrap().as_of, 1777593600000);
-        flows.apply_event(None, SnapshotEvent::Read(overview(&sample["changedRead"])));
+        flows.apply_event(
+            None,
+            SnapshotEvent::Read(overview(&sample["changedRead"]).map_err(Into::into)),
+        );
         assert_eq!(flows.lists[&None].as_ref().unwrap().as_of, 1777593600001);
         flows.apply_event(None, SnapshotEvent::Read(Err("route lost".into())));
         assert_eq!(flows.lists[&None].as_ref().unwrap().as_of, 1777593600001);

@@ -199,7 +199,7 @@ mod macos {
             app.pick(Some("plum"));
             app.shows("plum");
             app.pick(Some("tangerine"));
-            app.shows_the_normal_icon("for a color this version doesn't know");
+            app.shows_the_normal_icon("for a color this version doesn’t know");
             for (other, drawn) in others.into_iter().enumerate() {
                 if other != at {
                     let now = apps[other].drawn();

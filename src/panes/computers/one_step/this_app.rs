@@ -114,7 +114,7 @@ pub(in crate::panes::computers) fn card(s: &App, pane: u64) -> Option<View<'_>> 
         .as_ref()
         .and_then(|read| read.as_ref().ok())
         .map_or(&[][..], |list| list.devices.as_slice());
-    let mut pairable = super::super::desktop::pairable(s, list);
+    let mut pairable = super::super::desktop::addable(s, list);
     let _ = pane;
     let left_out = left_out(s);
     pairable.retain(|computer| {
@@ -123,5 +123,9 @@ pub(in crate::panes::computers) fn card(s: &App, pane: u64) -> Option<View<'_>> 
             .any(|out| out.fingerprint == computer.fingerprint)
     });
     let others = pairable.len();
-    (others > 0 || !left_out.is_empty()).then(|| view(Step::Rest { others }, Vec::new(), s))
+    let name = match pairable.as_slice() {
+        [computer] => Some(super::super::called(s, &computer.fingerprint).to_owned()),
+        _ => None,
+    };
+    (others > 0 || !left_out.is_empty()).then(|| view(Step::Rest { others, name }, Vec::new(), s))
 }

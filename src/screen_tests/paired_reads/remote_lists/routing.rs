@@ -765,9 +765,9 @@ fn starts_in_takes_only_approved_folders_and_explicitly_rootless_rows() {
     };
     let private = alfonso_core::panes::hire::start::PRIVATE;
     let no_folders = alfonso_core::panes::hire::start::NO_FOLDERS;
-    let unavailable = "This project isn't available on Shed.";
+    let unavailable = "This project isn’t available on Shed.";
     let none_approved = "No approved folder on Shed.";
-    let gone = "This folder isn't available on Shed.";
+    let gone = "This folder isn’t available on Shed.";
     let only = "The only approved folder on Shed.";
     // Each case: its name, the decision's frozen folder, Shed's row, what
     // the row says, and the folder a hire sends when Hire can be pressed.
@@ -913,7 +913,7 @@ fn works_in_takes_only_the_workspaces_approved_folder_on_shed() {
             "approval": {"state": state}})
     };
     let none_approved = "No approved workspace folder on Shed.";
-    let unavailable = "This workspace isn't available on Shed.";
+    let unavailable = "This workspace isn’t available on Shed.";
     for (case, workspaces, says, hires) in [
         (
             "approved",
@@ -1010,7 +1010,7 @@ fn a_folder_revoked_on_shed_shows_on_the_next_enumerate_and_never_silently() {
     });
     f.w.idle();
     assert_eq!(reads(&f.shed).folders, 3);
-    assert!(drawn(&f.w.rt, "This folder isn't available on Shed."));
+    assert!(drawn(&f.w.rt, "This folder isn’t available on Shed."));
     assert!(!enabled(&f.w.rt, form::HIRE));
     // The picker offers only the folder Shed still approves.
     assert!(rect_of(&f.w.rt, &form::folder_key(1)).is_none());
@@ -1019,7 +1019,7 @@ fn a_folder_revoked_on_shed_shows_on_the_next_enumerate_and_never_silently() {
     f.w.idle();
     assert!(rect_of(&f.w.rt, &form::folder_key(0)).is_none());
     assert!(drawn(&f.w.rt, SECOND), "the frozen folder stays in sight");
-    assert!(drawn(&f.w.rt, "This folder isn't available on Shed."));
+    assert!(drawn(&f.w.rt, "This folder isn’t available on Shed."));
     f.hire_is_off();
     // Change… again reads once more, and the folder picked there hires.
     approvals::hit(&mut f.w, form::START_CHANGE, 0.);
@@ -1055,7 +1055,7 @@ fn the_last_read_before_the_hire_stops_it_when_the_folder_was_revoked() {
     let shed = f.shed.clone();
     f.w.until("the last read of Shed's folders", move |rt| {
         shed.answered(Op::ProjectsEnumerate.name()) == 3
-            && drawn(rt, "This folder isn't available on Shed.")
+            && drawn(rt, "This folder isn’t available on Shed.")
     });
     f.rests();
     assert!(sent(&f.shed, Op::CoreAgentHire).is_empty());
@@ -1093,7 +1093,7 @@ fn a_read_shed_does_not_offer_or_fails_leaves_hire_off() {
         f.open_form();
         if method == Op::ProjectsEnumerate {
             assert!(
-                drawn(&f.w.rt, "Couldn't read the folders on Shed."),
+                drawn(&f.w.rt, "Couldn’t read the folders on Shed."),
                 "{case}"
             );
         }
@@ -1393,7 +1393,7 @@ fn a_model_refusal_of_an_identical_retry_keeps_the_hire_unconfirmed() {
     );
     assert!(drawn(
         &f.w.rt,
-        "The hire hasn't been confirmed. Check the list of Fonsos before trying again."
+        "The hire hasn’t been confirmed. Check the list of Fonsos before trying again."
     ));
     assert!(sent(&f.shed, Op::CoreAskAnswer).is_empty());
     f.nothing_elsewhere();

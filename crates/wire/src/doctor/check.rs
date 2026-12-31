@@ -77,6 +77,8 @@ pub struct Finding {
     pub section: Section,
     pub severity: Severity,
     pub sentence: String,
+    pub detail: Option<String>,
+    pub commands: Option<Vec<String>>,
     pub next: Option<Vec<Advice>>,
     pub fix: Option<FixOffer>,
     pub explains_from: Option<bool>,

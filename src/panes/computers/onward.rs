@@ -153,6 +153,11 @@ pub(super) fn view(s: &App, which: WindowId, pane: u64, computer: &Candidate) ->
             again: false,
         },
         way,
+        took_place_of: s
+            .panes
+            .computers
+            .onward
+            .took_place_of(&s.data.computer_pairing, id),
         device: cards::details(inventory, id),
         app,
         joined_again: s.panes.computers.account.joined_again(id),

@@ -393,6 +393,9 @@ pub fn view(
             parts.push(Parts::default());
             continue;
         };
+        list.catalog_incomplete |= inventory.catalog_incomplete;
+        list.missing
+            .extend(super::catalog_line(one.held, Some(one.name), now));
         if matches!(one.reach, Reach::Ready | Reach::ReadOnly) {
             if inventory.incomplete {
                 list.missing.push(format!(
@@ -473,7 +476,11 @@ pub fn view(
         workers_section(workers.open, worker_count, open)
     });
     let count = given.iter().map(|group| group.rows.len()).sum::<usize>() + worker_count;
-    let bare = count == 0 && !noticed && list.missing.is_empty() && list.saved.is_empty();
+    let bare = count == 0
+        && !noticed
+        && list.missing.is_empty()
+        && list.saved.is_empty()
+        && !list.catalog_incomplete;
     let waits = there
         .iter()
         .any(|one| one.reach == Reach::Reading && one.read_at.is_none());

@@ -85,7 +85,7 @@ pub mod samples {
             (
                 REFUSED,
                 "setup_required",
-                "This computer can't ask whether it's you. On a computer with a screen, run ck \
+                "This computer can’t ask whether it’s you. On a computer with a screen, run ck \
                  setup operator-prompt, then try again.",
                 None,
             ),
@@ -104,14 +104,14 @@ pub mod samples {
             (
                 BACKOFF,
                 "declined",
-                "You declined a moment ago, so this computer didn't ask again. Try again in 5 \
+                "You declined a moment ago, so this computer didn’t ask again. Try again in 5 \
                  seconds.",
                 Some(5000),
             ),
             (
                 BACKOFF,
                 "declined",
-                "You declined a moment ago, so this computer didn't ask again. Try again in a \
+                "You declined a moment ago, so this computer didn’t ask again. Try again in a \
                  moment.",
                 None,
             ),

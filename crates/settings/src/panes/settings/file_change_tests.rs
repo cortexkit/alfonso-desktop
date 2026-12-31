@@ -827,7 +827,7 @@ fn answers_read_as_subconscious_words_them() {
 /// The change may have been approved or undone, so it is lost, not refused.
 #[test]
 fn a_write_with_no_proof_that_it_stayed_here_is_lost_not_refused() {
-    let unproven = || CallError::NotSent("the answer couldn't be read".into());
+    let unproven = || CallError::NotSent("the answer couldn’t be read".into());
     assert_eq!(apply_answer(Err(&unproven())), Answer::Lost);
     assert_eq!(revert_answer(Err(&unproven())), Answer::Lost);
     let never = crate::wire::no_link();

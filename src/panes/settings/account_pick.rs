@@ -74,7 +74,7 @@ const SEARCH_WORDS: &str = "Search accounts or providers";
 /// What the list says while a read is out, once a read failed or was
 /// refused, when Routing lists no account, and when the search finds none.
 pub(crate) const LOADING: &str = "Loading accounts\u{2026}";
-pub(crate) const FAILED: &str = "Couldn't load accounts";
+pub(crate) const FAILED: &str = "Couldn’t load accounts";
 pub(crate) const TRY_AGAIN: &str = "Try again";
 pub(crate) const NONE_TO_ADD: &str = "No accounts to add";
 pub(crate) const NO_MATCH: &str = "No accounts match";

@@ -113,7 +113,7 @@ pub fn verified_quote(
         VerifiedWords::UserMessage { text, .. } => {
             let caption = person
                 .filter(|name| !name.trim().is_empty())
-                .map_or_else(|| "Your words".into(), |name| format!("{name}'s words"));
+                .map_or_else(|| "Your words".into(), |name| format!("{name}’s words"));
             (caption.clone(), caption, None, text.clone())
         }
         VerifiedWords::Ask {
@@ -428,15 +428,15 @@ mod tests {
         };
         let named = verified_quote(&words, Some("Ada"), "Host", crate::clock::Zone::Local);
         let unnamed = verified_quote(&words, None, "Host", crate::clock::Zone::Local);
-        assert_eq!(named.caption, "Ada's words");
+        assert_eq!(named.caption, "Ada’s words");
         assert_eq!(unnamed.caption, "Your words");
         assert_eq!(
             named.label,
-            "Ada's words, quoted by Host:  **literal**\n\n<scope>\n"
+            "Ada’s words, quoted by Host:  **literal**\n\n<scope>\n"
         );
         assert_eq!(
             copied_post("Agent's **text**", &[named, unnamed]),
-            "Agent's **text**\n\nAda's words\n>  **literal**\n> \n> <scope>\n> \n\nYour words\n>  **literal**\n> \n> <scope>\n> "
+            "Agent's **text**\n\nAda’s words\n>  **literal**\n> \n> <scope>\n> \n\nYour words\n>  **literal**\n> \n> <scope>\n> "
         );
         assert_eq!(copied_post("Ordinary post", &[]), "Ordinary post");
         let long = VerifiedWords::UserMessage {

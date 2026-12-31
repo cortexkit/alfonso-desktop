@@ -738,11 +738,11 @@ fn land_choices(
         Ok(choices) => ChoicesRead::Read(choices),
         Err(refusal) => ChoicesRead::Refused(refusal),
     };
-    if followed.choices.get(ability) == Some(&now) {
-        return false;
-    }
+    // The same refusal again still ends the check that its row shows.
+    let checked = matches!(now, ChoicesRead::Refused(_));
+    let changed = followed.choices.get(ability) != Some(&now);
     followed.choices.insert(ability.to_owned(), now);
-    true
+    changed || checked
 }
 
 /// Whether `choices` name a version of `ability` other than the one the
@@ -1094,6 +1094,22 @@ pub(crate) fn check_grant(
 /// list doesn't name as able to run on this computer. A version mismatch
 /// left from before reads the list again once more if it recurs.
 pub(crate) fn read_choices(data: &mut Data, agent: &str, ability: &str) {
+    choices_due(data, agent, ability, false);
+}
+
+/// As [`read_choices`], for a person who asks again while the row says why the
+/// last read was refused. The refusal stands until the answer replaces it, so
+/// the row and its buttons keep their place meanwhile.
+pub(crate) fn check_choices(data: &mut Data, agent: &str, ability: &str) {
+    choices_due(data, agent, ability, true);
+}
+
+/// Whether a read of what `ability` may reach is on its way, or due.
+pub(crate) fn choices_checking(followed: &Followed, ability: &str) -> bool {
+    followed.choices_due.contains(ability) || followed.choices_in_flight.contains_key(ability)
+}
+
+fn choices_due(data: &mut Data, agent: &str, ability: &str, keeps_refusal: bool) {
     Shown::apply(&mut data.configurations, |held| {
         held.reads.get_mut(agent).is_some_and(|followed| {
             if !readable(followed, ability) {
@@ -1102,7 +1118,12 @@ pub(crate) fn read_choices(data: &mut Data, agent: &str, ability: &str) {
             let mut changed = followed.choices_due.insert(ability.to_owned());
             changed |= followed.rechecked.remove(ability);
             changed |= followed.unsettled.remove(ability).is_some();
-            if !matches!(followed.choices.get(ability), Some(ChoicesRead::Read(_))) {
+            let stands = match followed.choices.get(ability) {
+                Some(ChoicesRead::Read(_)) => true,
+                Some(ChoicesRead::Refused(_)) => keeps_refusal,
+                _ => false,
+            };
+            if !stands {
                 changed |= followed
                     .choices
                     .insert(ability.to_owned(), ChoicesRead::Reading)
@@ -1665,14 +1686,13 @@ fn read_ability_choices(
     #[cfg(test)]
     if let Some(calls) = &mut s.data.agent_dialogs.calls {
         let result = abilities_wire::choices_reply(calls(request.op(), request.params().clone()));
-        apply_choices(
-            &mut s.data,
-            &agent,
-            &ability,
-            read_number,
-            &AccessAt::Here,
-            result,
-        );
+        let apply = move |data: &mut Data| {
+            apply_choices(data, &agent, &ability, read_number, &AccessAt::Here, result)
+        };
+        match &mut s.data.agent_dialogs.held_choices {
+            Some(held) => held.push(Box::new(apply)),
+            None => apply(&mut s.data),
+        }
         return;
     }
     read_bound(

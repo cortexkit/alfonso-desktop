@@ -47,7 +47,7 @@ fn both_choosers_take_the_question_from_the_runner_not_from_the_number_of_lines(
         "effort-costs-nothing",
     ] {
         let path = format!(
-            "{}/../../fixtures/thalamus-model-change-costs-v1-pretag-2/{case}.reply.json",
+            "{}/../../fixtures/thalamus-model-change-costs-v1/{case}.reply.json",
             env!("CARGO_MANIFEST_DIR")
         );
         let raw: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();

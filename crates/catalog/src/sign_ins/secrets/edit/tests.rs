@@ -1,10 +1,8 @@
 use super::*;
 use serde_json::{Value, json};
 
-const SCOPE: &str =
-    include_str!("../../../../../../fixtures/secret-edit-v1-pretag/desktop-scope.json");
-const REFUSALS: &str =
-    include_str!("../../../../../../fixtures/secret-edit-v1-pretag/refusals.json");
+const SCOPE: &str = include_str!("../../../../../../fixtures/secret-edit-v1/desktop-scope.json");
+const REFUSALS: &str = include_str!("../../../../../../fixtures/secret-edit-v1/refusals.json");
 
 fn sample(text: &str) -> Value {
     serde_json::from_str(text).unwrap()
@@ -98,7 +96,7 @@ fn sign_ins_secret_edit_scope_diffs_legible_addresses_not_list_order() {
 #[test]
 fn sign_ins_secret_edit_refusals_use_approved_words_or_specific_row_actions() {
     let samples = sample(REFUSALS);
-    let no_change = "The Credential Vault couldn't save this. Nothing was changed.";
+    let no_change = "The Credential Vault couldn’t save this. Nothing was changed.";
     for (name, expected) in [
         ("basic_sign_in_off", Some(no_change)),
         (
@@ -114,7 +112,7 @@ fn sign_ins_secret_edit_refusals_use_approved_words_or_specific_row_actions() {
         ("invalid_edit", Some(no_change)),
         (
             "key_is_placeholder",
-            Some("This isn't a real key. Paste the key itself."),
+            Some("This isn’t a real key. Paste the key itself."),
         ),
         ("key_too_short", Some(super::super::TOO_SHORT)),
         ("last_website", Some("A key needs at least one website.")),
@@ -135,7 +133,7 @@ fn sign_ins_secret_edit_refusals_use_approved_words_or_specific_row_actions() {
         (
             "unsendable_key",
             Some(
-                "This key has a character that can't be sent, such as a line break or an accent. Copy it again.",
+                "This key has a character that can’t be sent, such as a line break or an accent. Copy it again.",
             ),
         ),
         ("unsupported_op_version", Some(no_change)),
@@ -148,6 +146,6 @@ fn sign_ins_secret_edit_refusals_use_approved_words_or_specific_row_actions() {
     }
     assert_eq!(
         refusal(wire::Refusal::Unknown).as_deref(),
-        Some("The Credential Vault couldn't save this.")
+        Some("The Credential Vault couldn’t save this.")
     );
 }

@@ -475,7 +475,7 @@ pub fn combination_reason(failure: &Failure) -> Option<String> {
     Some(format!(
         concat!(
             crate::module_name!(ASTROCYTE),
-            " can't split by {} and {} together."
+            " can’t split by {} and {} together."
         ),
         dimension_words(first),
         dimension_words(second)
@@ -1436,11 +1436,11 @@ mod tests {
         for (bytes, expected) in [
             (
                 sample!("attribution-combination-legacy-project").as_slice(),
-                "Spending Tracker can't split by Fonso and project folder together.",
+                "Spending Tracker can’t split by Fonso and project folder together.",
             ),
             (
                 sample!("attribution-combination-provider-model").as_slice(),
-                "Spending Tracker can't split by model and provider together.",
+                "Spending Tracker can’t split by model and provider together.",
             ),
         ] {
             let failure = report(bytes).unwrap_err();
@@ -1449,15 +1449,15 @@ mod tests {
         for (pair, expected) in [
             (
                 "parent_alfonso, project_id",
-                "Spending Tracker can't split by delegating Fonso and project together.",
+                "Spending Tracker can’t split by delegating Fonso and project together.",
             ),
             (
                 "workload, workspace",
-                "Spending Tracker can't split by workload and workspace together.",
+                "Spending Tracker can’t split by workload and workspace together.",
             ),
             (
                 "future_dimension, account",
-                "Spending Tracker can't split by future dimension and account together.",
+                "Spending Tracker can’t split by future dimension and account together.",
             ),
         ] {
             let failure = Failure::Refused {

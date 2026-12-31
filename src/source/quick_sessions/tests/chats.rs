@@ -676,6 +676,11 @@ fn quick_drafts_reopen_by_window_and_computer_without_repeating_a_press() {
         }
         assert_eq!(s.data.quick_sessions.chats.pending(&one).count(), 0);
         assert_eq!(s.data.quick_sessions.chats.pending(&two).count(), 0);
+        assert!(s.data.quick_sessions.chats.sent.sent.is_empty());
+        assert_eq!(
+            s.data.quick_sessions.chats.draft(1, &one).unwrap().outcome,
+            Some(chats::Outcome::PossiblyReceived),
+        );
     });
     rig.until("Studio's return", |rig| {
         rig.host().chats.held_route(&one).is_some()

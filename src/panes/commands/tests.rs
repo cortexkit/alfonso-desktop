@@ -251,10 +251,7 @@ fn arrows_wrap_and_reveal_rows_but_hovering_a_clipped_row_does_not_scroll() {
     type_text(&mut rt, " ");
     press(&mut rt, Key::Up);
     let last = highlighted(&rt).expect("Up from the first shows the last row");
-    assert_eq!(
-        last.label.as_deref(),
-        Some(crate::rail::by_command::SHOW_SESSIONS)
-    );
+    assert_eq!(last.label.as_deref(), Some("Workers of Clio"));
     assert!((last.rect[3] - last.visible[3]).abs() < 0.5);
     press(&mut rt, Key::Down);
     let wrapped = highlighted(&rt).unwrap();

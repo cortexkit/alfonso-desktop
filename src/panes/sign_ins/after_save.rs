@@ -170,7 +170,7 @@ fn moved_on(s: &App, saved: &Saved) -> Option<&'static str> {
         Some(_) => saved.goes_on && asks_cost(s, saved.window),
     };
     let as_it_was = [
-        (*window.window_active, "its window isn't active"),
+        (*window.window_active, "its window isn’t active"),
         (!window.gate.looks_only(), "a script drives its window"),
         (
             view.id == saved.view && view.template_name() == TITLE,

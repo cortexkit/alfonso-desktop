@@ -17,14 +17,14 @@ pub const FEATURE: &str = "sandbox-escape-approval";
 /// its two answers, as before.
 pub const ALWAYS_FEATURE: &str = "sandbox-escape-always";
 /// What the third answer allows besides the command, said under its button.
-pub const ALWAYS_WARNING: &str = "The Fonso can make these programs run any code, through their options or the project's build files, with your full access.";
+pub const ALWAYS_WARNING: &str = "The Fonso can make these programs run any code, through their options or the project’s build files, with your full access.";
 /// The box that extends the third answer to the project's other worktrees.
 pub const OTHER_WORKTREES: &str = "Also in this project\u{2019}s other worktrees";
 pub const TITLE: &str = "Run one command outside the sandbox?";
 pub const NOT_HERE: &str =
     "This computer can’t approve running this command. Answer it on your phone.";
 pub const CANNOT_SHOW: &str =
-    "This command has characters the app can't show, so it can't be run from here.";
+    "This command has characters the app can’t show, so it can’t be run from here.";
 pub(super) const CHECK_REFUSED: &str = "elicitation_sandbox_escape_approval_required";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -249,7 +249,7 @@ fn note(record: &Value) -> Result<Option<String>, ()> {
 
 impl SandboxEscape {
     pub(super) fn read(record: &Value) -> Result<Self, String> {
-        let unreadable = || "The app couldn't read this command approval.".to_string();
+        let unreadable = || "The app couldn’t read this command approval.".to_string();
         let request: Request =
             serde_json::from_value(record.get("sandboxEscape").ok_or_else(unreadable)?.clone())
                 .map_err(|_| unreadable())?;
@@ -426,7 +426,7 @@ where
     let current = match tokio::time::timeout(crate::gate::EXPIRY, read()).await {
         Ok(Ok(card)) if card.id == answer.id() => card,
         Ok(Err(reason)) => return AnswerDelivery::NotTaken(reason),
-        _ => return AnswerDelivery::NotTaken("Couldn't read the card again.".into()),
+        _ => return AnswerDelivery::NotTaken("Couldn’t read the card again.".into()),
     };
     if current.sandbox_escape != answer.reviewed_command {
         return AnswerDelivery::CommandChanged(Box::new(current));

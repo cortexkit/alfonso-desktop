@@ -7,8 +7,8 @@ use alfonso_fed::{JoinPlatform, KeyStoreFailure};
 
 use super::*;
 
-const TITLE: &str = "Alfonso can't keep your sign-in on this computer yet";
-const ASKS: &str = "This computer's key store may ask you to unlock it.";
+const TITLE: &str = "Alfonso can’t keep your sign-in on this computer yet";
+const ASKS: &str = "This computer’s key store may ask you to unlock it.";
 const AGAIN: &str = "Try again";
 const OFFER: &str = "Join your account";
 const UNREADABLE: &str = "Account details can’t be read";
@@ -66,16 +66,16 @@ fn card_buttons(rt: &Runtime<App>) -> Vec<String> {
 
 #[test]
 fn a_key_store_that_keeps_nothing_stops_the_sign_in_before_anything_is_sent() {
-    let missing = "It keeps it in the system's key store, and none is running. Install one, such \
+    let missing = "It keeps it in the system’s key store, and none is running. Install one, such \
                    as GNOME Keyring or KWallet, sign in to your computer again, then try again.";
-    let no_default = "It keeps it in the system's key store, and this computer has none yet. \
+    let no_default = "It keeps it in the system’s key store, and this computer has none yet. \
                       Create one in Passwords and Keys or KWalletManager and make it the \
                       default, then try again.";
     let locked =
-        "It keeps it in the system's key store, which is locked. Unlock it, then try again.";
-    let mac = "It keeps it in your login keychain, which can't be used right now. Unlock it in \
+        "It keeps it in the system’s key store, which is locked. Unlock it, then try again.";
+    let mac = "It keeps it in your login keychain, which can’t be used right now. Unlock it in \
                Keychain Access, then try again.";
-    let windows = "It keeps it in Windows Credential Manager, which can't be used right now. Sign \
+    let windows = "It keeps it in Windows Credential Manager, which can’t be used right now. Sign \
                    out of Windows and in again, then try again.";
     use JoinPlatform::{Linux, MacOs, Windows};
     use KeyStoreFailure::{NoAnswer, NoDefaultStore, NoService, NotKept, Refused};

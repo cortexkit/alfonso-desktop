@@ -16,6 +16,7 @@ pub(crate) const SCENES: &[crate::Scene] = &[
         crate::panes::settings::context_card_schema(s);
         show(s, &two_changes(), Some(CardStage::Ready))
     }),
+    ("settings-here-returned", returned),
     ("settings-here-set-up", |s| {
         show(s, &two_changes(), Some(CardStage::NotSetUp))
     }),
@@ -311,6 +312,24 @@ fn show_card(s: &mut App, served: Value, stage: Option<CardStage>) {
         crate::dialog::one_holder::By::Itself(s.windows.first_id()),
         &id
     ));
+}
+
+fn returned(s: &mut App) {
+    use alfonso_core::settings_card_approval::Accepted;
+
+    s.pick_theme(alfonso_core::appearance::Theme::Light);
+    let accepted_at = 1_792_840_080_000;
+    let mut record = served();
+    record["configPlan"] = plan_of(&two_changes());
+    record["createdAtMs"] = (accepted_at - 60_000).into();
+    record["expiresAtMs"] = (accepted_at + 240_000).into();
+    let first = consent::card(&record).expect("the card that was approved");
+    s.data.approval_keys.settings.scene_accepted = Accepted::pictured(&first, accepted_at);
+    record["elicitationId"] = "settings-asked-again".into();
+    record["createdAtMs"] = (accepted_at + 45_000).into();
+    record["configPlan"]["plan_digest"] = format!("sha256:{}", "cd".repeat(32)).into();
+    record["configPlan"]["base_revision"] = "104".into();
+    show_card(s, record, Some(CardStage::Ready));
 }
 
 /// The page right after a newer card took the open one's place: the person had

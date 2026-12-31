@@ -57,7 +57,7 @@ fn open_in(rt: &mut Runtime<App>, key: &str, name: &str, pick: Pick) {
             super::super::control(b, &button).is_some_and(|e| !e.disabled)
         });
         super::super::press(b, &button);
-        until(b, "the second window's review", |b| {
+        until(b, "the second window’s review", |b| {
             review::opened(&b.state, id).is_some()
         });
     })

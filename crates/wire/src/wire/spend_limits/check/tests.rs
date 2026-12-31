@@ -433,11 +433,11 @@ fn a_kind_this_app_cannot_read_is_dropped_and_the_others_stand() {
         ),
         (
             |media| media["image"]["mode"] = json!("refuse"),
-            "cannot read the image answer: a mode this app doesn't know",
+            "cannot read the image answer: a mode this app doesn’t know",
         ),
         (
             |media| media["image"]["mode"] = json!({"limit": 3, "period": "month"}),
-            "cannot read the image answer: mode is in the settings' form, not a report's",
+            "cannot read the image answer: mode is in the settings’ form, not a report’s",
         ),
         (
             |media| remove(&mut media["image"], "mode"),
@@ -479,7 +479,7 @@ fn a_kind_this_app_cannot_read_is_dropped_and_the_others_stand() {
         assert_eq!(check.kinds, whole.kinds, "{word}");
         assert_eq!(notes.len(), 1, "{word}");
         assert!(
-            notes[0].ends_with(": a kind this app doesn't know"),
+            notes[0].ends_with(": a kind this app doesn’t know"),
             "{notes:?}"
         );
     }
@@ -494,12 +494,12 @@ fn a_limit_this_app_cannot_read_or_whose_figures_disagree_leaves_the_kind_incomp
     for (change, why) in [
         (
             (|row| row["covers"] = json!("3d")) as fn(&mut Value),
-            "a covers this app doesn't know",
+            "a covers this app doesn’t know",
         ),
         (|row| row["mode"] = json!("ask"), "an ask rule among limits"),
         (
             |row| row["covers"] = json!("all"),
-            "covers is in the settings' form, not a report's",
+            "covers is in the settings’ form, not a report’s",
         ),
         (
             |row| row["limit_nanos"] = json!(-6),
@@ -555,8 +555,8 @@ fn a_limit_this_app_cannot_read_or_whose_figures_disagree_leaves_the_kind_incomp
     assert_eq!(
         notes,
         [
-            "cannot read video limit 0: it repeats another row's rule_id",
-            "cannot read video limit 1: it repeats another row's rule_id",
+            "cannot read video limit 0: it repeats another row’s rule_id",
+            "cannot read video limit 1: it repeats another row’s rule_id",
         ]
     );
 }
@@ -610,11 +610,11 @@ fn ordinary_limits_are_read_apart_and_checked_the_same_way() {
         ),
         (
             |row| row["period"] = json!("once"),
-            "a period this app doesn't know",
+            "a period this app doesn’t know",
         ),
         (
             |row| row["scope"] = json!("workspace"),
-            "a scope this app doesn't know",
+            "a scope this app doesn’t know",
         ),
         (
             |row| row["id"] = json!("example-agent"),

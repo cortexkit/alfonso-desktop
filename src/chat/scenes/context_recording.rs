@@ -117,7 +117,7 @@ fn marks_page() -> Value {
     messages[2]["role"] = json!("assistant");
     messages[2]["parts"] = json!([
         call(0, "q", "logs/previous-oven-output.log"),
-        {"type":"reasoning", "partKey":"p", "text":"The previous list counts last week's cakes. I should use the newest order file and check the total printed under the pickup days before reporting how many are left."},
+        {"type":"reasoning", "partKey":"p", "text":"The previous list counts last week’s cakes. I should use the newest order file and check the total printed under the pickup days before reporting how many are left."},
         {"type":"text", "text":"The latest build passed."},
     ]);
     recording["result"].take()

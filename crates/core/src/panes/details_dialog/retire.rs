@@ -13,8 +13,8 @@ pub use paired::*;
 pub const CHECK_AFTER: Duration = Duration::from_secs(3);
 pub const CHECK_AGAIN: &str = "Check again";
 pub const CHECKING: &str = "Checking its open work…";
-pub const WORK_FAILED: &str = "Its open work can't be read right now.";
-pub const ASKS_FAILED: &str = "Its open asks can't be read right now.";
+pub const WORK_FAILED: &str = "Its open work can’t be read right now.";
+pub const ASKS_FAILED: &str = "Its open asks can’t be read right now.";
 pub const CHAT_CLOSED: &str = "Its chat is closed and can’t be opened again.";
 /// Model Runner and Magic Context delete the chat within a minute or two, and
 /// nothing brings it back.

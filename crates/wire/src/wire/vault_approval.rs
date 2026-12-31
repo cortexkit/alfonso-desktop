@@ -131,7 +131,7 @@ impl Statement {
 fn statement_bytes(statement_b64url: &str) -> Result<Vec<u8>, String> {
     URL_SAFE_NO_PAD
         .decode(statement_b64url.trim_end_matches('='))
-        .map_err(|_| "The approval's statement can't be read.".to_string())
+        .map_err(|_| "The approval’s statement can’t be read.".to_string())
 }
 
 /// The lowercase hex SHA-256 of a statement's decoded bytes, which is how
@@ -227,7 +227,7 @@ pub(super) fn delete_envelope(
     authority: &Authority,
 ) -> Result<String, String> {
     let expires_at_ms = delete_expires_at_ms(statements)
-        .ok_or_else(|| "The deletion's statement can't be read.".to_string())?;
+        .ok_or_else(|| "The deletion’s statement can’t be read.".to_string())?;
     secret_envelope(
         statements,
         "delete",

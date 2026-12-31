@@ -163,10 +163,10 @@ fn a_paired_computers_row_leads_an_app_outside_the_account_into_it() {
     press(&mut rt, Key::Right);
     settle(&mut rt, 2);
     let unpaired =
-        format!("This app isn't paired with {NAME}, so it can't show its chats and approvals.");
+        format!("This app isn’t paired with {NAME}, so it can’t show its chats and approvals.");
     assert!(shows(&rt, &unpaired));
     let words = format!(
-        "Alfonso on {HERE} isn't in your account yet, so it can't show {NAME}'s chats and \
+        "Alfonso on {HERE} isn’t in your account yet, so it can’t show {NAME}’s chats and \
          approvals."
     );
     let state = |rt: &mut Runtime<App>, state: RuntimeState| {

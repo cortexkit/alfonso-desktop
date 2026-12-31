@@ -190,7 +190,7 @@ fn append(line: &str) {
             Err(error) => {
                 let _ = writeln!(
                     std::io::stderr(),
-                    "alfonso: the log file couldn't start again: {error}"
+                    "alfonso: the log file couldn’t start again: {error}"
                 );
                 *sink = None;
                 return;

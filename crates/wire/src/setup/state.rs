@@ -85,6 +85,9 @@ pub struct SetupState {
     pub no_change: Option<NoChange>,
     /// The stage an update is at, with its sentence.
     pub phase: Option<(Phase, String)>,
+    /// How much of that stage is through, and how much there is, where `ck`
+    /// says so.
+    pub phase_bytes: Option<(u64, u64)>,
     /// How often an update came to the stage that restarts CortexKit.
     pub restarts: u32,
     /// How an update ended, once its `end` has come.
@@ -138,7 +141,10 @@ impl SetupState {
         if !refused
             && !matches!(
                 event,
-                Event::Unknown { .. } | Event::Waiting(_) | Event::WaitingOver { .. }
+                Event::Unknown { .. }
+                    | Event::CanStop
+                    | Event::Waiting(_)
+                    | Event::WaitingOver { .. }
             )
             && let Some(open) = self.open.take()
         {
@@ -244,7 +250,7 @@ impl SetupState {
                 true
             }
             Event::PromptEnd => self.prompt.take().is_some(),
-            Event::Phase { phase, text } => {
+            Event::Phase { phase, text, bytes } => {
                 self.confirmed = true;
                 self.restarts += u32::from(phase == Phase::Restart);
                 // `ck` doesn't say that a part's download is through. When
@@ -261,6 +267,7 @@ impl SetupState {
                 }
                 self.latest = None;
                 self.phase = Some((phase, text));
+                self.phase_bytes = bytes;
                 true
             }
             Event::Notice { text } => {
@@ -327,6 +334,7 @@ impl SetupState {
                 true
             }
             Event::Download(_)
+            | Event::CanStop
             | Event::Unknown { .. }
             | Event::Waiting(_)
             | Event::WaitingOver { .. } => false,
@@ -441,6 +449,7 @@ fn goes_on_from_plan(event: &Event) -> bool {
         | Event::Stopping
         | Event::Error(_)
         | Event::End { .. }
+        | Event::CanStop
         | Event::Unknown { .. } => false,
         Event::Question(question) => question.kind != QuestionKind::ConfirmPlan,
         _ => true,

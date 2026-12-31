@@ -30,6 +30,7 @@ pub(super) fn body(rt: &Runtime<App>, settings: bool) -> Picture {
                         "pane-heading"
                             | "group-heading"
                             | "analytics-heading"
+                            | "backup-heading"
                             | "chat-composer"
                             | "catalog-toolbar"
                             | "projects-toolbar"

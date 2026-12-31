@@ -191,7 +191,7 @@ fn tile(card: &Card, colours: &Colours) -> El {
         }
     };
     let draggable = card.guide.draggable(handoff.permission);
-    let name = if draggable {
+    let name = if draggable && card.guide == rules::Guide::List {
         line(
             handoff.name(),
             NAME,
@@ -201,8 +201,13 @@ fn tile(card: &Card, colours: &Colours) -> El {
         )
         .max_w(DOTS_AT.0 - BEFORE_DOTS - NAME_LEFT)
     } else {
-        // The person has to match this name in System Settings. Without a
-        // drag grip there is room for the whole reader name on two lines.
+        // The person has to match this name in System Settings, so it stands
+        // whole, on two lines where it needs them.
+        let room = if draggable {
+            DOTS_AT.0 - BEFORE_DOTS - NAME_LEFT
+        } else {
+            TILE_SIZE.0 - (NAME_LEFT - TILE_AT.0) - BEFORE_DOTS
+        };
         let label = text(handoff.name().to_owned())
             .font(TextStyle::new(NAME, MEDIUM).lh(SENTENCE_LINE))
             .color(colours.ink)
@@ -211,7 +216,7 @@ fn tile(card: &Card, colours: &Colours) -> El {
         at(
             row()
                 .center_y()
-                .w(TILE_SIZE.0 - (NAME_LEFT - TILE_AT.0) - BEFORE_DOTS)
+                .w(room)
                 .h(TILE_SIZE.1 - 2. * EDGE)
                 .child(label),
             (NAME_LEFT - TILE_AT.0, EDGE),

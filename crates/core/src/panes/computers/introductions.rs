@@ -131,10 +131,10 @@ pub fn failure_words(failure: &Failure, left: &str, right: &str) -> String {
         Failure::NotPaired => "One of the two is no longer paired with this computer.".into(),
         Failure::NotSent => "There is no link to this computer. Nothing changed.".into(),
         Failure::Unanswered => {
-            "The answer didn't come back. Check the list before trying again.".into()
+            "The answer didn’t come back. Check the list before trying again.".into()
         }
         Failure::BadRequest | Failure::Refused => {
-            sentence(format!("{left} and {right} couldn't be paired."))
+            sentence(format!("{left} and {right} couldn’t be paired."))
         }
     }
 }
@@ -142,10 +142,10 @@ pub fn failure_words(failure: &Failure, left: &str, right: &str) -> String {
 pub const PAIR_THEM: &str = "Pair them";
 /// The words on that button while its request is on its way.
 pub const PAIRING: &str = "Pairing…";
-pub const VERIFY: &str = "Verify it's you";
+pub const VERIFY: &str = "Verify it’s you";
 pub const SHOW: &str = "Show";
 /// What a screen reader calls the lines about pairs.
-pub const LINES: &str = "Computers that aren't paired with each other";
+pub const LINES: &str = "Computers that aren’t paired with each other";
 /// The pane key that presses the button Show, and once the lines are shown,
 /// the first line's button.
 pub const KEY: &str = "h";
@@ -219,7 +219,7 @@ pub fn rows(held: &Computers, expanded: bool) -> Rows {
         .collect();
     if rows.len() > 3 && !expanded {
         Rows::Folded(format!(
-            "{} pairs of your computers aren't paired with each other.",
+            "{} pairs of your computers aren’t paired with each other.",
             rows.len()
         ))
     } else {
@@ -230,14 +230,14 @@ pub fn rows(held: &Computers, expanded: bool) -> Rows {
 fn line(link: &MissingLink, pair: &Pair, left: &str, right: &str) -> String {
     use LinkReason as Why;
 
-    let generic = || format!("{left} and {right} aren't paired with each other.");
+    let generic = || format!("{left} and {right} aren’t paired with each other.");
     let on = match link.on.as_deref() {
         Some(on) if on == pair.left => Some((left, right)),
         Some(on) if on == pair.right => Some((right, left)),
         _ => None,
     };
     match (&link.state, on) {
-        (LinkState::NotPaired, _) => format!("{left} isn't paired with {right}."),
+        (LinkState::NotPaired, _) => format!("{left} isn’t paired with {right}."),
         (LinkState::Waiting, Some((on, other))) => match &link.waiting_for {
             Some(WaitingFor::Connection) => {
                 format!("{left} and {right} are paired as soon as {on} is connected.")
@@ -251,17 +251,17 @@ fn line(link: &MissingLink, pair: &Pair, left: &str, right: &str) -> String {
         },
         (LinkState::Refused, on) => match (&link.reason, on) {
             (Some(Why::Declined), Some((on, other))) => {
-                format!("You said no on {on}, so it isn't paired with {other}.")
+                format!("You said no on {on}, so it isn’t paired with {other}.")
             }
             (Some(Why::NoAnswer), Some((on, other))) => {
                 format!("{on} asked whether it may pair with {other}, and got no answer.")
             }
             (Some(Why::MachineAlreadyPaired), Some((on, other))) => format!(
-                "{on} already has a paired computer with the same identity as {other}. If that's {other} from before it was set up again, unpair the old one on {on} and try again. If one is a copy of the other, {}",
+                "{on} already has a paired computer with the same identity as {other}. If that’s {other} from before it was set up again, unpair the old one on {on} and try again. If one is a copy of the other, {}",
                 super::pairing::COPY_ADVICE
             ),
             (Some(Why::Removed | Why::Changed | Why::Ended | Why::Unknown), _) => {
-                format!("{left} and {right} couldn't be paired.")
+                format!("{left} and {right} couldn’t be paired.")
             }
             (Some(Why::TooMany), Some((on, _))) => {
                 format!("{on} is paired with too many computers.")
@@ -460,7 +460,7 @@ pub fn after_pairing(held: &Computers, other: &str) -> Option<Progress> {
                         {
                             let name = if on == other { &peer } else { &name };
                             let line = format!(
-                                "{name} isn't connected. It follows when it's back, within 30 days."
+                                "{name} isn’t connected. It follows when it’s back, within 30 days."
                             );
                             if !offline.contains(&line) {
                                 offline.push(line);
@@ -550,6 +550,7 @@ pub fn computer_switch(held: &Computers, id: &str, changing: bool, _local: &str)
         tone: if on { SwitchTone::On } else { SwitchTone::Off },
         action,
         control,
+        note: None,
     })
 }
 

@@ -186,7 +186,7 @@ pub fn missing_raw_result(shell: Option<&shells::Row>) -> &'static str {
     if shell.is_some_and(shells::Row::running) {
         "No result yet: the command is still running."
     } else {
-        "This result wasn't kept."
+        "This result wasn’t kept."
     }
 }
 

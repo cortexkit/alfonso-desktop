@@ -358,12 +358,12 @@ fn secret_key_unusable_refusals_speak_each_reason_for_service_keys_only() {
         (
             fixture!("secret-key-unusable-v1/operator.placeholder_text.json"),
             KeyUnusable::PlaceholderText,
-            "This isn't a real key. Paste the key itself.",
+            "This isn’t a real key. Paste the key itself.",
         ),
         (
             fixture!("secret-key-unusable-v1/operator.unsendable_character.json"),
             KeyUnusable::UnsendableCharacter,
-            "This key has a character that can't be sent, such as a line break or an accent. Copy it again.",
+            "This key has a character that can’t be sent, such as a line break or an accent. Copy it again.",
         ),
     ] {
         let error = decode_put(&bytes(&sample(raw))).unwrap_err();
@@ -404,7 +404,7 @@ fn secret_key_unusable_refusals_speak_each_reason_for_service_keys_only() {
         assert_eq!(error.code(), Some("secret_key_unusable"));
         assert_eq!(
             put_refusal(Kind::AgentApiKey, &error),
-            "A Fonso couldn't use this key."
+            "A Fonso couldn’t use this key."
         );
         // Other kinds keep today's general refusal even for that code.
         assert_eq!(

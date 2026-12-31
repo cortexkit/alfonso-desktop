@@ -1,0 +1,128 @@
+{
+  "op": "catalog.list",
+  "generation": 1,
+  "modules": [
+    {
+      "module_id": "entorhinal",
+      "state": "running",
+      "ready": true,
+      "nonce_verified": true,
+      "control_ops": [
+        "route.bind",
+        "route.status",
+        "health.check",
+        "config.review",
+        "projects.enumerate",
+        "projects.generation"
+      ],
+      "roles": [
+        {
+          "concurrency": "module_managed",
+          "config_schema": {
+            "type": "object"
+          },
+          "identity_scope": [],
+          "observability": [],
+          "operations": [
+            {
+              "description": "Prepare a review of a Fonso mail assignment change.",
+              "kind": "mutate",
+              "name": "mail.prepare"
+            },
+            {
+              "description": "Commit a reviewed mail assignment change after required operator verification.",
+              "kind": "mutate",
+              "name": "mail.commit"
+            },
+            {
+              "description": "Read the recorded outcome of a mail assignment commit request.",
+              "kind": "query",
+              "name": "mail.result"
+            },
+            {
+              "description": "Read a Fonso's mail assignments and restriction confirmation.",
+              "kind": "query",
+              "name": "mail.assignments_read"
+            },
+            {
+              "description": "Watch for changes to a Fonso's mail assignments and restriction confirmation.",
+              "kind": "query",
+              "name": "mail.assignments_watch"
+            },
+            {
+              "description": "List active mail assignments for Fonsos held on this computer.",
+              "kind": "query",
+              "name": "mail.active"
+            },
+            {
+              "description": "List stored managed mail restrictions.",
+              "kind": "query",
+              "name": "mail.restrictions"
+            },
+            {
+              "description": "Read mail access for this source and Fonso, optionally checking the live hub.",
+              "kind": "query",
+              "name": "mail.access"
+            },
+            {
+              "description": "Record that the calling source enforces a Fonso's mail restriction.",
+              "kind": "mutate",
+              "name": "mail.restriction_ack"
+            }
+          ],
+          "role": "management_surface"
+        }
+      ]
+    },
+    {
+      "module_id": "plexus",
+      "state": "running",
+      "ready": true,
+      "nonce_verified": true,
+      "control_ops": [
+        "route.bind",
+        "route.status",
+        "health.check",
+        "config.review"
+      ],
+      "roles": [
+        {
+          "concurrency": "serial",
+          "config_schema": {
+            "type": "object"
+          },
+          "identity_scope": [],
+          "observability": [],
+          "operations": [
+            {
+              "description": "Check the connected Gmail inbox and report counts after you verify it's you; Direct only",
+              "kind": "query",
+              "name": "mail.check"
+            },
+            {
+              "kind": "query",
+              "name": "mail.source_addresses"
+            },
+            {
+              "kind": "query",
+              "name": "mail.source_state"
+            },
+            {
+              "kind": "query",
+              "name": "mail.source_state_watch"
+            },
+            {
+              "kind": "mutate",
+              "name": "mail.gap_seen"
+            },
+            {
+              "kind": "mutate",
+              "name": "mail.next_batch"
+            }
+          ],
+          "role": "management_surface"
+        }
+      ]
+    }
+  ]
+}

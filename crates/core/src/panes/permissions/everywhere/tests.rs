@@ -21,7 +21,7 @@ pub(super) fn held(reply: &Value) -> Permissions {
 pub(super) fn read(reply: &Value) -> Inventory {
     match inventory(reply).unwrap().0 {
         InventoryRead::Full(inventory) => inventory,
-        InventoryRead::Unchanged(_) => panic!("a whole list"),
+        InventoryRead::Unchanged { .. } => panic!("a whole list"),
     }
 }
 

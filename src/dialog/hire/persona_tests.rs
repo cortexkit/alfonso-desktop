@@ -573,7 +573,7 @@ fn the_hire_form_reads_the_listed_catalog_package_and_shows_its_install_refusal(
             matches!(opened.page, Page::Form) && opened.form.refused().is_some()
         })
     });
-    let words = "This persona asks you to choose options when it's installed. Install it from the Catalog first, then hire it.";
+    let words = "This persona asks you to choose options when it’s installed. Install it from the Catalog first, then hire it.";
     assert!(
         drawn(&rt, words),
         "the form explains which install to do first"

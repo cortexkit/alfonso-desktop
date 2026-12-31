@@ -519,7 +519,7 @@ fn long(s: &mut App) {
     if let Some(overview) = held.overview.as_mut() {
         overview.state = backup::State::Failing;
         overview.sentence = Some(
-            "Backups can't reach the cloud: the address in Backup and Restore's settings doesn't answer, so nothing has been uploaded since this morning."
+            "Backups can’t reach the cloud: the address in Backup and Restore’s settings doesn’t answer, so nothing has been uploaded since this morning."
                 .into(),
         );
     }

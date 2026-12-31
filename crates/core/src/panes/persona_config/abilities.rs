@@ -1693,7 +1693,7 @@ fn row(ability: &Ability, read: &Read<'_>, draft: &Abilities) -> AbilityRow {
         {
             match refusal {
                 Refusal::SetupNeeded if read.separate_folders => {
-                    return format!("In Files & Folders, let “Mail and Messages for Fonsos” access the {} folder.", reader.name());
+                    return format!("In Files & Folders, add “Mail and Messages for Fonsos” and let it access the {} folder.", reader.name());
                 }
                 Refusal::SetupNeeded => return "Give “Mail and Messages for Fonsos” Full Disk Access.".into(),
                 Refusal::SourceMissing { .. } if reader == Reader::Mail => return "Open Apple Mail, add an account if needed and wait for your mail to load.".into(),

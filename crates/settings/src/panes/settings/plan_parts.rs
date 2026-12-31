@@ -19,7 +19,7 @@ use super::text_of;
 
 /// The title over what changes in CortexKit's own settings file, and what
 /// the card calls that file elsewhere.
-pub const OWN_SETTINGS: &str = "CortexKit's own settings";
+pub const OWN_SETTINGS: &str = "CortexKit’s own settings";
 /// The title over the settings files a plan writes or accepts.
 pub const FILES: &str = "Settings files";
 const REST_STAYS: &str = "Everything else in this file stays the same.";
@@ -104,7 +104,7 @@ fn replacing(
     };
     let on = computer.map_or_else(String::new, |name| format!(" on {name}"));
     Replacing {
-        sentence: format!("{settings}{on} can't be read. Approving replaces them completely."),
+        sentence: format!("{settings}{on} can’t be read. Approving replaces them completely."),
         path: replaced.path.as_deref().map(visible_text::folder),
     }
 }

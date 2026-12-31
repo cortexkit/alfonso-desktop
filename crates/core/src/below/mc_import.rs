@@ -101,7 +101,7 @@ fn media_handoff_scan_preserves_the_runner_code_and_prevents_selection() {
         found::cards(&mixed)[0].lines,
         [
             "2 chats have attachments this version can’t import.",
-            "1 can't come yet."
+            "1 can’t come yet."
         ]
     );
 }

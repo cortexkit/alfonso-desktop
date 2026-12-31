@@ -150,7 +150,7 @@ impl Play<'_> {
         self.phase(
             "choosing_hub",
             "Choosing server as the main computer. Connected Devices asks on this computer: \
-             \"Verify it's you\"."
+             \"Verify it’s you\"."
                 .into(),
         );
     }
@@ -209,6 +209,7 @@ fn show(s: &mut App, scene: Scene, narrow: bool) {
             session.step = PairingStep::Paired {
                 name: name.into(),
                 typed: false,
+                took_place_of: None,
             };
         });
     }
@@ -258,9 +259,9 @@ fn script(play: &mut Play<'_>, scene: Scene) {
             play.phase("reading_report", "Finding out what comes along.".into());
             play.phase(
                 "joining",
-                "Joining server. CortexKit asks on this computer: \"Verify it's you\".".into(),
+                "Joining server. CortexKit asks on this computer: \"Verify it’s you\".".into(),
             );
-            let sentence = "Verify it's you on this computer.";
+            let sentence = "Verify it’s you on this computer.";
             play.say(json!({"type": "prompt", "sentence": sentence}));
         }
         Scene::Asks | Scene::Waits => {
@@ -285,8 +286,8 @@ fn script(play: &mut Play<'_>, scene: Scene) {
             } else {
                 (
                     "computer_unavailable",
-                    "server can't be reached right now.",
-                    "Check that it's on and connected, then try again.",
+                    "server can’t be reached right now.",
+                    "Check that it’s on and connected, then try again.",
                 )
             };
             play.say(json!({

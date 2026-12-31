@@ -393,7 +393,7 @@ fn a_hire_that_failed_names_its_step_and_the_same_request_carries_on() {
     );
     // The same answer with Prefrontal's own sentence for the cause.
     let mut detailed = failed.clone();
-    let cause = "The word-guard module didn't answer in time.";
+    let cause = "The word-guard module didn’t answer in time.";
     detailed["reply"]["result"]["detail"] = json!(cause);
     assert!(matches!(
         hire_reply(served(&detailed)),

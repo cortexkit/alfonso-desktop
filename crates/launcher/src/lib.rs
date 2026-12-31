@@ -98,7 +98,7 @@ pub fn title(name: &str) -> String {
 /// The text under that title.
 pub fn text(name: &str) -> String {
     format!(
-        "It's open or being updated right now. Look for its window, or open {name} again in a \
+        "It’s open or being updated right now. Look for its window, or open {name} again in a \
          moment."
     )
 }
@@ -119,13 +119,13 @@ mod tests {
             (
                 "Alfonso",
                 "Alfonso is already open",
-                "It's open or being updated right now. Look for its window, or open Alfonso \
+                "It’s open or being updated right now. Look for its window, or open Alfonso \
                  again in a moment.",
             ),
             (
                 "Alfonso Setup",
                 "Alfonso Setup is already open",
-                "It's open or being updated right now. Look for its window, or open Alfonso \
+                "It’s open or being updated right now. Look for its window, or open Alfonso \
                  Setup again in a moment.",
             ),
         ] {

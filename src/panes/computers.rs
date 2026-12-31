@@ -364,14 +364,22 @@ pub(crate) fn open_list(s: &mut App, tx: &mut Tx) {
     }
 }
 
-/// Shows the place with its account area in sight and the button that joins
-/// the account under the keyboard. The person presses that one themselves.
+/// Shows the place with the ways to sign in, for a press on "Sign in…"
+/// elsewhere. That press only shows them; the person picks one here. Where an
+/// earlier sign-in is under way or has failed, its own words and buttons stay,
+/// with the keyboard on the one that goes on.
 pub(crate) fn open_account(s: &mut App, tx: &mut Tx) {
-    if let Some(pane) = go_to_place(s, tx) {
+    let Some(pane) = go_to_place(s, tx) else {
+        return;
+    };
+    let (shown, focus) = if desktop::start_choosing(s, tx.window_key()) {
+        (desktop::steps_key(pane), pane_key(pane))
+    } else {
         let join = format!("computers-{pane}-desktop-join");
-        tx.scroll_into_view_in(format!("computers-{pane}"), join.clone());
-        crate::ui::focus_when_shown(tx, join);
-    }
+        (join.clone(), join)
+    };
+    tx.scroll_into_view_in(format!("computers-{pane}"), shown);
+    crate::ui::focus_when_shown(tx, focus);
 }
 
 fn open_row(s: &mut App, which: impl Which, pane: u64, id: &str) {
@@ -487,6 +495,21 @@ fn toggle_removed(s: &mut App, which: impl Which, pane: u64) {
     if open && visible_open(s, which, pane).is_none() {
         put_away(s, which, pane, None);
     }
+}
+
+pub(super) fn opening_ready(s: &App) -> bool {
+    let computers = &s.data.computers;
+    // The account list decides which computer rows exist. The local inventory
+    // supplies this computer's name and the rows' connection and trust state.
+    computers.read.is_some()
+        && (computers.inventory.is_some() || *s.data.computer_inventory_failed)
+        && desktop::opening_ready(s)
+        && crate::source::account_login::devices::opening_ready(s)
+}
+
+pub(super) fn approvals_answered(s: &App) -> bool {
+    let approvals = &s.data.device_approvals;
+    approvals.read.is_some() || approvals.failed.is_some()
 }
 
 /// Draws the Computers pane, independent of which Alfonso the window shows.
@@ -749,7 +772,7 @@ fn account_area(s: &InWindow, pane: u64, list: &[Candidate]) -> El {
             &not_joined,
             local_name(s),
             false,
-            &[],
+            &other_names(s, list),
             &[],
             &[],
             &s.data.computers,

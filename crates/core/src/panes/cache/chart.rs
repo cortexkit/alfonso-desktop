@@ -120,6 +120,13 @@ impl Zoom {
         let (shown, each) = bar_fit(count, width.max(0.), gap, min, 10.);
         (count - shown, each, gap)
     }
+
+    /// How many bars `width` has room for.
+    pub fn room(self, width: f32, bar_gap: f32) -> usize {
+        let min = self.0 as f32;
+        let gap = (min - 1.).min(bar_gap);
+        bar_fit(usize::MAX, width.max(0.), gap, min, 10.).0
+    }
 }
 
 /// How many bars of at least `min` points fit in `width`, and how wide each

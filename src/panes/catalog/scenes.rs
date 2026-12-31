@@ -144,7 +144,7 @@ fn keeper(s: &mut App, case: usize) {
     story(s, Chip::Flows, Some(Pick::Package(name.into())));
     let data = json!({"schema":"ck-catalog-browse/v1", "packages":[{
         "name": name, "kind": "flow", "latest_version":"2.0.0", "first_party":true,
-        "published_at":"2026-12-13T10:00:00Z", "summary":"Wakes a Fonso when its project's daily memory review is ready."
+        "published_at":"2026-12-13T10:00:00Z", "summary":"Wakes a Fonso when its project’s daily memory review is ready."
     }], "next_cursor":null});
     let page = browse::decode(&serde_json::to_vec(&data).unwrap()).unwrap();
     s.data

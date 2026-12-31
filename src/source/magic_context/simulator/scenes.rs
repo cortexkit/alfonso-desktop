@@ -72,7 +72,7 @@ const FIRST: [Drawn; 5] = [
     },
     drawn(
         1138,
-        "The shop's pause switch accepts closing from any surface (till, phone, kitchen tablet) and halts new orders and card payments, but opening requires a person signed in at the counter to prevent a timer from reopening the shop (house rule 3).",
+        "The shop’s pause switch accepts closing from any surface (till, phone, kitchen tablet) and halts new orders and card payments, but opening requires a person signed in at the counter to prevent a timer from reopening the shop (house rule 3).",
         "ARCHITECTURE",
         Some(85),
         63,
@@ -89,14 +89,14 @@ const FIRST: [Drawn; 5] = [
     },
     drawn(
         1212,
-        "Since 12 Oct 2026 (new page, version 3) the order page is one app written in TypeScript, for phones, tablets and the shop's computer: package and program `bakery-orders` at the repository root (`src/`), over `packages/menu` (prices, no pages).",
+        "Since 12 Oct 2026 (new page, version 3) the order page is one app written in TypeScript, for phones, tablets and the shop’s computer: package and program `bakery-orders` at the repository root (`src/`), over `packages/menu` (prices, no pages).",
         "ARCHITECTURE",
         Some(78),
         229,
     ),
     drawn(
         1249,
-        "The slip printer listens on the shop's network as a plain device: any computer on the same Wi-Fi that knows its name and sends the greeting can print an order by its number; the kitchen box stamps each slip copy: kitchen.",
+        "The slip printer listens on the shop’s network as a plain device: any computer on the same Wi-Fi that knows its name and sends the greeting can print an order by its number; the kitchen box stamps each slip copy: kitchen.",
         "ARCHITECTURE",
         Some(78),
         259,
@@ -107,21 +107,21 @@ const FIRST: [Drawn; 5] = [
 const LAST_IN: [Drawn; 3] = [
     drawn(
         1286,
-        "Ada's picture of the customers (the shop's room, 9 Nov 2026): the order page serves three groups of people: regulars, first-time visitors and offices. The group is kept in the customer list's own field `customer_kind`.",
+        "Ada’s picture of the customers (the shop’s room, 9 Nov 2026): the order page serves three groups of people: regulars, first-time visitors and offices. The group is kept in the customer list’s own field `customer_kind`.",
         "ARCHITECTURE",
         Some(75),
         242,
     ),
     drawn(
         1323,
-        "bakery-orders sends all changes of an order through a closed, typed `Step` list, now in the menu package (packages/menu/src/steps.ts). Every change names a Step, never a string, so the kitchen's whole work is that list.",
+        "bakery-orders sends all changes of an order through a closed, typed `Step` list, now in the menu package (packages/menu/src/steps.ts). Every change names a Step, never a string, so the kitchen’s whole work is that list.",
         "ARCHITECTURE",
         Some(74),
         79,
     ),
     drawn(
         1360,
-        "Following the kitchen list succeeds before the list examines the shop's sign-in; a refusal closes the list's stream and is carried only by its last message, so every screen on the wall must check how its stream ended.",
+        "Following the kitchen list succeeds before the list examines the shop’s sign-in; a refusal closes the list’s stream and is carried only by its last message, so every screen on the wall must check how its stream ended.",
         "ARCHITECTURE",
         Some(74),
         81,
@@ -133,7 +133,7 @@ const LAST_IN: [Drawn; 3] = [
 const FIRST_OUT: [Drawn; 3] = [
     drawn(
         1397,
-        "Helpers on the order page run only minute-long local checks (scripts/check --quick) plus one full order on the test shop, through the page's `?shop=test` address, with the tests for what changed. They never send one to the real kitchen.",
+        "Helpers on the order page run only minute-long local checks (scripts/check --quick) plus one full order on the test shop, through the page’s `?shop=test` address, with the tests for what changed. They never send one to the real kitchen.",
         "PROJECT_RULES",
         None,
         180,
@@ -147,7 +147,7 @@ const FIRST_OUT: [Drawn; 3] = [
     ),
     drawn(
         1471,
-        "In bakery-orders, start scripts/print-test only after the slip printer's self-test has ended, never in the same minute. The test reads the paper size and saves the kitchen box's settings when it starts.",
+        "In bakery-orders, start scripts/print-test only after the slip printer’s self-test has ended, never in the same minute. The test reads the paper size and saves the kitchen box’s settings when it starts.",
         "PROJECT_RULES",
         None,
         132,
@@ -156,7 +156,7 @@ const FIRST_OUT: [Drawn; 3] = [
 
 const OUT_AT_TEN: Drawn = drawn(
     1508,
-    "The counter's protected buttons (refund, price change) act only through the till's own check: a half-second wait once the window settles, one-use approval dropped on closing or moving the window, and keyboard presses distinguished from touches.",
+    "The counter’s protected buttons (refund, price change) act only through the till’s own check: a half-second wait once the window settles, one-use approval dropped on closing or moving the window, and keyboard presses distinguished from touches.",
     "PROJECT_RULES",
     None,
     61,
@@ -172,7 +172,7 @@ const OUT_AT_TWENTY: [Drawn; 2] = [
     ),
     drawn(
         1582,
-        "Order forms must not fill in all their missing answers at once; defaults must be set per field with a written reason so that a renamed field fails loudly instead of silently saving empty answers in the shop's list.",
+        "Order forms must not fill in all their missing answers at once; defaults must be set per field with a written reason so that a renamed field fails loudly instead of silently saving empty answers in the shop’s list.",
         "PROJECT_RULES",
         None,
         52,

@@ -5,10 +5,15 @@ use crate::doctor::{Mode, decode_line};
 
 macro_rules! sample {
     ($name:literal) => {
+        sample!("ck-doctor-stream-v1", $name)
+    };
+    ($set:literal, $name:literal) => {
         (
             $name,
             include_str!(concat!(
-                "../../../../../fixtures/ck-doctor-stream-v1/check/",
+                "../../../../../fixtures/",
+                $set,
+                "/check/",
                 $name,
                 ".stdout.jsonl"
             )),
@@ -25,6 +30,24 @@ const SAMPLES: [(&str, &str); 8] = [
     sample!("repeated-key"),
     sample!("refusal"),
     sample!("reader"),
+];
+
+macro_rules! pretag {
+    ($($name:literal),+ $(,)?) => {
+        [$(sample!("ck-doctor-stream-v1-0.25.69", $name)),+]
+    };
+}
+
+const PRETAG: [(&str, &str); 9] = pretag![
+    "healthy",
+    "findings",
+    "no-checks",
+    "daemon-down",
+    "explains-from",
+    "repeated-key",
+    "refusal",
+    "reader",
+    "module-advice",
 ];
 
 fn sample(name: &str) -> &'static str {
@@ -72,7 +95,7 @@ fn folds(results: &Results) -> Vec<&FoldRow> {
 
 #[test]
 fn each_pinned_check_draws_its_words_and_rows() {
-    let cases: [(_, _, &[_], &[_]); 7] = [
+    let cases: [(_, _, &[_], &[_]); 8] = [
         ("healthy", "Nothing needs attention", &[], &[Fold::Fine]),
         (
             "findings",
@@ -105,9 +128,27 @@ fn each_pinned_check_draws_its_words_and_rows() {
             &[Fold::Fine],
         ),
         ("reader", "Nothing needs attention", &[], &[]),
+        (
+            "module-advice",
+            "1 thing needs attention",
+            &["vault/store.damaged"],
+            &[Fold::Fine],
+        ),
     ];
-    for (name, count, keys, sections) in cases {
-        let state = replay(sample(name).lines());
+    for ((name, stdout), pretag) in SAMPLES
+        .into_iter()
+        .map(|case| (case, false))
+        .chain(PRETAG.into_iter().map(|case| (case, true)))
+    {
+        let state = replay(stdout.lines());
+        if name == "refusal" {
+            assert!(matches!(
+                draw(&state).body,
+                Body::CantRun { kept: None, .. }
+            ));
+            continue;
+        }
+        let (_, count, keys, sections) = cases.iter().copied().find(|case| case.0 == name).unwrap();
         let from = match name {
             "daemon-down" => CalledFrom::CantReach,
             "explains-from" => CalledFrom::RefusedMessage {
@@ -164,17 +205,18 @@ fn each_pinned_check_draws_its_words_and_rows() {
                 assert_eq!(cards[2].fix_note, cards[1].fix_note);
                 assert_eq!(cards[1].commands[0].label, "Run");
                 assert_eq!(cards[1].commands[0].command, "ck doctor --fix");
-                assert_eq!(
-                    folds[0].lines,
-                    [
-                        "CortexKit service running",
-                        "4 modules running",
-                        "1 note",
-                        "vault checked: 1 note",
-                        "You have ck 1.0.0 installed.",
-                        "vault: The last backup is ready."
-                    ]
-                );
+                let mut fine = vec![
+                    "CortexKit service running",
+                    "4 modules running",
+                    if pretag { "3 notes" } else { "1 note" },
+                    "vault checked: 1 note",
+                    "You have ck 1.0.0 installed.",
+                ];
+                if pretag {
+                    fine.extend(["This computer can't ask \"Verify it's you\" yet, so it can't approve changes."; 2]);
+                }
+                fine.push("vault: The last backup is ready.");
+                assert_eq!(folds[0].lines, fine);
                 assert_eq!(
                     folds[1].lines,
                     [
@@ -183,7 +225,7 @@ fn each_pinned_check_draws_its_words_and_rows() {
                         "timeout: The check exceeded its deadline."
                     ]
                 );
-                assert_eq!(folds[1].quiet, "3 parts couldn't be checked.");
+                assert_eq!(folds[1].quiet, "3 parts couldn’t be checked.");
             }
             "no-checks" => {
                 assert_eq!(
@@ -196,7 +238,7 @@ fn each_pinned_check_draws_its_words_and_rows() {
                 assert_eq!(
                     rendered.called_from.as_deref(),
                     Some(
-                        "Called from the notice that Alfonso can't reach CortexKit on this computer."
+                        "Called from the notice that Alfonso can’t reach CortexKit on this computer."
                     )
                 );
                 assert_eq!(cards[0].sentence, "The CortexKit service didn't answer.");
@@ -234,6 +276,21 @@ fn each_pinned_check_draws_its_words_and_rows() {
                         .all(|c| c.fix_class.is_none() && c.fix_note.is_none())
                 );
             }
+            "module-advice" => {
+                assert_eq!(
+                    cards[0].detail.as_deref(),
+                    Some(
+                        "The store can't be read, so nothing in it can be used.\nIf you have no backup, move it aside. The vault then starts with an empty one."
+                    )
+                );
+                assert_eq!(
+                    cards[0].terminal_instruction(),
+                    Some("Run these in a terminal, one after the other:")
+                );
+                assert_eq!(cards[0].steps[0], "ck module stop vault");
+                assert_eq!(cards[0].steps[2], "ck module start vault");
+                assert!(cards[0].commands.is_empty());
+            }
             _ => {}
         }
     }
@@ -252,7 +309,7 @@ fn checking_ids(view: &View) -> Vec<&str> {
 
 #[test]
 fn every_sample_prefix_preserves_the_relative_order_of_drawn_groups() {
-    for (name, stdout) in SAMPLES {
+    for (name, stdout) in SAMPLES.into_iter().chain(PRETAG) {
         let mut state = CheckState::default();
         let mut previous = draw(&state);
         for (i, line) in stdout.lines().enumerate() {
@@ -339,7 +396,7 @@ fn failed_check_forms_keep_only_what_the_check_actually_found() {
     };
     assert_eq!(
         notice.sentence,
-        "CortexKit's ck program isn't on this computer where Alfonso looks for it."
+        "CortexKit’s ck program isn’t on this computer where Alfonso looks for it."
     );
     assert_eq!(notice.paths, paths);
     let cant_start = view(
@@ -354,7 +411,7 @@ fn failed_check_forms_keep_only_what_the_check_actually_found() {
     };
     assert_eq!(
         notice.sentence,
-        "CortexKit's ck program is on this computer but couldn't be started."
+        "CortexKit’s ck program is on this computer but couldn’t be started."
     );
     assert_eq!(notice.paths, [paths[0].as_str()]);
     state.process_ended(Some(2));

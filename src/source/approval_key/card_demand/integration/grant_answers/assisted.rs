@@ -291,7 +291,7 @@ fn an_assisted_allow_asks_the_check_then_the_signature_prompt_and_sends_once() {
     assert_eq!(prompt.asked(), 0, "the signature prompt comes second");
 
     assert!(answer(&mut w, 0, confirmed()));
-    w.until("the key store's check", |_| prompt.asked() == 1);
+    w.until("the key store’s check", |_| prompt.asked() == 1);
     status_is(&mut w, Status::Waiting);
     assert!(answers(&a).is_empty());
     prompt.answer(CheckOutcome::Approved);
@@ -361,7 +361,7 @@ fn another_computers_registration_changing_while_checking_keeps_an_assisted_allo
         s.screen_reader.arrived(&s.data, &s.model);
     });
     assert!(answer(&mut w, 0, confirmed()));
-    w.until("the key store's check", |_| prompt.asked() == 1);
+    w.until("the key store’s check", |_| prompt.asked() == 1);
     prompt.answer(CheckOutcome::Approved);
     w.until("the accepted answer closes the review", |s| {
         opened_serial(s) == 0

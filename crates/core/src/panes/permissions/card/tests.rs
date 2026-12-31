@@ -375,7 +375,7 @@ fn each_computer_line_names_it_and_its_answer_to_the_grant() {
 fn recorded_fleet_grants_read_as_computer_lines() {
     let vectors: Value = serde_json::from_str(include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../fixtures/fleet-record-status-v1.3-pretag/cases.json"
+        "/../../fixtures/fleet-record-status-v1.3/cases.json"
     )))
     .unwrap();
     let mut snapshots = 0;
@@ -434,7 +434,7 @@ fn waiting_signer_names_the_computer_and_tracks_watch_changes() {
 
     let vectors: Value = serde_json::from_str(include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../fixtures/fleet-record-status-v1.3-pretag/cases.json"
+        "/../../fixtures/fleet-record-status-v1.3/cases.json"
     )))
     .unwrap();
     let cases = vectors["cases"].as_array().unwrap();

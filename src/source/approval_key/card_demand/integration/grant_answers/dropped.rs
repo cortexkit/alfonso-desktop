@@ -164,7 +164,7 @@ fn a_card_read_whose_task_is_lost_uses_up_the_one_read_and_offers_check_again() 
     a.reply_when(GET, json!({}), still_pending());
     let _ = crate::gate::take_authorized();
     press(&mut w, CHECK_AGAIN);
-    w.until("the card free again after Check again's read", |s| {
+    w.until("the card free again after Check again’s read", |s| {
         phase(s) == Some(SlotPhase::Free)
             && drawn(s).is_some_and(|d| d.decline.is_some() && d.check_again.is_none())
     });

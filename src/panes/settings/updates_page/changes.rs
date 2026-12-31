@@ -80,6 +80,7 @@ pub(super) fn body(s: &App, part: &Pending, notes: &rules::Changes) -> El {
             s.palette.ink_3,
         )
         .px(UPDATES_ROW_END)
+        .pt(S8)
         .pb(S12)
         .min_w(0.)
         .wrap(),
@@ -108,7 +109,9 @@ fn versions(s: &App, part: &Pending, log: &rules::Changelog) -> El {
         .w_full()
         .min_w(0.)
         .px(UPDATES_ROW_END)
-        .pb(S12)
+        // The row above fills to its edge under the pointer, so the first card
+        // needs the room that it has below, too.
+        .py(S12)
         .gap(S12)
         .children(log.entries.iter().map(|release| version(s, part, release)))
         .children(earlier)

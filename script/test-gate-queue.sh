@@ -6,13 +6,18 @@ dir=$(mktemp -d)
 trap 'rm -rf "$dir"' EXIT
 mkdir -p "$dir/script/release" "$dir/bin"
 cp "$(dirname "$0")"/{gate,windows-graphics.py} "$dir/script/"
+release_checks=()
+for tool in "$(dirname "$0")"/release/{check,test}-*.py; do
+    release_checks+=("script/release/${tool##*/}")
+done
 cd "$dir"
 export PATH="$dir/bin:$PATH" TMPDIR="$dir"
 for tool in bin/{git,cargo,sleep} script/{format-check,file-sizes,source-checks,cortexkit-layout,test-cortexkit-layout.sh,test-gate-output.sh,test-gate-queue.sh} script/release/test-{entitlements,macos-sign-notarize,package-archives,version,publish}.sh; do
     printf '#!/bin/bash\nexit 0\n' > "$tool"
     chmod +x "$tool"
 done
-for tool in script/check-public-tree.py script/release/{test-windows-runtime,test-check-components,check-components}.py; do
+# Every Python check of the releases, so that a new one needs no line here.
+for tool in script/check-public-tree.py "${release_checks[@]}"; do
     printf 'raise SystemExit(0)\n' > "$tool"
 done
 cat >bin/cargo <<'CARGO'

@@ -377,7 +377,7 @@ pub fn decode_policies(body: &[u8]) -> Result<Listed, String> {
     if let Some((code, message, _)) = body_refusal(&value) {
         return Err(read_refusal(
             MODULE_ID,
-            "a connection's settings",
+            "a connection’s settings",
             code,
             message,
             false,
@@ -394,7 +394,7 @@ pub fn decode_policies(body: &[u8]) -> Result<Listed, String> {
 /// What `policies.list`'s call came to: the settings and rules, or why
 /// there are none, for the log.
 pub fn policies_reply(reply: Result<Vec<u8>, CallError>) -> Result<Listed, String> {
-    read_reply(reply, "a connection's settings", decode_policies)
+    read_reply(reply, "a connection’s settings", decode_policies)
 }
 
 // ---- The history
@@ -474,7 +474,7 @@ pub fn decode_audit(body: &[u8]) -> Result<Page, String> {
     if let Some((code, message, _)) = body_refusal(&value) {
         return Err(read_refusal(
             MODULE_ID,
-            "a connection's history",
+            "a connection’s history",
             code,
             message,
             false,
@@ -493,7 +493,7 @@ pub fn decode_audit(body: &[u8]) -> Result<Page, String> {
 
 /// What `audit.list`'s call came to.
 pub fn audit_reply(reply: Result<Vec<u8>, CallError>) -> Result<Page, String> {
-    read_reply(reply, "a connection's history", decode_audit)
+    read_reply(reply, "a connection’s history", decode_audit)
 }
 
 // ---- The writes

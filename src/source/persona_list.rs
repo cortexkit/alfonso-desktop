@@ -106,6 +106,7 @@ pub(crate) struct Held {
     /// module catalog last listed its operations over this connection.
     pub(crate) offers: Offers,
     pub(crate) for_fonso: Option<alfonso_core::panes::persona_for_fonso::Method>,
+    pub(crate) sets_fonso_persona: bool,
     /// An instructions save can still succeed after its window closed. Keep
     /// its exact receipt lookup and what to show on reopening.
     pub(crate) fonso_receipts: Vec<crate::dialog::persona_for_fonso::Pending>,
@@ -156,6 +157,7 @@ impl Held {
         self.down = down;
         self.offers = Offers::default();
         self.for_fonso = None;
+        self.sets_fonso_persona = false;
         self.forget();
     }
 
@@ -312,9 +314,11 @@ pub(super) fn observe_offers(data: &mut Data, offers: Offers) {
 pub(super) fn observe_for_fonso(
     data: &mut Data,
     method: Option<alfonso_core::panes::persona_for_fonso::Method>,
+    sets_persona: bool,
 ) {
     Shown::apply(&mut data.persona_list, |held| {
-        std::mem::replace(&mut held.for_fonso, method) != method
+        (std::mem::replace(&mut held.for_fonso, method) != method)
+            | (std::mem::replace(&mut held.sets_fonso_persona, sets_persona) != sets_persona)
     });
 }
 

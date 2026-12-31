@@ -43,6 +43,8 @@ pub struct Roster {
 #[derive(Clone, PartialEq, Eq)]
 pub struct Computer {
     pub id: String,
+    /// The name used in sentences, without the serving computer's marker.
+    pub name: String,
     /// What it is called, as the Projects page labels computers. The serving computer's
     /// label says it is this computer.
     pub label: String,
@@ -104,6 +106,7 @@ impl Roster {
             .into_iter()
             .map(|(id, called)| Computer {
                 id,
+                name: called.label().into(),
                 label: called.into_label(),
                 this_computer: false,
             })
@@ -112,6 +115,7 @@ impl Roster {
         rest.sort_by_cached_key(|c| (c.label.to_lowercase(), c.label.clone(), c.id.clone()));
         let mut computers = vec![Computer {
             id: link.computer.clone(),
+            name: serving.label().into(),
             label: this_computer_label(Some(serving.label())),
             this_computer: true,
         }];

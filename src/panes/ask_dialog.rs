@@ -900,7 +900,8 @@ fn fresh() -> u64 {
 /// An ask open in the dialog.
 pub struct Opened {
     return_focus: Option<return_focus::Origin>,
-    spoken_wait: std::cell::Cell<bool>,
+    quiet_approval_focus: bool,
+    approval_check_refusal: Option<&'static str>,
     /// The ask's id, by which it is found among the fleet's asks.
     pub id: String,
     /// Taken afresh for every dialog opened, so a press made in one never
@@ -957,6 +958,9 @@ pub struct Opened {
     /// The version of the approval the person saw, not a newer one.
     approval_round: Option<u64>,
     pub(in crate::panes) approval_card: RefCell<Option<alfonso_core::wire::consent::Card>>,
+    /// Keep a space for a sign-in name if its list hadn't arrived when the
+    /// dialog opened, so a late name cannot move the answers under a press.
+    reserve_sign_in: bool,
     permission_visit: Option<RefCell<crate::source::approval_key::card_demand::Visits>>,
     // A picture of the available controls belongs to this opening, never
     // to the next card listed under the same id.
@@ -1055,7 +1059,6 @@ pub struct Opened {
     dry_run_height: Option<f32>,
     /// The answer row and round whose request is in flight.
     approval_sending: Option<(usize, u64)>,
-    spoken_answer: Option<(u64, String)>,
     /// How this page stands towards a card that takes its card's place.
     change: replaced::Change,
     approval_recheck: Option<send::Recheck>,
@@ -1224,7 +1227,8 @@ impl Opened {
             .collect();
         Opened {
             return_focus: None,
-            spoken_wait: std::cell::Cell::new(false),
+            quiet_approval_focus: false,
+            approval_check_refusal: None,
             id: id.to_string(),
             serial: fresh(),
             taken_as: fresh(),
@@ -1245,6 +1249,7 @@ impl Opened {
             danger_open: false,
             approval_round: None,
             approval_card: RefCell::new(None),
+            reserve_sign_in: false,
             permission_visit: None,
             #[cfg(test)]
             permission_study: None,
@@ -1283,7 +1288,6 @@ impl Opened {
             explanation_height: None,
             dry_run_height: None,
             approval_sending: None,
-            spoken_answer: None,
             change: Default::default(),
             approval_recheck: None,
             secret: secret_editor(&ask),
@@ -1363,6 +1367,10 @@ impl Opened {
 
     pub(crate) fn is_approval(&self) -> bool {
         self.taken.kind == AskKind::Approval
+    }
+
+    pub(crate) fn quiet_approval_focus(&self) -> bool {
+        self.quiet_approval_focus
     }
 
     /// Approvals can remove a card from the list before replying to the
@@ -2104,6 +2112,14 @@ fn waiting_dialog(s: &mut App, id: &str, key: Option<AskKey>, observe: bool) -> 
     if opened.is_approval() {
         opened.vault = VaultChoices::at(&ask, opened.card_now(s));
         *opened.approval_card.get_mut() = s.data.approvals.cards.get(id).cloned();
+        opened.reserve_sign_in = opened.card_computer().is_none()
+            && s.data.settings.credential_keys.list().is_none()
+            && s.data.approvals.cards.get(id).is_some_and(|card| {
+                card.spend_scope.as_ref().is_some_and(|scope| {
+                    matches!(&scope.kind, alfonso_core::wire::consent::Spending::Limit(kind) if kind == "sign_in")
+                        && scope.credential_id.as_deref().is_some_and(|id| !id.is_empty())
+                })
+            });
         if s.data.approvals.can_verify_filing(
             s.data.approvals.computer_of(id),
             id,
@@ -2258,8 +2274,7 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
         tx.scroll_to_bottom_instant(thread_column(two));
     }
     replaced::shown(s, tx);
-    return_focus::poll(s, tx);
-    changed
+    return_focus::poll(s, tx) | changed
 }
 
 /// [`close_replaced_permissions`], for a card that changed after this
@@ -2655,8 +2670,8 @@ fn asks_anew(s: &App, was: &Ask, now: &Ask) -> bool {
 }
 
 /// What the dialog says once the ask `opened` left every list: that the
-/// person allowed it here, that they gave the access an approval asked for,
-/// or that the request ended without an answer, where its card or its list
+/// person allowed it here, that they gave the access an approval asked for or
+/// stopped the Fonso that asked, or that the request ended without an answer, where its card or its list
 /// said so; or that it was answered or ended.
 fn left_words(s: &App, opened: &Opened) -> &'static str {
     let id = opened.id.as_str();
@@ -2669,6 +2684,8 @@ fn left_words(s: &App, opened: &Opened) -> &'static str {
         asks::NO_LONGER_OPEN
     } else if s.data.approvals.access_added(id) {
         alfonso_core::wire::consent::ACCESS_ADDED
+    } else if s.data.approvals.person_stopped(id) {
+        alfonso_core::wire::consent::PERSON_STOPPED
     } else if s.data.approvals.ended_unanswered(id) {
         alfonso_core::settings_card_approval::ENDED_UNANSWERED
     } else if opened.is_approval()
@@ -3149,6 +3166,17 @@ pub(crate) fn draw(s: &InWindow, opened: &Opened, window: [f32; 2]) -> Drawing {
     } else {
         rules::passages(&q, closed)
     };
+    let title = alfonso_core::panes::notices_panel::preview_words(&q.q);
+    let description = approval_view::spoken::describe(
+        &title,
+        std::iter::once(approval_view::spoken::asks(&name))
+            .chain(q.label.iter().cloned())
+            .chain(
+                passages
+                    .iter()
+                    .map(|p| format!("{}: {}", p.caption, p.text)),
+            ),
+    );
     let mut details: Vec<El> = passages
         .into_iter()
         .map(|passage| {
@@ -3594,25 +3622,27 @@ pub(crate) fn draw(s: &InWindow, opened: &Opened, window: [f32; 2]) -> Drawing {
         .shrink()
         .padding(BODY_PADDING)
         .child(body);
-    Frame {
-        width,
-        label: alfonso_core::panes::notices_panel::preview_words(&q.q),
-        ground: Ground::Wash {
-            top,
-            bottom: p.paper,
-            end,
+    Drawing::described_frame(
+        Frame {
+            width,
+            label: title,
+            ground: Ground::Wash {
+                top,
+                bottom: p.paper,
+                end,
+            },
+            focus_surface: true,
+            scroll: false,
+            head,
+            foot,
+            body: if reading {
+                content.on_middle_press(question_box::quote_selection)
+            } else {
+                selection_menu(content).on_middle_press(question_box::quote_selection)
+            },
         },
-        focus_surface: true,
-        scroll: false,
-        head,
-        foot,
-        body: if reading {
-            content.on_middle_press(question_box::quote_selection)
-        } else {
-            selection_menu(content).on_middle_press(question_box::quote_selection)
-        },
-    }
-    .into()
+        description,
+    )
 }
 
 /// The box for an answer in the person's own words, and once its question

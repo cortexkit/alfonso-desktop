@@ -21,7 +21,7 @@ const LAPTOP: &str = "563178cd0442e9e27edfc5837991a6b7";
 const SERVER: &str = "80b46baa117fd1cda07a7a0f1e07e5a5";
 const MINI: &str = "a7f1c0de52b94e6d83a1f0967cbd2e45";
 const SHED: &str = "b60d3e81fa2749c5907be4c81d25f3a6";
-const LINE: &str = "laptop isn't paired with server.";
+const LINE: &str = "laptop isn’t paired with server.";
 const PAIR: &str = "Pair them: laptop and server";
 const PAIRING: &str = "Pairing…: laptop and server";
 
@@ -200,7 +200,7 @@ fn pair_them_sends_one_request_that_names_the_pair() {
         let mut rt = window(&seen, |_| None, two_unpaired);
         let line = top_of(&rt, LINE).expect("the line about the two");
         assert!(top_of(&rt, "laptop").unwrap() < line, "under the list");
-        assert!(shows(&rt, "Verify it's you"));
+        assert!(shows(&rt, "Verify it’s you"));
         if by_key {
             letter(&mut rt, "h");
         } else {
@@ -259,7 +259,7 @@ fn a_line_that_changed_since_it_was_drawn_refuses_the_press() {
     rt.frame(0.);
     rt.pointer_up(x, y);
     settle(&mut rt, 2);
-    assert!(shows(&rt, "laptop isn't paired with server two."));
+    assert!(shows(&rt, "laptop isn’t paired with server two."));
     assert!(ops(&seen).is_empty(), "the old press went out");
     assert!(crate::gate::take_attempted().is_empty());
     hit(&mut rt, "Pair them: laptop and server two");
@@ -293,15 +293,15 @@ fn a_failure_stands_under_its_line_and_the_lines_above_stay() {
             ]);
         },
     );
-    let above = top_of(&rt, "laptop isn't paired with mini.");
+    let above = top_of(&rt, "laptop isn’t paired with mini.");
     let line = top_of(&rt, LINE).unwrap();
     hit(&mut rt, PAIR);
     let why = "You declined, so nothing changed.";
     let failure = top_of(&rt, why).expect("why nothing changed");
-    assert_eq!(top_of(&rt, "laptop isn't paired with mini."), above);
+    assert_eq!(top_of(&rt, "laptop isn’t paired with mini."), above);
     assert_eq!(top_of(&rt, LINE), Some(line));
     assert!(line < failure);
-    assert!(failure < top_of(&rt, "server isn't paired with mini.").unwrap());
+    assert!(failure < top_of(&rt, "server isn’t paired with mini.").unwrap());
     let danger = rt.state.palette.danger;
     let elements = rt.elements();
     let drawn = elements.iter().find(|el| el.text.as_deref() == Some(why));
@@ -332,8 +332,8 @@ fn a_lost_answer_reads_the_page_again_and_sends_nothing() {
 /// doesn't press the button that comes up in its place.
 #[test]
 fn more_than_three_lines_fold_and_show_opens_them() {
-    let sentence = "4 pairs of your computers aren't paired with each other.";
-    let show = "Show: Computers that aren't paired with each other";
+    let sentence = "4 pairs of your computers aren’t paired with each other.";
+    let show = "Show: Computers that aren’t paired with each other";
     let seen = Seen::default();
     let mut rt = window(&seen, |_| None, four_unpaired);
     assert!(shows(&rt, sentence) && !shows(&rt, LINE));
@@ -343,7 +343,7 @@ fn more_than_three_lines_fold_and_show_opens_them() {
     click(&mut rt, at);
     settle(&mut rt, 2);
     assert!(shows(&rt, LINE) && !shows(&rt, sentence));
-    assert!(shows(&rt, "mini isn't paired with shed."));
+    assert!(shows(&rt, "mini isn’t paired with shed."));
     assert!(ops(&seen).is_empty());
 
     let mut rt = window(&seen, |_| None, four_unpaired);
@@ -747,7 +747,7 @@ fn nothing_is_drawn_without_a_connection_that_lists_introductions() {
             let words = [element.text, element.label];
             for words in words.into_iter().flatten() {
                 for told in [
-                    "isn't paired with",
+                    "isn’t paired with",
                     "Pair them",
                     "Paired through",
                     "Add computers",
@@ -766,7 +766,7 @@ fn nothing_is_drawn_without_a_connection_that_lists_introductions() {
     settle(&mut rt, 2);
     assert!(shows(&rt, "Paired through studio"));
     assert!(shows(&rt, "Add computers"));
-    assert!(shows(&rt, "studio isn't paired with laptop."));
+    assert!(shows(&rt, "studio isn’t paired with laptop."));
 }
 
 /// A screen reader's Pair them has the computer ask the person first.

@@ -588,6 +588,34 @@ fn install_card_keeps_the_named_recipients_and_the_filed_choices() {
     }
 }
 
+/// Automations files its reasons as warnings now, where older versions had
+/// facts. Each has to reach the card, and no answer may be missing.
+#[test]
+fn every_served_automation_card_keeps_its_warnings_facts_and_answers() {
+    let file: Value = serde_json::from_str(fixture!("automation-cards-v1/cards.json")).unwrap();
+    let mut warned = 0;
+    for (name, case) in file["cases"].as_object().unwrap() {
+        let reply = &case["desktop"];
+        let raw = reply.get("result").unwrap_or(reply);
+        let raw = raw.get("entry").or_else(|| raw.get("event")).unwrap_or(raw);
+        let card = crate::wire::consent::card(raw).unwrap_or_else(|why| panic!("{name}: {why}"));
+        let sent = |member: &str| raw[member].as_array().cloned().unwrap_or_default();
+        let warnings = sent("warnings");
+        assert_eq!(json!(card.warnings), json!(warnings), "{name}");
+        warned += warnings.len();
+        for fact in sent("facts") {
+            let pair = (
+                fact["label"].as_str().unwrap().to_owned(),
+                fact["value"].as_str().unwrap().to_owned(),
+            );
+            assert!(card.facts.contains(&pair), "{name}: missing {pair:?}");
+        }
+        assert_eq!(card.options.len(), sent("options").len(), "{name}");
+        assert!(!card.options.is_empty(), "{name}");
+    }
+    assert_eq!(warned, 3);
+}
+
 #[test]
 fn moved_flow_card_names_its_author_and_keeps_its_fact_and_answers() {
     let moved: Value =

@@ -131,6 +131,11 @@ impl HeldKey {
 }
 
 impl Flows {
+    /// The restore status read can change which rows the ordinary overview includes.
+    pub fn reread_after_restore(&mut self, scope: &Scope) {
+        self.list_reads.entry(scope.clone()).or_default().owe();
+    }
+
     pub(super) fn toggle_read_begins(&mut self, scope: &Scope) -> ToggleRead {
         ToggleRead {
             from: self.from,

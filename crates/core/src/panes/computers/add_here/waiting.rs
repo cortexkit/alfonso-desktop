@@ -77,7 +77,7 @@ pub(super) fn card(request: &JoinRequest, facts: WaitingWords) -> Shown {
         JoinState::Unknown => (
             "This computer asked to join your account",
             vec![line(
-                "How the request stands couldn't be checked. Alfonso asks again by itself.",
+                "How the request stands couldn’t be checked. Alfonso asks again by itself.",
                 Tone::Main,
             )],
         ),
@@ -122,7 +122,7 @@ pub(super) fn deadline(place: Place<'_>, facts: WaitingWords) -> Option<Part> {
         }
     };
     Some(line(
-        format!("Without an answer, it's added by itself {when}."),
+        format!("Without an answer, it’s added by itself {when}."),
         Tone::Quiet,
     ))
 }

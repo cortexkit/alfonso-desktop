@@ -196,7 +196,6 @@ fn live(s: &App) -> bool {
         return !s.sample() && !s.run().looks_only();
     }
     !s.sample()
-        && rules::offered(false)
         && s.live.is_some()
         && s.run()
             .read_live(|| s.run().desktop(|| ()))

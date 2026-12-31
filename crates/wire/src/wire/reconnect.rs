@@ -18,7 +18,7 @@ pub const THERE_IS_NO_LINK: &str = crate::no_link!();
 /// The same words inside another sentence.
 pub const NO_LINK_REASON: &str = crate::no_link!(reason);
 /// The page's line once a connection that was made has been gone for a while.
-pub const BROKE: &str = "The connection to CortexKit broke, and it hasn't answered since.";
+pub const BROKE: &str = "The connection to CortexKit broke, and it hasn’t answered since.";
 /// The command list's name for a try the person asks for.
 pub const TRY_COMMAND: &str = "Try connecting to CortexKit now";
 

@@ -59,7 +59,7 @@ fn reader(messages: Vec<Value>) -> Runtime<App> {
 const INSTRUCTIONS: [&str; 4] = [
     "Keep only confirmed facts.",
     "Never guess a fact.",
-    "Cite each fact's id.",
+    "Cite each fact’s id.",
     "Answer in JSON alone.",
 ];
 const SUMMARIZE: &str = "Summarize the conversation.\nList each decision.\nName who made it.\nSay when it was made.\nLeave out small talk.";

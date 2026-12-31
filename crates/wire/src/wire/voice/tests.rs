@@ -43,6 +43,20 @@ fn pack_sample() -> Pack {
 }
 
 #[test]
+fn the_signal_that_a_recording_began_says_only_its_kind() {
+    assert_eq!(
+        Op::ColliculusPrepare.module(),
+        Op::ColliculusSubmit.module()
+    );
+    let (_, _, body) = super::super::request(Op::ColliculusPrepare, &prepare_params());
+    let body: Value = serde_json::from_slice(&body).unwrap();
+    // A member that the contract doesn't name is refused as malformed.
+    let recorded = sample(fixture!("media-prepare-v1/prepare.json"));
+    assert_eq!(body["method"], recorded["operation"]);
+    assert_eq!(body["params"], recorded["requests"][0]);
+}
+
+#[test]
 fn the_word_list_request_and_its_pack_read_as_colliculus_sends_them() {
     let full = sample(fixture!("desktop-voice-message-v1/context_full.json"));
     assert_eq!(
@@ -643,7 +657,7 @@ fn a_recording_a_model_on_this_computer_couldnt_take_goes_to_the_next_engine_all
         (recorded["request"]["params"].clone(), routed(answer))
     };
     let first = picked(fixture!(
-        "route-select-media-preferred-v1-pretag/on-this-computer-first.json"
+        "route-select-media-preferred-v1/on-this-computer-first.json"
     ));
     let Routed::Remote(here) = &first.1 else {
         panic!("Voice and Media serves the model: {:?}", first.1)
@@ -661,7 +675,7 @@ fn a_recording_a_model_on_this_computer_couldnt_take_goes_to_the_next_engine_all
     assert_eq!(here.next_without(&Outcome::Ended(End::NoSpeech)), None);
     assert_eq!(here.next_without(&Outcome::Text("Hello.".into())), None);
     let (asked, second) = picked(fixture!(
-        "route-select-media-preferred-v1-pretag/again-without-it.json"
+        "route-select-media-preferred-v1/again-without-it.json"
     ));
     let Routed::Remote(online) = &second else {
         panic!("the online engine: {second:?}")
@@ -741,12 +755,12 @@ fn a_recording_a_model_on_this_computer_couldnt_take_goes_to_the_next_engine_all
 
     // Kept on the person's own devices, nothing else is asked for.
     let (kept, only) = picked(fixture!(
-        "route-select-media-preferred-v1-pretag/keep-on-my-devices.json"
+        "route-select-media-preferred-v1/keep-on-my-devices.json"
     ));
     assert_eq!(kept["privacy"], Audio::StaysHere.wire());
     assert!(matches!(only, Routed::Remote(only) if only.runs_here.is_some()));
     let (_, nothing) = picked(fixture!(
-        "route-select-media-preferred-v1-pretag/keep-on-my-devices-nothing-left.json"
+        "route-select-media-preferred-v1/keep-on-my-devices-nothing-left.json"
     ));
     assert_eq!(nothing, Routed::NoRoute);
 }

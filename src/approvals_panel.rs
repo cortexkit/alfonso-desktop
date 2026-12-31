@@ -566,7 +566,7 @@ fn approvals_accessible_command_row_names_the_command_itself() {
         .expect("command row");
     let command = command.split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(
-        command.starts_with("One of Lark's workers wants to run printf"),
+        command.starts_with("One of Lark’s workers wants to run printf"),
         "{command}"
     );
     assert!(command.contains("'Garden inventory'"), "{command}");

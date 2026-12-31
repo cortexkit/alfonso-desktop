@@ -208,27 +208,11 @@ pub(super) fn activate(s: &mut App, action: Action, pane: u64, tx: &mut Tx) {
                 tx,
             );
         }
-        Action::WatchInChat(head) => watch_in_chat(s, &head, tx),
         Action::ChooseWorkspaceRoot => super::folders::choose_root(s, pane, tx),
         Action::FolderTryAgain(review) => super::folders::try_again(s, pane, review, tx),
         Action::JobCheckAgain(review) => super::folders::check_job(s, pane, review, tx),
         Action::ViewProject(review) => super::folders::view_project(s, pane, review, tx),
         Action::BackToForm(review) => super::folders::back_to_form(s, pane, review, tx),
-    }
-}
-
-/// Opens the chat of `head` with what the person can ask of it for the
-/// project's GitHub repository in its message box, which has the keyboard then.
-/// Sending it is the person's own press there.
-fn watch_in_chat(s: &mut App, head: &str, tx: &mut Tx) {
-    if tx.key_repeat() || s.agent(head).is_none() {
-        return;
-    }
-    crate::notices_panel::chat::show_own_chat(s, head, tx);
-    s.write_in_chat(head, alfonso_core::sign_ins::connect_github::WATCH, tx);
-    if let Some(pane) = crate::chat::going::chat_pane(s, tx.window_key(), head) {
-        let key = crate::chat::moved_away::keyboard_key(s, pane, head);
-        crate::ui::focus_when_shown(tx, key);
     }
 }
 

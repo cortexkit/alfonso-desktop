@@ -100,7 +100,7 @@ pub(crate) fn show(s: &mut App, scene: Scene) {
         message(
             "fourth",
             OWN,
-            "The ink sample is in the little box. I'll leave the paint dry overnight.",
+            "The ink sample is in the little box. I’ll leave the paint dry overnight.",
             now - 60_000,
             Some(TARGET),
         ),

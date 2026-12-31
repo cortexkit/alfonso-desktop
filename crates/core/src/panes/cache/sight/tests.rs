@@ -170,6 +170,19 @@ fn a_chart_at_its_first_bar_stays_as_older_steps_come() {
     assert_eq!(page.chart(), 6..36);
 }
 
+/// A chart that has room for more bars than are held reads on by itself until
+/// it is full or nothing older is stored.
+#[test]
+fn a_chart_with_room_left_wants_older_steps_as_it_opens() {
+    let mut page = Page::open(ledger(5, Edge::More), &[]);
+    page.sight.room = 90;
+    assert!(page.wants(), "fifty steps leave room for forty");
+    page.ledger = ledger(9, Edge::More);
+    assert!(!page.wants(), "the chart is full");
+    page.ledger = ledger(5, Edge::First);
+    assert!(!page.wants(), "nothing older is stored");
+}
+
 #[test]
 fn older_steps_are_wanted_only_near_the_oldest_end_of_a_moved_page() {
     let mut page = Page::open(ledger(100, Edge::More), &[]);

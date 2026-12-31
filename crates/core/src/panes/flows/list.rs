@@ -581,7 +581,15 @@ struct Rows<'r> {
 fn card(rows: &Rows<'_>, source: &Source<'_>, flow: &Flow, nested: bool) -> Card {
     let (held, model, modules, at) = (source.held, rows.model, rows.modules, rows.at);
     let (title, small_title) = flow_title(held, flow, at);
-    let state = display_state(flow, model);
+    let state = if flow.restore.is_some() && flow.state != "removed" {
+        super::restore::row_words(flow, source.computer.map(|_| source.name), model)
+            .label
+            .as_ref()
+            .map(sentences::text)
+            .unwrap_or_else(|| display_state(flow, model))
+    } else {
+        display_state(flow, model)
+    };
     let mut status = vec![state.clone()];
     let scheduled = only_time(flow).and_then(|ms| instant(ms, at));
     let shows_time = scheduled.is_some();
@@ -1078,6 +1086,10 @@ fn behind(sources: &Sources<'_>, scope: &Scope, at: NameClock) -> Vec<ListItem> 
         },
     };
     let lines = sources.list.iter().filter_map(|source| {
+        // The pane draws the refusal above the list, not as a link outage.
+        if source.held.overview_damage.contains_key(scope) {
+            return None;
+        }
         Some(ListItem::Behind {
             computer: source.computer.map(str::to_owned),
             words: line(source)?,

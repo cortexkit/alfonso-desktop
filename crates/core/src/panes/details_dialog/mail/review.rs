@@ -85,12 +85,23 @@ pub struct GapSeen {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Request {
-    Overview { agent: String },
-    Addresses { agent: String, source: Source },
+    Overview {
+        agent: String,
+    },
+    Addresses {
+        agent: String,
+        source: Source,
+    },
     Prepare(Prepare),
     Commit(Commit),
-    Result { request_id: String },
+    Result {
+        request_id: String,
+    },
     GapSeen(GapSeen),
+    AskAutomation {
+        epoch: Option<u64>,
+        until: std::time::Instant,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -120,10 +131,16 @@ pub enum Outcome {
 pub enum Answer {
     Overview(Result<Assignments, Refusal>),
     Addresses(Result<SourceRead, Refusal>),
+    AppleAddresses {
+        read: SourceRead,
+        computer: String,
+        permission: crate::wire::permission_setup::mail::Answer,
+    },
     Prepared(Box<Result<Prepared, Refusal>>),
     Commit(Outcome),
     Result(Outcome),
     GapSeen(Result<(), Refusal>),
+    Automation(crate::wire::permission_setup::mail::Answer),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

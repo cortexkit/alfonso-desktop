@@ -81,7 +81,7 @@ fn level(at: usize, levels: Levels) -> Value {
             "Reading your mail needs no question. Sending does.",
         ]}),
         json!({"name": "Credential Vault", "lines": [
-            "A secret's first use always asks.",
+            "A secret’s first use always asks.",
             "Every use after that is written down where you can read it.",
         ]}),
     ];

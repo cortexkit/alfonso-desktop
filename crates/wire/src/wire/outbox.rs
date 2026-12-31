@@ -1344,6 +1344,9 @@ fn send_outcome(
                 SendState::Unknown("the answer could not be read".into())
             }
         },
+        Err(error) if super::copy_refused::carrier_wait(&error) => {
+            SendState::TryLater(super::out_of_reach(who, &error))
+        }
         Err(CallError::Module(refusal)) => {
             super::log_write_refusal(who, Op::OccipitalSendMessage.name(), &refusal);
             let state = message_refusal(&refusal, attachment_model);
@@ -2187,6 +2190,26 @@ fn delivered(
     uploads: Vec<Upload>,
     id: String,
 ) -> Delivery {
+    if let Err(error) = &result
+        && super::copy_refused::carrier_wait(error)
+    {
+        // A caller refusal doesn't start the message refusal's retry delay
+        // or deadline. The link can wake this message as soon as it is usable.
+        return Delivery {
+            state: SendState::TryLater(super::out_of_reach(
+                Op::OccipitalSendMessage.module(),
+                error,
+            )),
+            refusal: None,
+            uploads,
+            id,
+            wait: None,
+            renew: false,
+            holder_changed: false,
+            unreachable: true,
+            for_now: None,
+        };
+    }
     // The receipt ends the id that actually went out, even when a model
     // refused the files and this send named them by path instead.
     let renew = final_refusal(&result)
@@ -2375,6 +2398,34 @@ mod held_tests;
 mod tests {
     use super::*;
     use std::sync::Arc;
+
+    #[test]
+    fn carrier_refusal_is_a_link_wait_not_a_message_refusal() {
+        let sent = Sent::for_test("keep this", SendState::Sending);
+        let classified = |code| {
+            sent.recorded_delivery(Err(CallError::Module(subc_protocol::ErrorBody::new(
+                code,
+                "the caller isn’t admitted",
+            ))))
+        };
+        let admission = classified(subc_protocol::error_codes::OPERATOR_CARRIER_REQUIRED);
+        if super::super::recognition::Platform::here() == super::super::recognition::Platform::MacOs
+        {
+            assert!(matches!(admission.state, SendState::HostRefused(_)));
+        } else {
+            assert!(matches!(admission.state, SendState::TryLater(_)));
+            assert!(admission.unreachable);
+            assert!(admission.refusal.is_none());
+            assert!(admission.for_now.is_none());
+            assert!(admission.wait.is_none());
+            assert!(!admission.renew);
+            assert_eq!(admission.id, sent.id);
+        }
+        assert!(matches!(
+            classified("enqueue_not_authorized").state,
+            SendState::HostRefused(_)
+        ));
+    }
 
     #[test]
     fn upload_placement_refusal_words_require_the_exact_module_refusal() {

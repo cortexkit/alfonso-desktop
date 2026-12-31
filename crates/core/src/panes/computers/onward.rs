@@ -40,6 +40,8 @@ pub struct Way {
     /// The person went on from the first step, so what the pairing turned on
     /// isn't said again.
     went_on: bool,
+    /// The earlier pairing the service says ended when this one succeeded.
+    took_place_of: Option<String>,
     /// Why the app's own pairing with it last failed, until it is tried again.
     failed: Option<Failed>,
     /// Why the app wasn't taken along with the pairing of the computers,
@@ -66,6 +68,7 @@ pub struct Failed {
 static NEW: Way = Way {
     listed: false,
     went_on: false,
+    took_place_of: None,
     failed: None,
     refused: None,
     added: false,
@@ -94,6 +97,14 @@ impl Ways {
             .or_else(|| ended_paired(pairing, fingerprint).then_some(&NEW))
     }
 
+    /// What this pairing replaced, even before the next poll saves its result.
+    pub fn took_place_of<'a>(&'a self, pairing: &'a Pairing, fingerprint: &str) -> Option<&'a str> {
+        if let Some(held) = session(pairing, fingerprint) {
+            return replaced(&held.step);
+        }
+        self.ways.get(fingerprint)?.took_place_of.as_deref()
+    }
+
     /// The ways after `pairing` and the account's `list`, when one was read:
     /// a pairing that ended paired begins one, and a computer that is being
     /// paired anew, or that was unpaired since, has none. None when nothing
@@ -106,7 +117,10 @@ impl Ways {
         }
         let mut next = self.clone();
         if let Some(paired) = paired {
-            next.ways.entry(paired.fingerprint.clone()).or_default();
+            next.ways
+                .entry(paired.fingerprint.clone())
+                .or_default()
+                .took_place_of = replaced(&paired.step).map(str::to_owned);
         }
         next.ways.retain(|fingerprint, way| {
             if session
@@ -174,6 +188,13 @@ impl Ways {
     /// The person ended the way of `fingerprint`.
     pub fn end(&mut self, fingerprint: &str) {
         self.ways.remove(fingerprint);
+    }
+}
+
+fn replaced(step: &PairingStep) -> Option<&str> {
+    match step {
+        PairingStep::Paired { took_place_of, .. } => Some(&took_place_of.as_ref()?.name),
+        _ => None,
     }
 }
 
@@ -416,6 +437,7 @@ impl Strip {
 pub struct Facts<'a> {
     pub names: Names<'a>,
     pub way: &'a Way,
+    pub took_place_of: Option<&'a str>,
     /// The computer's entry in this computer's inventory, whose switches say
     /// what the pairing turned on.
     pub device: Option<&'a Device>,
@@ -467,6 +489,7 @@ pub fn strip(facts: Facts<'_>) -> Strip {
     let Facts {
         names,
         way,
+        took_place_of,
         device,
         app,
         joined_again,
@@ -475,9 +498,14 @@ pub fn strip(facts: Facts<'_>) -> Strip {
         approvals,
     } = facts;
     let Names { name, here, .. } = names;
+    let replaced = took_place_of.map(|old| Part::Line(format!("It took the place of {old}.")));
     // The codes and the end of the app's own pairing stay in sight.
     if let Some(stage) = main.filter(|_| !matches!(app, App::Pairing(_))) {
-        return main_computer(name, here, stage);
+        let mut strip = main_computer(name, here, stage);
+        if let Some(part) = replaced {
+            strip.parts.insert(1, part);
+        }
+        return strip;
     }
     let turned_on = (!way.went_on)
         .then(|| now_can(name, here, device))
@@ -540,6 +568,11 @@ pub fn strip(facts: Facts<'_>) -> Strip {
         && let Some(words) = &way.refused
     {
         parts.insert(1, Part::Refusal(words.clone()));
+    }
+    if step == Step::ComputersPaired
+        && let Some(part) = replaced
+    {
+        parts.insert(1, part);
     }
     parts.extend(turned_on.filter(|_| {
         // Which of the steps comes first depends on what was done before.

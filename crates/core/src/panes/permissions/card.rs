@@ -430,6 +430,7 @@ pub(super) fn scopes_in(
         || grant.effect != Effect::Allow
         || grant.revoke_pending
         || !listed
+        || inventory.module_omitted(&grant.module)
         || incomplete(grant)
     {
         return None;

@@ -112,6 +112,7 @@ impl Recording {
                 "secret-sign-in",
                 "secret-program-input",
                 "folder-choice",
+                "grant-card-batch-64",
                 "option-grant",
                 "config-plan",
                 "config-plan-files"
@@ -137,6 +138,7 @@ impl Recording {
                 "served-time",
                 "secret-rule-port",
                 "folder-choice",
+                "grant-card-batch-64",
                 "option-grant",
                 "config-plan",
                 "config-plan-files"
@@ -303,9 +305,10 @@ async fn both_readers_declare_the_fleet_feature_only_while_the_app_answers_fleet
             let calls = link.calls.lock().unwrap();
             for (_, body, _) in &*calls {
                 let features = body["params"]["clientFeatures"].as_array().unwrap();
-                assert_eq!(features.len(), if on { 28 } else { 22 });
+                assert_eq!(features.len(), if on { 29 } else { 23 });
                 assert!(features.contains(&json!("option-grant")));
                 assert!(features.contains(&json!("folder-choice")));
+                assert!(features.contains(&json!("grant-card-batch-64")));
                 assert_eq!(features.contains(&json!("secret-use-envelope")), on);
                 assert_eq!(features.contains(&json!("secret-hour")), on);
                 assert_eq!(features.contains(&json!("grant-hour")), on);

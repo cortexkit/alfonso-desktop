@@ -136,31 +136,40 @@ pub enum Joining {
     },
 }
 
-/// A shared permission needs this app's enrollment and pairing with every
-/// computer on the roster. A sleeping computer is not a refusal; a known
-/// registration that cannot verify this app's key is.
+/// Whether what this app signs for all computers counts on each of them. A
+/// computer takes it when it says so of `own_key`, this app's key, or when
+/// this app is in the account and paired with that computer. A sleeping
+/// computer is not a refusal then; a known registration that cannot verify
+/// this app's key is.
 pub fn signs_shared_permissions(
     joining: Option<&Joining>,
     inventory: Option<&crate::wire::computers::Inventory>,
+    own_key: Option<&str>,
     paired: impl Fn(&str) -> bool,
     permission: impl Fn(&str) -> Option<crate::approval_registration::Permission>,
 ) -> bool {
     use crate::approval_registration::Permission;
-    matches!(joining, Some(Joining::Joined { .. }))
-        && inventory.is_some_and(|inventory| {
-            inventory
-                .devices
-                .iter()
-                .filter(|device| {
-                    device.class == "computer"
-                        && device
-                            .trust
-                            .as_deref()
-                            .is_none_or(|trust| trust == "verified")
-                })
-                .all(|device| {
-                    let id = &device.fingerprint;
-                    paired(id)
+    use crate::wire::computers::{Device, OurApp};
+    let joined = matches!(joining, Some(Joining::Joined { .. }));
+    let kept = |device: &Device| matches!(&device.our_app, Some(OurApp::Kept(key)) if own_key == Some(key.as_str()));
+    inventory.is_some_and(|inventory| {
+        let mut computers = inventory
+            .devices
+            .iter()
+            .filter(|device| {
+                device.class == "computer"
+                    && device
+                        .trust
+                        .as_deref()
+                        .is_none_or(|trust| trust == "verified")
+            })
+            .peekable();
+        (joined || computers.peek().is_some())
+            && computers.all(|device| {
+                let id = &device.fingerprint;
+                kept(device)
+                    || joined
+                        && paired(id)
                         && !matches!(
                             permission(id),
                             Some(
@@ -173,8 +182,8 @@ pub fn signs_shared_permissions(
                                     | Permission::TurnOffUnconfirmed
                             )
                         )
-                })
-        })
+            })
+    })
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -227,8 +236,8 @@ impl NotOpened {
     fn words(self) -> &'static str {
         match self {
             Self::Unusable => {
-                "Alfonso can't open its saved account details on this computer. Check that the \
-                 disk isn't full, then try again."
+                "Alfonso can’t open its saved account details on this computer. Check that the \
+                 disk isn’t full, then try again."
             }
             Self::Newer => {
                 "A newer version of Alfonso saved your account details. Update Alfonso to use \
@@ -264,23 +273,23 @@ impl KeyStore {
     pub fn words(self) -> &'static str {
         match self {
             Self::LinuxMissing => {
-                "It keeps it in the system's key store, and none is running. Install one, such \
+                "It keeps it in the system’s key store, and none is running. Install one, such \
                  as GNOME Keyring or KWallet, sign in to your computer again, then try again."
             }
             Self::LinuxNoDefault => {
-                "It keeps it in the system's key store, and this computer has none yet. Create \
+                "It keeps it in the system’s key store, and this computer has none yet. Create \
                  one in Passwords and Keys or KWalletManager and make it the default, then try \
                  again."
             }
             Self::LinuxLocked => {
-                "It keeps it in the system's key store, which is locked. Unlock it, then try again."
+                "It keeps it in the system’s key store, which is locked. Unlock it, then try again."
             }
             Self::MacOs => {
-                "It keeps it in your login keychain, which can't be used right now. Unlock it in \
+                "It keeps it in your login keychain, which can’t be used right now. Unlock it in \
                  Keychain Access, then try again."
             }
             Self::Windows => {
-                "It keeps it in Windows Credential Manager, which can't be used right now. Sign \
+                "It keeps it in Windows Credential Manager, which can’t be used right now. Sign \
                  out of Windows and in again, then try again."
             }
         }
@@ -678,7 +687,22 @@ pub const STOPPABLE_AFTER: Duration = Duration::from_secs(3);
 /// How long the key store gets to answer before the card says what it may be
 /// waiting for. One that is unlocked answers sooner, and nothing flashes up.
 pub const KEY_STORE_ASKS_AFTER: Duration = Duration::from_secs(1);
-const KEY_STORE_ASKS: &str = "This computer's key store may ask you to unlock it.";
+
+/// Under [`UNREADABLE`]. macOS asks the person itself, also after a no to its
+/// question, which is the usual way to get here.
+fn key_store_unread(macos: bool) -> &'static str {
+    if macos {
+        "Alfonso can’t read its saved account details from your keychain. Press Try again. When \
+         macOS asks for your password, enter it and choose Always Allow. Leaving removes the \
+         details, and then this app can join again."
+    } else {
+        "Alfonso can’t read its saved account details from the system’s key store. If the key \
+         store is locked, unlock it and try again. Leaving removes the details, and then this app \
+         can join again."
+    }
+}
+
+const KEY_STORE_ASKS: &str = "This computer’s key store may ask you to unlock it.";
 
 /// How long a pressed Try again waits for the saved account to be read before
 /// it can be pressed again.
@@ -694,12 +718,12 @@ pub const SERVICE_TOO_OLD: &str =
 /// What the offer to join says after a join was cancelled and it isn't known
 /// whether the account has its request.
 pub const REQUEST_MAY_BE_LISTED: &str =
-    "Your request may still be in your account's list of devices. You can remove it there.";
+    "Your request may still be in your account’s list of devices. You can remove it there.";
 
 /// What the offer to join says after a leave that couldn't tell whether the
 /// account service took this app off the account's list of devices.
 pub const MAY_BE_LISTED: &str =
-    "This app may still be in your account's list of devices. You can remove it there.";
+    "This app may still be in your account’s list of devices. You can remove it there.";
 
 impl Gain<'_> {
     /// The same offer, with [`MAY_BE_LISTED`] below the words of an offer to
@@ -763,9 +787,13 @@ pub const SIGN_IN_ENDED_REASON: &str = "This app’s sign-in ended.";
 pub const JOIN_AGAIN: &str = "Join again…";
 pub const REMOVE_BEFORE_JOIN: &str = "The old pairings no longer work, so they have to go first.";
 
+pub(super) fn unopened_chats(name: Option<&str>) -> String {
+    let where_ = name.unwrap_or("your other computers");
+    format!("This app can’t open the chats on {where_} yet.")
+}
+
 /// `pairable` are the computers this app can be paired with. `unpaired` are
-/// those that this computer has to be paired with first; they count only
-/// while the app shows no other computer's Fonsos.
+/// those that this computer has to be paired with first.
 /// `here_in_account` says that this computer is in an account itself, so the
 /// person has one to join.
 pub fn gain<'a>(
@@ -777,52 +805,62 @@ pub fn gain<'a>(
     unpaired: &[&'a Candidate],
     held: &Computers,
 ) -> Option<Gain<'a>> {
-    let (words, action) = match state {
+    let (title, words, action) = match state {
         Joining::NotJoined { .. } => match other_names {
             // Nobody's other computers are known before this one is in an
             // account, so this is where a new person starts.
-            [] if !here_in_account => (Some(FIRST_ACCOUNT.into()), Some(GainAction::SignIn)),
+            [] if !here_in_account => (
+                format!("This app shows only the Fonsos on {local}."),
+                FIRST_ACCOUNT.into(),
+                Some(GainAction::SignIn),
+            ),
             [name] => (
-                Some(format!("Join your account to see the ones on {name} too.")),
+                unopened_chats(Some(name)),
+                format!("Join your account to see {name}’s chats, permissions and settings too."),
                 Some(GainAction::Join),
             ),
             _ => (
-                Some("Join your account to see the ones on your other computers too.".into()),
+                unopened_chats(None),
+                "Join your account to see the chats, permissions and settings of your other computers too."
+                    .into(),
                 Some(GainAction::Join),
             ),
         },
-        Joining::Joined { .. } if pairable.is_empty() => match unpaired {
-            [] => return None,
-            [computer] => (
-                Some(format!(
-                    "Pair with {} to see the ones there too.",
-                    super::called(held, &computer.fingerprint)
-                )),
-                Some(GainAction::PairComputers(computer)),
-            ),
-            _ => (
-                Some("Pair with a computer, in its row, to see its Fonsos too.".into()),
-                None,
-            ),
-        },
-        Joining::Joined { .. } => match pairable {
-            [computer] => (
-                Some(format!(
-                    "Pair this app with {} to see the ones there too.",
-                    super::called(held, &computer.fingerprint)
-                )),
-                Some(GainAction::Pair(computer)),
-            ),
-            _ => (
-                Some("Pair this app with a computer, in its row, to see its Fonsos too.".into()),
-                None,
-            ),
-        },
+        Joining::Joined { .. } => {
+            let pair_app = !pairable.is_empty();
+            let (candidates, verb) = if pair_app {
+                (pairable, "Pair this app with")
+            } else {
+                (unpaired, "Pair with")
+            };
+            match candidates {
+                [] => return None,
+                [computer] => {
+                    let name = super::called(held, &computer.fingerprint);
+                    (
+                        unopened_chats(Some(name)),
+                        format!("{verb} {name} to see its chats, permissions and settings too."),
+                        Some(if pair_app {
+                            GainAction::Pair(computer)
+                        } else {
+                            GainAction::PairComputers(computer)
+                        }),
+                    )
+                }
+                _ => (
+                    unopened_chats(None),
+                    format!(
+                        "{verb} a computer, in its row, to see its chats, permissions and settings too."
+                    ),
+                    None,
+                ),
+            }
+        }
         _ => return None,
     };
     Some(Gain {
-        title: format!("This app shows only the Fonsos on {local}."),
-        words,
+        title,
+        words: Some(words),
         note: None,
         action,
     })
@@ -834,7 +872,7 @@ pub fn gain<'a>(
 pub fn outside_account(state: &Joining, local: &str, name: &str) -> Option<String> {
     matches!(state, Joining::NotJoined { .. }).then(|| {
         format!(
-            "Alfonso on {local} isn't in your account yet, so it can't show {name}'s chats and \
+            "Alfonso on {local} isn’t in your account yet, so it can’t show {name}’s chats and \
              approvals."
         )
     })
@@ -842,7 +880,27 @@ pub fn outside_account(state: &Joining, local: &str, name: &str) -> Option<Strin
 
 /// Why the app cannot show a computer's chats and approvals.
 pub fn not_paired(name: &str) -> String {
-    format!("This app isn't paired with {name}, so it can't show its chats and approvals.")
+    format!("This app isn’t paired with {name}, so it can’t show its chats and approvals.")
+}
+
+/// That the computer `name` takes no apps from this one, `here`, and what
+/// changes that there.
+pub fn takes_no_apps(name: &str, here: &str) -> String {
+    format!(
+        "{name} doesn’t let {here} add desktop apps. On {name}, turn on “Add desktop apps” for \
+         {here} in Computers."
+    )
+}
+
+/// The card when the one computer whose chats this app can't open takes no
+/// apps from this one: a press on Pair would only be refused.
+pub fn gain_after_allowing<'a>(name: &str, here: &str) -> Gain<'a> {
+    Gain {
+        title: unopened_chats(Some(name)),
+        words: Some(takes_no_apps(name, here)),
+        note: None,
+        action: None,
+    }
 }
 
 pub fn pairing_row(name: &str) -> String {
@@ -1249,7 +1307,7 @@ pub fn steps(
         }
         Joining::AskingKeyStore => (JOIN, vec![line(KEY_STORE_ASKS, Quiet), Buttons(vec![STOP])]),
         Joining::NoKeyStore(store) => (
-            "Alfonso can't keep your sign-in on this computer yet",
+            "Alfonso can’t keep your sign-in on this computer yet",
             vec![
                 line(store.words(), Soft),
                 Buttons(vec![button(
@@ -1456,12 +1514,7 @@ pub fn steps(
         Joining::Unavailable { asking } => (
             UNREADABLE,
             [
-                line(
-                    "Alfonso can't read its saved account details from the system's key store. \
-                     If the key store is locked, unlock it and try again. Leaving removes the \
-                     details, and then this app can join again.",
-                    Soft,
-                ),
+                line(key_store_unread(cfg!(target_os = "macos")), Soft),
                 Buttons(vec![REOPEN, LEAVE]),
             ]
             .into_iter()
@@ -1486,7 +1539,8 @@ mod tests {
     #[test]
     fn shared_permissions_require_confirmed_enrollment() {
         let computers = crate::wire::computers::Inventory::default();
-        let signs = |state| signs_shared_permissions(state, Some(&computers), |_| false, |_| None);
+        let signs =
+            |state| signs_shared_permissions(state, Some(&computers), None, |_| false, |_| None);
         assert!(!signs(None));
         assert!(!signs(Some(&Joining::NotJoined { ended: None })));
         assert!(!signs(Some(&Joining::Installing)));
@@ -1494,9 +1548,50 @@ mod tests {
         assert!(!signs_shared_permissions(
             Some(&Joining::Joined { computers: None }),
             None,
+            None,
             |_| true,
             |_| None
         ));
+    }
+
+    /// From Connected Devices 0.1.16 on, a computer says whether it takes the
+    /// key of the Alfonso on this one, which then needs no pairing there.
+    #[test]
+    fn a_computer_that_keeps_this_apps_own_key_needs_no_pairing_with_it() {
+        use crate::wire::computers::{Device, Inventory, OurApp};
+        let kept = |key: &str| Some(OurApp::Kept(key.into()));
+        let signs = |state: Option<&Joining>, said: &[Option<OurApp>], own_key| {
+            let devices = said.iter().enumerate().map(|(at, our_app)| Device {
+                fingerprint: format!("other-{at}"),
+                class: "computer".into(),
+                our_app: our_app.clone(),
+                ..Device::default()
+            });
+            let inventory = Inventory {
+                devices: devices.collect(),
+                ..Inventory::default()
+            };
+            signs_shared_permissions(state, Some(&inventory), own_key, |_| false, |_| None)
+        };
+        let joined = Joining::Joined { computers: None };
+        for state in [None, Some(&joined)] {
+            assert!(signs(state, &[kept("mine")], Some("mine")));
+            assert!(signs(state, &[kept("mine"), kept("mine")], Some("mine")));
+            for (said, own_key) in [
+                (kept("another copy's"), Some("mine")),
+                (kept("mine"), None),
+                (Some(OurApp::Refused), Some("mine")),
+                (Some(OurApp::NoKey), Some("mine")),
+                (None, Some("mine")),
+            ] {
+                assert!(
+                    !signs(state, std::slice::from_ref(&said), own_key),
+                    "{said:?}"
+                );
+                assert!(!signs(state, &[kept("mine"), said], own_key));
+            }
+        }
+        assert!(!signs(None, &[], Some("mine")), "nothing to sign for");
     }
 
     #[test]
@@ -1525,6 +1620,7 @@ mod tests {
             signs_shared_permissions(
                 Some(&state),
                 Some(&inventory),
+                None,
                 |id| id == "other" && paired,
                 |id| {
                     assert_eq!(id, "other");
@@ -1666,28 +1762,31 @@ mod tests {
         let state = Joining::NotJoined { ended: None };
         assert!(key("i", &state, false, None).is_none());
 
-        for (others, expected) in [
-            (&[][..], (FIRST_ACCOUNT, "Sign in or create an account")),
+        for (others, title, words, action) in [
+            (
+                &[][..],
+                "This app shows only the Fonsos on mac-garden.",
+                FIRST_ACCOUNT,
+                "Sign in or create an account",
+            ),
             (
                 &["Test VM"][..],
-                (
-                    "Join your account to see the ones on Test VM too.",
-                    "Join your account",
-                ),
+                "This app can’t open the chats on Test VM yet.",
+                "Join your account to see Test VM’s chats, permissions and settings too.",
+                "Join your account",
             ),
             (
                 &["Test VM", "Build box"][..],
-                (
-                    "Join your account to see the ones on your other computers too.",
-                    "Join your account",
-                ),
+                "This app can’t open the chats on your other computers yet.",
+                "Join your account to see the chats, permissions and settings of your other computers too.",
+                "Join your account",
             ),
         ] {
             let open = gain(&state, "mac-garden", false, others, &[], &[]).unwrap();
-            assert_eq!(open.title, "This app shows only the Fonsos on mac-garden.");
-            assert_eq!(open.words.as_deref(), Some(expected.0));
+            assert_eq!(open.title, title);
+            assert_eq!(open.words.as_deref(), Some(words));
             assert_eq!(open.note, None);
-            assert_eq!(open.action.map(label).as_deref(), Some(expected.1));
+            assert_eq!(open.action.map(label).as_deref(), Some(action));
         }
         for in_an_account in [true, false] {
             let offer = || gain(&state, "mac-garden", in_an_account, &[], &[], &[]).unwrap();
@@ -1695,12 +1794,16 @@ mod tests {
             assert_eq!(
                 offer().after_leaving(true).note,
                 Some(
-                    "This app may still be in your account's list of devices. \
+                    "This app may still be in your account’s list of devices. \
                      You can remove it there."
                 )
             );
         }
         let own = gain(&state, "mac-garden", true, &[], &[], &[]).unwrap();
+        assert_eq!(
+            own.title,
+            "This app can’t open the chats on your other computers yet."
+        );
         assert_eq!(
             own.action.map(label).as_deref(),
             Some("Join your account"),
@@ -1715,7 +1818,7 @@ mod tests {
             assert_eq!(
                 says(&Joining::NotJoined { ended }).as_deref(),
                 Some(
-                    "Alfonso on Willow isn't in your account yet, so it can't show Birch's \
+                    "Alfonso on Willow isn’t in your account yet, so it can’t show Birch’s \
                      chats and approvals."
                 )
             );
@@ -1743,7 +1846,7 @@ mod tests {
         }
         assert_eq!(
             not_paired("Birch"),
-            "This app isn't paired with Birch, so it can't show its chats and approvals."
+            "This app isn’t paired with Birch, so it can’t show its chats and approvals."
         );
     }
 
@@ -1766,11 +1869,11 @@ mod tests {
         let single = gain(&state, "mac-garden", false, &[], &[&vm], &[]).unwrap();
         assert_eq!(
             single.title,
-            "This app shows only the Fonsos on mac-garden."
+            "This app can’t open the chats on Test VM yet."
         );
         assert_eq!(
             single.words.as_deref(),
-            Some("Pair this app with Test VM to see the ones there too.")
+            Some("Pair this app with Test VM to see its chats, permissions and settings too.")
         );
         assert_eq!(
             single.action.map(label).as_deref(),
@@ -1786,16 +1889,23 @@ mod tests {
         );
         let several = gain(&state, "mac-garden", false, &[], &[&vm, &other], &[]).unwrap();
         assert_eq!(
+            several.title,
+            "This app can’t open the chats on your other computers yet."
+        );
+        assert_eq!(
             several.words.as_deref(),
-            Some("Pair this app with a computer, in its row, to see its Fonsos too.")
+            Some(
+                "Pair this app with a computer, in its row, to see its chats, permissions and settings too."
+            )
         );
         assert!(several.action.is_none());
         // A computer that isn't paired with this one yet comes first itself,
         // and only where the app has no computer to be paired with.
         let first = gain(&state, "mac-garden", false, &[], &[], &[&vm]).unwrap();
+        assert_eq!(first.title, "This app can’t open the chats on Test VM yet.");
         assert_eq!(
             first.words.as_deref(),
-            Some("Pair with Test VM to see the ones there too.")
+            Some("Pair with Test VM to see its chats, permissions and settings too.")
         );
         assert_eq!(
             first.action.map(label).as_deref(),
@@ -1804,8 +1914,14 @@ mod tests {
         assert!(matches!(first.action, Some(GainAction::PairComputers(_))));
         let choice = gain(&state, "mac-garden", false, &[], &[], &[&vm, &other]).unwrap();
         assert_eq!(
+            choice.title,
+            "This app can’t open the chats on your other computers yet."
+        );
+        assert_eq!(
             choice.words.as_deref(),
-            Some("Pair with a computer, in its row, to see its Fonsos too.")
+            Some(
+                "Pair with a computer, in its row, to see its chats, permissions and settings too."
+            )
         );
         assert!(choice.action.is_none());
         let both = gain(&state, "mac-garden", false, &[], &[&vm], &[&other]).unwrap();

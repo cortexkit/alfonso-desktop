@@ -135,7 +135,7 @@ pub(crate) const APPROVAL_SCENES: &[crate::Scene] = &[
             }))
             .ok();
         }
-        review(s, Planned::Unreadable("It can't be read.".into()));
+        review(s, Planned::Unreadable("It can’t be read.".into()));
     }),
     ("settings-approval-turn-on-long", |s| turn_on(s, &long())),
     ("settings-approval-turn-off", |s| {
@@ -244,7 +244,7 @@ pub(crate) fn offer(s: &mut App) {
     read(
         s,
         Ok(since(sample!("status-unstamped.json"), false)),
-        Some(json!({"state": "ready", "message": "Verify it's you works on this computer."})),
+        Some(json!({"state": "ready", "message": "Verify it’s you works on this computer."})),
     );
 }
 
@@ -509,12 +509,12 @@ fn update_notes(s: &mut App) {
          "suggested": "15m", "version": "0.50.0",
          "message": "Version 0.50.0 suggests 15m instead of 30m."},
         {"code": "replaced", "path": "/history_budget_percentage", "version": "0.50.0",
-         "message": "Version 0.50.0 doesn't accept 0.9 any more, so 0.15 applies."},
+         "message": "Version 0.50.0 doesn’t accept 0.9 any more, so 0.15 applies."},
         {"code": "new", "path": "/keep_subagents", "version": "0.50.0",
          "message": "New in version 0.50.0."},
         {"code": "waiting", "path": "/language", "version": "0.50.0",
          "message": "Your settings file sets this, and the setting is new in version 0.50.0. \
-                     The line isn't used until you approve it in Alfonso."},
+                     The line isn’t used until you approve it in Alfonso."},
     ]);
     let key = DraftKey::new("magic-context", Level::User);
     let mut show = Driver::level_reads(&s.data)

@@ -241,6 +241,17 @@ pub fn refresh_key(code: &Code) -> bool {
 }
 
 pub fn refusal_face(refusal: &Refusal, name: &str, repeated: bool) -> Face {
+    // The check before may have ended by a no or by nobody answering, so the
+    // sentence claims neither.
+    if refusal.code == Code::ApprovalDeclined && refusal.reason.as_deref() == Some("backoff") {
+        let when = match refusal.retry_after_ms {
+            Some(..=30_000) => "in half a minute",
+            _ => "in a few minutes",
+        };
+        return Face::Choose(Some(format!(
+            "This computer asked you a moment ago, so it doesn’t ask again yet. Try again {when}."
+        )));
+    }
     problem(
         &refusal.code,
         refusal.origin.as_ref(),

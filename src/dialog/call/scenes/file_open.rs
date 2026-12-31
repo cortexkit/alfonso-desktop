@@ -135,7 +135,7 @@ pub(in crate::dialog::call) fn source(at: Option<u32>) -> String {
                 548 => "    kept.join(\",\")",
                 549 => "}",
                 522..=545 | 550 | 566 => "",
-                551 => "/// Whether the persona's main requests to `model` use per-turn control.",
+                551 => "/// Whether the persona’s main requests to `model` use per-turn control.",
                 552 => "/// The runner checks this before it changes the effort for a request.",
                 553 => "/// The check is on the model family, not a particular release build.",
                 554 => "/// Models added here must support the same request field.",

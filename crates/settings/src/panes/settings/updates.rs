@@ -80,6 +80,8 @@ pub const NOT_INCLUDED: &str = "Not included in this update";
 /// The heading over the software a check left as it is, while there is no
 /// update to install.
 pub const SKIPPED: &str = "Skipped";
+/// The heading over what an update couldn't finish by itself.
+pub const STILL_TO_DO: &str = "Still to do";
 
 /// What the facts say about one of the page's sections.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -158,6 +160,9 @@ pub struct Computer {
     /// order to list them. A program can be here and among the updates
     /// too, when the update leaves some of its parts as they are.
     pub skipped: Vec<Skipped>,
+    /// What the last update couldn't finish by itself, each with what to do.
+    /// The software is current all the same.
+    pub still_to_do: Vec<Skipped>,
 }
 
 /// The installation of a new version of Alfonso does not depend on the
@@ -309,12 +314,12 @@ pub enum Finish {
     Unknown,
 }
 
-/// Software a check leaves as it is.
+/// Software a check leaves as it is, or that still needs something from the person.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Skipped {
     /// Its name as the person reads it.
     pub name: String,
-    /// Why it is left as it is, as a sentence the person reads.
+    /// Why it is left as it is, or what to do, as a sentence the person reads.
     pub reason: String,
 }
 
@@ -494,7 +499,7 @@ impl Updates {
     /// Whether the title bar shows its Updates entry: only while the facts
     /// say for certain that an update can be installed, waits for a restart,
     /// couldn't be put in place or was cut off. Software the check left as
-    /// it is never shows it. A catalog update that an incomplete check
+    /// it is and what is still to do never show it. A catalog update that an incomplete check
     /// confirmed shows it like any other.
     pub fn title_entry(&self) -> bool {
         let computer = matches!(
@@ -552,7 +557,9 @@ impl Updates {
                 }],
                 Some((FINISH_UPDATE, Action::UpdateThisComputer)),
             ),
-            Section::Known(found) if *found == Computer::default() && own.is_none() => {
+            Section::Known(found)
+                if found.pending.is_empty() && found.skipped.is_empty() && own.is_none() =>
+            {
                 (vec![current(COMPUTER_CURRENT)], None)
             }
             Section::Known(found) => {
@@ -645,15 +652,22 @@ impl Updates {
             all: None,
             caption: None,
             pending: Vec::new(),
-            rows: found
-                .skipped
-                .iter()
-                .map(|skipped| Row {
-                    title: Some(skipped.name.clone()),
-                    detail: skipped.reason.clone(),
-                    action: None,
-                })
-                .collect(),
+            rows: found.skipped.iter().map(left_row).collect(),
+        })
+    }
+
+    /// What the last update couldn't finish by itself, each with its sentence
+    /// and nothing to press. None while there is nothing.
+    pub fn still_to_do(&self) -> Option<Shown> {
+        let Section::Known(found) = &self.computer else {
+            return None;
+        };
+        (!found.still_to_do.is_empty()).then(|| Shown {
+            heading: STILL_TO_DO,
+            all: None,
+            caption: None,
+            pending: Vec::new(),
+            rows: found.still_to_do.iter().map(left_row).collect(),
         })
     }
 
@@ -710,6 +724,14 @@ pub fn running(line: &str) -> Shown {
 /// A line with no title and nothing to press: a section's one line alone
 /// on its card, or the line that ends the Catalog's card after an
 /// incomplete check.
+fn left_row(left: &Skipped) -> Row {
+    Row {
+        title: Some(left.name.clone()),
+        detail: left.reason.clone(),
+        action: None,
+    }
+}
+
 fn lone(words: &str) -> Row {
     Row {
         title: None,

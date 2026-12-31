@@ -75,7 +75,7 @@ fn the_insert_dialogs_read_the_default_once_without_opening_preview() {
         );
         assert!(editor(&rt).served.is_some(), "{action}");
         assert!(!shows(&rt, "Reading template inputs…"));
-        assert!(!shows(&rt, "Template inputs haven't been read yet."));
+        assert!(!shows(&rt, "Template inputs haven’t been read yet."));
         assert!(
             matches!(rt.state.windows.first().dialog.as_ref(), Some(Dialog::PersonaInsert(o)) if o.form.is_some())
         );
@@ -222,7 +222,7 @@ fn problem_answer(params: &Value) -> Vec<u8> {
     }
     let errors = json!([{
         "code": "persona_undeclared_option", "column": 7, "kind": "undeclared_option",
-        "line": 7, "message": "The prompt uses option `lenght`, which the persona doesn't declare.",
+        "line": 7, "message": "The prompt uses option `lenght`, which the persona doesn’t declare.",
     }]);
     stand_in(&[], None, errors)
 }

@@ -1,6 +1,7 @@
 use super::*;
 
 const RECORDING: &str = fixture!("chat-restore-unknown/thal-restore-ee2fbfe6.json");
+const WAITERS: &str = fixture!("chat-restore-waiters-v1.2/thal-waiters-v1.2-468628ae.json");
 const WORDS: &str = "words";
 const LINE: &str = "May not have arrived";
 
@@ -131,4 +132,56 @@ fn recorded_queued_entries_end_the_send_without_a_retry() {
 #[test]
 fn recorded_held_entries_end_the_send_without_a_retry() {
     replay_list("held", SendState::Held);
+}
+
+#[test]
+fn restored_waiters_stay_unconfirmed_until_the_undo_list_has_their_id() {
+    let waiters: Value = serde_json::from_str(WAITERS).unwrap();
+    let refusals: Value = serde_json::from_str(RECORDING).unwrap();
+    for form in ["held", "queued"] {
+        let id = format!("app-{form}-waiting-at-backup");
+        let words = format!("Sample {form}: waiting-at-backup");
+        for view in ["full", "simple"] {
+            let case = format!("{form}/{view}");
+            let restore = recorded_list(&waiters[form]["restore"][view]);
+            let undo = recorded_list(&waiters[form]["undo"][view]);
+            assert!(restore.entry(&id).is_none(), "{case}");
+            let entry = undo.entry(&id).expect("undo lists the waiter by its id");
+            assert_eq!(entry.text(), Some(words.as_str()), "{case}");
+
+            let mut sent = message(&id, SendState::Sending);
+            sent.text = words.clone();
+            let error = serde_json::from_value(refusals["restore"][form]["direct"].clone())
+                .expect("a Chat Views refusal");
+            let delivery = sent.recorded_delivery(Err(CallError::Module(error)));
+            let mut pending = with(vec![sent]);
+            pending.apply_delivery_at(&id, delivery, T0);
+
+            for mut pending in [pending.clone_for_test(), reopened(&pending)] {
+                assert_eq!(settle(&mut pending, &restore), Settled::default(), "{case}");
+                assert_eq!(pending.get(&id).unwrap().state, SendState::Unconfirmed);
+                assert!(asks(&pending, &restore).is_empty(), "{case}");
+                assert_no_send(&mut pending, &id, &case);
+
+                let arrived = settle(&mut pending, &undo).arrived;
+                assert_eq!(
+                    arrived,
+                    [Arrived {
+                        id: id.clone(),
+                        message: entry.message.clone(),
+                    }],
+                    "{case}"
+                );
+                pending.drop_ids(std::slice::from_ref(&id));
+                assert!(pending.get(&id).is_none(), "{case}");
+                assert!(settle(&mut pending, &undo).arrived.is_empty(), "{case}");
+            }
+        }
+    }
+}
+
+fn recorded_list(value: &Value) -> Held {
+    let mut list = Held::new();
+    assert_eq!(list.opened(&answer(value.clone())), Taken::Done);
+    list
 }

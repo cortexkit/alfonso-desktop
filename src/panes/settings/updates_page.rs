@@ -123,7 +123,7 @@ impl Source {
             };
         }
         if self.opening.as_ref().is_some_and(|first| match part {
-            Part::Computer | Part::Skipped => !first.computer,
+            Part::Computer | Part::Skipped | Part::StillToDo => !first.computer,
             Part::Catalog => !first.catalog || first.catalog_after.is_some(),
         }) {
             return part.shown(&Updates {
@@ -292,12 +292,14 @@ pub(super) fn refresh_key(pane: u64) -> String {
     format!("settings-updates-check-{pane}")
 }
 
-/// One of the page's two sections, or the list under This computer's
-/// updates of the software the check left as it is.
+/// One of the page's two sections, or one of the lists under This computer's
+/// updates: the software the check left as it is, and what the last update
+/// couldn't finish by itself.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Part {
     Computer,
     Skipped,
+    StillToDo,
     Catalog,
 }
 
@@ -306,22 +308,27 @@ impl Part {
         match self {
             Self::Computer => "computer",
             Self::Skipped => "skipped",
+            Self::StillToDo => "still-to-do",
             Self::Catalog => "catalog",
         }
     }
 
-    /// What the section shows from `facts`. The list of skipped software
-    /// has no rows while there is none.
+    /// What the section shows from `facts`. The two lists have no rows while
+    /// there is nothing in them.
     pub(super) fn shown(self, facts: &Updates) -> Shown {
+        let empty = |heading| Shown {
+            heading,
+            all: None,
+            caption: None,
+            rows: Vec::new(),
+            pending: Vec::new(),
+        };
         match self {
             Self::Computer => facts.computer(),
-            Self::Skipped => facts.skipped().unwrap_or(Shown {
-                heading: alfonso_core::panes::settings::updates::SKIPPED,
-                all: None,
-                caption: None,
-                rows: Vec::new(),
-                pending: Vec::new(),
-            }),
+            Self::Skipped => facts.skipped().unwrap_or_else(|| empty(rules::SKIPPED)),
+            Self::StillToDo => facts
+                .still_to_do()
+                .unwrap_or_else(|| empty(rules::STILL_TO_DO)),
             Self::Catalog => facts.catalog(),
         }
     }
@@ -464,7 +471,7 @@ pub(super) fn check_again(s: &App, pane: u64) -> El {
 }
 
 /// The page under its title: This computer, the software its check left
-/// as it is while there is any, then Catalog.
+/// as it is and what is still to do while there is any, then Catalog.
 pub(super) fn page(s: &InWindow, pane: u64, width: f32) -> El {
     let source = s.data.updates.as_ref();
     let shown = source.filter(|source| !source.opening_empty());
@@ -484,9 +491,13 @@ pub(super) fn page(s: &InWindow, pane: u64, width: f32) -> El {
         .child(checked_line)
         .children(shown.map(|source| section(s, pane, width, Part::Computer, source)))
         .children(
-            shown
-                .filter(|source| !source.shown(s, Part::Skipped).rows.is_empty())
-                .map(|source| section(s, pane, width, Part::Skipped, source)),
+            [Part::Skipped, Part::StillToDo]
+                .into_iter()
+                .filter_map(|part| {
+                    shown
+                        .filter(|source| !source.shown(s, part).rows.is_empty())
+                        .map(|source| section(s, pane, width, part, source))
+                }),
         )
         .children(shown.map(|source| section(s, pane, width, Part::Catalog, source)))
 }
@@ -544,7 +555,7 @@ fn section(s: &InWindow, pane: u64, width: f32, part: Part, source: &Source) -> 
                 compact::computer(s, width, edge, (line, pending), key.clone())
             } else if matches!(line.action, Some((_, Action::ReviewUpdate { .. }))) {
                 compact::catalog(s, pane, width, edge, (line, reason), key.clone())
-            } else if part == Part::Skipped {
+            } else if matches!(part, Part::Skipped | Part::StillToDo) {
                 compact::skipped(s, width, edge, line)
             } else {
                 card_row(s, width, part, edge, line, pane)

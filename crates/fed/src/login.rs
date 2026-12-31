@@ -220,6 +220,8 @@ pub enum LoginError {
     AddressHasAccount {
         methods: Vec<LoginMethod>,
     },
+    /// What the person typed can't be an email address.
+    NotAnAddress,
 }
 
 impl fmt::Display for LoginError {
@@ -232,11 +234,21 @@ impl fmt::Display for LoginError {
             Self::AddressHasAccount { .. } => {
                 f.write_str("This address already has a CortexKit account.")
             }
+            Self::NotAnAddress => f.write_str("That isn’t an email address."),
         }
     }
 }
 
 impl std::error::Error for LoginError {}
+
+/// One @ with something on both sides, and no spaces. Anything finer is the
+/// service's to say.
+fn looks_like_an_address(typed: &str) -> bool {
+    typed
+        .split_once('@')
+        .is_some_and(|(name, host)| !name.is_empty() && !host.is_empty() && !host.contains('@'))
+        && !typed.contains(char::is_whitespace)
+}
 
 impl LoginClient {
     pub fn new() -> Result<Self, LoginError> {
@@ -323,6 +335,22 @@ impl LoginClient {
                 .json(&self.start_body(serde_json::json!({ "email": email }))),
         )
         .await
+    }
+
+    /// [`Self::start_email`] with the address as the person typed it. One
+    /// that can't be an address isn't sent, and the service's 400 means the
+    /// same: the address is the only part of this request that can be wrong.
+    pub async fn start_typed_email(&self, typed: &str) -> Result<EmailStart, LoginError> {
+        let email = typed.trim();
+        if !looks_like_an_address(email) {
+            return Err(LoginError::NotAnAddress);
+        }
+        self.start_email(email).await.map_err(|error| match error {
+            LoginError::Refused { status, .. } if status == StatusCode::BAD_REQUEST => {
+                LoginError::NotAnAddress
+            }
+            error => error,
+        })
     }
 
     pub async fn start_apple(&self) -> Result<AppleStart, LoginError> {

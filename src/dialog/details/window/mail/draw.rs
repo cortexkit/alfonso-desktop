@@ -2,11 +2,14 @@
 
 use std::borrow::Cow;
 
+use alfonso_core::gate::{EXPIRY, Operation};
 use alfonso_core::panes::details_dialog::mail::{
-    self as rules, Action, Assignment, Clock, Direction, GapSeen, Source, Status, Target, Tone,
+    self as rules, Action, Assignment, Clock, Direction, GapSeen, Request, Source, Status, Target,
+    Tone,
 };
 use alfonso_core::panes::details_dialog::window::Part;
 use alfonso_core::panes::empty::Empty;
+use alfonso_core::wire::{Op, permission_setup::mail as automation};
 use rune::{El, GrowthSpec, Tx, col, row, text};
 
 use super::super::super::draw::{button, wrap};
@@ -15,14 +18,16 @@ use super::super::draw::{HeadStyle, quiet, scrolled};
 use super::super::inner::Inner;
 use super::{
     ASSIGN, COUNTS, COUNTS_SHEET, Editor, FINAL, Opened, back, dismiss, help, local, name,
-    open_assignment, open_picker, reading_only, review_press, rule_box, shown, sign_in, start_new,
+    open_assignment, open_picker, reading_only, review_press, rule_box, sign_in, start_new,
     unassign,
 };
 use crate::dialog::{BODY_TAB, Foot, FootAction, Weight, line_width};
 use crate::icons;
 use crate::panes::catalog::{mark, sample_logos};
-use crate::source::mail::{Inbox, Sent};
-use crate::state::{App, InWindow};
+use crate::source::mail::{
+    AutomationTarget, Inbox, PickerPermission, Sent, automation_epoch, same_row,
+};
+use crate::state::{App, InWindow, WindowId};
 use crate::ui::scale::{
     DETAILS_ROW, DETAILS_ROW_GAP, DETAILS_ROW_PAD, FLOW_HEADING, LABEL, RADIUS_CARD, RADIUS_CHIP,
     RADIUS_DIALOG, RADIUS_PANEL, S4, S6, S8, S10, S12, S16, S24, TEXT,
@@ -35,6 +40,7 @@ const SHIELD: f32 = 14.;
 const MOVED: f32 = 28.;
 const ARROW_ROOM: f32 = 24.;
 const VISIBLE_ROWS: usize = 8;
+const STATUS_ACTION: &str = "mail-status-action";
 
 fn clock(s: &App) -> Clock {
     Clock {
@@ -80,7 +86,7 @@ fn at_limit(inbox: &Inbox) -> Option<String> {
         .map(|max| rules::Invalid::TooMany(max).words())
 }
 
-pub(super) fn addresses(s: &App, opened: &Opened) -> picker::Opened {
+pub(super) fn addresses(s: &App, opened: &Opened, window: WindowId) -> picker::Opened {
     let mut rows = Vec::new();
     let mut ends = Vec::new();
     let mut chosen = None;
@@ -107,6 +113,11 @@ pub(super) fn addresses(s: &App, opened: &Opened) -> picker::Opened {
         if words.assigned {
             chosen = Some(at);
         }
+        // Why an address can't be picked stands under it, where it has the
+        // whole width: beside a long address it would be cut.
+        let why = (words.disabled && !words.assigned && words.reason.is_none())
+            .then(|| words.end.take())
+            .flatten();
         ends.push(picker::End {
             id: address.id.clone(),
             words: words.end,
@@ -125,17 +136,41 @@ pub(super) fn addresses(s: &App, opened: &Opened) -> picker::Opened {
                     Source::AppleMail => |s, size| art(s, Source::AppleMail, size),
                 },
             ),
-            mark: None,
+            mark: why,
             line: None,
         });
     }
+    let permission = inbox.and_then(|inbox| inbox.apple_permission.as_ref());
+    let repair = permission.and_then(|permission| {
+        let (label, mark, action) = rules::picker_permission(permission.answer)?;
+        rows.push(picker::Row {
+            label: label.into(),
+            lead: picker::Lead::Picture(Source::AppleMail.name(), |s, size| {
+                art(s, Source::AppleMail, size)
+            }),
+            mark: Some(mark.into()),
+            line: None,
+        });
+        ends.push(picker::End {
+            id: "apple-mail-permission".into(),
+            ..Default::default()
+        });
+        Some(PickerAction {
+            permission: permission.clone(),
+            agent: opened.agent().to_owned(),
+            opening: opened.opening.clone(),
+            window,
+            epoch: automation_epoch(s),
+            action,
+        })
+    });
     rows.push(picker::Row {
         label: rules::CONNECT.into(),
         lead: picker::Lead::Mark(&icons::PLUS),
         mark: None,
         line: None,
     });
-    let note = inbox.and_then(|inbox| {
+    let general = inbox.and_then(|inbox| {
         inbox.addresses.incomplete_words().or_else(|| {
             if !inbox.addresses_read() {
                 Some(rules::READING_ADDRESSES.into())
@@ -146,6 +181,16 @@ pub(super) fn addresses(s: &App, opened: &Opened) -> picker::Opened {
             }
         })
     });
+    let note = if permission
+        .is_some_and(|permission| permission.answer == automation::Answer::Unsupported)
+    {
+        Some(match general {
+            Some(words) => format!("{} {words}", rules::PICKER_PERMISSION_UNAVAILABLE),
+            None => rules::PICKER_PERMISSION_UNAVAILABLE.into(),
+        })
+    } else {
+        general
+    };
     picker::Opened::new(
         ASSIGN,
         picker::Words {
@@ -158,6 +203,10 @@ pub(super) fn addresses(s: &App, opened: &Opened) -> picker::Opened {
         move |s, at, tx| {
             if let Some(address) = addresses.get(at) {
                 start_new(s, address, tx);
+            } else if at == addresses.len()
+                && let Some(repair) = &repair
+            {
+                picker_action(s, repair, tx);
             } else if !reading_only(s, tx) {
                 crate::windows::open_place_beside(s, tx, crate::panes::sign_ins::TITLE);
             }
@@ -194,7 +243,9 @@ pub(in super::super) fn content(s: &InWindow, opened: &Opened, tab: i32) -> El {
     if let Some(words) = overview.limit.banner(name(s, opened)) {
         cards.push(note(s, &words, None, None));
     }
-    if let Some(words) = sent_line(inbox) {
+    if let Some(words) = sent_line(inbox).or_else(|| {
+        rules::picker_permission_reply(inbox.picker_automation(s.id(), &opened.opening)?.reply?)
+    }) {
         cards.push(quiet_line(s, words));
     }
     if let Some(words) = at_limit(inbox) {
@@ -212,7 +263,11 @@ pub(in super::super) fn content(s: &InWindow, opened: &Opened, tab: i32) -> El {
         let look = crate::panes::empty(&s.palette, &icons::MAIL, &empty, None, |line| {
             text(line.to_owned())
         });
-        return col().w_full().min_h(0.).grow(1.).children(cards).child(
+        // The same edges as `scrolled` gives the page once it has rows, so that
+        // a line stands under the heading in both.
+        let lines =
+            (!cards.is_empty()).then(|| col().w_full().min_w(0.).px(S24).gap(S16).children(cards));
+        return col().w_full().min_h(0.).grow(1.).children(lines).child(
             col()
                 .w_full()
                 .min_h(0.)
@@ -314,7 +369,8 @@ pub(super) fn row_key(id: &str) -> String {
 
 fn address(s: &InWindow, opened: &Opened, inbox: &Inbox, one: &Assignment, tab: i32) -> El {
     let p = &s.palette;
-    let mut spoken = one.row(
+    let press = inbox.automation(one);
+    let mut spoken = one.row_with_permission(
         name(s, opened),
         &inbox
             .overview
@@ -322,6 +378,7 @@ fn address(s: &InWindow, opened: &Opened, inbox: &Inbox, one: &Assignment, tab: 
             .expect("the list has answered")
             .limit,
         clock(s),
+        press.and_then(|press| press.reply),
     );
     if let Some(wrong) = inbox
         .wrong_mailbox
@@ -337,17 +394,24 @@ fn address(s: &InWindow, opened: &Opened, inbox: &Inbox, one: &Assignment, tab: 
     };
     let row_id = one.key.assignment_id.clone();
     let action = spoken.action.map(|action| {
-        let drawn = one.clone();
+        let drawn = DrawnAction {
+            row: one.clone(),
+            agent: opened.agent().to_owned(),
+            opening: opened.opening.clone(),
+            press: press.map(|press| (press.ticket, press.reply)),
+            action,
+        };
         button(
             s,
-            "mail-status-action",
-            action.words(),
+            STATUS_ACTION,
+            drawn.action.words(),
             Weight::Plain,
-            true,
-            move |s, tx| row_action(s, &drawn, &action, tx),
+            !matches!(drawn.press, Some((_, None))),
+            move |s, tx| row_action(s, &drawn, tx),
         )
         .into_control()
         .key(format!("mail-action-{}", one.key.assignment_id))
+        .tab_index(tab)
     });
     let dismiss_button = match &one.state {
         Status::Missed(gap) if spoken.dismiss => {
@@ -412,33 +476,150 @@ fn address(s: &InWindow, opened: &Opened, inbox: &Inbox, one: &Assignment, tab: 
     )
 }
 
-fn row_action(s: &mut App, drawn: &Assignment, action: &Action, tx: &mut Tx) {
-    let Some(opened) = shown(s, tx.window_key()) else {
-        return;
-    };
-    let current = s
-        .data
-        .mail
-        .inbox(opened.agent())
-        .and_then(|inbox| inbox.overview.as_ref())
-        .and_then(|overview| overview.assignment(&drawn.key.assignment_id));
-    if !current.is_some_and(|row| {
-        row.key == drawn.key && row.state == drawn.state && row.mailbox == drawn.mailbox
-    }) {
+pub(super) struct DrawnAction {
+    pub(super) row: Assignment,
+    pub(super) agent: String,
+    pub(super) opening: String,
+    pub(super) press: Option<(u64, Option<automation::Answer>)>,
+    pub(super) action: Action,
+}
+
+struct PickerAction {
+    permission: PickerPermission,
+    agent: String,
+    opening: String,
+    window: WindowId,
+    epoch: Option<u64>,
+    action: Action,
+}
+
+fn picker_action(s: &mut App, drawn: &PickerAction, tx: &mut Tx) {
+    let window = s.windows.id_of(tx.window_key());
+    if reading_only(s, tx)
+        || window != drawn.window
+        || !super::list_shown(s, window, &drawn.agent, &drawn.opening)
+        || automation_epoch(s) != drawn.epoch
+        || !s.data.mail.inbox(&drawn.agent).is_some_and(|inbox| {
+            inbox.apple_permission.as_ref() == Some(&drawn.permission)
+                && inbox.picker_automation(window, &drawn.opening).is_none()
+        })
+    {
         return;
     }
-    match action {
-        Action::SignIn { .. } | Action::ReconnectGmail { .. } => sign_in(s, &drawn.key, action, tx),
-        Action::Open(source) => open_source(s, *source, tx),
-        Action::Permissions => crate::panes::settings::open(
+    permission_action(
+        s,
+        &drawn.action,
+        PermissionPress {
+            agent: &drawn.agent,
+            opening: &drawn.opening,
+            target: AutomationTarget::Picker(drawn.permission.clone()),
+            previous: None,
+        },
+        tx,
+    );
+}
+
+pub(super) fn row_action(s: &mut App, drawn: &DrawnAction, tx: &mut Tx) {
+    let window = s.windows.id_of(tx.window_key());
+    if reading_only(s, tx) || !super::list_shown(s, window, &drawn.agent, &drawn.opening) {
+        return;
+    }
+    let inbox = s.data.mail.inbox(&drawn.agent);
+    let current = inbox
+        .and_then(|inbox| inbox.overview.as_ref())
+        .and_then(|overview| overview.assignment(&drawn.row.key.assignment_id));
+    let press = inbox.and_then(|inbox| inbox.automation(&drawn.row));
+    if !current.is_some_and(|row| same_row(row, &drawn.row))
+        || press.map(|press| (press.ticket, press.reply)) != drawn.press
+        || matches!(drawn.press, Some((_, None)))
+    {
+        return;
+    }
+    match &drawn.action {
+        Action::SignIn { .. } | Action::ReconnectGmail { .. } => {
+            sign_in(s, &drawn.row.key, &drawn.action, tx)
+        }
+        action => permission_action(
             s,
-            alfonso_core::panes::settings::Page::ComputerPermissions,
+            action,
+            PermissionPress {
+                agent: &drawn.agent,
+                opening: &drawn.opening,
+                target: AutomationTarget::Assignment(Box::new(drawn.row.clone())),
+                previous: drawn.press,
+            },
             tx,
         ),
     }
 }
 
-fn open_source(s: &mut App, source: Source, tx: &mut Tx) {
+struct PermissionPress<'a> {
+    agent: &'a str,
+    opening: &'a str,
+    target: AutomationTarget,
+    previous: Option<(u64, Option<automation::Answer>)>,
+}
+
+fn permission_action(s: &mut App, action: &Action, press: PermissionPress<'_>, tx: &mut Tx) {
+    let PermissionPress {
+        agent,
+        opening,
+        target,
+        previous,
+    } = press;
+    match action {
+        Action::Open(source) => {
+            let follow = match previous {
+                Some((ticket, Some(automation::Answer::MailClosed))) => Some((agent, ticket)),
+                _ => None,
+            };
+            open_source(s, *source, follow, tx);
+            return;
+        }
+        Action::OpenAutomationSettings => {
+            crate::permission_card::open_without_card(alfonso_core::permission_card::AUTOMATION, s);
+            return;
+        }
+        Action::AskAutomation => {}
+        _ => return,
+    }
+    let epoch = automation_epoch(s);
+    let (computer, assignment, permission) = match &target {
+        AutomationTarget::Assignment(row)
+            if row.mailbox.source == Source::AppleMail
+                && row.mailbox.computer.here
+                && matches!(row.state, Status::PermissionMissing(_)) =>
+        {
+            (&row.mailbox.computer.id, Some((&row.key, &row.state)), None)
+        }
+        AutomationTarget::Picker(held) => (&held.computer, None, Some(held)),
+        _ => return,
+    };
+    let operation = Operation {
+        kind: Op::PermissionRequest.name(),
+        target: format!(
+            "{:?}",
+            (
+                computer, agent, opening, assignment, permission, previous, epoch,
+            )
+        ),
+        choice: automation::PERMISSION.to_owned(),
+    };
+    if s.allows(STATUS_ACTION, &operation, tx) {
+        let until = crate::gate::now(s) + EXPIRY;
+        let window = s.windows.id_of(tx.window_key());
+        s.data.mail.ask_automation(
+            agent,
+            opening.into(),
+            target,
+            window,
+            Request::AskAutomation { epoch, until },
+        );
+        tx.instant();
+    }
+}
+
+fn open_source(s: &mut App, source: Source, _follow: Option<(&str, u64)>, tx: &mut Tx) {
     if reading_only(s, tx) {
         return;
     }
@@ -448,8 +629,7 @@ fn open_source(s: &mut App, source: Source, tx: &mut Tx) {
         }
         Source::AppleMail => {
             #[cfg(target_os = "macos")]
-            let _ =
-                alfonso_open_with::open_app(std::path::Path::new("/System/Applications/Mail.app"));
+            crate::source::mail::open_apple_mail(s, _follow);
         }
     }
 }
@@ -521,7 +701,7 @@ pub(in super::super) fn inside(s: &InWindow, opened: &Opened) -> Option<(Inner, 
             Source::AppleMail.open(),
             Weight::Plain,
             true,
-            |s, tx| open_source(s, Source::AppleMail, tx),
+            |s, tx| open_source(s, Source::AppleMail, None, tx),
         )
         .into_control();
         col()

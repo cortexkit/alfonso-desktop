@@ -200,11 +200,11 @@ fn forgetting_drops_the_binding_without_reusing_its_number() {
 fn the_line_under_the_message_box_names_the_alfonso_and_its_computer() {
     assert_eq!(
         super::read_elsewhere_line("Mira", Some("Workshop")),
-        "Mira is on Workshop. This app reads it there and can't act on it yet."
+        "Mira is on Workshop. This app reads it there and can’t act on it yet."
     );
     assert_eq!(
         super::read_elsewhere_line("Mira", None),
-        "Mira is on another computer. This app reads it there and can't act on it yet."
+        "Mira is on another computer. This app reads it there and can’t act on it yet."
     );
 }
 

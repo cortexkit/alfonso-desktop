@@ -10,6 +10,12 @@ A Fonso's details are one window with a list of pages at the left (`src/dialog/d
 
 The command list finds Retire and Archive for the Fonso whose details it offers. These commands open the same reviews as the details buttons, only while the buttons would be available. Choosing a command sends neither change.
 
+## Permissions while a computer starts
+
+Once the lists have been read, Allowed now and History name the computers whose entries are missing because this app is not paired with them. Open Computers goes to the same list that offers pairing. A computer the app is already paired with still gets the usual notice if its entries cannot be read.
+
+If Approvals says the computer's module list is incomplete, Permissions and the Permissions page in a Fonso's details show that computer's starting notice instead of an empty-list or no-matches message, and omit the count. Rows from modules missing from the computer's list stay as last read, without removal buttons. A missing row does not settle a removal until a complete list answers. Only a visible Permissions page asks for the extra reads: after 5, 10, 20, and 40 seconds, then once a minute until the list is complete.
+
 ## A new project on another computer
 
 In **New Fonso**, choose **On another computer…** at the workspace or project step. The project form keeps the name you typed. If only one paired computer can add the project, Alfonso selects it. Otherwise, choose the computer first. If that computer has no matching workspace, you can add one without losing the project name or folder.

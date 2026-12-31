@@ -206,7 +206,7 @@ impl<T> Listed<T> {
 /// write a rule one way, the status and the check report it another, and a
 /// reply in the settings' form can't be read as a report.
 pub(super) fn settings_form(name: &str) -> String {
-    format!("{name} is in the settings' form, not a report's")
+    format!("{name} is in the settings’ form, not a report’s")
 }
 
 /// A member that must be sent as a word.
@@ -257,7 +257,7 @@ fn target(members: &Map<String, Value>) -> Result<RuleTarget, String> {
         ("alfonso", Some(id)) => Ok(RuleTarget::Alfonso(id)),
         ("project", Some(id)) => Ok(RuleTarget::Project(id)),
         ("workspace", Some(id)) => Ok(RuleTarget::Workspace(id)),
-        _ => Err("a scope this app doesn't know".into()),
+        _ => Err("a scope this app doesn’t know".into()),
     }
 }
 
@@ -270,7 +270,7 @@ fn covers(members: &Map<String, Value>) -> Result<Covers, String> {
         "all" => Err(settings_form("covers")),
         other => MediaKind::of(other)
             .map(Covers::Only)
-            .ok_or_else(|| "a covers this app doesn't know".into()),
+            .ok_or_else(|| "a covers this app doesn’t know".into()),
     }
 }
 
@@ -325,7 +325,7 @@ pub(super) fn allowance(
 ) -> Result<Allowance, String> {
     let span = Span::of(word(members, "period")?)
         .filter(|span| spans.contains(span))
-        .ok_or("a period this app doesn't know")?;
+        .ok_or("a period this app doesn’t know")?;
     let limit_nanos = match amount(members, "limit_nanos")? {
         Some(limit) => limit,
         None if members.contains_key("limit") => return Err(settings_form("limit")),
@@ -411,7 +411,7 @@ fn rule(value: &Value, limits_only: bool, notes: &mut Vec<String>) -> Result<Med
                 &[Span::Day, Span::Month, Span::Once],
                 notes,
             )?),
-            _ => return Err("a mode this app doesn't know".into()),
+            _ => return Err("a mode this app doesn’t know".into()),
         },
     };
     Ok(MediaRule {
@@ -462,7 +462,7 @@ pub(super) fn rules(
     let mut repeated = Vec::new();
     for (at, rule) in &read {
         if ids[rule.rule_id.as_str()] > 1 {
-            repeated.push((*at, "repeats another row's rule_id"));
+            repeated.push((*at, "repeats another row’s rule_id"));
         } else if pairs[&(&rule.target, rule.covers)] > 1 {
             repeated.push((*at, "has the target and kind of another rule"));
         }

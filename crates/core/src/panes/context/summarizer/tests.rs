@@ -132,7 +132,7 @@ fn the_context_pane_words_every_state() {
     };
     assert_eq!(
         pane(&no_time).unwrap().1,
-        "Summarizing history · waits for an account's limit"
+        "Summarizing history · waits for an account’s limit"
     );
     let mut unknown = waiting("account");
     unknown.state = State::Waiting {
@@ -164,7 +164,7 @@ fn the_context_pane_words_every_state() {
             Tone::Wait,
             "Summarizing history stopped at 07:59".into(),
             some("40 of 70"),
-            some("The chat's history changed while it ran.")
+            some("The chat’s history changed while it ran.")
         ))
     );
 }
@@ -353,7 +353,7 @@ fn the_chat_line_stands_only_while_it_runs_waits_or_is_paused() {
     };
     assert_eq!(
         chat(&no_time).unwrap().1,
-        "Summarizing history waits for an account's limit."
+        "Summarizing history waits for an account’s limit."
     );
 }
 
@@ -571,7 +571,7 @@ fn the_sheet_words_waiting_failure_and_the_end() {
     };
     assert_eq!(
         sheet(&no_time, None).unwrap().head,
-        "Waiting for an account's limit to reset."
+        "Waiting for an account’s limit to reset."
     );
     assert_eq!(
         words(sheet(&paused(), None).unwrap()),
@@ -590,7 +590,7 @@ fn the_sheet_words_waiting_failure_and_the_end() {
             "History summarized: 70 messages".into(),
             some("2 runs"),
             some(
-                "07:58 to 07:59. The summaries replace those messages at the Fonso's next request."
+                "07:58 to 07:59. The summaries replace those messages at the Fonso’s next request."
             ),
             false
         )
@@ -601,7 +601,7 @@ fn the_sheet_words_waiting_failure_and_the_end() {
             Tone::Wait,
             "Summarizing stopped at 07:59".into(),
             some("40 of 70"),
-            some("The chat's history changed while it ran."),
+            some("The chat’s history changed while it ran."),
             false
         )
     );
@@ -733,7 +733,7 @@ fn the_message_box_words_every_state_in_few_words() {
     };
     assert_eq!(
         in_box(&no_time),
-        wait("Summarizing waits for an account's limit")
+        wait("Summarizing waits for an account’s limit")
     );
     assert_eq!(
         in_box(&waiting("person")),

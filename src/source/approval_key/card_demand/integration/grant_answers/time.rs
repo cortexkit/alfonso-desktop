@@ -76,7 +76,7 @@ fn across(w: &mut Window, moment: i64, what: &str, ready: impl Fn(&App) -> bool)
 fn allow_comes_at_its_start_with_nothing_but_the_timer() {
     let start = ISSUED - SKEW;
     let (mut w, _a, _) = review_of(start - LEAD, &Case::Migration.list_body());
-    w.until("Decline before Allow's start", |s| {
+    w.until("Decline before Allow’s start", |s| {
         drawn(s).is_some_and(|d| d.decline.is_some())
     });
     // Computers can check registration independently of a not-yet-timely
@@ -198,7 +198,7 @@ fn cancel_allow(w: &mut Window) {
     let _ = crate::gate::take_authorized();
     read(w);
     press(w, "permission-answer-1");
-    w.until("the key store's check", |_| prompt.asked() == 1);
+    w.until("the key store’s check", |_| prompt.asked() == 1);
     prompt.answer(CheckOutcome::CancelledOrDeclined);
     w.until("the unsent note beside fresh rows", |s| {
         drawn(s).is_some_and(|d| d.status == Some(Status::NotSent) && d.decline.is_some())

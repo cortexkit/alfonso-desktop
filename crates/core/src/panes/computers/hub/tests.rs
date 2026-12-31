@@ -128,7 +128,7 @@ fn computers_two_hubs_card_has_its_words() {
     assert_eq!(
         card.words,
         "Your computers share rooms, Fonso moves and memories through one main computer. \
-         These two each use their own, so what one shares doesn't reach the other."
+         These two each use their own, so what one shares doesn’t reach the other."
     );
     assert_eq!(
         ways(card),
@@ -230,7 +230,7 @@ fn computers_naming_one_hub_share_a_card_and_an_unknown_hub_is_paired_first() {
         shared.words,
         format!(
             "{WHAT_A_HUB_DOES} Studio and Loft use another computer as the main computer, so \
-             what one shares doesn't reach the other."
+             what one shares doesn’t reach the other."
         )
     );
     assert_eq!(
@@ -272,7 +272,7 @@ fn computers_third_hub_named_by_callosum_is_named_everywhere() {
         cards[0].words,
         format!(
             "{WHAT_A_HUB_DOES} Test VM uses Work shop as the main computer, so what one shares \
-             doesn't reach the other."
+             doesn’t reach the other."
         )
     );
     assert_eq!(
@@ -302,7 +302,7 @@ fn computers_hub_card_names_commands_only_once_the_daemon_lists_them() {
     assert_eq!(conflicts(&held, None)[0].next, Next::Unknown);
     assert_eq!(
         NOT_YET,
-        "Choosing one main computer isn't in this version of CortexKit yet. Both computers \
+        "Choosing one main computer isn’t in this version of CortexKit yet. Both computers \
          keep working on their own."
     );
 }
@@ -361,7 +361,7 @@ fn computers_unpaired_hub_card_offers_pairing_with_the_hub() {
         card,
         Unpaired {
             hub: WORKSHOP.into(),
-            title: "This computer isn't paired with your main computer",
+            title: "This computer isn’t paired with your main computer",
             words: "Your other computers use Workshop as their main computer. Until this computer \
                     is paired with Workshop, it shares no rooms, Fonso moves or memories with \
                     them."
@@ -451,6 +451,7 @@ fn computers_unpaired_hub_button_rests_while_pairing_with_the_hub() {
         session.step = Step::Paired {
             name: "Workshop".into(),
             typed: false,
+            took_place_of: None,
         }
     });
     assert_eq!(

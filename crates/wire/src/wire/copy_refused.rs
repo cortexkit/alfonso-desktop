@@ -9,6 +9,8 @@
 //! page for the whole app says. A copy the service reports as untrusted
 //! when it connects never gets this far: a page of its own stands in place of
 //! the workspace then ([`super::recognition`]).
+//! On Windows and Linux the recognition check has a separate use for these
+//! observations: was the connection refused, or did a module answer normally?
 
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -22,7 +24,7 @@ use subc_protocol::error_codes::OPERATOR_CARRIER_REQUIRED;
 use super::{app_identity, call_options, target_module};
 use crate::visible_text::shows;
 
-pub const TITLE: &str = "CortexKit doesn't accept this copy of Alfonso";
+pub const TITLE: &str = "CortexKit doesn’t accept this copy of Alfonso";
 /// The line where the service gave no sentence.
 pub const NO_MESSAGE: &str = "Install Alfonso again, then open it.";
 /// The line while a newer version of Alfonso waits to be put in place.
@@ -107,6 +109,15 @@ impl Refusal {
         Self {
             line: "CortexKit restarted and no longer recognises this copy. Close Alfonso, then \
                    open it in a terminal with:"
+                .into(),
+            command: Some("ck app open alfonso".into()),
+        }
+    }
+
+    /// For a copy the service hasn't recognised and won't admit to a module.
+    pub fn unrecognised() -> Self {
+        Self {
+            line: "CortexKit doesn’t recognise this copy. Close Alfonso, then open it in a terminal with:"
                 .into(),
             command: Some("ck app open alfonso".into()),
         }
@@ -296,8 +307,48 @@ impl Routes {
 
 struct Watched {
     consumer: Weak<SubcConsumer>,
-    routes: Routes,
-    tell: Box<dyn Fn(Option<Refusal>) + Send>,
+    observer: Observer,
+}
+
+enum Observer {
+    Routes {
+        routes: Routes,
+        tell: Box<dyn Fn(Option<Refusal>) + Send>,
+    },
+    Access(Box<dyn Fn(u64, ModuleAccess) + Send>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ModuleAccess {
+    Answered,
+    Refused,
+}
+
+impl ModuleAccess {
+    fn of<T>(result: &Result<T, CallError>, reply: bool) -> Option<Self> {
+        match result {
+            Err(error) if carrier_required(error) => Some(Self::Refused),
+            Ok(_) | Err(CallError::Module(_)) if reply => Some(Self::Answered),
+            _ => None,
+        }
+    }
+}
+
+/// A refusal of the caller, not of the operation it was trying to send.
+fn carrier_required(error: &CallError) -> bool {
+    let body = match error {
+        CallError::Module(body) => Some(body),
+        _ => error.route_open_refusal(),
+    };
+    body.is_some_and(|body| body.code == OPERATOR_CARRIER_REQUIRED)
+}
+
+/// The request didn't get past the check of this copy. An existing automatic
+/// retry can wait for admission just as it waits for the connection.
+pub(super) fn carrier_wait(error: &CallError) -> bool {
+    super::recognition::Platform::here() == super::recognition::Platform::WindowsOrLinux
+        && carrier_required(error)
+        && !super::maybe_sent(error)
 }
 
 /// The consumers whose requests are looked at: the app's one, and each of a
@@ -315,12 +366,29 @@ fn watched() -> MutexGuard<'static, Vec<Watched>> {
 /// Looks at what the requests over `consumer` show from here on. `tell` gets
 /// the service's refusal each time it changes, and none once it is over.
 pub fn watch(consumer: &Arc<SubcConsumer>, tell: impl Fn(Option<Refusal>) + Send + 'static) {
+    register(
+        consumer,
+        Observer::Routes {
+            routes: Routes::default(),
+            tell: Box::new(tell),
+        },
+    );
+}
+
+/// Reports module access, without keeping the module's name or reply text.
+pub fn watch_access(
+    consumer: &Arc<SubcConsumer>,
+    tell: impl Fn(u64, ModuleAccess) + Send + 'static,
+) {
+    register(consumer, Observer::Access(Box::new(tell)));
+}
+
+fn register(consumer: &Arc<SubcConsumer>, observer: Observer) {
     let mut watched = watched();
     watched.retain(|one| one.consumer.strong_count() > 0);
     watched.push(Watched {
         consumer: Arc::downgrade(consumer),
-        routes: Routes::default(),
-        tell: Box::new(tell),
+        observer,
     });
 }
 
@@ -339,16 +407,57 @@ pub(super) async fn seen<T>(
     target: RouteTarget,
     sent: impl Future<Output = Result<T, CallError>>,
 ) -> Result<T, CallError> {
+    observe(consumer, Some(target), false, sent).await
+}
+
+/// Unlike opening a route or starting a subscription, a successful call
+/// proves the module answered the request.
+pub(super) async fn seen_reply<T>(
+    consumer: &SubcConsumer,
+    target: RouteTarget,
+    sent: impl Future<Output = Result<T, CallError>>,
+) -> Result<T, CallError> {
+    observe(consumer, Some(target), true, sent).await
+}
+
+/// For one-shot calls that don't take part in the macOS route check.
+pub(super) async fn access_reply<T>(
+    consumer: &SubcConsumer,
+    sent: impl Future<Output = Result<T, CallError>>,
+) -> Result<T, CallError> {
+    observe(consumer, None, true, sent).await
+}
+
+async fn observe<T>(
+    consumer: &SubcConsumer,
+    target: Option<RouteTarget>,
+    reply: bool,
+    sent: impl Future<Output = Result<T, CallError>>,
+) -> Result<T, CallError> {
+    let started = consumer.current_epoch();
     let result = sent.await;
-    if let Some(seen) = Seen::of(&result)
-        && let Some(one) = of(&mut watched(), consumer)
-        // A request made while there was no connection waits for the next, so
-        // the one that counts is the connection of now, not of the start.
-        && one.routes.see(consumer.current_epoch(), &target, seen)
-    {
-        let refusal = one.routes.standing.as_ref().map(|one| one.refusal.clone());
-        STANDS.store(refusal.is_some(), Ordering::Relaxed);
-        (one.tell)(refusal);
+    if let Some(one) = of(&mut watched(), consumer) {
+        let epoch = consumer.current_epoch();
+        match &mut one.observer {
+            Observer::Routes { routes, tell } => {
+                if let Some(target) = target
+                    && let Some(seen) = Seen::of(&result)
+                    && routes.see(epoch, &target, seen)
+                {
+                    let refusal = routes.standing.as_ref().map(|one| one.refusal.clone());
+                    STANDS.store(refusal.is_some(), Ordering::Relaxed);
+                    tell(refusal);
+                }
+            }
+            // A call spanning two connections can't tell us which one gave
+            // the answer. Wait for a call wholly on the replacement.
+            Observer::Access(tell) if started == epoch => {
+                if let Some(access) = ModuleAccess::of(&result, reply) {
+                    tell(epoch, access);
+                }
+            }
+            Observer::Access(_) => {}
+        }
     }
     result
 }
@@ -361,8 +470,10 @@ const ASK_WAIT: Duration = Duration::from_secs(5);
 /// a route that opens; the next request to that module uses it. The readers
 /// that were refused may wait for minutes before they ask again.
 pub async fn ask_again(consumer: &SubcConsumer) {
-    let targets =
-        of(&mut watched(), consumer).map(|one| one.routes.due_to_ask(consumer.current_epoch()));
+    let targets = of(&mut watched(), consumer).and_then(|one| match &mut one.observer {
+        Observer::Routes { routes, .. } => Some(routes.due_to_ask(consumer.current_epoch())),
+        Observer::Access(_) => None,
+    });
     let mut targets = targets.into_iter().flatten();
     tokio::join!(
         open(consumer, targets.next()),

@@ -26,23 +26,30 @@ fn the_packed_ck_is_in_the_bundle_or_beside_the_program_and_nowhere_else() {
 fn the_app_is_looked_for_where_setup_installs_it() {
     let home = Some("/home/sam/");
     assert_eq!(
-        app_place(System::MacOs, Some("/data"), Some("/Users/sam")).as_deref(),
-        Some("/Users/sam/Applications/Alfonso.app")
+        app_places(System::MacOs, Some("/data"), Some("/Users/sam")),
+        [
+            "/Applications/Alfonso.app",
+            "/Users/sam/Applications/Alfonso.app"
+        ]
     );
     assert_eq!(
-        app_place(System::Windows, Some(r"C:\Users\Sam\AppData\Local\"), None).as_deref(),
-        Some(r"C:\Users\Sam\AppData\Local\Programs\Alfonso\Alfonso.exe")
+        app_places(System::Windows, Some(r"C:\Users\Sam\AppData\Local\"), None),
+        [r"C:\Users\Sam\AppData\Local\Programs\Alfonso\Alfonso.exe"]
     );
     assert_eq!(
-        app_place(System::Linux, None, home).as_deref(),
-        Some("/home/sam/.local/share/cortexkit/apps/alfonso-desktop/alfonso-desktop")
+        app_places(System::Linux, None, home),
+        ["/home/sam/.local/share/cortexkit/apps/alfonso-desktop/alfonso-desktop"]
     );
     assert_eq!(
-        app_place(System::Linux, Some("/data/"), home).as_deref(),
-        Some("/data/cortexkit/apps/alfonso-desktop/alfonso-desktop")
+        app_places(System::Linux, Some("/data/"), home),
+        ["/data/cortexkit/apps/alfonso-desktop/alfonso-desktop"]
     );
-    for system in [System::MacOs, System::Windows, System::Linux] {
-        assert_eq!(app_place(system, Some(""), None), None, "{system:?}");
+    assert_eq!(
+        app_places(System::MacOs, Some(""), None),
+        ["/Applications/Alfonso.app"]
+    );
+    for system in [System::Windows, System::Linux] {
+        assert!(app_places(system, Some(""), None).is_empty(), "{system:?}");
     }
 }
 

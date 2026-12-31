@@ -195,7 +195,7 @@ impl Directory {
                 self.etag = reply.etag;
                 Ok(())
             }
-            status => Err(format!("the directory's snapshot answered {status}")),
+            status => Err(format!("the directory’s snapshot answered {status}")),
         }
     }
 
@@ -225,9 +225,9 @@ impl Directory {
                     }
                 }
                 GONE => return Ok(false),
-                status => return Err(format!("the directory's changes answered {status}")),
+                status => return Err(format!("the directory’s changes answered {status}")),
             }
         }
-        Err("the directory's change feed doesn't come to an end".into())
+        Err("the directory’s change feed doesn’t come to an end".into())
     }
 }

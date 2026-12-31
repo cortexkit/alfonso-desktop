@@ -227,7 +227,7 @@ fn worker_cards(on: bool) {
             facts,
             answers,
         } = shown(&card);
-        assert_eq!(asker, "One of Cedar's workers asks");
+        assert_eq!(asker, "One of Cedar’s workers asks");
         for internal in ["reserved:", "claustrum", vault] {
             assert!(!asker.contains(internal), "{asker} names {internal}");
         }

@@ -1,6 +1,6 @@
 //! Save's ability grants for a Fonso on the workshop, whose Browser and
 //! Computer Use's list gives `grant_items`, as the pre-tag samples in
-//! `fixtures/ability-access-pretag-b56a756c` and
+//! `fixtures/ability-access-v1` and
 //! `fixtures/ability-access-grant-items-v1-pre3` record it: every grant
 //! goes to the workshop in one `ability_access.grant` naming them all,
 //! under one press; the answer applies to the whole grant; too
@@ -28,14 +28,14 @@ const CONTACTS_DIGEST: &str = "sha256:contacts";
 const REMINDERS_DIGEST: &str =
     "sha256:f748c13841eb8418d14ee59627008a50039d5620b7ac3b2b5d4b884b72aa249a";
 
-/// A pre-tag sample, as JSON.
+/// A recorded reply, as JSON.
 fn pretag(name: &str) -> Value {
     json_of(match name {
-        "list.none" => include_str!(
-            "../../../../fixtures/ability-access-pretag-b56a756c/management/list.none.reply.json"
-        ),
+        "list.none" => {
+            include_str!("../../../../fixtures/ability-access-v1/management/list.none.reply.json")
+        }
         "list.granted" => include_str!(
-            "../../../../fixtures/ability-access-pretag-b56a756c/management/list.granted.reply.json"
+            "../../../../fixtures/ability-access-v1/management/list.granted.reply.json"
         ),
         "accepted" => include_str!(
             "../../../../fixtures/ability-access-grant-items-v1-pre3/accepted.reply.json"

@@ -730,7 +730,7 @@ fn memory_words<'a>(seen: Seen<'a>, project: &str, id: u64) -> &'a str {
 
 fn missing_memory_words(seen: Seen, id: u64) -> &'static str {
     if seen.held.run_memories.contains_key(&id) {
-        "A memory that can't be read now"
+        "A memory that can’t be read now"
     } else {
         "Reading…"
     }

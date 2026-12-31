@@ -1526,12 +1526,12 @@ fn secrets_window_vault_replays_refusals_then_stores_corrected_key_under_same_na
     for (sample, words) in [
         (
             PLACEHOLDER,
-            Some("This isn't a real key. Paste the key itself."),
+            Some("This isn’t a real key. Paste the key itself."),
         ),
         (
             UNSENDABLE,
             Some(
-                "This key has a character that can't be sent, such as a line break or an accent. Copy it again.",
+                "This key has a character that can’t be sent, such as a line break or an accent. Copy it again.",
             ),
         ),
         (
@@ -1598,7 +1598,7 @@ fn secrets_window_unknown_key_unusable_reason_says_a_fonso_couldnt_use_it_then_s
     no_min_length["reply"]["result"]["error"]["min_length"] = Value::Null;
 
     for recording in [unknown_reason, no_min_length] {
-        let words = "A Fonso couldn't use this key.";
+        let words = "A Fonso couldn’t use this key.";
         let mut rt = local_window();
         press(&mut rt, draw::ADD_KEY);
         type_at(&mut rt, form::NAME, "service-sample");
@@ -1656,7 +1656,7 @@ fn secrets_service_key_unusable_scenes_draw_their_lines_at_wide_and_narrow_sizes
             ("secrets-service-key-too-short", rules::TOO_SHORT),
             (
                 "secrets-service-key-unusable-refused",
-                "This isn't a real key. Paste the key itself.",
+                "This isn’t a real key. Paste the key itself.",
             ),
         ] {
             let show = scenes::SCENES

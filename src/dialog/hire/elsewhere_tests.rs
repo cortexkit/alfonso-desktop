@@ -362,7 +362,7 @@ fn a_project_only_on_the_server_is_read_and_hired_into_there() {
     assert_eq!(w.at(), ubuntu());
     for words in [
         "ubuntu",
-        "The Fonso works on ubuntu, in the project's folder there.",
+        "The Fonso works on ubuntu, in the project’s folder there.",
         "SWE head",
         "/srv/reef",
     ] {
@@ -458,7 +458,7 @@ fn a_lost_link_keeps_what_is_written_and_is_read_again_once_back() {
 
     w.pair(&[(UBUNTU, "ubuntu", None)]);
     w.until("the loss", |rt| {
-        says(rt, "ubuntu isn't connected right now.")
+        says(rt, "ubuntu isn’t connected right now.")
     });
     assert!(!enabled(&w.rt, HIRE));
     assert!(!enabled(&w.rt, START_CHANGE), "its folders can't be read");
@@ -558,7 +558,7 @@ fn lost_answer(w: &mut Window, server: &Recorder) -> Value {
     expected
 }
 
-const NO_ANSWER: &str = "No answer came, so it isn't known how far the hire got. Try again carries on with the same hire.";
+const NO_ANSWER: &str = "No answer came, so it isn’t known how far the hire got. Try again carries on with the same hire.";
 
 #[test]
 fn try_again_sends_the_same_request_over_a_new_link_to_the_same_computer() {
@@ -568,7 +568,7 @@ fn try_again_sends_the_same_request_over_a_new_link_to_the_same_computer() {
 
     w.pair(&[(UBUNTU, "ubuntu", None)]);
     w.until("the loss", |rt| {
-        says(rt, "ubuntu isn't connected right now.") && !enabled(rt, RETRY)
+        says(rt, "ubuntu isn’t connected right now.") && !enabled(rt, RETRY)
     });
     assert!(says(&w.rt, NO_ANSWER));
 
@@ -626,11 +626,11 @@ fn try_again_sends_nothing_while_the_folder_cannot_be_used_there() {
     for (reply, why) in [
         (
             Ok(bytes(&unapproved)),
-            "This folder isn't available on ubuntu.",
+            "This folder isn’t available on ubuntu.",
         ),
         (
             Err(PairedError::Failed(PairedFailure::CannotBeReached)),
-            "Couldn't read the folders on ubuntu.",
+            "Couldn’t read the folders on ubuntu.",
         ),
     ] {
         new.replace_answer("enumerate", json!({}), reply);
@@ -662,7 +662,7 @@ fn a_refused_repeat_never_says_nothing_was_made() {
         )),
     );
     w.press(RETRY);
-    w.until("the refusal", |rt| says(rt, "The hire couldn't be made."));
+    w.until("the refusal", |rt| says(rt, "The hire couldn’t be made."));
     assert!(says(&w.rt, NO_ANSWER) && enabled(&w.rt, RETRY));
     assert!(!texts(&w.rt).iter().any(|text| text.contains("Nothing was")));
     let sent = asked(&server, "agent.hire");
@@ -732,14 +732,14 @@ fn a_server_that_cannot_take_the_hire_is_said_in_starts_in() {
     let mut w = window(&[], &[(UBUNTU, "ubuntu", Some(&server))]);
     w.open();
     w.until("the update", |rt| {
-        says(rt, "This project's folder is on ubuntu, which needs a CortexKit update before Fonsos can be hired there.")
+        says(rt, "This project’s folder is on ubuntu, which needs a CortexKit update before Fonsos can be hired there.")
     });
     assert!(!enabled(&w.rt, HIRE));
     w.pair(&[(UBUNTU, "ubuntu", None)]);
     w.until("the loss", |rt| {
         says(
             rt,
-            "This project's folder is on ubuntu, which isn't connected right now.",
+            "This project’s folder is on ubuntu, which isn’t connected right now.",
         )
     });
     assert_eq!(w.at(), At::Here);
@@ -840,7 +840,7 @@ fn a_hire_that_failed_there_is_followed_on_that_computers_own_watch() {
         json!({}),
         Ok(bytes(&json!({"result": {
             "state": "failed", "step": "e", "code": "note_failed", "agent_id": agent,
-            "detail": "The word-guard module didn't answer in time.",
+            "detail": "The word-guard module didn’t answer in time.",
         }}))),
     );
     let mut w = window(&[], &[(UBUNTU, "ubuntu", Some(&server))]);
@@ -848,12 +848,12 @@ fn a_hire_that_failed_there_is_followed_on_that_computers_own_watch() {
     w.can_hire();
     assert!(!server.watching_method(WATCH), "nothing to follow yet");
     w.press(HIRE);
-    let stands = "head has its chat, but doesn't know yet who hired it.";
+    let stands = "head has its chat, but doesn’t know yet who hired it.";
     w.until("the failed step", |rt| {
         says(rt, stands) && enabled(rt, RETRY)
     });
-    assert!(says(&w.rt, "Its first note didn't arrive."));
-    assert!(says(&w.rt, "The word-guard module didn't answer in time."));
+    assert!(says(&w.rt, "Its first note didn’t arrive."));
+    assert!(says(&w.rt, "The word-guard module didn’t answer in time."));
     w.until("the watch there", |_| server.watching_method(WATCH));
 
     let send = |kind: &str, status: Value| {
@@ -883,7 +883,7 @@ fn a_hire_that_failed_there_is_followed_on_that_computers_own_watch() {
             "retrying": true}),
     );
     w.until("that it is tried again", |rt| {
-        says(rt, &format!("{stands} It's tried again by itself."))
+        says(rt, &format!("{stands} It’s tried again by itself."))
     });
     send("changes", Value::Null);
     w.until("the hire went through", |rt| says(rt, "head is hired."));

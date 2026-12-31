@@ -57,7 +57,7 @@ fn read(listing: &Value) -> Inventory {
     assert!(unreadable.is_empty(), "{unreadable:?}");
     match read {
         InventoryRead::Full(inventory) => inventory,
-        InventoryRead::Unchanged(version) => panic!("nothing changed since {version}"),
+        InventoryRead::Unchanged { version, .. } => panic!("nothing changed since {version}"),
     }
 }
 

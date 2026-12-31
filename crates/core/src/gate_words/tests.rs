@@ -41,6 +41,19 @@ fn automation_controls_keep_the_service_operation_names() {
 }
 
 #[test]
+fn flows_restore_screen_reader_check_names_the_choice() {
+    for (choice, sentence) in [
+        ("switch_back_on", "Switch the reviewed automations back on"),
+        ("keep_all_off", "Keep the reviewed automations off"),
+    ] {
+        assert_eq!(
+            says(operation("flow.restore_resume", "sample", choice), &Nobody),
+            sentence
+        );
+    }
+}
+
+#[test]
 fn a_line_says_what_was_pressed_with_the_name_the_app_shows() {
     let box_ = One(Thing::Computer, "ab12", "Build box");
     assert_eq!(

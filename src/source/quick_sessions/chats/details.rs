@@ -120,7 +120,7 @@ pub(super) fn read(
             let failed = match reply {
                 Ok(bytes) => match decode(&bytes) {
                     Some(details) => break details,
-                    None => "the answer couldn't be read".to_owned(),
+                    None => "the answer couldn’t be read".to_owned(),
                 },
                 Err(error) => error.to_string(),
             };

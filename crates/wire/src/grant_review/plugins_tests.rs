@@ -198,7 +198,8 @@ fn the_recorded_cards_to_keep_plugin_permissions_are_answered_here() {
 /// with what, and for an email permission also the address it is for.
 #[test]
 fn the_served_card_to_keep_plugin_permissions_names_each_row() {
-    let book: Value = serde_json::from_str(fixture!("grant-card-batch-v2.3/plugins.json")).unwrap();
+    let book: Value =
+        serde_json::from_str(fixture!("grant-card-batch-v2.1-pretag/plugins.json")).unwrap();
     let outer = &book["get"]["reply"];
     assert_eq!(offers(outer), "both");
     let review = GrantReview::decode(outer).unwrap();
@@ -227,6 +228,21 @@ fn the_served_card_to_keep_plugin_permissions_names_each_row() {
             ("Cedar \u{b7} Post", None),
         ]
     );
+}
+
+/// The longest card there is, as Approvals serves it.
+#[test]
+fn the_served_card_with_the_most_plugin_permissions_shows_every_row() {
+    let book: Value =
+        serde_json::from_str(fixture!("grant-card-batch-v2.1-pretag/most-records.json")).unwrap();
+    let outer = &book["get"]["reply"];
+    assert_eq!(offers(outer), "both");
+    let review = GrantReview::decode(outer).unwrap();
+    assert!(review.in_answer_scope());
+    let view = project(Some(&review), &chrono::Utc).unwrap();
+    assert_eq!(view.title, "Keep these permissions?");
+    assert_eq!(view.grant_label, "Keep all 64 permissions");
+    assert_eq!(view.rows.len(), 64);
 }
 
 /// New access is given where a plugin is turned on and on a call's own card.

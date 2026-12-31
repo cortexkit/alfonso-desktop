@@ -203,7 +203,7 @@ pub(crate) fn next_retry(rt: &mut Runtime<App>) {
 
 /// A real file, as Subconscious's answer names it.
 #[cfg(unix)]
-fn file(name: &str) -> (PathBuf, VerifiedFile) {
+pub(crate) fn file(name: &str) -> (PathBuf, VerifiedFile) {
     use std::os::unix::fs::MetadataExt;
     use subc_client_rs::{
         PermissionSetupFileIdentity, PermissionSetupInstallId, PermissionSetupProgram,
@@ -414,6 +414,39 @@ fn a_page_with_nothing_to_list_checks_again_by_itself() {
     rt.update(|s, _| s.data.permission_setup_reads.retry.0.all_at_once());
     settle(&mut rt, 20);
     assert!(calls(&mut rt).is_empty(), "it has its rows");
+}
+
+/// An empty list is a restart at first. One that stays empty won't fill by
+/// waiting, so the page offers the doctor, until there is something to show.
+#[test]
+fn a_list_that_stays_empty_offers_the_doctor() {
+    let mut rt = window((1280., 800.));
+    on_page(&mut rt);
+    back_from_settings(&mut rt);
+    let empty = |rt: &mut Runtime<App>| {
+        let (_, serial) = only(rt);
+        answer(rt, Answer::Read(serial, Err(Gone::Empty)));
+        settle(rt, 20);
+    };
+    empty(&mut rt);
+    next_retry(&mut rt);
+    empty(&mut rt);
+    assert!(!held(&rt).still_empty(), "it can still be a restart");
+
+    rt.update(|s, _| {
+        let since = &mut s.data.permission_setup_reads.empty_since;
+        *since = since.and_then(|at| at.checked_sub(rules::EMPTY_FOR_LONG));
+        assert!(since.is_some());
+    });
+    next_retry(&mut rt);
+    empty(&mut rt);
+    assert!(held(&rt).still_empty());
+
+    // It goes on asking, and the first rows take the offer away.
+    next_retry(&mut rt);
+    let (_, serial) = only(&mut rt);
+    answer(&mut rt, Answer::Read(serial, Ok(checked())));
+    assert!(!held(&rt).still_empty());
 }
 
 /// A page nobody looks at any more asks nothing.

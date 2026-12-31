@@ -48,11 +48,11 @@ pub const RECOVERY_KEY_LATER: &str = "Not set up yet. In Alfonso, open Sign-ins 
 pub const STOPPING: &str = "Stopping setup";
 pub const STOPPED: &str = "Setup stopped";
 pub const NOTHING_CHANGED: &str = "Nothing changed";
-pub const DIDNT_RUN: &str = "Setup didn't run";
-pub const DIDNT_FINISH: &str = "Setup didn't finish";
+pub const DIDNT_RUN: &str = "Setup didn’t run";
+pub const DIDNT_FINISH: &str = "Setup didn’t finish";
 pub const NO_RESULT: &str = "Setup ended without a result";
 pub const NO_RESULT_NOTE: &str = "Open the setup log to see how far it got.";
-pub const TOO_OLD: &str = "This computer's CortexKit is too old to set up from Alfonso";
+pub const TOO_OLD: &str = "This computer’s CortexKit is too old to set up from Alfonso";
 /// Between them stands the command, drawn as code. The update dialog says
 /// the same of its own command.
 pub const TOO_OLD_NOTE: [&str; 2] = ["Run ", " in a terminal."];
@@ -732,9 +732,9 @@ pub fn title(step: &Step<'_>) -> Option<String> {
         Step::OperatorPromptLimited(_) => return None,
         // An older version of a part to update is still there.
         Step::PartFailed(part) if part.plan.action == Action::Update => {
-            format!("{} wasn't updated", part.plan.name)
+            format!("{} wasn’t updated", part.plan.name)
         }
-        Step::PartFailed(part) => format!("{} wasn't set up", part.plan.name),
+        Step::PartFailed(part) => format!("{} wasn’t set up", part.plan.name),
         Step::Stopped => STOPPED.into(),
         Step::NothingChanged => NOTHING_CHANGED.into(),
         Step::Refused(_) | Step::CantRun(_) => DIDNT_RUN.into(),

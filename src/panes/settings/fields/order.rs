@@ -28,7 +28,7 @@ pub(in crate::panes::settings) const EMPTY_ABOUT: &str =
     "Alfonso chooses automatically. You can leave this list empty.";
 /// The line under the accounts the person can remove.
 pub(in crate::panes::settings) const REMOVE_NOTE: &str =
-    "Removing an account from this list doesn't sign you out.";
+    "Removing an account from this list doesn’t sign you out.";
 /// The button that takes a provider's own order out, so it follows the
 /// default order again.
 pub(in crate::panes::settings) const USE_DEFAULT_ORDER: &str = "Use default order";

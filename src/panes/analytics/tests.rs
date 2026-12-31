@@ -16,6 +16,66 @@ fn pane_id(rt: &Runtime<App>) -> u64 {
 }
 
 #[test]
+fn analytics_damaged_first_read_keeps_tabs_and_calls_the_doctor() {
+    use crate::dialog::Dialog;
+
+    let words = "The spending records can't be opened, because their database is damaged. New spending isn't recorded, and spending limits can't be checked.";
+    for keyboard in [false, true] {
+        let mut rt = window_of((1160., 700.));
+        rt.update(|s, _| crate::analytics_scenes::damaged(s, false));
+        settle(&mut rt, 3);
+        let pane = pane_id(&rt);
+        let key = crate::panes::damaged_doctor_key(pane);
+        assert!(
+            top_of(&rt, words).expect("damaged notice") > top_of(&rt, "Explore").expect("kept tab")
+        );
+        if keyboard {
+            rt.update(move |_, tx| tx.focus(crate::holder::pane_key(pane), false));
+            settle(&mut rt, 2);
+            press(&mut rt, Key::Tab);
+            press(&mut rt, Key::Tab);
+            press_return(&mut rt, false);
+        } else {
+            let button = rect_of(&rt, &key).expect("Call the doctor");
+            click(&mut rt, button);
+        }
+        settle(&mut rt, 3);
+        assert!(matches!(
+            &*rt.state.windows.first().dialog,
+            Some(Dialog::Doctor(_))
+        ));
+        assert!(top_of(&rt, "Called from Analytics.").is_some());
+    }
+}
+
+#[test]
+fn analytics_damaged_refresh_keeps_the_values_until_a_good_read_heals_it() {
+    let mut rt = window_of((1160., 700.));
+    let ask = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let saved = ask.clone();
+    rt.update(move |s, _| {
+        *saved.borrow_mut() = Some(crate::analytics_scenes::replay_damaged(s, true))
+    });
+    settle(&mut rt, 3);
+    let pane = pane_id(&rt);
+    let key = crate::panes::damaged_doctor_key(pane);
+    assert!(rect_of(&rt, &key).is_some());
+    let metric = format!("analytics-{pane}-metric-Deduced cost");
+    assert!(rect_of(&rt, &metric).is_some());
+
+    let ask = ask.borrow_mut().take().unwrap();
+    rt.update(move |s, _| {
+        s.data
+            .analytics
+            .reports
+            .apply(&ask, Ok(crate::analytics_scenes::damaged_scene_values()));
+    });
+    settle(&mut rt, 3);
+    assert!(rect_of(&rt, &key).is_none());
+    assert!(rect_of(&rt, &metric).is_some());
+}
+
+#[test]
 fn an_estimated_analytics_scale_label_stays_one_line() {
     let mut rt = window_of((1000., 700.));
     rt.update(|s, _| crate::analytics_scenes::analytics_estimate_scene(s));
@@ -162,7 +222,7 @@ fn plain_unread_and_refused_states_keep_the_frame_and_speak_core_words() {
     assert!(top_of(&rt, "Reading…").is_some());
     assert!(recessed(&rt, pane));
 
-    let refusal = "Spending Tracker can't split by that yet.";
+    let refusal = "Spending Tracker can’t split by that yet.";
     rt.update(|s, _| {
         let ledger = &mut s.data.analytics;
         let key = ledger.key(vec![ledger.split()], false, rules::spend::RowUse::Buckets);
@@ -846,7 +906,7 @@ fn return_opens_the_picked_model_and_backspace_restores_the_fleet() {
         "Return opens the picked model"
     );
     assert!(top_of(&rt, "Model: beta").is_some());
-    assert!(top_of(&rt, "Every Fonso's work on this model").is_some());
+    assert!(top_of(&rt, "Every Fonso’s work on this model").is_some());
     assert!(top_of(&rt, "≈ $0.43").is_some());
     assert!(top_of(&rt, "≈ $0.65").is_none());
     press(&mut rt, Key::Backspace);
@@ -953,7 +1013,7 @@ fn pinned_plans_draw_the_fee_trend_and_three_quota_plots() {
     let pane = pane_id(&rt);
     assert!(recessed(&rt, pane));
     assert!(top_of(&rt, spend::DRILL_HINT).is_none());
-    let title = top_of(&rt, "What each plan's fee bought").unwrap();
+    let title = top_of(&rt, "What each plan’s fee bought").unwrap();
     let fee = top_of(&rt, "$7.00").unwrap();
     let charts = top_of(&rt, "Quota used over time").unwrap();
     assert!(title < fee && fee < charts);
@@ -1139,12 +1199,12 @@ fn explore_and_plans_keep_their_controls_and_say_why_reads_are_missing() {
         held.reports.apply(
             &ask,
             Err(alfonso_core::wire::analytics::Failure::Transport(
-                "Spending Tracker can't split by those two together.".into(),
+                "Spending Tracker can’t split by those two together.".into(),
             )),
         );
     });
     settle(&mut rt, 2);
-    assert!(top_of(&rt, "Spending Tracker can't split by those two together.").is_some());
+    assert!(top_of(&rt, "Spending Tracker can’t split by those two together.").is_some());
     assert!(top_of(&rt, "Rows").is_some());
     assert!(top_of(&rt, "Total").is_none());
     rt.update(|s, _| s.data.analytics.tab = Tab::Plans);
@@ -1623,8 +1683,9 @@ fn the_range_arrows_step_a_day_at_a_time_and_never_past_today() {
 
     // The arrows stand on either side of the date button, apart from it.
     let button = rect_of(&rt, &format!("analytics-{pane}-range")).unwrap();
-    let left = rect_of(&rt, &key(Step::LEFT)).unwrap();
-    let right = rect_of(&rt, &key(Step::LEFT.other())).unwrap();
+    // The earlier days are on the left, as in a calendar.
+    let left = rect_of(&rt, &key(Step::Earlier)).unwrap();
+    let right = rect_of(&rt, &key(Step::Later)).unwrap();
     assert!(
         left[0] + left[2] + S8 <= button[0] + 0.5,
         "{left:?} {button:?}"
@@ -1656,7 +1717,9 @@ fn the_range_arrows_step_a_day_at_a_time_and_never_past_today() {
     // The keys, with the pane holding the keyboard.
     assert!(rt.accessibility_action(&crate::holder::pane_key(pane), Action::Focus, None));
     rt.frame(0.);
-    let key_for = |step| if step == Step::LEFT { "," } else { "." };
+    let key_for = |step| {
+        if step == Step::Earlier { "," } else { "." }
+    };
     press(&mut rt, Key::Text(key_for(Step::Earlier).into()));
     until(&mut rt, "the earlier key", |rt| span(rt) == days_ago(3));
     for landed in [days_ago(2), rules::Span::Yesterday, rules::Span::Today] {

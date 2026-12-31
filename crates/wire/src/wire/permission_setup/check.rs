@@ -21,6 +21,9 @@ use crate::wire::{Op, Request, call_options, request};
 /// no longer the one it verified.
 const UNVERIFIED: &str = "installation_unverified";
 
+/// The code for a row whose program or process is no longer the one listed.
+const CHANGED: &str = "target_changed";
+
 /// How often a check asks for the states when the programs changed under it.
 const TRIES: usize = 2;
 
@@ -445,9 +448,24 @@ pub enum NoFile {
     Failed,
 }
 
-/// Asks Subconscious for the file of exactly `row`: for one press, or for the
-/// name its program has in macOS's lists.
-pub async fn resolve(calls: &impl Calls, row: &VerifiedRow) -> Result<VerifiedFile, NoFile> {
+/// Why Subconscious gave no file for one row.
+enum Refused {
+    /// The row is out of date: the same program may stand in the inventory
+    /// under another installation or process by now.
+    Changed,
+    No(NoFile),
+}
+
+impl Refused {
+    fn why(self) -> NoFile {
+        match self {
+            Self::Changed => NoFile::Failed,
+            Self::No(why) => why,
+        }
+    }
+}
+
+async fn file_of(calls: &impl Calls, row: &VerifiedRow) -> Result<VerifiedFile, Refused> {
     let request = PermissionSetupResolveRequest::new(
         row.module,
         row.target.clone(),
@@ -455,24 +473,57 @@ pub async fn resolve(calls: &impl Calls, row: &VerifiedRow) -> Result<VerifiedFi
         row.permission,
         row.install.clone(),
     )
-    .map_err(|_| NoFile::Failed)?;
+    .map_err(|_| Refused::No(NoFile::Failed))?;
     match calls.resolve(request).await {
         Ok(reply) if reply.install_id == row.install && reply.program == row.program => {
             Ok(VerifiedFile::of(&reply))
         }
         Ok(_) => {
             crate::log_line!("computer permissions: the file asked for is another program's");
-            Err(NoFile::Failed)
+            Err(Refused::No(NoFile::Failed))
         }
         Err(error) => {
             crate::log_line!("computer permissions: no file for a program: {error}");
-            Err(if error.code() == Some(UNVERIFIED) {
-                NoFile::Unverified
-            } else {
-                NoFile::Failed
+            Err(match error.code() {
+                Some(UNVERIFIED) => Refused::No(NoFile::Unverified),
+                Some(CHANGED) => Refused::Changed,
+                _ => Refused::No(NoFile::Failed),
             })
         }
     }
+}
+
+/// Asks Subconscious for the file of exactly `row`, for the name its program
+/// has in macOS's lists.
+pub async fn resolve(calls: &impl Calls, row: &VerifiedRow) -> Result<VerifiedFile, NoFile> {
+    file_of(calls, row).await.map_err(Refused::why)
+}
+
+/// The file for one press on `row`. A page can hold a row that is out of date
+/// although nobody installed anything: when the person picks an app in one of
+/// macOS's lists, macOS touches the app's files, and from then on they count as
+/// another installation. So a row that is refused for that is looked up once
+/// more, as the inventory lists the same program now.
+pub async fn resolve_pressed(
+    calls: &impl Calls,
+    row: &VerifiedRow,
+) -> Result<VerifiedFile, NoFile> {
+    match file_of(calls, row).await {
+        Err(Refused::Changed) => {}
+        answer => return answer.map_err(Refused::why),
+    }
+    let inventory = list(calls).await.map_err(|_| NoFile::Failed)?;
+    let same = |(module, now): &(
+        &PermissionSetupInventoryModule,
+        &PermissionSetupInventoryRow,
+    )| {
+        module.module_id == row.module
+            && (now.feature, now.permission, now.program)
+                == (row.feature, row.permission, row.program)
+    };
+    let (module, now) = rows(&inventory).find(same).ok_or(NoFile::Failed)?;
+    let now = VerifiedRow::of(module, now).ok_or(NoFile::Unverified)?;
+    resolve(calls, &now).await
 }
 
 #[cfg(test)]

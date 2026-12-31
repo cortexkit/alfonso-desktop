@@ -132,7 +132,7 @@ fn rename_refused_window() -> (Runtime<App>, details_tests::Calls) {
                 Err(subc_client_rs::CallError::Module(
                     serde_json::from_value(json!({
                         "code": "operator_presence_unavailable",
-                        "message": "Verify it's you isn't set up on this computer; run `ck setup operator-prompt`",
+                        "message": "Verify it’s you isn’t set up on this computer; run `ck setup operator-prompt`",
                         "detail": { "reason": "operator_prompt_setup_required" }
                     }))
                     .unwrap(),

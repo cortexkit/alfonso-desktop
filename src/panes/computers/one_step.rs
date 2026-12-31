@@ -181,7 +181,7 @@ pub(super) fn device_view<'a>(s: &'a App, device: &'a DeviceRow) -> Option<View<
         return None;
     }
     let others = rules::others(&s.data.computers, &device.fingerprint);
-    let view = view(Step::Rest { others }, Vec::new());
+    let view = view(Step::Rest { others, name: None }, Vec::new());
     (others > 0 || !view.left_out.is_empty()).then_some(view)
 }
 

@@ -640,6 +640,27 @@ fn paired_offers_list_only_the_shared_operations_with_their_exact_kinds() {
     }
 }
 
+#[test]
+fn reach_automation_restore_uses_the_named_computers_query_and_mutation() {
+    let [status, resume] = CatalogOp::automation_restore();
+    assert_eq!(
+        (status.module, status.method, status.kind),
+        ("basal", "flow.restore_status", CatalogKind::Query)
+    );
+    assert_eq!(
+        (resume.module, resume.method, resume.kind),
+        ("basal", "flow.restore_resume", CatalogKind::Mutate)
+    );
+    assert_eq!(
+        paired_module(Op::BasalFlowRestoreStatus).ok(),
+        Some("basal")
+    );
+    assert_eq!(
+        paired_module(Op::BasalFlowRestoreResume).ok(),
+        Some("basal")
+    );
+}
+
 /// The five operations that bring a project's files between computers, by
 /// method, and whether each is a read or a change.
 const PROJECT_FILE_OFFERS: [(&str, CatalogKind); 5] = [

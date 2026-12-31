@@ -76,7 +76,7 @@ pub(crate) const RESTARTED: &[crate::Scene] = &[];
 const CDHASH: &str = "3f9a61c27d04b8e53f9a61c27d04b8e53f9a61c2";
 const BUNDLE: &str = "/Users/ada/Applications/Alfonso.app";
 /// A place whose command is longer than the page is wide.
-const LONG_BUNDLE: &str = "/Users/ada/Library/Developer/Xcode/DerivedData/alfonso-desktop-bqhzkvdjtnaexwfmcgoyplrsuidk/Build/Products/Release-with-debug-symbols/Alfonso for Ada's second computer.app";
+const LONG_BUNDLE: &str = "/Users/ada/Library/Developer/Xcode/DerivedData/alfonso-desktop-bqhzkvdjtnaexwfmcgoyplrsuidk/Build/Products/Release-with-debug-symbols/Alfonso for Ada’s second computer.app";
 
 fn startup(s: &mut App, link: Link) {
     *s.model = Model::live(s.model.now, Vec::new(), Default::default());
@@ -112,7 +112,7 @@ fn broke(s: &mut App, stage: Stage) {
 
 pub fn unavailable(s: &mut App) {
     *s.outage = Absence::fixed(Stage::Said);
-    startup(s, Link::Unavailable("CortexKit did not accept the connection: the local connection information was found, but the service didn't answer before the connection timed out. It may still be starting after this computer restarted or updating the modules that run your Fonsos.".into()));
+    startup(s, Link::Unavailable("CortexKit did not accept the connection: the local connection information was found, but the service didn’t answer before the connection timed out. It may still be starting after this computer restarted or updating the modules that run your Fonsos.".into()));
 }
 
 /// The first frame on a computer whose files say CortexKit isn't set up,

@@ -22,6 +22,7 @@ pub struct Question {
     pub title: String,
     pub lead: &'static str,
     pub stays: Vec<String>,
+    pub loses: Vec<&'static str>,
     pub lost: Vec<String>,
 }
 
@@ -30,7 +31,12 @@ pub const LOSES: [&str; 2] = [
     "Its connection to your other computers and phones",
 ];
 
-pub fn question(device: &Device, has_check: bool, messages: &[Notice]) -> Question {
+pub fn question(
+    device: &Device,
+    has_check: bool,
+    messages: &[Notice],
+    leaves_backup: bool,
+) -> Question {
     let tail = if has_check {
         "You see afterwards which ones to change."
     } else {
@@ -41,9 +47,11 @@ pub fn question(device: &Device, has_check: bool, messages: &[Notice]) -> Questi
     )];
     let computer = device.kind == super::super::Kind::Computer;
     if computer {
-        stays.push(
-            "If it used your cloud backup, it may still be able to read your backups.".into(),
-        );
+        if !leaves_backup {
+            stays.push(
+                "If it used your cloud backup, it may still be able to read your backups.".into(),
+            );
+        }
         stays.extend(super::super::fonsos(&device.fonsos));
     }
     let mut lost: Vec<_> = messages
@@ -62,6 +70,10 @@ pub fn question(device: &Device, has_check: bool, messages: &[Notice]) -> Questi
             "For a phone that you lost, sold or gave away."
         },
         stays,
+        loses: LOSES
+            .into_iter()
+            .chain((computer && leaves_backup).then_some("Its place in your cloud backup"))
+            .collect(),
         lost,
     }
 }

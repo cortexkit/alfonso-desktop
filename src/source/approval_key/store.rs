@@ -24,6 +24,7 @@ use alfonso_core::wire::setting_status::SigningInput;
 use subc_client_rs::{AppConfirmAction, AppConfirmTargets};
 
 use super::here::{HereLink, Step};
+use super::keyboard::Keyboard;
 
 /// The one key pair this app keeps per user account, whichever computers it
 /// is registered with. On macOS it lives in the app's own keychain group,
@@ -71,7 +72,11 @@ impl Opener {
             Self::System { .. } => Ok(keys::linux::open()),
             #[cfg(windows)]
             Self::System { window } => window
-                .map(keys::windows::open_for_window_handle)
+                .map(|hwnd| {
+                    keys::windows::open_for_window_handle_with_creation_hook(hwnd, || {
+                        super::keyboard::SYSTEM.wait();
+                    })
+                })
                 .ok_or(KeyError::StoreUnavailable),
             #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
             Self::System { .. } => Err(KeyError::StoreUnavailable),
@@ -89,12 +94,25 @@ pub(crate) struct Store {
     /// sending anything to a daemon. With no override the check succeeds.
     #[cfg(test)]
     pub(crate) check_in_memory: Option<MemoryCheck>,
+    #[cfg(test)]
+    pub(crate) played_keyboard: Option<Arc<Keyboard>>,
 }
 
 #[cfg(test)]
 type MemoryCheck = Arc<dyn Fn(AppConfirmAction) -> CheckOutcome + Send + Sync>;
 
 impl Store {
+    pub(crate) fn keyboard(&self) -> Option<&Keyboard> {
+        #[cfg(not(test))]
+        {
+            Some(&super::keyboard::SYSTEM)
+        }
+        #[cfg(test)]
+        {
+            self.played_keyboard.as_deref()
+        }
+    }
+
     fn get(&self, opener: &Opener) -> Result<KeyStore, KeyError> {
         let mut held = self.held.lock().map_err(|_| KeyError::Backend)?;
         if let Some(store) = &*held {
@@ -458,17 +476,19 @@ impl Signer {
     /// each signing job only after it uses the person's press to authorize
     /// that operation once. Only the job can create the typed signing input.
     /// The one check also covers what `also` holds, of which a text comes back
-    /// unsigned where it couldn't.
+    /// unsigned where it couldn't. `ready` says, just before the person is
+    /// asked, whether the signature is still wanted.
     fn sign_bytes(
         &self,
         bytes: &[u8],
         also: Also<'_>,
         kind: Kind,
         public: Option<&[u8]>,
+        ready: impl FnOnce() -> Result<(), Unsigned>,
         check: impl FnOnce() -> CheckOutcome,
     ) -> Result<Signed, Unsigned> {
         let result = if self.kind == kind && kind.names_its_key() == public.is_some() {
-            self.sign_inner(bytes, also, public, check)
+            self.sign_inner(bytes, also, public, ready, check)
         } else {
             log_line!("approval key: nothing signed, the text is for another kind of request");
             Err(Unsigned::Failed)
@@ -486,6 +506,7 @@ impl Signer {
         bytes: &[u8],
         also: Also<'_>,
         public: Option<&[u8]>,
+        ready: impl FnOnce() -> Result<(), Unsigned>,
         check: impl FnOnce() -> CheckOutcome,
     ) -> Result<Signed, Unsigned> {
         let (store, key) = approval_for_signing(&self.store, &self.opener)?;
@@ -495,18 +516,26 @@ impl Signer {
             );
             return Err(Unsigned::Failed);
         }
-        let second = match also {
-            Also::Nothing => {
-                return sign_with_check(&store, &key, bytes, &[], &self.reason, check);
-            }
-            Also::Settings(others) => {
-                return sign_with_check(&store, &key, bytes, others, &self.reason, check);
-            }
-            Also::SecondKey(second) => second,
+        let sign = |also: &[&[u8]], reason: &str| {
+            sign_with_check(
+                &self.store,
+                (&store, &key),
+                bytes,
+                also,
+                reason,
+                ready,
+                check,
+            )
         };
-        let own = self.reason.trim_end_matches('.');
-        let reason = format!("{own}. {PRESS_ENOUGH}");
-        sign_with_check(&store, &key, bytes, &[second.text()], &reason, check)
+        match also {
+            Also::Nothing => sign(&[], &self.reason),
+            Also::Settings(others) => sign(others, &self.reason),
+            Also::SecondKey(second) => {
+                let own = self.reason.trim_end_matches('.');
+                let reason = format!("{own}. {PRESS_ENOUGH}");
+                sign(&[second.text()], &reason)
+            }
+        }
     }
 
     /// Whether the system asks the person at every signature, so that no
@@ -570,7 +599,26 @@ fn approval_for_signing(
 }
 
 fn sign_with_check(
-    store: &KeyStore,
+    store: &Store,
+    (opened, key): (&KeyStore, &keys::ApprovalKey),
+    bytes: &[u8],
+    also: &[&[u8]],
+    reason: &str,
+    ready: impl FnOnce() -> Result<(), Unsigned>,
+    check: impl FnOnce() -> CheckOutcome,
+) -> Result<Signed, Unsigned> {
+    // macOS and Windows ask inside the signing call, without the callback
+    // Linux uses. Wait before either kind of prompt can take focus.
+    if let Some(keyboard) = store.keyboard() {
+        keyboard.wait();
+    }
+    ready()?;
+    sign_checked(opened, key, bytes, also, reason, check)
+}
+
+/// Signs at once, without waiting for a quiet keyboard.
+fn sign_checked(
+    opened: &KeyStore,
     key: &keys::ApprovalKey,
     bytes: &[u8],
     also: &[&[u8]],
@@ -578,7 +626,7 @@ fn sign_with_check(
     check: impl FnOnce() -> CheckOutcome,
 ) -> Result<Signed, Unsigned> {
     let mut declined = false;
-    let result = keys::sign_desktop_approval_texts(store, key, bytes, also, reason, |_| {
+    let result = keys::sign_desktop_approval_texts(opened, key, bytes, also, reason, |_| {
         let outcome = check();
         declined = outcome == CheckOutcome::CancelledOrDeclined;
         outcome
@@ -656,15 +704,13 @@ impl<F: Fn() -> bool> alfonso_core::presence_approval::ReviewSigner for GuardedR
         let material = input
             .authorize(&signer.prompt, key.public().as_bytes())
             .map_err(|_| SignError::Failed)?;
-        if !(self.current)() {
-            return Err(SignError::Failed);
-        }
         sign_with_check(
-            &store,
-            &key,
+            &signer.store,
+            (&store, &key),
             material.as_bytes(),
             &[],
             &material.check_reason(),
+            || (self.current)().then_some(()).ok_or(Unsigned::Failed),
             || {
                 let action = material.app_confirm_action();
                 #[cfg(test)]
@@ -707,9 +753,14 @@ impl alfonso_core::presence_approval::Signer for Signer {
         input: alfonso_core::presence_approval::SigningInput,
     ) -> Result<Vec<u8>, alfonso_core::presence_approval::SignError> {
         use alfonso_core::presence_approval::SignError;
-        self.sign_bytes(input.as_bytes(), Also::Nothing, Kind::Paired, None, || {
-            self.daemon_check()
-        })
+        self.sign_bytes(
+            input.as_bytes(),
+            Also::Nothing,
+            Kind::Paired,
+            None,
+            || Ok(()),
+            || self.daemon_check(),
+        )
         .map(|(signature, _)| signature)
         .map_err(|why| match why {
             Unsigned::Declined => SignError::Cancelled,
@@ -724,9 +775,14 @@ impl alfonso_core::vault_card_approval::Signer for Signer {
         input: alfonso_core::vault_card_approval::SigningInput<'_>,
     ) -> Result<Vec<u8>, alfonso_core::vault_card_approval::SignError> {
         use alfonso_core::vault_card_approval::SignError;
-        self.sign_bytes(input.as_bytes(), Also::Nothing, Kind::Paired, None, || {
-            self.daemon_check()
-        })
+        self.sign_bytes(
+            input.as_bytes(),
+            Also::Nothing,
+            Kind::Paired,
+            None,
+            || Ok(()),
+            || self.daemon_check(),
+        )
         .map(|(signature, _)| signature)
         .map_err(|why| match why {
             Unsigned::Declined => SignError::Cancelled,
@@ -743,9 +799,14 @@ impl alfonso_core::fleet_secret_card::paired::Signer for Signer {
         input: alfonso_core::fleet_secret_card::paired::SigningInput<'_>,
     ) -> Result<Vec<u8>, alfonso_core::fleet_secret_card::paired::SignError> {
         use alfonso_core::fleet_secret_card::paired::SignError;
-        self.sign_bytes(input.as_bytes(), Also::Nothing, Kind::Paired, None, || {
-            self.daemon_check()
-        })
+        self.sign_bytes(
+            input.as_bytes(),
+            Also::Nothing,
+            Kind::Paired,
+            None,
+            || Ok(()),
+            || self.daemon_check(),
+        )
         .map(|(signature, _)| signature)
         .map_err(|why| match why {
             Unsigned::Declined => SignError::Cancelled,
@@ -784,9 +845,6 @@ impl alfonso_core::wire::setting_status::Signer for Signer {
         let mut all = Vec::with_capacity(texts.len());
         for group in texts.chunks(at_once) {
             let (first, others) = group.split_first().ok_or(SignError::Failed)?;
-            if !wanted() {
-                return Err(SignError::Cancelled);
-            }
             let check = || {
                 let outcome = self.daemon_check();
                 if wanted() {
@@ -795,7 +853,14 @@ impl alfonso_core::wire::setting_status::Signer for Signer {
                     CheckOutcome::CancelledOrDeclined
                 }
             };
-            let signed = self.sign_bytes(first, Also::Settings(others), Kind::Shared, None, check);
+            let signed = self.sign_bytes(
+                first,
+                Also::Settings(others),
+                Kind::Shared,
+                None,
+                || wanted().then_some(()).ok_or(Unsigned::Declined),
+                check,
+            );
             let (own, others) = signed.map_err(|why| match why {
                 Unsigned::Declined => SignError::Cancelled,
                 _ => SignError::Failed,
@@ -820,6 +885,7 @@ impl alfonso_core::settings_card_approval::Signer for Signer {
             Also::Nothing,
             Kind::Settings,
             Some(input.public()),
+            || Ok(()),
             || self.daemon_check(),
         )
         .map(|(signature, _)| signature)
@@ -913,6 +979,7 @@ impl grant_approval::Signer for Signer {
             Also::Nothing,
             Kind::Card,
             Some(input.public()),
+            || input.is_reserved().then_some(()).ok_or(Unsigned::Declined),
             check,
         )
         .map(|(signature, _)| signature)
@@ -981,6 +1048,7 @@ impl alfonso_core::permission_sign::Signer for Signer {
             second.map_or(Also::Nothing, Also::SecondKey),
             Kind::Card,
             Some(input.public()),
+            || input.is_wanted().then_some(()).ok_or(Unsigned::Declined),
             check,
         );
         let (signature, mut own) = signed.map_err(|why| match why {
@@ -1040,6 +1108,7 @@ impl alfonso_core::second_key::Signer for Signer {
             Also::Nothing,
             Kind::Card,
             Some(input.public()),
+            || Ok(()),
             check,
         )
         .ok()
@@ -1056,7 +1125,7 @@ pub(crate) fn test_vault_signature(
 ) -> (Vec<u8>, Vec<u8>) {
     let store = memory.open(KeyForm::P256, GuardKind::PasswordOnly);
     let key = store.make_approval_if_absent(&slot()).unwrap();
-    let signed = sign_with_check(&store, &key, bytes, &[], "test", || CheckOutcome::Approved);
+    let signed = sign_checked(&store, &key, bytes, &[], "test", || CheckOutcome::Approved);
     (signed.unwrap().0, key.public().as_bytes().to_vec())
 }
 

@@ -434,7 +434,7 @@ fn change(
 /// How much room the line has: as wide as it was last laid out, and the
 /// room the gap after it gives up before it reaches its least. None until
 /// the composer has been laid out once.
-fn room(pane: u64) -> Option<f32> {
+pub(super) fn room(pane: u64) -> Option<f32> {
     let scope = super::pane::prompt_key(pane);
     let [line, _] = rune::memo::layout_size_in(&scope, "model")?;
     let [gap, _] = rune::memo::layout_size_in(&scope, super::pane::COMPOSER_GAP)?;

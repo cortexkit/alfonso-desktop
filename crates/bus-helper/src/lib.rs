@@ -69,7 +69,7 @@ pub fn connect() -> io::Result<UnixStream> {
     let program = alfonso_own_files::installed("Helpers", PROGRAM).ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::NotFound,
-            "the app doesn't know the folder it is installed in",
+            "the app doesn’t know the folder it is installed in",
         )
     })?;
     let vars = [ADDRESS, RUNTIME]

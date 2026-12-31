@@ -129,7 +129,7 @@ fn a_statement_that_says_false_offers_no_allow() {
     let mut w = opened(&card);
     assert!(said(
         &w,
-        "This approval can't be read here, so it can only be declined."
+        "This approval can’t be read here, so it can only be declined."
     ));
     assert!(!w.allow_drawn());
     w.press("1");

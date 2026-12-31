@@ -468,6 +468,15 @@ fn go(s: &mut App, stage: Stage, focus: &str, tx: &mut Tx) {
         if matches!(stage, Stage::Found | Stage::Chats) {
             opened.places = None;
         }
+        // Another page can change what the next press on Import sends.
+        if let Some(launching) = &mut opened.launching
+            && launching
+                .failure
+                .as_ref()
+                .is_some_and(|why| why.scan_is_old)
+        {
+            launching.failure = None;
+        }
         // Another page puts the creature picker away unused.
         opened.choosing = None;
         crate::ui::focus_when_shown(tx, focus.to_owned());
@@ -482,6 +491,13 @@ pub(super) fn scan_again(s: &mut App, tx: &mut Tx) {
     }
     source::scan(s);
     tx.instant();
+}
+
+/// Back to the first page after a start that was refused because a chat had
+/// come already, with the scan read anew.
+pub(super) fn scan_after_refusal(s: &mut App, tx: &mut Tx) {
+    source::scan_is_old(s);
+    go(s, Stage::Found, crate::dialog::SURFACE, tx);
 }
 
 /// Refresh just the selected run. This action neither starts an import nor
@@ -1365,13 +1381,14 @@ fn take_answers(s: &mut App, which: WindowId) -> bool {
                     }
                     Err(refusal) => {
                         cannot_ask |= refusal.cannot_ask;
+                        let first = if refusal.scan_is_old { SCAN } else { IMPORT };
                         sheet.launching = Some(Launching {
                             launch: *launch,
                             sending: false,
                             failure: Some(refusal),
                         });
                         sheet.stage = Stage::Review;
-                        sheet.returns_to = Some(IMPORT.into());
+                        sheet.returns_to = Some(first.into());
                     }
                 }
                 changed = true;

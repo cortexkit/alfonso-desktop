@@ -264,6 +264,7 @@ fn activate(
         *opened.changed.get_mut() = None;
     }
     let here = s.windows.id_of(which);
+    super::follow_answer(s, here);
     send(s, here, reserved, Box::new(drawn.hand_off()));
 }
 
@@ -325,7 +326,11 @@ pub(super) fn returned(
     let (id, round) = (review.card().to_owned(), review.round().unwrap_or_default());
     let which = super::holder_or(s, &id, here);
     let original = still_the_filing(s, which, review);
-    let outcome = match (handoff.returned(reply), reply) {
+    let returned = handoff.returned(reply);
+    if matches!(&returned, Declined::Taken) {
+        super::speak_accepted(s, &id, round);
+    }
+    let outcome = match (returned, reply) {
         (Declined::Taken, _) if original => approval::outcome(Ok(Answered::Taken)),
         (Declined::Ended(words), _) if original => approval::outcome(Ok(Answered::Closed(words))),
         (Declined::Refused(words), _) if original => not_taken(words),
@@ -333,7 +338,7 @@ pub(super) fn returned(
             not_taken(alfonso_core::wire::out_of_reach("cingulate", error))
         }
         (Declined::Unproven, _) => {
-            super::uncertain(s, which, &id, round);
+            super::uncertain(s, &id, round);
             // Only the filing's own list, read over the route the Decline
             // went over, may yet tell what became of it.
             let target = Target::new(review.card(), review.filing());

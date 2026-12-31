@@ -463,6 +463,11 @@ impl AreaDialog for DeleteQuestion {
         let review = page.and_then(|page| page.review.as_ref());
         let params = review.and_then(|review| review.request(&self.project));
         let dispatch = seen.view.commands.get(&Slot::Leftovers);
+        if let Some(review) = review.filter(|_| params.is_none()) {
+            let mut lines = vec!["There’s nothing on this computer to delete from this page."];
+            lines.extend(review.shares().then_some(SHARED_STAYS));
+            return dialog::told(s, "Nothing to delete", &lines.join("\n")).into();
+        }
         let effect = params
             .as_ref()
             .and_then(|params| dispatch?.preview(params))
@@ -473,13 +478,7 @@ impl AreaDialog for DeleteQuestion {
         let detail = effect
             .or(notice)
             .or_else(|| page?.notice.as_deref())
-            .unwrap_or_else(|| {
-                if review.is_some() && params.is_none() {
-                    "There’s nothing on this computer to delete from this page."
-                } else {
-                    "Reading what would be deleted…"
-                }
-            });
+            .unwrap_or("Reading what would be deleted…");
         let detail = if review.is_some_and(|review| review.shares()) {
             format!("{detail}\n{SHARED_STAYS}")
         } else {

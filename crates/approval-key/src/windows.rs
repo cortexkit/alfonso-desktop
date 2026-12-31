@@ -19,9 +19,13 @@ mod tests;
 /// Use the caller's live window for Windows Hello prompts. Keep the window alive
 /// until any approval operation finishes and run those synchronous operations off its UI thread.
 pub fn open(window: WindowId) -> KeyStore {
+    open_with_creation_hook(window, || {})
+}
+
+fn open_with_creation_hook(window: WindowId, before_create: fn()) -> KeyStore {
     KeyStore {
         calls: Arc::new(WindowsStore {
-            system: native::Windows,
+            system: native::Windows { before_create },
             window,
         }),
     }
@@ -31,6 +35,12 @@ pub fn open(window: WindowId) -> KeyStore {
 /// `WindowId` carries the handle's value.
 pub fn open_for_window_handle(hwnd: usize) -> KeyStore {
     open(WindowId { Value: hwnd as u64 })
+}
+
+/// Like [`open_for_window_handle`], with a hook immediately before Windows
+/// Hello is asked to create a key, not when reading an existing key.
+pub fn open_for_window_handle_with_creation_hook(hwnd: usize, before_create: fn()) -> KeyStore {
+    open_with_creation_hook(WindowId { Value: hwnd as u64 }, before_create)
 }
 
 trait System: Send + Sync {

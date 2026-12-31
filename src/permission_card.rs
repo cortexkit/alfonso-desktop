@@ -35,7 +35,7 @@ mod draw;
 mod mac;
 pub(crate) mod scenes;
 #[cfg(all(test, unix))]
-mod tests;
+pub(crate) mod tests;
 
 /// What the card asks of the system. macOS answers it in `mac.rs`; Windows
 /// and Linux have no such lists, so nothing answers there and no card opens.
@@ -67,8 +67,11 @@ const LOOKS: [Duration; 4] = [
     Duration::from_millis(250),
 ];
 
-/// AppKit's level of floating panels, which stay above ordinary windows.
-const FLOATING: isize = 3;
+/// The card stays above the window in which macOS lets a person choose an
+/// app, whose level is a modal panel's (8). That window opens over the card,
+/// and the person drags the app from the card into it. The card stays below
+/// the menu bar (24).
+const ABOVE_FILE_WINDOWS: isize = 20;
 /// AppKit's marks for a window that comes to the Space the person is on when
 /// it opens and may stand beside another program's full-screen window.
 const SPACES: usize = 1 << 1 | 1 << 8;
@@ -244,7 +247,7 @@ pub(crate) fn open_without_card(address: &'static str, s: &mut App) {
     };
     close(s);
     if !system.open_list(address) {
-        alfonso_core::log_line!("local network: System Settings didn't open");
+        alfonso_core::log_line!("System Settings didn't open at {address}");
     }
 }
 
@@ -409,7 +412,7 @@ fn spec(
         .macos_window(
             MacWindowOptions::default()
                 .pointer_panel()
-                .level(FLOATING)
+                .level(ABOVE_FILE_WINDOWS)
                 .collection_behavior(SPACES)
                 .corner_radius(draw::RADIUS)
                 .corner_curve_circular()

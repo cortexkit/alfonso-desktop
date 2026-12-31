@@ -28,8 +28,8 @@ const fn every(kind: &'static str, why: &'static str) -> Unasked {
     }
 }
 
-const SIGNS: &str = "Nothing is sent without a signature, and this app's signer has the system \
-                     verify it's the person before each one.";
+const SIGNS: &str = "Nothing is sent without a signature, and this app’s signer has the system \
+                     verify it’s the person before each one.";
 
 /// Operations whose press always opens "Verify it's you" before changing
 /// anything. Asking first would ask the person twice for one press.
@@ -53,25 +53,25 @@ pub const VERIFIES: &[Unasked] = &[
     every("lasting_review.apply", SIGNS),
     every(
         crate::wire::start_anew::KIND,
-        "The vault verifies it's the person before anything changes, at every safety level, \
+        "The vault verifies it’s the person before anything changes, at every safety level, \
          even when it has no identity item. An assistive press on its own changes nothing.",
     ),
     Unasked {
         kind: crate::wire::shared_permissions_use::KIND,
         choice: Some("allow"),
-        why: "Allow them here lets the vault verify it's the person before restoring access. \
-              If there's nothing to verify, the request changes nothing.",
+        why: "Allow them here lets the vault verify it’s the person before restoring access. \
+              If there’s nothing to verify, the request changes nothing.",
     },
     Unasked {
         kind: "fleet.setting_publish",
         choice: Some("publish"),
-        why: "Apply on a shared limit signs the limit, and the signer verifies it's the person. \
+        why: "Apply on a shared limit signs the limit, and the signer verifies it’s the person. \
               Try again sends the earlier signature again, so it asks.",
     },
     every(crate::setting_renewal::KIND, SIGNS),
     every(
         "account.delete",
-        "The finished hold asks the service for the system's check before the one request to \
+        "The finished hold asks the service for the system’s check before the one request to \
          delete the account.",
     ),
 ];
@@ -89,13 +89,13 @@ pub const WITHOUT_CONNECTION: &[Unasked] = &[
     ),
     every(
         "app.open",
-        "Opening Alfonso again is the way out of a page that is there because the service won't \
+        "Opening Alfonso again is the way out of a page that is there because the service won’t \
          talk to this copy. It opens the installed app.",
     ),
     every(
         "app.trust",
-        "The page is there because the service won't talk to this copy, and the service verifies \
-         it's the person before it trusts a build.",
+        "The page is there because the service won’t talk to this copy, and the service verifies \
+         it’s the person before it trusts a build.",
     ),
     every("setup.start", SETUP),
     every("setup.answer", SETUP),
@@ -132,14 +132,14 @@ pub const THIS_APP: &[Unasked] = &[
     ),
     every(
         "doctor.restart_talk",
-        "It clears this window's talk with the doctor.",
+        "It clears this window’s talk with the doctor.",
     ),
 ];
 
 /// A pending removal can be abandoned, but never confirmed, by this exception.
 pub const CANCELS_REMOVAL: &[Unasked] = &[every(
     "callosum.device_removal_other_cancel",
-    "It stops a removal that hasn't been confirmed. It can't remove a device.",
+    "It stops a removal that hasn’t been confirmed. It can’t remove a device.",
 )];
 
 /// Why an assistive press may do `operation` unasked, if it may.

@@ -185,7 +185,7 @@ pub(in crate::dialog::call) fn sample(name: &str) -> Option<Sample> {
             ..Sample::done(
                 "read",
                 json!({"path":"~/sample/src/observations/station.rs"}),
-                "The station's file could not be opened.",
+                "The station’s file could not be opened.",
             )
         },
         "aft-read-running" => Sample {
@@ -373,7 +373,7 @@ station read --name north-harbour --last 1
 
 A reading has three parts:
 
-1. The time, by the station's own clock.
+1. The time, by the station’s own clock.
 2. The values, with `null` where a gauge gave none.
 3. The state of the battery.
 ";
@@ -407,7 +407,7 @@ impl Feed {
         let Some(station) = self.stations.iter_mut().find(|it| it.name == name) else {
             return false;
         };
-        // A late reading is kept, but it doesn't move the clock back.
+        // A late reading is kept, but it doesn’t move the clock back.
         self.clock.at_least(reading.time);
         self.seen += 1;
         station.record(reading)

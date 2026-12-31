@@ -275,7 +275,7 @@ pub(super) fn scene(s: &mut App, name: &str) -> Option<Opened> {
 }
 
 const BRIEF: &str = "The station reader needs to keep the last good observation while it waits for the next one.\n\n**Why**\n\nAn interrupted read can leave a whole gap in the chart. Show the gap once, beside the two times it lies between, so the reader can tell a quiet station from a missing file. Check the example with a late report and the example where no fresh reading comes at all.\n\nKeep the labels short enough to fit beside the time. Compare the narrow window with the wide one, and leave the existing export alone.";
-const ANSWER: &str = "**1. Read the station clock first**\n\nThe time on each reading comes from the station. The file's own date is only used to name the export.\n\n**2. Keep the last good reading**\n\nThe reader skips a damaged entry but does not blank the chart. It keeps the last good reading and marks the period where the file was incomplete.";
+const ANSWER: &str = "**1. Read the station clock first**\n\nThe time on each reading comes from the station. The file’s own date is only used to name the export.\n\n**2. Keep the last good reading**\n\nThe reader skips a damaged entry but does not blank the chart. It keeps the last good reading and marks the period where the file was incomplete.";
 const MEMORY: &str = "The scripted station pictures use the made-up sample, whose clock only moves when a new reading is staged. Start the sample directly when working on the capture so the live window can stay open beside it.";
 
 fn staged(head: Head, parts: Vec<Part>) -> Opened {
@@ -372,7 +372,7 @@ fn entry(label: &str, detail: Option<&str>, status: Option<(Tone, &str)>) -> Row
 fn command(state: &str, zone: alfonso_core::clock::Zone) -> Opened {
     let background = matches!(state, "command-background" | "command-running");
     let launch = format!(
-        "Background task started: {TASK}. A completion reminder will be delivered automatically; don't poll bash_status."
+        "Background task started: {TASK}. A completion reminder will be delivered automatically; don’t poll bash_status."
     );
     let ended = "Sample file accepted\nReading the recorded station clock\nExport: 52 observations\nChart: 3 series\nMissing periods: 1\nThe time labels agree\nStation check complete";
     let (title, command, result, phase) = match state {

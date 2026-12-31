@@ -55,12 +55,13 @@ fn b64(value: &Value) -> Vec<u8> {
 /// One card of the recordings of the one-signature answer, by its file's name.
 fn sample(card: &str) -> Value {
     let text = match card {
-        "two-records" => fixture!("grant-card-batch-v2.3/two-records.json"),
-        "six-records" => fixture!("grant-card-batch-v2.3/six-records.json"),
-        "plugins" => fixture!("grant-card-batch-v2.3/plugins.json"),
-        "signing-input" => fixture!("grant-card-batch-v2.3/signing-input.json"),
-        "rsa-answer" => fixture!("grant-card-batch-v2.3/rsa-answer.json"),
-        "refusals" => fixture!("grant-card-batch-v2.3/refusals.json"),
+        "two-records" => fixture!("grant-card-batch-v2.1-pretag/two-records.json"),
+        "six-records" => fixture!("grant-card-batch-v2.1-pretag/six-records.json"),
+        "plugins" => fixture!("grant-card-batch-v2.1-pretag/plugins.json"),
+        "most-records" => fixture!("grant-card-batch-v2.1-pretag/most-records.json"),
+        "signing-input" => fixture!("grant-card-batch-v2.1-pretag/signing-input.json"),
+        "rsa-answer" => fixture!("grant-card-batch-v2.1-pretag/rsa-answer.json"),
+        "refusals" => fixture!("grant-card-batch-v2.1-pretag/refusals.json"),
         _ => unreachable!("no recording {card}"),
     };
     serde_json::from_str(text).unwrap()
@@ -217,6 +218,31 @@ fn keep_at(rules: &mut Rules, current: &Current<'_, Utc>, opening: &Opening) -> 
         panic!("Keep did not start a signer job");
     };
     job
+}
+
+/// One signature is all it takes, also at the most permissions one card has,
+/// and it covers them in the order of the recorded answer.
+#[test]
+fn the_longest_card_to_keep_plugin_permissions_is_signed_once() {
+    let book = sample("most-records");
+    let served = &book["get"]["reply"];
+    let at = served["createdAtMs"].as_i64().unwrap() + 1_000;
+    let fixture = listed(served.clone());
+    let current = fixture.at(at, &Utc);
+    let mut rules = Rules::default();
+    let opening = rules.open(&current, OWNER, &fixture.id).unwrap();
+    let asked = Cell::new(0);
+    let result =
+        keep_at(&mut rules, &current, &opening).run(&TestSigner(|input: SigningInput<'_>| {
+            asked.set(asked.get() + 1);
+            Ok(signed(&input))
+        }));
+    assert_eq!(asked.get(), 1);
+    let request = rules.signing_finished(&current, result).unwrap();
+    let digests = |answer: &Value| answer["grantListSignature"]["digests"].clone();
+    let ours = digests(request.params());
+    assert_eq!(ours.as_array().map(Vec::len), Some(64));
+    assert_eq!(ours, digests(&book["answer"]["params"]));
 }
 
 fn declined(rules: &mut Rules, current: &Current<'_, Utc>, opening: &Opening) -> Value {

@@ -359,7 +359,7 @@ impl Following {
                 Some(agent) if here => self.follows = Some(agent.to_owned()),
                 Some(_) => {
                     changed |= self.answer();
-                    self.missing("the open call's shell is not reachable on this computer");
+                    self.missing("the open call’s shell is not reachable on this computer");
                 }
                 None => {
                     changed |= self.answer();

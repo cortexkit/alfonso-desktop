@@ -256,7 +256,7 @@ pub enum Failure {
     Unknown,
 }
 
-const UNREAD: &str = "Couldn't read what this device may use.";
+const UNREAD: &str = "Couldn’t read what this device may use.";
 
 /// The page says [`UNREAD`] whatever the reason was. Only the log says which.
 fn unread(error: &CallError) -> String {

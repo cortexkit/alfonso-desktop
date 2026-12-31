@@ -185,7 +185,7 @@ fn projects_move_refused_by_a_name_clash_names_the_alfonso_and_workspace() {
     );
     crate::gate::take_authorized();
     press(&mut rt, "menu-item-1");
-    let words = "Mira can't move with it: Annex already has a Fonso with that name. Rename one of them first.";
+    let words = "Mira can’t move with it: Annex already has a Fonso with that name. Rename one of them first.";
     until(&mut rt, |rt| top_of(rt, words).is_some());
     let writes = calls.writes();
     assert_eq!(writes.len(), 1);

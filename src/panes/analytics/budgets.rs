@@ -383,8 +383,22 @@ pub(super) fn pane(s: &InWindow, pane: u64, frame: Frame) -> Drawn {
                     .child(lines.build(s, window, pane, lay, at))
             },
         );
-    let scroller =
-        viewport(pane, super::scroll_key(pane)).child(centred(col().pb(S24).child(list)));
+    let damage = s.data.spending.damage().map(|damage| {
+        super::super::damaged_notice(
+            s,
+            pane,
+            "Budgets",
+            damage,
+            matches!(s.data.spending.read, Some(Ok(_))),
+        )
+    });
+    let first_damage = damage.is_some() && !matches!(s.data.spending.read, Some(Ok(_)));
+    let scroller = viewport(pane, super::scroll_key(pane)).child(centred(
+        col()
+            .pb(S24)
+            .children(damage)
+            .children((!first_damage).then_some(list)),
+    ));
     // The bar for the draft's changes stays in sight under the list. The
     // shared limits' bar keeps to the list's column.
     let foot = if shared {

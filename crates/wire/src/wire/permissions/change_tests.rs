@@ -91,6 +91,7 @@ fn the_list_asks_whether_permissions_were_left_out() {
             "email-scope-replies",
             "last-read-permissions",
             "incomplete-permissions",
+            "permissions-catalog-state",
             "permissions-went-back"
         ])
     );

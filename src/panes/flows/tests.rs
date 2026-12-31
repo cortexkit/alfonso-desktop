@@ -814,6 +814,54 @@ fn flow_panes_show_unread_failure_and_answered_empty_separately() {
 }
 
 #[test]
+fn paired_automations_damaged_read_names_its_computer_without_the_local_doctor() {
+    use crate::source::flow_reads::scene_there;
+    use alfonso_core::wire::{
+        DamagedRead, SnapshotEvent,
+        flows::{OverviewFailure, There},
+    };
+
+    let mut rt = window_of((1000., 700.));
+    rt.update(|s, _| {
+        crate::pane_outside(s, Component::Flows);
+        let now = s.model.now;
+        scene_there(
+            &mut s.data,
+            "Mini",
+            ("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "Studio"),
+            true,
+            |link| {
+                let mut there = There::new(1);
+                there.over_link(Some(link), now);
+                let damage = DamagedRead::from_refusal(
+                    "basal",
+                    "store_damaged",
+                    "The automations can't be read.",
+                )
+                .unwrap()
+                .on_other_computer(Some("Studio"));
+                there.take(
+                    &None,
+                    SnapshotEvent::Read(Err(OverviewFailure::Damaged(damage))),
+                    None,
+                    now,
+                );
+                there
+            },
+        );
+    });
+    settle(&mut rt, 4);
+    assert!(top_of(&rt, "On Studio: The automations can't be read.").is_some());
+    assert!(
+        rect_of(
+            &rt,
+            &crate::panes::damaged_doctor_key(pane_id(&rt, Component::Flows))
+        )
+        .is_none()
+    );
+}
+
+#[test]
 fn flow_details_keys_scroll_its_drawn_body() {
     let mut rt = window_of((520., 260.));
     rt.update(|s, _| {

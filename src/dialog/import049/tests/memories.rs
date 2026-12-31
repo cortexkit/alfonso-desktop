@@ -280,12 +280,12 @@ fn a_stopped_project_says_so_and_offers_nothing_that_cant_help() {
     says(
         &mut rt,
         NOTES,
-        "Knowledge, Couldn't bring its memories and notes. Alfonso couldn't explain why the import stopped. See the Alfonso log for details.",
+        "Knowledge, Couldn’t bring its memories and notes. Alfonso couldn’t explain why the import stopped. See the Alfonso log for details.",
     );
     assert!(rect_of(&rt, &row_button_key(NOTES)).is_none());
     assert_eq!(
         words_of(&rt, "import049-run-line").as_deref(),
-        Some("0 of 2 projects are done \u{b7} 2 couldn't come")
+        Some("0 of 2 projects are done \u{b7} 2 couldn’t come")
     );
 }
 

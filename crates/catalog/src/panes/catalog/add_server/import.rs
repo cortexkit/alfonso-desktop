@@ -876,7 +876,7 @@ impl<'de> Visitor<'de> for SecretSeed {
     type Value = Option<Secret>;
 
     fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("a header's value")
+        f.write_str("a header’s value")
     }
 
     fn visit_bool<E: serde::de::Error>(self, _: bool) -> Result<Self::Value, E> {

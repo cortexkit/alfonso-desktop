@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 
 use super::approval_view::CARD;
 use super::sight::{self, MORE};
-use super::{Dialog, sandbox_scenes, send};
+use super::{Dialog, file_access_scenes, sandbox_scenes, send};
 use crate::screen_tests::{click, read_card, rect_of, settle, top_of, window_of};
 use crate::state::App;
 
@@ -125,6 +125,48 @@ fn choices(wire: &Wire) -> Vec<String> {
         body["params"]["choiceId"].as_str().unwrap().to_owned()
     };
     wire.borrow().iter().map(choice).collect()
+}
+
+#[test]
+fn a_new_left_out_path_in_an_open_card_has_to_be_read_to_the_end() {
+    let (mut rt, wire) = window(SIZES[1], |now| file_access_scenes::path_card(now, None));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    while find(&rt, RUN).is_none_or(|answer| !answer.focusable) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the first card never became ready"
+        );
+        rt.frame(0.01);
+    }
+    assert!(find(&rt, "approval-left-out-0").is_none());
+
+    rt.update(|s, _| {
+        // The filed path changes without a new round, question, row or answer.
+        let path = format!("/example/archive/{}.txt", "orchard-report".repeat(125));
+        let card = consent::card(&file_access_scenes::path_card(s.model.now, Some(&path))).unwrap();
+        assert!(s.data.approvals.apply(Update::All(vec![card])));
+    });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    while find(&rt, "approval-left-out-0").is_none() || find(&rt, MORE).is_none() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the changed card did not draw"
+        );
+        rt.frame(0.01);
+    }
+    assert!(!ready(&rt, RUN));
+    assert!(ready(&rt, DECLINE));
+    while !ready(&rt, RUN) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the card's end never came into sight"
+        );
+        let before = offset(&rt);
+        number(&mut rt, "1");
+        assert!(offset(&rt) > before, "the answer key reads on");
+        assert!(wire.borrow().is_empty());
+    }
+    assert!(find(&rt, MORE).is_none());
 }
 
 /// A person reads a command of 30 lines page by page: the edge counts what

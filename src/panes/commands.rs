@@ -601,6 +601,17 @@ pub fn open(s: &mut App, which: impl Which) {
             alfonsos.entries.push(Choice::from(hire));
         }
     }
+    if let Some(agent) = s
+        .model
+        .agent(agent)
+        .filter(|agent| crate::dialog::details::can_open(s, &agent.id))
+    {
+        let pages = rules::details_page_rows(agent, s.data.mail.available());
+        full.push(rules::Section::new(
+            rules::DETAILS_PAGES,
+            pages.entries.into_iter().map(Choice::from).collect(),
+        ));
+    }
     let entries = settings_choices(s);
     if let Some(app) = full.iter_mut().find(|section| section.title == Some("App")) {
         // The desktop app puts the retry after the rail command and before
@@ -1294,6 +1305,7 @@ fn run_pending_in(s: &mut App, tx: &mut Tx, after_arrivals: bool) -> bool {
         }
         Action::Computers => s.open_view_keyed(views::COMPUTERS_PLACE, tx),
         Action::Details(id) => crate::dialog::details::open(s, &id, tx),
+        Action::DetailsPage(id, part) => crate::dialog::details::open_at(s, &id, part, tx),
         Action::Retire(id) => {
             if crate::dialog::details::offers_retirement(s, &id) {
                 crate::dialog::details::open_agent_retirement(s, &id, tx);

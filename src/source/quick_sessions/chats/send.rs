@@ -139,8 +139,12 @@ pub(crate) fn target(chat: &QuickChatKey) -> String {
 /// What a press on Send authorizes: sending exactly these words and files
 /// to `chat`.
 pub(crate) fn operation(chat: &QuickChatKey, words: &Words, files: &[Staged]) -> Operation {
+    outgoing_operation(chat, &words.message(), files)
+}
+
+pub(super) fn outgoing_operation(chat: &QuickChatKey, words: &str, files: &[Staged]) -> Operation {
     let mut operation =
-        alfonso_core::panes::chat_files::send_operation(chat.session(), &words.message(), files);
+        alfonso_core::panes::chat_files::send_operation(chat.session(), words, files);
     operation.target = target(chat);
     operation
 }

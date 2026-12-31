@@ -5,9 +5,9 @@
 //! it: a development build nobody has trusted yet on macOS, or a copy that
 //! was started directly on Windows or Linux. On macOS every module then
 //! refuses that copy, so its workspace would be nothing but errors. On Windows
-//! and Linux most of the workspace still works, so the page there only offers
-//! to open the installed copy, and only when Subconscious says that copy is
-//! ready.
+//! and Linux the launch check can offer to open the installed copy. If it
+//! can't, the app uses [`Report::turned_away`] with what the modules answer:
+//! an older service may still serve an unrecognised copy.
 //!
 //! [`Report::verdict`] decides between the workspace and the page from what
 //! Subconscious said about this very connection. The page's words, its button
@@ -232,8 +232,8 @@ impl Report<'_> {
 
     /// Whether Subconscious says that it doesn't know this copy and that it
     /// can't open the installed one either, such as with a release list that
-    /// it can't verify. For a copy that it knew before it restarted, that is no
-    /// reason to go on in silence, as [`Verdict::Open`] would.
+    /// it can't verify. The app can show a refusal for a copy the service knew
+    /// before, or when a module has refused the unrecognised connection.
     pub fn turned_away(&self) -> bool {
         let forgotten = matches!(
             (self.platform, self.description),
@@ -262,7 +262,7 @@ impl Report<'_> {
             Description::NoSuchCheck => "no such check",
             Description::Refused => "the check was refused",
             Description::Unreadable => "the answer was unreadable",
-            Description::Unfinished => "its check of this copy didn't finish",
+            Description::Unfinished => "its check of this copy didn’t finish",
             Description::Described {
                 operator_app: Some(app),
                 dev_build: None,
@@ -1015,7 +1015,7 @@ mod tests {
                 (Description::Refused, "the check was refused"),
                 (
                     Description::Unfinished,
-                    "its check of this copy didn't finish",
+                    "its check of this copy didn’t finish",
                 ),
             ] {
                 let report = report(platform, description, LaunchCheck::NotAsked);

@@ -302,11 +302,11 @@ impl AvatarPicker {
 
 fn avatar_refusal(failed: &Failure) -> &'static str {
     match failed {
-        Failure::Refused(code) if code == "invalid_request" => "This avatar wasn't accepted.",
+        Failure::Refused(code) if code == "invalid_request" => "This avatar wasn’t accepted.",
         Failure::Refused(code) if code == "direct_identity_write_not_admitted" => {
             concat!(
                 crate::module_name!(ENTORHINAL),
-                " on this computer can't change an avatar from the app yet."
+                " on this computer can’t change an avatar from the app yet."
             )
         }
         _ => refusal(failed, false),

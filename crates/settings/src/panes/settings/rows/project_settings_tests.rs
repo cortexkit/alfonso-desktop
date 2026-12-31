@@ -327,7 +327,7 @@ fn mc_project_settings_add_checks_the_project_id_before_the_plan() {
         forms.draft().held().is_empty(),
         "a refused name reaches no plan"
     );
-    let pattern = "This setting doesn't take that name. Names look like pj-0123456789abcdef.";
+    let pattern = "This setting doesn’t take that name. Names look like pj-0123456789abcdef.";
     assert_eq!(
         refusals,
         [

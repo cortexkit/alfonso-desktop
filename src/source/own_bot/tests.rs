@@ -124,7 +124,7 @@ mod stand_in {
             )),
             _ => include_str!(concat!(
                 env!("CARGO_MANIFEST_DIR"),
-                "/fixtures/github-bot-create-json-v1.1-pretag/samples.json"
+                "/fixtures/github-bot-create-json-v1.1/samples.json"
             )),
         };
         let cases: Vec<serde_json::Value> = serde_json::from_str(fixtures).unwrap();

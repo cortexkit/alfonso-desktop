@@ -4,7 +4,7 @@ use subc_client_rs::PermissionStatusState as State;
 macro_rules! body {
     ($name:literal, $side:literal) => {
         include_bytes!(concat!(
-            "../../../../../../fixtures/permission-request-v1-pretag/",
+            "../../../../../../fixtures/permission-request-v1/",
             $name,
             "-",
             $side,

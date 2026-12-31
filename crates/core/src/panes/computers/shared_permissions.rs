@@ -156,6 +156,10 @@ impl Held {
         }
     }
 
+    pub fn sending(&self) -> bool {
+        matches!(self.step, Step::Sending(_))
+    }
+
     pub fn card(&self) -> Option<Card<'_>> {
         let line = match &self.step {
             Step::Allowed { devices, .. } => {

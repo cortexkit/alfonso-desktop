@@ -280,14 +280,15 @@ fn the_unpaired_computer_row_offers_pairing_only_once_opened() {
     settle(&mut rt, 3);
     let pane = pane_id(&rt);
     assert!(top_of(&rt, "THIS DESKTOP").is_none());
-    assert!(top_of(&rt, "This app shows only the Fonsos on This Mac.").is_some());
+    let title = "This app can’t open the chats on your other computers yet.";
+    assert!(top_of(&rt, title).is_some());
     rt.update(|_, tx| tx.focus(pane_key(pane), false));
     for key in ["p", "o", "m", "n", "c"] {
         press(&mut rt, Key::Text(key.into()));
     }
     assert!(rt.state.panes.computers.adding.is_none());
     assert!(rt.state.data.computer_pairing.session.is_none());
-    assert!(top_of(&rt, "This app shows only the Fonsos on This Mac.").is_some());
+    assert!(top_of(&rt, title).is_some());
     press(&mut rt, Key::Down);
     press(&mut rt, Key::Down);
     press(&mut rt, Key::Enter);

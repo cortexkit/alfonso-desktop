@@ -278,7 +278,6 @@ const UNMANAGED_CHECK: &str = "analytics-runs-unmanaged";
 /// The Runs tab of Analytics pane `pane`: the shared title and tabs, then
 /// this window's list, or why it isn't shown.
 pub(super) fn pane(s: &InWindow, pane: u64, frame: Frame) -> Drawn {
-    let window = s.id();
     let head = col()
         .key("analytics-heading")
         .w_full()
@@ -295,7 +294,7 @@ pub(super) fn pane(s: &InWindow, pane: u64, frame: Frame) -> Drawn {
             .child(head)
             .child(
                 crate::panes::first_picture::analytics_body(s, pane)
-                    .unwrap_or_else(|| body(s, window, pane)),
+                    .unwrap_or_else(|| body(s, pane)),
             ),
         count: None,
         // Analytics is its own header on the recessed sheet even while reading.
@@ -322,8 +321,22 @@ pub(super) fn opening_ready(s: &App, window: WindowId) -> bool {
 /// can't filter as asked shows only why, with Clear filters: no filters
 /// to change, since applying any would silently drop the choice it can't
 /// use.
-fn body(s: &App, window: WindowId, pane: u64) -> El {
+fn body(s: &InWindow, pane: u64) -> El {
+    let window = s.id();
     let blocked = runs_tab::window(s, window).and_then(Window::blocked);
+    let damage = runs_tab::window(s, window)
+        .filter(|runs| runs.shows_computers(&s.data.analytics))
+        .and_then(Window::listing)
+        .and_then(|listing| match listing.failure()? {
+            alfonso_core::wire::runs::v2::Failure::Damaged(damage) => {
+                Some((damage, listing.totals().is_some()))
+            }
+            _ => None,
+        });
+    if let Some((damage, false)) = damage {
+        return crate::ui::sight::scroller(el().w_full().grow(1.).min_h(0.))
+            .child(crate::panes::damaged_notice(s, pane, "Runs", damage, false));
+    }
     let bar = blocked.is_none().then(|| {
         col()
             .w_full()
@@ -338,6 +351,9 @@ fn body(s: &App, window: WindowId, pane: u64) -> El {
         .min_w(0.)
         .min_h(0.)
         .children(bar)
+        .children(
+            damage.map(|(damage, _)| crate::panes::damaged_notice(s, pane, "Runs", damage, true)),
+        )
         .child(list(s, window, pane))
 }
 
@@ -388,24 +404,27 @@ fn list(s: &App, window: WindowId, pane: u64) -> El {
     let width = super::room(pane).map_or(COMPACT_BELOW, |[w, _]| w - 2. * GUTTER);
     let lay = Layout::of(width);
     let p = &s.palette;
-    let update_failed = listing.failure().map(|reason| {
-        row()
-            .w_full()
-            .min_w(0.)
-            .center_y()
-            .gap(S12)
-            .child(
-                words_in(
-                    coverage::runs_failure(reason, live::UPDATE_FAILED),
-                    TEXT,
-                    p.ink_2,
-                )
-                .wrap()
+    let update_failed = listing
+        .failure()
+        .filter(|reason| !matches!(reason, alfonso_core::wire::runs::v2::Failure::Damaged(_)))
+        .map(|reason| {
+            row()
+                .w_full()
                 .min_w(0.)
-                .shrink(),
-            )
-            .child(try_again(s, window, pane, Size::Compact))
-    });
+                .center_y()
+                .gap(S12)
+                .child(
+                    words_in(
+                        coverage::runs_failure(reason, live::UPDATE_FAILED),
+                        TEXT,
+                        p.ink_2,
+                    )
+                    .wrap()
+                    .min_w(0.)
+                    .shrink(),
+                )
+                .child(try_again(s, window, pane, Size::Compact))
+        });
     let note = runs_tab::window(s, window)
         .and_then(Window::note)
         .map(|note| words_in(note, TEXT, p.ink_2).wrap().min_w(0.));

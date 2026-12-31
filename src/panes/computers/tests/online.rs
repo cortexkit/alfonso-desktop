@@ -273,7 +273,7 @@ fn unpaired_rows_draw_their_online_state_with_hollow_dots_and_keep_their_order()
     assert!(top_of(&rt, "Linux · Not paired · Offline, last seen 3 days ago").is_none());
     assert!(top_of(&rt, "Windows · Not paired · Offline").is_some());
     assert!(labelled(&rt, "Pair with Online box").is_none());
-    assert!(top_of(&rt, "This computer isn't connected, last seen just now. Turn it on and check that CortexKit runs there, then pair it here.").is_some());
+    assert!(top_of(&rt, "This computer isn’t connected, last seen just now. Turn it on and check that CortexKit runs there, then pair it here.").is_some());
     assert_hollow(&row_dot(&rt, pane, ONLINE_ID, "Online box"), ink_3);
     let tops_after = row_names_top(&rt, &names);
     assert!(
@@ -360,7 +360,7 @@ fn an_offline_unpaired_computer_only_offers_pairing_once_it_comes_online() {
     set_box_online(&mut rt, Some(false));
     open_build_box(&mut rt);
     assert!(top_of(&rt, "Linux · Not paired · Offline").is_some());
-    let note = "This computer isn't connected. Turn it on and check that CortexKit runs there, then pair it here.";
+    let note = "This computer isn’t connected. Turn it on and check that CortexKit runs there, then pair it here.";
     assert!(top_of(&rt, note).is_some());
     assert!(top_of(&rt, "Build box isn\u{2019}t paired with This Mac.").is_none());
     assert!(labelled(&rt, "Pair with Build box").is_none());

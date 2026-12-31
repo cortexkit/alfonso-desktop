@@ -2,6 +2,8 @@ use super::*;
 use crate::wire::consent::{self, Change, Compared, Input};
 use serde_json::Value;
 
+mod left_out;
+
 fn read(bytes: &[u8]) -> Card {
     consent::card(&serde_json::from_slice(bytes).unwrap()).unwrap()
 }
@@ -436,7 +438,7 @@ fn permission_has_no_title_and_places_the_target_and_module_before_its_facts() {
         sheet.question.module.as_deref(),
         Some("From Browser and Computer Use")
     );
-    assert_eq!(sheet.asker, "One of Maple's workers asks");
+    assert_eq!(sheet.asker, "One of Maple’s workers asks");
     assert!(sheet.details.is_none());
     let browser = browser_permission();
     let ask = crate::live::tests_approval(&browser);
@@ -585,6 +587,28 @@ fn a_card_for_a_command_shows_the_command_first_and_folds_nothing_away() {
         assert_eq!(labels(&details.in_sight[1..]), rest, "{command}");
         assert!(details.facts.is_empty() && details.source.is_none());
     }
+}
+
+/// What a Fonso left empty has no heading; the card's other rows stay.
+#[test]
+fn a_fonsos_empty_words_have_no_heading() {
+    let bytes =
+        fixture_bytes!("local-secret-cards-served-v1.3/sudo-typed-desktop-get-pending.json");
+    let text = std::str::from_utf8(bytes).unwrap();
+    let said = r#""label":"The Fonso expects","value":"The fake change succeeds""#;
+    assert_eq!(text.matches(said).count(), 1);
+    let empty = text.replace(said, r#""label":"The Fonso expects","value":" ""#);
+    let card = read(empty.as_bytes());
+    let ask = crate::live::tests_approval(&card);
+    let details = view(&card, &ask, &Folds::default()).details.unwrap();
+    assert_eq!(
+        labels(&details.in_sight[1..]),
+        [
+            "Folder",
+            "The Fonso says",
+            "The Fonso says it can be undone"
+        ]
+    );
 }
 
 /// Only a hash, a version and a moment are folded away, by what they are and
@@ -852,7 +876,7 @@ fn silence_line_keeps_the_default_on_an_ordinary_card() {
     let sheet = view(&card, &ask, &Folds::default());
     assert_eq!(
         sheet.foot.no_answer.as_deref(),
-        Some("If you don't answer: Not now"),
+        Some("If you don’t answer: Not now"),
         "without served wording, an ordinary card still shows its default"
     );
 }
@@ -866,7 +890,7 @@ fn silence_line_keeps_the_default_on_reconcile() {
     let sheet = view(&card, &ask, &Folds::default());
     assert_eq!(
         sheet.foot.no_answer.as_deref(),
-        Some("If you don't answer: Leave it unresolved"),
+        Some("If you don’t answer: Leave it unresolved"),
         "reconcile must still say what silence does"
     );
     assert_eq!(sheet.foot.ordinary.len(), card.options.len());
@@ -881,7 +905,7 @@ fn silence_line_keeps_the_default_on_reenable() {
     let sheet = view(&card, &ask, &Folds::default());
     assert_eq!(
         sheet.foot.no_answer.as_deref(),
-        Some("If you don't answer: Keep disabled"),
+        Some("If you don’t answer: Keep disabled"),
         "reenable must still say what silence does"
     );
     assert_eq!(sheet.foot.ordinary.len(), card.options.len());
@@ -1356,7 +1380,7 @@ fn a_settings_plan_approved_here_offers_both_answers_and_no_phone_line() {
 #[test]
 fn a_kept_foot_shows_the_same_answers_with_none_to_press() {
     let mut card = browser_permission();
-    card.no_answer = Some("If you don't answer: No".into());
+    card.no_answer = Some("If you don’t answer: No".into());
     let ask = crate::live::tests_approval(&card);
     let mut sheet = view(&card, &ask, &Folds::default());
     assert!(!sheet.foot.ordinary.is_empty());

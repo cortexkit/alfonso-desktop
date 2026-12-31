@@ -74,6 +74,8 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           bash script/release/test-package-archives.sh
+          python3 script/release/test-mac-setup-program.py
+          python3 script/release/test-first-install-macos.py
           bash script/release/test-publish.sh
 
   clippy:

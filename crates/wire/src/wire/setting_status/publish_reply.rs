@@ -6,7 +6,7 @@ use crate::wire::{maybe_sent, withheld};
 
 /// A checked route was lost before the publication could leave the app.
 pub fn publication_not_sent() -> CallError {
-    withheld("the shared setting's connection changed before dispatch")
+    withheld("the shared setting’s connection changed before dispatch")
 }
 
 /// The checked answer for one publication dispatch, not a review state.

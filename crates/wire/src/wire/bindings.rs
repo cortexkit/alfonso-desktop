@@ -311,7 +311,7 @@ impl ComputerBindings {
 /// this computer, so none is offered, whether it is read yet or not.
 pub fn read_elsewhere_line(name: &str, computer: Option<&str>) -> String {
     let computer = computer.unwrap_or("another computer");
-    format!("{name} is on {computer}. This app reads it there and can't act on it yet.")
+    format!("{name} is on {computer}. This app reads it there and can’t act on it yet.")
 }
 
 #[cfg(test)]

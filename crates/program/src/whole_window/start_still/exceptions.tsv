@@ -7,44 +7,11 @@ Analytics / Plans	b	1 account
 Analytics / Plans	b	100%
 Analytics / Plans	b	12%
 Analytics / Plans	b	142%
-Backup & Restore	b	Backup & Restore
-Backup & Restore	d	2 separate changes
-Computers	a	Reading…
-Computers	a	This app shows only the Fonsos on this computer.
-Computers	b	A phone
-Computers	b	A phone e29442e6, Not connected [computers-1-device-e29442e61ad354e5cb0831e2e8359e8f]
-Computers	b	Added from another computer. It can’t use the vault until you allow it.
-Computers	b	Build box
-Computers	b	Build box, Linux · Not paired [computers-1-computer-02d449a31fbb267c8f352e9968a79e3e]
-Computers	b	Copy
-Computers	b	Copy ck account login --pair [computers-1-copy-missing/ck account login --pair]
-Computers	b	Copy ck setup [computers-1-copy-missing/ck setup]
-Computers	b	Hold to allow vault use
-Computers	b	Hold to allow vault use: phone [computers-1-vault-80b46baa117fd1cda07a7a0f1e07e5a5]
-Computers	b	If CortexKit is already set up there, run
-Computers	b	Is a computer missing? Run
-Computers	b	Linux · Not paired
-Computers	b	Office Mac
-Computers	b	Office Mac, macOS · Paired [computers-1-computer-9f72ea0cf49536e3c66c787f705186df]
-Computers	b	PHONES AND APPS · 2
-Computers	b	Phone · iOS · Waiting for it to connect [computers-1-device-summary-80b46baa117fd1cda07a7a0f1e07e5a5]
-Computers	b	REMOVED · 2
-Computers	b	Reading…
-Computers	b	Show removed computers [removed-computers]
-Computers	b	Studio PC
-Computers	b	Studio PC, Windows · Not paired [computers-1-computer-84126d0dd850199be29021aadbaee68c]
-Computers	b	This app shows only the Fonsos on This Mac.
-Computers	b	This app shows only the Fonsos on this computer.
-Computers	b	Windows · Not paired
-Computers	b	ck account login --pair
-Computers	b	ck setup
-Computers	b	e29442e6 · Not connected [computers-1-device-summary-e29442e61ad354e5cb0831e2e8359e8f]
-Computers	b	macOS · Paired
-Computers	b	on it.
-Computers	b	phone
-Computers	b	phone, Phone · iOS · Waiting for it to connect [computers-1-device-80b46baa117fd1cda07a7a0f1e07e5a5]
-Computers	d	2 separate changes
-Computers	d	3 separate changes
+Backup & Restore	a	Reading…	# The deadline line is replaced by the whole page, not by a result on that line.
+Backup & Restore	b	Backup & Restore [backup-heading]	# The title's layout box narrows for Pause backups; the letters stay in place.
+Backup & Restore	d	2 separate changes	# The only two changes are the deadline line and the answered page.
+Computers	a	Reading…	# One deadline line stands for both sheets and goes when their bodies are ready.
+Computers	d	2 separate changes	# The only two changes are the deadline line and the answered sheets.
 Details / About	a	—
 Details / About	c	No project	# Fleet identities have already answered to allow the dialog to open. The delayed Details reply does not supply the project.
 Memories	a	Reading…
@@ -64,8 +31,8 @@ Memories	b	Discuss changes to a walk that has already been announced before tell
 Memories	b	Engineering practice
 Memories	b	Engineering practice [mc-category-e:engineering-practice]
 Memories	b	Just now
-Memories	b	Keep to the photo album that was asked for, and leave nearby albums that look untidy as they are. Write down any other problem instead of quietly adding it to the day's work.
-Memories	b	Keep to the photo album that was asked for, and leave nearby albums that look untidy as they are. Write down any other problem instead of quietly adding it to the day's work. [mc-memory-21]
+Memories	b	Keep to the photo album that was asked for, and leave nearby albums that look untidy as they are. Write down any other problem instead of quietly adding it to the day’s work.
+Memories	b	Keep to the photo album that was asked for, and leave nearby albums that look untidy as they are. Write down any other problem instead of quietly adding it to the day’s work. [mc-memory-21]
 Memories	b	Likes a short, definite suggestion, especially when it says which walk or cake it is about and how much time it would take.
 Memories	b	Likes a short, definite suggestion, especially when it says which walk or cake it is about and how much time it would take. [mc-memory-24]
 Memories	b	Preferences

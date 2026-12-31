@@ -434,7 +434,9 @@ fn items(s: &App, which: impl Which) -> Vec<Item> {
     } else {
         held.packages.is_some()
     };
-    if servers_only && !read && s.data.connections.failed {
+    if servers_only && !read && s.data.connections.damage.is_some() {
+        return Vec::new();
+    } else if servers_only && !read && s.data.connections.failed {
         items.push(Item::Note(rules::CONNECTIONS_OFFLINE.into()));
     } else if !read && (servers_only || held.list != Reading::Failed) {
         items.push(Item::Note(rules::READING.into()));
@@ -535,6 +537,15 @@ pub(super) fn opening_ready(s: &App, window: WindowId) -> bool {
             && (held.installed.is_some() || held.installed_check.state == CheckState::Failed))
 }
 
+pub(super) fn local_damage(s: &App, which: impl Which) -> bool {
+    own(s, which).chip == Chip::McpServers
+        && s.data
+            .connections
+            .damage
+            .as_ref()
+            .is_some_and(alfonso_core::wire::DamagedRead::is_local)
+}
+
 pub fn pane(s: &InWindow, pane: u64) -> Option<Drawn> {
     if let Some(waiting) = super::first_picture::pane_body(s, pane, Component::Catalog, None) {
         return Some(frame(s, pane, waiting, None, None));
@@ -553,32 +564,48 @@ pub fn pane(s: &InWindow, pane: u64) -> Option<Drawn> {
         [2. * GUTTER, 12. + 8. + others * ROW_ESTIMATE],
     );
     let count = count(&items);
-    let body = viewport(pane, list_key(pane)).child(
-        col()
+    let damage = (own(s, window).chip == Chip::McpServers)
+        .then_some(s.data.connections.damage.as_ref())
+        .flatten();
+    let list = col()
+        .w_full()
+        .px(GUTTER)
+        .pb(S12)
+        .growth(GrowthSpec::default())
+        .virtual_rows(
+            items.len(),
+            ROW_ESTIMATE,
+            move |_: &App, i| slot_key(pane, &keys[i]).into(),
+            move |s: &App, i| {
+                // The virtual list builds only the visible rows, with access to the app.
+                let s = &InWindow::new(s, window);
+                col().w_full().pb(S8).child(item(s, pane, &items[i], room))
+            },
+        )
+        .virtual_rows_version((
+            Shown::version(&s.data.cloud_catalog),
+            Shown::version(&s.data.persona_list),
+            Shown::version(&s.data.profile),
+            Shown::version(&s.window().panes.catalog),
+            // A plugin's row says how its connection is.
+            Shown::version(&s.data.connections),
+            Shown::version(&s.data.connection_tools),
+        ));
+    let content = match damage {
+        Some(damage) => col()
             .w_full()
-            .px(GUTTER)
-            .pb(S12)
-            .growth(GrowthSpec::default())
-            .virtual_rows(
-                items.len(),
-                ROW_ESTIMATE,
-                move |_: &App, i| slot_key(pane, &keys[i]).into(),
-                move |s: &App, i| {
-                    // Rune builds the rows in sight later, handing each the app.
-                    let s = &InWindow::new(s, window);
-                    col().w_full().pb(S8).child(item(s, pane, &items[i], room))
-                },
-            )
-            .virtual_rows_version((
-                Shown::version(&s.data.cloud_catalog),
-                Shown::version(&s.data.persona_list),
-                Shown::version(&s.data.profile),
-                Shown::version(&s.window().panes.catalog),
-                // A plugin's row says how its connection is.
-                Shown::version(&s.data.connections),
-                Shown::version(&s.data.connection_tools),
-            )),
-    );
+            .min_w(0.)
+            .child(super::damaged_notice(
+                s,
+                pane,
+                "Catalog",
+                damage,
+                s.data.connections.overview.is_some(),
+            ))
+            .child(list),
+        None => list,
+    };
+    let body = viewport(pane, list_key(pane)).child(content);
     let action = personas::new_persona(s, pane)
         .or_else(|| installs_servers(s, window).then(|| add_server(s, pane)));
     Some(frame(s, pane, body, count, action))
@@ -1596,6 +1623,12 @@ pub(crate) fn tab(s: &mut App, back: bool, tx: &mut Tx) -> Option<bool> {
         .get(window)
         .focused_pane
         .and_then(|pane| panes.iter().position(|(id, _)| *id == pane))?;
+    if Some(current) == list
+        && !back
+        && super::damaged_tab(s, Component::Catalog, panes[current].0, tx)
+    {
+        return Some(true);
+    }
     if Some(current) == list && personas::row_tab(s, panes[current].0, back, tx) {
         return Some(true);
     }

@@ -55,13 +55,13 @@ impl fmt::Display for LinkError {
             }
             Self::Refused { message, .. } => write!(f, "The other computer refused: {message}"),
             Self::TimedOut | Self::NotSent { timed_out: true } => {
-                f.write_str("The other computer didn't answer in time.")
+                f.write_str("The other computer didn’t answer in time.")
             }
             Self::AnswerGone => {
                 f.write_str("The change ran on the other computer, but its answer is missing.")
             }
             Self::CannotBeReached | Self::NotSent { timed_out: false } => {
-                f.write_str("The other computer can't be reached.")
+                f.write_str("The other computer can’t be reached.")
             }
             Self::NotSentRestoring => f.write_str("The other computer is being restored."),
             Self::AppTooOld => f.write_str("This app is too old to connect to the other computer."),

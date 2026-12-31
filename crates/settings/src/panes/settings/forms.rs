@@ -371,7 +371,7 @@ mod tests {
             for position in [Position::TopLevel, Position::Row] {
                 assert_eq!(
                     form(&setting, position),
-                    Form::ReadOnly("This setting can't be changed here yet.")
+                    Form::ReadOnly("This setting can’t be changed here yet.")
                 );
             }
         }
@@ -414,7 +414,7 @@ mod tests {
         ] {
             assert_eq!(
                 form(&field(schema), Position::TopLevel),
-                Form::ReadOnly("This setting can't be changed here yet.")
+                Form::ReadOnly("This setting can’t be changed here yet.")
             );
         }
     }

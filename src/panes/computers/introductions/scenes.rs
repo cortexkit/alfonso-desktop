@@ -45,6 +45,7 @@ pub(crate) const SCENES: &[crate::Scene] = &[
         ));
     }),
     ("computers-introduce-row", row),
+    ("computers-own-app-counts", own_app_counts),
     ("computers-introduce-unpair", unpairing),
     ("computers-introduce-removed", removed),
     ("computers-introduce-long", |s| long(s, false)),
@@ -184,6 +185,17 @@ fn unpaired(count: usize) -> Vec<MissingLink> {
     .collect()
 }
 
+/// The row of a computer whose own Alfonso signs for this one, too.
+fn own_app_counts(s: &mut App) {
+    let mut devices = everyone();
+    devices[0].own_app_counts = true;
+    if let Some(pairing) = &mut devices[0].remote_pairing {
+        pairing.confirm_classes.push("app".into());
+    }
+    stage(s, false, devices, Vec::new(), &[]);
+    open(s, LAPTOP);
+}
+
 /// One line of each kind.
 fn every_kind() -> Vec<MissingLink> {
     let waiting = |left: &str, right: &str, on: &str, what| MissingLink {
@@ -240,6 +252,7 @@ fn code(s: &mut App, has_others: bool) {
             code: "482 913".into(),
             confirm_by: now + 118_000,
             peer_confirmed: false,
+            takes_place_of: None,
         };
         session.also_pairs = has_others.then(|| {
             [(SERVER, "server"), (MINI, "mini")]

@@ -14,6 +14,14 @@ pub(crate) const SCENES: &[crate::Scene] = &[
     ("computers-shared-permissions-paused", |s| {
         scene(s, false, false)
     }),
+    ("computers-shared-permissions-app-only", |s| {
+        scene(s, false, false);
+        crate::source::verification_words::pictured(&mut s.data, "app_only");
+    }),
+    ("computers-shared-permissions-prompt", |s| {
+        scene(s, false, false);
+        crate::source::verification_words::pictured(&mut s.data, "prompt");
+    }),
     ("computers-shared-permissions-allowed", |s| {
         scene(s, true, false)
     }),
@@ -29,7 +37,7 @@ pub(super) fn catalog(data: &mut Data, supported: bool) {
         json!([])
     };
     let catalog = serde_json::from_value(json!({"generation":1,"modules":[{
-        "module_id":"callosum", "ready":true, "control_ops":[], "roles":[{"role":"management_surface", "operations":operations, "config_schema":{}, "observability":[], "identity_scope":[]}]
+        "module_id":"callosum", "ready":true, "control_ops":[], "confirm_operations":["callosum.shared_permissions_use"], "roles":[{"role":"management_surface", "operations":operations, "config_schema":{}, "observability":[], "identity_scope":[]}]
     }]})).unwrap();
     data.sign_ins_transport_epoch = Some(3);
     data.apply_module_names(ModuleNames::from_catalog(&catalog));
@@ -40,7 +48,7 @@ pub(super) fn health(data: &mut Data, module: &str, code: &str, probe: u64) {
     // Keep the recorded health entry's shape and prose so only the structured
     // reason can make the card appear.
     let vectors: Value = serde_json::from_str(include_str!(
-        "../../../../fixtures/start-anew-v1-pretag/cases.json"
+        "../../../../fixtures/start-anew-v2/cases.json"
     ))
     .unwrap();
     let mut report = vectors["cases"][0]["health"].clone();

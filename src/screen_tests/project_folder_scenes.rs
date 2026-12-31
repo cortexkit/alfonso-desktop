@@ -153,8 +153,8 @@ const STATES: &[(&str, &[&str])] = &[
     (
         "projects-folder-github-refused",
         &[
-            "Couldn't connect",
-            "Sign in to CortexKit first. GitHub's messages come to your account.",
+            "Couldn’t connect",
+            "Sign in to CortexKit first. GitHub’s messages come to your account.",
         ],
     ),
     ("projects-folder-github-already", &["studio-labs/garden"]),
@@ -201,7 +201,7 @@ fn connect_github_new_project_keeps_the_legacy_empty_vault_until_its_state_is_kn
     let button = rect_of(&rt, "projects-button-github-connect").unwrap();
     let note = top_of(
         &rt,
-        "Issues, comments and pull requests pass through CortexKit's server.",
+        "Issues, comments and pull requests pass through CortexKit’s server.",
     )
     .unwrap();
     assert!(title < button[1] && button[1] < note);
@@ -224,8 +224,8 @@ fn connect_github_project_notice_is_between_folders_and_kind_and_goes_when_watch
     use alfonso_core::wire::connections::coverage::Coverage;
 
     let mut rt = drawn("projects-github-choose", (1440., 900.));
-    let line = "Your Fonsos don't hear about issues and pull requests here yet.";
-    let server = "Issues, comments and pull requests pass through CortexKit's server.";
+    let line = "Your Fonsos don’t hear about issues and pull requests here yet.";
+    let server = "Issues, comments and pull requests pass through CortexKit’s server.";
     let choose = "projects-button-github-choose-repositories";
     let connect = "projects-button-github-connect";
     let folders = top_of(&rt, "~/Work/Projects/slip-printer").unwrap();
@@ -254,76 +254,17 @@ fn connect_github_project_notice_is_between_folders_and_kind_and_goes_when_watch
     assert!(rect_of(&rt, connect).is_none());
 }
 
-/// What the button writes stands below what the person has in the box, once
-/// however often it is pressed, and the person sends it themselves.
+/// A project whose repository's news arrives needs nothing from the person, so
+/// its page is silent there. What to ask a Fonso for stands with the GitHub
+/// connection in Sign-ins & keys.
 #[test]
-fn connect_github_what_to_ask_for_goes_into_the_heads_message_box_and_is_never_sent() {
-    use alfonso_core::wire::connections::coverage::{Coverage, Reason};
-
-    let line = "A Fonso reads new issues and pull requests once you ask it to, for example: “Watch our GitHub repository.”";
-    let button = "projects-button-github-watch-in-chat";
-    let mut rt = drawn("projects-github-watch", (1440., 900.));
-    let head = rt
-        .state
-        .model
-        .agents
-        .iter()
-        .find(|agent| agent.name == "Clio")
-        .expect("the project's head")
-        .id
-        .clone();
-    let folders = top_of(&rt, "~/Work/Projects/slip-printer").unwrap();
-    let kind = top_of(&rt, "Kind").unwrap();
-    let said = top_of(&rt, line).unwrap();
-    assert!(folders < said && said < kind);
-
-    // It says so only where asking is all that is left to do.
-    for coverage in [Coverage::Unknown, Coverage::NotCovered(Reason::NotChosen)] {
-        rt.update(|s, _| {
-            let held = &mut s.data.github_connection.coverage;
-            held.insert("ada-example/bakery-orders".into(), coverage.clone().into());
-        });
-        settle(&mut rt, 8);
-        assert!(!shows(&rt, line), "{coverage:?}");
-        assert!(rect_of(&rt, button).is_none(), "{coverage:?}");
-    }
-    rt.update(|s, _| {
-        let held = &mut s.data.github_connection.coverage;
-        held.insert("ada-example/bakery-orders".into(), Coverage::Covered.into());
-    });
-    settle(&mut rt, 8);
-
-    let draft = |rt: &Runtime<App>| {
-        rt.state
-            .composer(&head)
-            .map(|chat| chat.draft.text.clone())
-            .unwrap_or_default()
-    };
-    let _ = crate::gate::take_authorized();
-    let press = |rt: &mut Runtime<App>| {
-        let at = rect_of(rt, button).expect("the button");
-        click(rt, at);
-        settle(rt, 8);
-    };
-    press(&mut rt);
-    assert_eq!(draft(&rt), "Watch our GitHub repository.");
-    let field = labelled(&rt, "Message Clio").expect("the head's message box is in sight");
-
-    // Words of the person's own stay above it.
-    click(&mut rt, field);
-    rt.update(|s, tx| {
-        let window = tx.window_key();
-        *s.chat_draft_field(window, &head, None) = rune::TextEdit::new("Good morning");
-        s.keep_chat_draft(window, &head);
-    });
-    for _ in 0..2 {
-        rt.update(|s, _| s.show_view_keyed("Projects & Workspaces"));
-        settle(&mut rt, 8);
-        press(&mut rt);
-        assert_eq!(draft(&rt), "Good morning\nWatch our GitHub repository.");
-    }
-    // Whatever is sent passes the gate, and nothing asked it.
-    assert!(crate::gate::take_authorized().is_empty());
+fn connect_github_a_watched_repository_leaves_nothing_on_the_projects_page() {
+    let rt = drawn("projects-github-watch", (1440., 900.));
+    assert!(top_of(&rt, "~/Work/Projects/slip-printer").is_some());
+    assert!(!shows(
+        &rt,
+        alfonso_core::sign_ins::connect_github::ASK_TO_WATCH
+    ));
 }
 
 #[test]

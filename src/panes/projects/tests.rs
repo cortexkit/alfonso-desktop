@@ -710,7 +710,7 @@ fn projects_workspace_assignment_failure_retries_only_the_frozen_remaining_steps
     until(&mut rt, |rt| {
         top_of(
             rt,
-            "planner was added, but workspace Garden wasn't created.",
+            "planner was added, but workspace Garden wasn’t created.",
         )
         .is_some()
     });
@@ -841,7 +841,7 @@ fn projects_workspace_fresh_list_failure_disables_submit_and_offers_read_again()
     workspace_form(&mut rt, false);
     let book = &rt.state.panes.projects;
     assert!(!book.form.as_ref().unwrap().ready(&rt.state));
-    assert!(top_of(&rt, "The list of projects can't be read right now.").is_some());
+    assert!(top_of(&rt, "The list of projects can’t be read right now.").is_some());
     press(&mut rt, "projects-button-add");
     assert!(calls.writes().is_empty());
     press(&mut rt, "projects-button-read-again");

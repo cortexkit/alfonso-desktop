@@ -17,12 +17,15 @@
 //! (`results`).
 
 use alfonso_core::{
-    panes::projects::removal::editor::{
-        Answered, CHECKING_CHANGES, Choice, Completed, Computer, Confirm, Confirmation, Control,
-        Draw, Editor, Footer, Opening, Read, Records, Row, Section, SendTicket, Shown, Ticket,
-        Toggle, Write,
+    panes::projects::removal::{
+        VERIFY,
+        editor::{
+            Answered, CHECKING_CHANGES, Choice, Completed, Confirm, Confirmation, Control, Draw,
+            Editor, Footer, Opening, Read, Records, Row, Section, SendTicket, Shown, Ticket,
+            Toggle, Write,
+        },
     },
-    wire::projects::removal::{Registration, review::GroupId},
+    wire::projects::removal::Registration,
 };
 use rune::{Cursor, El, Tx, col, el, row, text};
 use subc_client_rs::CallError;
@@ -39,7 +42,7 @@ use crate::{
 };
 
 /// The review's preferred width. A narrow window narrows it.
-pub(super) const WIDTH: f32 = 580.;
+pub(super) const WIDTH: f32 = 520.;
 /// How far in from a checkbox's edge the rule under a computer's chats
 /// stands: through the middle of the checkboxes above it.
 const RULE_INSET: f32 = MARK / 2.;
@@ -51,15 +54,11 @@ pub(crate) const LIST_ONLY: &str = "removal-review-list-only";
 pub(crate) const TRY_REVIEW: &str = "removal-review-try-again";
 pub(crate) const STOP_CLOSE: &str = "removal-review-stop-close";
 pub(crate) const DETAILS: &str = "removal-review-details";
-/// The count of checked groups beside the buttons.
-pub(crate) const COUNT: &str = "removal-review-count";
 
 const TITLE_WORDS: &str = "Remove project";
 const ALSO_DELETE: &str = "Also delete";
-const ONLY_CHECKED: &str =
-    "Only checked items will be deleted, and only after removal. You can’t undo a deletion.";
-const CHATS_CHANGE: &str = "If a chat changes before deletion, the chat and its records stay.";
-const ASKS: &str = "This computer asks you to verify it\u{2019}s you.";
+const ONLY_CHECKED: &str = "Only what you check is deleted. You can’t undo it.";
+const WHAT_STAYS: &str = "What its chats cost, your answers to its Fonsos’ questions, and their boards. A chat that changes before it’s deleted stays, too.";
 const SENDING: &str = "Waiting for you to verify it\u{2019}s you…";
 
 /// Where the review's requests go: the host's connection, or a test's
@@ -82,9 +81,6 @@ pub struct Hosted {
     pick: Pick,
     /// The Projects pane the review was opened from.
     pane: u64,
-    /// Each computer with the project's folders, by machine id, and how
-    /// many it has, from the registration's preview.
-    folders: Vec<(String, u64)>,
     /// The latest time the host passed in. Every draw and press uses it.
     now_ms: u64,
     port: Box<dyn Port>,
@@ -115,18 +111,10 @@ impl Hosted {
                 Pick::Workspace(workspace.workspace_id.clone())
             }
         };
-        let folders = opening
-            .plan
-            .computers
-            .iter()
-            .filter(|pc| pc.folders > 0)
-            .map(|pc| (pc.machine_id.clone(), pc.folders))
-            .collect();
         let mut hosted = Self {
             editor: Editor::open(opening),
             pick,
             pane,
-            folders,
             now_ms,
             port,
             live: None,
@@ -239,16 +227,15 @@ impl Hosted {
             Shown::Removed(results) => super::results::draw(s, results),
             Shown::Review {
                 registration,
-                computers,
                 sections,
                 footer,
                 confirmation,
+                ..
             } => self.review(
                 s,
                 &draw,
                 Review {
                     registration,
-                    computers,
                     sections,
                     footer,
                     confirmation,
@@ -302,28 +289,12 @@ impl Hosted {
         let p = &s.palette;
         let mut head = Head::new(s, TITLE_WORDS);
         head.subtitle = Some(draw.title.clone());
-        let mut body = col().padding(S16).w_full().min_w(0.).gap(S12);
-        for line in review.registration {
-            body = body.child(plain(line, BODY, p.ink));
-        }
-        let folders: Vec<El> = self
-            .folders
-            .iter()
-            .filter_map(|(id, count)| {
-                // Every computer with folders is a member, so it has a label.
-                let computer = review.computers.iter().find(|c| &c.id == id)?;
-                let folders = super::super::draw::number(*count as usize, "folder", "folders");
-                Some(plain(
-                    &format!("{} · {folders}", computer.label),
-                    TITLE,
-                    p.ink,
-                ))
-            })
-            .collect();
-        if !folders.is_empty() {
-            body = body.child(col().w_full().min_w(0.).gap(S6).children(folders));
-        }
-        body = body.child(plain(ASKS, TEXT, p.ink_2));
+        let mut body = col()
+            .padding(S16)
+            .w_full()
+            .min_w(0.)
+            .gap(S16 + S4)
+            .child(consequences(s, review.registration, None));
         if review
             .sections
             .iter()
@@ -331,24 +302,31 @@ impl Hosted {
         {
             body = body.child(choices(s, draw, review.sections));
         }
-        match review.confirmation {
-            Confirmation::Counting => {}
-            Confirmation::Checking(words) => body = body.child(plain(words, TEXT, p.ink_2)),
-            // Keeps the line's place, so that nothing moves with each box.
-            Confirmation::Ready { .. } => {
-                body = body.child(
-                    plain("\u{a0}", TEXT, p.ink_2)
-                        .key("removal-review-ready")
-                        .a11y_hidden(),
-                );
-            }
+        if let Confirmation::Checking(words) = review.confirmation {
+            body = body.child(plain(words, TEXT, p.ink_2));
+        }
+        if review
+            .sections
+            .iter()
+            .flat_map(|s| &s.rows)
+            .any(|row| match row {
+                Row::Choice(_) => true,
+                Row::Records(Records::Counted { choices, .. }) => !choices.is_empty(),
+                _ => false,
+            })
+        {
+            body = body.child(
+                col()
+                    .w_full()
+                    .min_w(0.)
+                    .gap(S2)
+                    .child(plain("What stays", HEADING, p.ink).role("heading"))
+                    .child(plain(WHAT_STAYS, TEXT, p.ink_2)),
+            );
         }
         let mut foot = Foot::new([]);
         foot.hide_escape_hint();
         foot.cancel = true;
-        foot.note = Some(review.footer.text.clone());
-        foot.note_ink = Some(p.ink_2);
-        foot.note_key = Some(COUNT);
         foot.actions
             .push(button(s, CLOSE, "Cancel", dialog::close_pressed));
         foot.actions.push(remove(s, draw, CONFIRM, review.footer));
@@ -370,7 +348,6 @@ impl Hosted {
 /// The parts of the editor's review model, borrowed from one draw.
 struct Review<'a> {
     registration: &'a [String],
-    computers: &'a [Computer],
     sections: &'a [Section],
     footer: &'a Footer,
     confirmation: &'a Confirmation,
@@ -587,10 +564,18 @@ pub(super) fn button(
 /// of exactly the choices shown matched them. Its parent is keyed by the
 /// draw's revision, so a press begun before any change lands nowhere.
 fn remove(s: &App, draw: &Draw, key: &'static str, footer: &Footer) -> FootAction {
-    red(s, draw, key, footer.button, footer.enabled)
+    let spoken = format!("{}. {}. {VERIFY}", footer.button, footer.text);
+    red(s, draw, key, footer.button, Some(spoken), footer.enabled)
 }
 
-fn red(s: &App, draw: &Draw, key: &'static str, words: &str, enabled: bool) -> FootAction {
+fn red(
+    s: &App,
+    draw: &Draw,
+    key: &'static str,
+    words: &str,
+    spoken: Option<String>,
+    enabled: bool,
+) -> FootAction {
     let press = Confirm {
         opening: draw.opening,
         revision: draw.revision,
@@ -602,6 +587,11 @@ fn red(s: &App, draw: &Draw, key: &'static str, words: &str, enabled: bool) -> F
     };
     foot_action(s, key, words, weight)
         .bind(|button| {
+            let button = if let Some(spoken) = spoken {
+                button.label(spoken)
+            } else {
+                button
+            };
             if enabled {
                 button
                     .cursor(Cursor::Pointer)
@@ -633,7 +623,7 @@ fn stop(s: &InWindow, draw: &Draw, words: &str, reading: bool, retry: Option<&st
         dialog::close_pressed,
     ));
     if let Some(retry) = retry {
-        foot.actions.push(red(s, draw, RETRY, retry, true));
+        foot.actions.push(red(s, draw, RETRY, retry, None, true));
     }
     stop_frame(s, &draw.title, words, foot, true)
 }
@@ -702,31 +692,18 @@ fn stop_body(s: &App, title: &str, notice: El) -> El {
 /// no heading.
 fn choices(s: &InWindow, draw: &Draw, sections: &[Section]) -> El {
     let p = &s.palette;
-    let chats = sections.iter().flat_map(|s| &s.rows).any(|row| {
-        matches!(
-            row,
-            Row::Choice(Choice {
-                control: Control::Group {
-                    group: GroupId::QuickSessions | GroupId::WorkerChats,
-                    ..
-                },
-                ..
-            })
-        )
-    });
     col()
         .key("removal-review-choices")
         .w_full()
         .min_w(0.)
         .gap(S12)
-        .pt(S4)
         .child(
             col()
                 .w_full()
                 .min_w(0.)
-                .gap(S4)
+                .gap(S2)
                 .child(plain(ALSO_DELETE, HEADING, p.ink).role("heading"))
-                .child(plain(ONLY_CHECKED, BODY, p.ink_2)),
+                .child(plain(ONLY_CHECKED, TEXT, p.ink_2)),
         )
         .children(
             sections
@@ -748,7 +725,6 @@ fn choices(s: &InWindow, draw: &Draw, sections: &[Section]) -> El {
                         )
                 }),
         )
-        .children(chats.then(|| plain(CHATS_CHANGE, TEXT, p.ink_2)))
 }
 
 fn draw_row(s: &InWindow, draw: &Draw, section: usize, heading: &str, shown: &Row) -> El {
@@ -849,4 +825,23 @@ pub(super) fn plain(words: &str, font: rune::TextStyle, ink: rune::Color) -> El 
         .color(ink)
         .min_w(0.)
         .wrap_anywhere()
+}
+
+/// Lead with where the project is removed, keeping the other effects together.
+pub(super) fn consequences(s: &App, lines: &[String], left_behind: Option<String>) -> El {
+    let (lead, effects) = lines
+        .split_first()
+        .expect("a project removal always names its scope");
+    let quiet = effects
+        .iter()
+        .map(String::as_str)
+        .chain(left_behind.as_deref())
+        .collect::<Vec<_>>()
+        .join(" ");
+    col()
+        .w_full()
+        .min_w(0.)
+        .gap(S6)
+        .child(plain(lead, BODY, s.palette.ink))
+        .children((!quiet.is_empty()).then(|| plain(&quiet, TEXT, s.palette.ink_2)))
 }

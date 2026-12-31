@@ -699,7 +699,7 @@ impl Session {
                     {
                         return Some(Action::Waiting {
                             line: "Waiting for you to verify it\u{2019}s you.",
-                            quiet: "If you don't see the prompt, look for it behind this window.",
+                            quiet: "If you don’t see the prompt, look for it behind this window.",
                             cancel: run.can_cancel().then_some(CANCEL),
                         });
                     }

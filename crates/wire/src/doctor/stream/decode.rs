@@ -241,6 +241,47 @@ fn finding(mut fields: Fields, unreadable: &mut Vec<&'static str>) -> serde_json
         "finding.next",
         unreadable,
     );
+    let before_advice = unreadable.len();
+    let detail = degraded(
+        fields.optional::<String>("detail").and_then(|detail| {
+            if detail
+                .as_ref()
+                .is_some_and(|text| text.chars().count() > 1_000)
+            {
+                return Err(invalid("detail has more than 1,000 characters"));
+            }
+            Ok(detail)
+        }),
+        "finding.detail",
+        unreadable,
+    )
+    .flatten();
+    let mut commands = degraded(
+        fields
+            .optional::<Vec<String>>("commands")
+            .and_then(|commands| {
+                if commands
+                    .as_ref()
+                    .is_some_and(|steps| !(1..=4).contains(&steps.len()))
+                {
+                    return Err(invalid("commands needs one to four strings"));
+                }
+                Ok(commands)
+            }),
+        "finding.commands",
+        unreadable,
+    )
+    .flatten();
+    if unreadable.len() != before_advice {
+        crate::log_line!(
+            "doctor: omitted unreadable finding members: {:?}",
+            &unreadable[before_advice..]
+        );
+    }
+    // Keep the labelled advice when a command was sent in both places.
+    if let (Some(commands), Some(next)) = (&mut commands, &next) {
+        commands.retain(|step| !next.iter().any(|advice| advice.command == *step));
+    }
     let fix = fields.decode_member::<WithFix>("fix").and_then(|value| {
         if value.fix.as_ref().is_some_and(|fix| !fix.is_complete()) {
             Err(invalid("fix needs a SHA-256 digest and steps"))
@@ -268,6 +309,8 @@ fn finding(mut fields: Fields, unreadable: &mut Vec<&'static str>) -> serde_json
         section,
         severity,
         sentence,
+        detail,
+        commands,
         next,
         fix,
         explains_from,

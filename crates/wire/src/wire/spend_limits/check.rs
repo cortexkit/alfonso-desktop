@@ -174,7 +174,7 @@ fn kind(
         _ => match media::word(members, "mode")? {
             "ask" => CheckMode::Ask,
             "limit" => CheckMode::Limit,
-            _ => return Err("a mode this app doesn't know".into()),
+            _ => return Err("a mode this app doesn’t know".into()),
         },
     };
     let rule_id = media::id(members, "rule_id")?;
@@ -280,7 +280,7 @@ fn ordinary_scope(members: &Map<String, Value>) -> Result<OrdinaryScope, String>
         ("alfonso", Some(id)) => Ok(OrdinaryScope::Alfonso(id)),
         ("project", Some(id)) => Ok(OrdinaryScope::Project(id)),
         ("sign_in", Some(id)) => Ok(OrdinaryScope::SignIn(id)),
-        _ => Err("a scope this app doesn't know".into()),
+        _ => Err("a scope this app doesn’t know".into()),
     }
 }
 
@@ -396,7 +396,7 @@ pub fn media_check_reply(
     for (at, (word, value)) in answers.iter().enumerate() {
         let Some(which) = MediaKind::of(word) else {
             unreadable.push(format!(
-                "cannot read media answer {at}: a kind this app doesn't know"
+                "cannot read media answer {at}: a kind this app doesn’t know"
             ));
             dropped_kinds += 1;
             continue;

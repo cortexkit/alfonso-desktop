@@ -19,7 +19,7 @@ use crate::state::App;
 
 pub(crate) const ASSISTANT: &str = "@cortexkit/persona-assistant";
 const NAME: &str = "local:persona-meal-planner";
-const SUMMARY: &str = "Plans the week's meals and writes the shopping list.";
+const SUMMARY: &str = "Plans the week’s meals and writes the shopping list.";
 
 /// What the service says of Meal planner's newest version.
 #[derive(Clone, Copy)]

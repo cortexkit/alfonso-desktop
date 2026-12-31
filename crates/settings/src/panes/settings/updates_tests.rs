@@ -292,7 +292,7 @@ fn a_restart_and_updates_show_together_with_notes_only_where_there_are_notes() {
                     Finish::Unknown,
                 ),
             ],
-            skipped: Vec::new(),
+            ..Computer::default()
         }),
         Section::Known(Vec::new()),
     );
@@ -396,6 +396,7 @@ fn skipped_software_shows_apart_without_actions_and_never_as_up_to_date() {
                     "Some parts will stay as they are because their versions are unknown.",
                 ),
             ],
+            ..Computer::default()
         }),
         Section::Known(Vec::new()),
     );

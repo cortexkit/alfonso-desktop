@@ -22,6 +22,7 @@ pub mod everywhere;
 pub mod history;
 mod last_read;
 mod linked;
+pub mod unpaired;
 pub use linked::filter;
 mod mail;
 pub use mail::Connections;
@@ -614,6 +615,9 @@ pub struct List {
     /// module whose permissions couldn't be read now: that they aren't shown,
     /// or when those shown were read.
     pub missing: Vec<String>,
+    /// At least one computer didn't list all of its modules. Even a search
+    /// with no matches can't say that nothing fits yet.
+    pub catalog_incomplete: bool,
     /// The permissions not held by workers, grouped by holder.
     pub given: Vec<HolderGroup>,
     /// The fold for agents' own workers, if any hold permissions.
@@ -633,6 +637,7 @@ impl List {
             confirm: None,
             saved: Vec::new(),
             missing: Vec::new(),
+            catalog_incomplete: false,
             given: Vec::new(),
             workers: None,
             empty: None,
@@ -806,9 +811,13 @@ pub fn view(
 }
 
 /// The number of permissions the Fonso's page would list with the workers
-/// unfolded. No inventory is not an empty inventory.
+/// unfolded. No inventory, or one missing modules, has no count yet.
 pub fn count_for(held: &Permissions, alfonso: &str) -> Option<usize> {
-    let (given, workers) = sections(held.inventory.as_ref()?, Some(alfonso));
+    let inventory = held
+        .inventory
+        .as_ref()
+        .filter(|inventory| !inventory.catalog_incomplete)?;
+    let (given, workers) = sections(inventory, Some(alfonso));
     Some(
         given
             .iter()
@@ -921,21 +930,22 @@ pub fn view_of(
                                 there: None,
                                 // A shared row is removed per computer,
                                 // never by this single-target button.
-                                revoke: (status.is_none() && grant.ordinary()).then(|| {
-                                    RevokeControl {
-                                        label: if installed_module_denial(grant)
-                                            || grant.removal_note.is_some()
-                                            || grant.ends_with_row.is_some()
-                                            || !grant.dependents.is_empty()
-                                        {
-                                            "Revoke…"
-                                        } else if grant.effect == Effect::Deny {
-                                            "Remove"
-                                        } else {
-                                            "Revoke"
-                                        },
-                                        grant: grant.clone(),
-                                    }
+                                revoke: (status.is_none()
+                                    && grant.ordinary()
+                                    && !inventory.module_omitted(&grant.module))
+                                .then(|| RevokeControl {
+                                    label: if installed_module_denial(grant)
+                                        || grant.removal_note.is_some()
+                                        || grant.ends_with_row.is_some()
+                                        || !grant.dependents.is_empty()
+                                    {
+                                        "Revoke…"
+                                    } else if grant.effect == Effect::Deny {
+                                        "Remove"
+                                    } else {
+                                        "Revoke"
+                                    },
+                                    grant: grant.clone(),
                                 }),
                                 status,
                             };
@@ -993,10 +1003,9 @@ pub fn view_of(
     // A module that couldn't be read may hold this Alfonso's permissions
     // too, so it is named in a group as well.
     let missing =
-        inventory
-            .incomplete
-            .then(|| LEFT_OUT.to_owned())
+        catalog_line(held, shown.computer, now)
             .into_iter()
+            .chain(inventory.incomplete.then(|| LEFT_OUT.to_owned()))
             .chain(inventory.missing.iter().filter_map(|missing| {
                 last_read::missing_line(missing, inventory, bare, now, &shown)
             }))
@@ -1006,14 +1015,32 @@ pub fn view_of(
         confirm: None,
         saved,
         missing,
+        catalog_incomplete: inventory.catalog_incomplete,
         given,
         workers,
-        empty: (bare && inventory.missing.is_empty() && !inventory.incomplete).then(no_permissions),
+        empty: (bare
+            && inventory.missing.is_empty()
+            && !inventory.incomplete
+            && !inventory.catalog_incomplete)
+            .then(no_permissions),
         stale: held
             .failed
             .is_some()
             .then_some("Showing the permissions as last read. The latest read failed."),
     }))
+}
+
+fn catalog_line(held: &Permissions, name: Option<&str>, now: i64) -> Option<String> {
+    let since = held.catalog_since()?;
+    let name = name.unwrap_or("This computer");
+    let state = if now.saturating_sub(since) >= 5 * 60_000 {
+        "hasn’t started everything yet"
+    } else {
+        "is still starting"
+    };
+    Some(format!(
+        "{name} {state}, so some of its permissions may be missing here."
+    ))
 }
 
 /// What the page says when it lists nothing.

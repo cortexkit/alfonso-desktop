@@ -31,6 +31,7 @@ pub(super) static NONE: Areas = NOTHING;
 const BACKUP: AreaPane = AreaPane {
     component: Component::Backup,
     draw: |_, _| None,
+    opening_ready: None,
     key: |_, _, _, _| false,
     hints: |_| Hints::default(),
     stops: |_, _| Vec::new(),

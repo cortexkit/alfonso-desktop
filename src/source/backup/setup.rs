@@ -358,7 +358,8 @@ pub(super) fn read(
         // The rest of this computer's overview is as new as its setup.
         Ok(overview) if computer.is_none() => {
             held.overview_failure = None;
-            replace(&mut held.overview, overview) || changed
+            let healed = held.overview_damage.take().is_some();
+            replace(&mut held.overview, overview) || changed || healed
         }
         _ => changed,
     }

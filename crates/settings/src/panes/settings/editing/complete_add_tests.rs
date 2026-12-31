@@ -222,7 +222,7 @@ fn names_are_kept_as_typed_and_refused_with_the_existing_words() {
         json!({"m": {"key-inherited": "v"}}),
     );
     let mut form = state.draft_forms(&key).unwrap();
-    let rule = "This setting doesn't take that name. Names look like key-inherited.";
+    let rule = "This setting doesn’t take that name. Names look like key-inherited.";
     for (name, why, words) in [
         ("", AddRefusal::Empty, "Type a name."),
         (" \t ", AddRefusal::Empty, "Type a name."),
@@ -767,7 +767,7 @@ fn a_field_this_level_cannot_set_declines_the_add() {
     let why = Refused::Declined(None);
     assert_eq!(
         why.reason("").as_deref(),
-        Some("This item can't be added at this level.")
+        Some("This item can’t be added at this level.")
     );
     refused(
         &mut form,

@@ -6,7 +6,7 @@ use alfonso_core::panes::doctor::fix::{Action, Back, OUTCOMES_HEADING, Outcome, 
 use alfonso_core::panes::doctor::{
     Body, Card, Fold, FoldRow, GroupRow, Mark, Notice, REPORT, Results, Row,
 };
-use alfonso_core::spoken;
+use alfonso_core::{spoken, visible_text};
 use rune::{
     Color, Cursor, El, GrowthSpec, Mods, Phase, PhysicalInput, ScrollSpec, TextStyle, col, el, row,
     text,
@@ -23,6 +23,9 @@ use crate::ui::scale::{
     CONTROL_REGULAR, CONTROL_SMALL, RADIUS_CARD, RADIUS_CONTROL, S2, S4, S6, S8, S10, S12, S16, S24,
 };
 use crate::ui::{MEDIUM, REGULAR, SEMIBOLD, icon, pressable};
+
+mod advice;
+pub(super) use advice::CopiedStep;
 
 pub(super) const VIEWPORT: &str = "doctor-findings-scroll";
 const LIST: &str = "doctor-findings-rows";
@@ -59,6 +62,9 @@ pub(super) fn is_control(id: &str) -> bool {
 pub(super) fn copy_key(index: usize, command: usize) -> String {
     format!("doctor-copy-{index}-{command}")
 }
+pub(super) fn step_copy_key(index: usize, step: usize) -> String {
+    format!("doctor-copy-step-{index}-{step}")
+}
 pub(super) const fn fold_key(kind: Fold) -> &'static str {
     match kind {
         Fold::Fine => "doctor-fine",
@@ -83,7 +89,7 @@ fn plain(words: impl Into<String>, size: f32, line: f32, weight: f32, ink: Color
 
 enum Item {
     Group(GroupRow, bool),
-    Finding(Card, usize, Option<Action>, Option<Outcome>),
+    Finding(Box<Card>, usize, Option<Action>, Option<Outcome>),
     Fold(FoldRow, usize, bool),
     Detail(String, Fold),
     Count(String),
@@ -109,7 +115,7 @@ fn results(opened: &Opened, result: Results, panel: &mut Panel) -> (Option<Strin
         let action = panel.actions.remove(&entry.card.key);
         items.push(ListItem {
             id: card_row_key(&entry.card.key),
-            item: Item::Finding(entry.card, i, action, Some(entry.outcome)),
+            item: Item::Finding(Box::new(entry.card), i, action, Some(entry.outcome)),
         });
     }
     let mut count = Some(result.count);
@@ -130,7 +136,7 @@ fn results(opened: &Opened, result: Results, panel: &mut Panel) -> (Option<Strin
                 let outcome = panel.outcomes.remove(&card.key);
                 items.push(ListItem {
                     id,
-                    item: Item::Finding(card, i, action, outcome),
+                    item: Item::Finding(Box::new(card), i, action, outcome),
                 });
             }
             Row::Fold(mut fold) => {
@@ -432,6 +438,11 @@ fn finding(s: &InWindow, card: &Card, index: usize, picked: bool, state: CardSta
                 .min_w(0.)
                 .gap(S4)
                 .child(words)
+                .children(
+                    card.detail
+                        .as_ref()
+                        .map(|detail| advice::detail(detail, index, p)),
+                )
                 .children(explanation),
         )
         .children(match state.outcome {
@@ -448,6 +459,7 @@ fn finding(s: &InWindow, card: &Card, index: usize, picked: bool, state: CardSta
                 .action
                 .map(|action| action_row(s, card, action, state.preview, state.armed)),
         )
+        .children(advice::steps(s, card, index))
         .children(card.commands.iter().enumerate().map(|(i, advice)| {
             let copy = format!("Copy {}", advice.command);
             let spoken = spoken::about_text(&copy, &card.sentence, sentences::Language::English);
@@ -458,27 +470,30 @@ fn finding(s: &InWindow, card: &Card, index: usize, picked: bool, state: CardSta
                 .as_deref()
                 .map(|note| plain(note, 12., 17., REGULAR, p.ink_3)),
         );
-    col().w_full().min_w(0.).pb(S12).child(
-        row()
-            .key(card_key(&card.key))
-            .w_full()
-            .min_w(0.)
-            .shrink()
-            .role("group")
-            .label(label)
-            .focusable(true)
-            .tab_index(-1)
-            .keyboard_focus_only()
-            .px(14.)
-            .py(S12)
-            .gap(S10)
-            .radius(12.)
-            .fill(p.sheet)
-            .border(1., if picked { p.item_ring } else { p.rule_2 })
-            .border_layout()
-            .child(el().pt(1.).child(mark(s, card.mark)))
-            .child(content),
-    )
+    let group = row()
+        .key(card_key(&card.key))
+        .w_full()
+        .min_w(0.)
+        .shrink()
+        .role("group")
+        .label(label)
+        .focusable(true)
+        .tab_index(-1)
+        .keyboard_focus_only()
+        .px(14.)
+        .py(S12)
+        .gap(S10)
+        .radius(12.)
+        .fill(p.sheet)
+        .border(1., if picked { p.item_ring } else { p.rule_2 })
+        .border_layout()
+        .child(el().pt(1.).child(mark(s, card.mark)))
+        .child(content);
+    let group = match &card.detail {
+        Some(detail) => group.description(detail),
+        None => group,
+    };
+    col().w_full().min_w(0.).pb(S12).child(group)
 }
 
 fn result_label(card: &Card, words: &str) -> String {
@@ -829,33 +844,42 @@ fn back_row(s: &App, back: &Back) -> El {
 fn command(s: &App, advice: &Advice, key: String, spoken: String) -> El {
     let p = &s.palette;
     let value = advice.command.clone();
-    let copy = pressable(
-        row()
-            .key(key)
-            .role("button")
-            .label(spoken)
-            .focusable(true)
-            .keyboard_focus_only()
-            .cursor(Cursor::Pointer)
-            .h(CONTROL_SMALL)
-            .px(S6)
-            .gap(S4)
-            .center_y()
-            .radius(RADIUS_CONTROL)
-            .hover(p.sheet_2)
-            .child(icon(&icons::COPY, 14., p.ink_2).a11y_hidden())
-            .child(frame_text("Copy", 11., 15., MEDIUM, p.ink_2).a11y_hidden()),
-        move |s, tx| {
-            crate::panes::document::copy_text(s, value.clone(), tx);
-        },
-    );
+    let shown = visible_text::plain(&value, false);
+    let copy = (shown == value).then(|| {
+        pressable(
+            row()
+                .key(key)
+                .role("button")
+                .label(spoken)
+                .focusable(true)
+                .keyboard_focus_only()
+                .cursor(Cursor::Pointer)
+                .h(CONTROL_SMALL)
+                .px(S6)
+                .gap(S4)
+                .center_y()
+                .radius(RADIUS_CONTROL)
+                .hover(p.sheet_2)
+                .child(icon(&icons::COPY, 14., p.ink_2).a11y_hidden())
+                .child(frame_text("Copy", 11., 15., MEDIUM, p.ink_2).a11y_hidden()),
+            move |s, tx| {
+                crate::panes::document::copy_text(s, value.clone(), tx);
+            },
+        )
+    });
     col()
         .w_full()
         .min_w(0.)
         .gap(S4)
-        .children(
-            (!advice.label.is_empty()).then(|| plain(&advice.label, 12., 17., REGULAR, p.ink_2)),
-        )
+        .children((!advice.label.is_empty()).then(|| {
+            plain(
+                visible_text::plain(&advice.label, false),
+                12.,
+                17.,
+                REGULAR,
+                p.ink_2,
+            )
+        }))
         .child(
             row()
                 .w_full()
@@ -871,7 +895,7 @@ fn command(s: &App, advice: &Advice, key: String, spoken: String) -> El {
                 .border(1., p.rule)
                 .border_layout()
                 .child(
-                    text(&advice.command)
+                    text(shown)
                         .font(TextStyle::new(11., REGULAR).mono().lh(17.))
                         .color(p.ink)
                         .min_w(0.)
@@ -880,7 +904,7 @@ fn command(s: &App, advice: &Advice, key: String, spoken: String) -> El {
                         .nowrap()
                         .truncate_middle(),
                 )
-                .child(copy),
+                .children(copy),
         )
 }
 

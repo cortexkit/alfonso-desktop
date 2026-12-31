@@ -137,19 +137,19 @@ fn every_page_stands_alone_with_the_keyboard_on_its_main_button() {
         (
             "copy-refused",
             refused,
-            "CortexKit doesn't accept this copy of Alfonso",
+            "CortexKit doesn’t accept this copy of Alfonso",
             Some(copy_refused::PRIMARY),
         ),
         (
             "copy-refused-newer-waits",
             refused,
-            "CortexKit doesn't accept this copy of Alfonso",
+            "CortexKit doesn’t accept this copy of Alfonso",
             Some(copy_refused::PRIMARY),
         ),
         (
             "copy-refused-settings",
             refused,
-            "CortexKit doesn't accept this copy of Alfonso",
+            "CortexKit doesn’t accept this copy of Alfonso",
             Some(copy_refused::PRIMARY),
         ),
         (
@@ -164,7 +164,7 @@ fn every_page_stands_alone_with_the_keyboard_on_its_main_button() {
         (
             "no-link-not-running",
             PAGE,
-            "CortexKit isn't running",
+            "CortexKit isn’t running",
             Some(START_BUTTON),
         ),
         (
@@ -176,13 +176,13 @@ fn every_page_stands_alone_with_the_keyboard_on_its_main_button() {
         (
             "no-link-didnt-start",
             PAGE,
-            "CortexKit didn't start",
+            "CortexKit didn’t start",
             Some(DOCTOR_BUTTON),
         ),
         (
             "no-link-start-refused",
             PAGE,
-            "CortexKit didn't start",
+            "CortexKit didn’t start",
             Some(DOCTOR_BUTTON),
         ),
         ("no-link-restarting", PAGE, RESTARTING, None),
@@ -348,7 +348,7 @@ fn ck_is_asked_again_every_ten_seconds_while_the_page_stands() {
     }
     rt.update(|s, _| crate::source::stack::status_answered(&mut s.data, Here::NotRunning));
     settle(&mut rt, 3);
-    assert!(says(&rt, "CortexKit isn't running"));
+    assert!(says(&rt, "CortexKit isn’t running"));
     assert_eq!(keyboard_at(&rt).as_deref(), Some(START_BUTTON));
 
     returns(&mut rt);

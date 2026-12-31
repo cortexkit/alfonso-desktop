@@ -38,7 +38,7 @@ pub fn filter(
             || grant.plugin.as_deref().is_some_and(matches)
             || grant.shared.as_ref().is_some_and(|shared| {
                 shared.computers.iter().any(|c| {
-                    c.name_source.as_deref() == Some("paired")
+                    super::computers::names_a_computer(c.name_source.as_deref())
                         && c.name.as_deref().is_some_and(matches)
                 })
             })

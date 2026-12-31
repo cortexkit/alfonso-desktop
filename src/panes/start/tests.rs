@@ -508,7 +508,7 @@ fn a_failed_or_missing_list_never_shows_this_page() {
         "the read failed"
     );
     assert!(
-        !shown(|s| *s.data.link = Link::Unavailable("CortexKit isn't running.".into())),
+        !shown(|s| *s.data.link = Link::Unavailable("CortexKit isn’t running.".into())),
         "no connection"
     );
     assert!(

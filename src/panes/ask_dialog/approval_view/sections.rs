@@ -714,7 +714,7 @@ pub(in crate::panes) fn disclosure_pressed(
 /// where each card's words start.
 #[allow(
     clippy::too_many_arguments,
-    reason = "the disclosure's own inputs and its inset, named once"
+    reason = "the disclosure’s own inputs and its inset, named once"
 )]
 pub(in crate::panes) fn disclosure_at(
     s: &App,
@@ -1059,6 +1059,7 @@ pub(super) fn foot(
     foot: sheet::Foot<'_>,
     stop: Option<&alfonso_core::wire::vault_answer::Stopped>,
     connect_hint: bool,
+    returned: Option<&str>,
 ) -> El {
     let window = s.id();
     let p = &s.palette;
@@ -1234,7 +1235,8 @@ pub(super) fn foot(
         && access.is_none()
         && !has_answers
         && elsewhere.is_none()
-        && notice.is_none();
+        && notice.is_none()
+        && returned.is_none();
     if no_foot {
         return col().key(FOOT);
     }
@@ -1267,6 +1269,11 @@ pub(super) fn foot(
                         .child(words(s, note, BODY, p.ink_2))
                 }),
         )
+        .children(returned.map(|line| {
+            words(s, line, SMALL, p.ink_2)
+                .px(S4)
+                .key("settings-approval-returned")
+        }))
         .children(access)
         .children(
             foot.ordinary

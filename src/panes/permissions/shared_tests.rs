@@ -449,7 +449,7 @@ fn a_dropped_connection_ends_a_revoke_unknown_and_reads_on_the_next_one() {
             revoke,
             (
                 Op::PermissionsList,
-                json!({"method":"permissions.list_all", "params":{"clientFeatures":["email-scope", "email-scope-replies", "last-read-permissions", "incomplete-permissions", "permissions-went-back", "permissions-sign"]}})
+                json!({"method":"permissions.list_all", "params":{"clientFeatures":["email-scope", "email-scope-replies", "last-read-permissions", "incomplete-permissions", "permissions-catalog-state", "permissions-went-back", "permissions-sign"]}})
             ),
         ],
         "one whole read on the new connection, and no revoke sent again"
@@ -501,7 +501,13 @@ fn every_list_read_goes_through_one_schedule_with_its_options() {
         let version = version.clone();
         rt.update(move |s, _| {
             let ticket = s.data.permission_calls.as_mut().unwrap().take(0);
-            let read = Ok((InventoryRead::Unchanged(version), Vec::new()));
+            let read = Ok((
+                InventoryRead::Unchanged {
+                    version,
+                    catalog_incomplete: false,
+                },
+                Vec::new(),
+            ));
             s.data.permission_read_landed(ticket, read);
         });
         settle(rt, 3);

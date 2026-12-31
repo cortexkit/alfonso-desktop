@@ -431,7 +431,7 @@ fn legend(
         None => Hint::Idle(POINT_HINT),
     };
     Legend {
-        heading: "What's in it",
+        heading: "What’s in it",
         order: "Largest first",
         rows,
         hint,

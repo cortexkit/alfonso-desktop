@@ -99,6 +99,90 @@ fn sandbox_accessibility_answer_sends_once_and_announces_the_service_result() {
 }
 
 #[test]
+fn sandbox_approval_reports_the_key_and_pointer_answers_after_the_dialog_closes() {
+    use crate::source::screen_reader::{feedback, played};
+    for (by_key, close_first) in [(true, true), (false, false)] {
+        let (mut rt, wire) = window(false);
+        played::begin(&mut rt);
+        if by_key {
+            super::approval_tests::return_keys::physical_number(&mut rt, '2');
+        } else {
+            hit(&mut rt, DECLINE);
+        }
+        wait(&mut rt, |_| wire.borrow().len() == 1);
+        let request = wire.borrow()[0].clone();
+        rt.update(move |s, _| {
+            if close_first {
+                s.close_dialog(s.windows.first_id());
+            }
+            s.data.approval_replies.push(ApprovalReply {
+                request,
+                result: AnswerDelivery::Settled(Answered::Taken),
+            });
+        });
+        let taken = feedback::answered(escape::Choice::Decline.label());
+        wait(&mut rt, |rt| played::announced(rt, &taken));
+        rt.frame(1.2);
+        let spoken = &rt.state.screen_reader.recorded.as_ref().unwrap().announced;
+        assert_eq!(spoken.iter().filter(|words| **words == taken).count(), 1);
+        assert!(
+            !spoken.iter().any(|words| words == feedback::ANSWER_WAITING),
+            "{spoken:?}"
+        );
+    }
+}
+
+#[test]
+fn sandbox_approval_does_not_refocus_before_the_check_result_but_rereads_a_refusal() {
+    use crate::source::screen_reader::{feedback, played};
+    use rune::accesskit::Role;
+    let (mut rt, wire) = window(false);
+    played::begin(&mut rt);
+    let described = |rt: &Runtime<App>| {
+        rt.accessibility_tree()
+            .nodes
+            .into_iter()
+            .find_map(|(_, node)| {
+                (node.role() == Role::Dialog)
+                    .then(|| node.description().map(str::to_owned))
+                    .flatten()
+            })
+    };
+    assert!(described(&rt).is_some());
+    run(&mut rt);
+    wait(&mut rt, |_| wire.borrow().len() == 1);
+    rt.window_focus(false);
+    rt.frame(0.1);
+    rt.window_focus(true);
+    rt.frame(0.1);
+    assert!(
+        described(&rt).is_none(),
+        "the approval must not become the accessible dialog behind the check"
+    );
+    assert!(!played::announced(&rt, feedback::ANSWER_WAITING));
+    rt.frame(1.1);
+    wait(&mut rt, |rt| {
+        played::announced(rt, feedback::ANSWER_WAITING)
+    });
+    let request = wire.borrow()[0].clone();
+    rt.update(move |s, _| {
+        s.data.approval_replies.push(ApprovalReply {
+            request,
+            result: AnswerDelivery::CommandCheckRefused,
+        });
+    });
+    wait(&mut rt, |rt| {
+        described(rt).is_some_and(|words| words.starts_with(REFUSED))
+    });
+    let tree = rt.accessibility_tree();
+    assert!(
+        tree.nodes
+            .iter()
+            .any(|(id, node)| *id == tree.focus && node.role() == Role::Dialog)
+    );
+}
+
+#[test]
 fn sandbox_accessibility_check_does_not_send_a_changed_card() {
     use crate::source::screen_reader::played;
     let (mut rt, wire) = window(false);
@@ -152,7 +236,7 @@ fn silence_line_on_a_sandbox_card_replaces_its_fixed_default() {
         top_of(&rt, WORDS).is_some(),
         "the sandbox footer must show the served silence line"
     );
-    assert!(top_of(&rt, "If you don't answer: Don't run").is_none());
+    assert!(top_of(&rt, "If you don’t answer: Don’t run").is_none());
 }
 
 /// The note of a command that wasn't read whole stands right under it, in the

@@ -33,7 +33,7 @@ use std::{
 
 use subc_client_rs::CallError;
 
-use super::{agrees, consequences};
+use super::{agrees, named_consequences};
 use crate::wire::projects::{
     Listing, Request,
     removal::{
@@ -1143,8 +1143,10 @@ impl Editor {
                         };
                         let mut footer = sections::footer(selection, &self.computers);
                         footer.enabled = matches!(confirmation, Confirmation::Ready { .. });
+                        let computers: Vec<_> =
+                            self.computers.iter().map(|pc| pc.name.as_str()).collect();
                         Shown::Review {
-                            registration: consequences(&self.plan),
+                            registration: named_consequences(&self.plan, &computers),
                             computers: self.computers.clone(),
                             sections,
                             footer,

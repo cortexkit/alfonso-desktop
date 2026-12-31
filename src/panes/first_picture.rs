@@ -72,7 +72,11 @@ impl FirstPicture {
 
 /// A split, sheet and title are still drawn while the opening body is empty.
 pub(crate) fn empty_body(picture: Picture) -> Option<El> {
-    (picture == Picture::Empty).then(|| rune::el().key("opening-body").w_full().grow(1.).min_h(0.))
+    (picture == Picture::Empty).then(|| vacant_body("opening-body"))
+}
+
+fn vacant_body(key: &str) -> El {
+    rune::el().key(key).w_full().grow(1.).min_h(0.)
 }
 
 /// A rail destination opens as a unit. A pane of a Fonso opens by itself,
@@ -85,11 +89,13 @@ pub(super) enum Key {
     Automations,
     Projects,
     Permissions,
+    Computers,
     Vault,
     Usage,
     Catalog,
     Analytics(Tab),
     Settings(Page),
+    Area(Component),
     Board(String),
     Chat(String),
     Cache(String),
@@ -106,6 +112,7 @@ impl Key {
             ("Flows", Flows | FlowDetails) => Some(Self::Automations),
             ("Projects & Workspaces", Projects) => Some(Self::Projects),
             ("Permissions", Permissions) => Some(Self::Permissions),
+            ("Computers", Computers | DeviceApprovals) => Some(Self::Computers),
             ("Sign-ins & keys", SignIns) => Some(Self::Vault),
             ("Usage", Quotas) => Some(Self::Usage),
             ("Catalog", Catalog | Package) => Some(Self::Catalog),
@@ -247,7 +254,8 @@ fn demands(s: &App, window: WindowId) -> Vec<(Key, bool)> {
         let key = match component {
             Component::Analytics => Some(Key::Analytics(s.data.analytics.tab)),
             Component::Settings => super::settings::opening_page(s, window).map(Key::Settings),
-            _ => Key::for_pane(&view.id, component, agent),
+            _ => Key::for_pane(&view.id, component, agent)
+                .or_else(|| crate::area::opening_ready(component).map(|_| Key::Area(component))),
         };
         if let Some(key) = key
             && opening.picture(&key) != Picture::Whole
@@ -287,6 +295,10 @@ pub(super) fn settings_body(s: &InWindow, pane: u64, page: Page) -> Option<El> {
     waiting_body(s, pane, Component::Settings, &Key::Settings(page))
 }
 
+pub(crate) fn area_body(s: &InWindow, pane: u64, component: Component) -> Option<El> {
+    waiting_body(s, pane, component, &Key::Area(component))
+}
+
 fn reading_body(s: &InWindow, pane: u64, component: Component, key: &Key) -> El {
     let words = match key {
         Key::Settings(Page::Module(_) | Page::Values(..)) => {
@@ -323,7 +335,12 @@ pub(crate) fn waiting_pane(
         trailing: None,
         recessed: matches!(
             component,
-            Component::Artifacts | Component::Flows | Component::Permissions | Component::RoomList
+            Component::Artifacts
+                | Component::Flows
+                | Component::Permissions
+                | Component::RoomList
+                | Component::Computers
+                | Component::DeviceApprovals
         ),
         column: None,
     })
@@ -352,7 +369,20 @@ pub(super) fn pane_body(
     {
         return None;
     }
-    Some(blank.unwrap_or_else(|| reading_body(s, pane, component, &key)))
+    Some(blank.unwrap_or_else(|| {
+        // The two Computers sheets open together, with one reading line in
+        // the main sheet and the approvals sheet still holding its space.
+        if key == Key::Computers
+            && component == Component::DeviceApprovals
+            && s.shown_panes(s.id())
+                .iter()
+                .any(|(_, component)| *component == Component::Computers)
+        {
+            vacant_body("opening-held")
+        } else {
+            reading_body(s, pane, component, &key)
+        }
+    }))
 }
 
 pub(crate) fn chat_words(s: &InWindow, pane: u64, agent: &str) -> Option<El> {

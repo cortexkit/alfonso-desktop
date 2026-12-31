@@ -53,7 +53,7 @@ pub(super) fn email(s: &mut App, card: &str, to: &str, asker: (&str, &str)) {
     }
     s.windows.scene_mut().gate.look_only();
     let text = format!(
-        "From: ada@example.com\nTo: {to}\nSubject: Friday's studio visit\n\nHi \
+        "From: ada@example.com\nTo: {to}\nSubject: Friday’s studio visit\n\nHi \
          Zoe,\n\nWe\u{2019}re all set for Friday at ten. The entrance is on Willow Street.\n\nSee \
          you then,\nAda"
     );

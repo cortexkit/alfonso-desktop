@@ -2,6 +2,11 @@
 
 The files of each feature. `STRUCTURE.md` has the directories; to find a symbol, search the code.
 
+## The program and its installer
+
+- `crates/program/src/main.rs` starts the app and refuses to run the macOS Setup copy outside its bundle. `script/release/mac-setup-program.py` marks that copy and gives it its own build UUID before `script/bundle.sh` signs it. See [Alfonso Setup](systems.md#alfonso-setup).
+- `.github/workflows/release.yml` checks the finished Intel packages and runs `script/release/first-install-macos.sh` on Intel when a release build includes Intel Setup. `rehearse/first-install` runs just that install check, on Apple silicon and Intel, using the newest successful release build's archives.
+
 ## `src/`: the app
 
 - **Entry and frame:** `lib.rs` (startup, root view, app-wide keys, the table of scenes), `window_scenes.rs` (scenes that draw a whole window), `state.rs` and `state/` (everything the window shows), `shell.rs` (title bar, rail, status bar), `rail.rs` and `rail/` (the rail's list of Fonsos, its header in `rail/head.rs`, the Filter and sort panel and the New menu it opens in `rail/panel.rs` and `rail/panel/`, and the line between the Fonsos and the places in `rail/split.rs`), `holder.rs` (a page's splits, groups and panes), `pages.rs`, `layout_mode.rs`, `views.rs`, `shared_clock.rs` (the clock for the times all windows share).

@@ -121,7 +121,7 @@ fn password(row: Value) -> Result<Password, String> {
     }
     let row: Row = serde_json::from_value(row).map_err(|error| error.to_string())?;
     if row.kind != Kind::LocalProgram || row.program != "sudo" || row.purpose != "sudo_password" {
-        return Err(format!("{} isn't a password for sudo", row.name));
+        return Err(format!("{} isn’t a password for sudo", row.name));
     }
     if row.sync.values.items.is_empty() {
         return Err(format!("{} names no value", row.name));

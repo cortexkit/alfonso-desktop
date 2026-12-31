@@ -43,6 +43,11 @@ fn the_local_sdk_reads_the_bare_recordings_without_losing_fields() {
             ApproverOp::Decide,
             vec!["waiting", "removed", "taken"],
         ),
+        (
+            recording!("allow-this-computer"),
+            ApproverOp::Decide,
+            vec!["waiting", "waiting", "removed", "taken", "taken"],
+        ),
     ] {
         let body = &record["response"];
         let list: ApproverList = serde_json::from_value(body.clone()).unwrap();

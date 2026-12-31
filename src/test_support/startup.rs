@@ -84,6 +84,9 @@ pub fn prepare(app: &mut App, place: &Place, donor: &App, warm: bool) {
     let at = donor.fleet_model().now;
     app.clock.pin_sample_at(at);
     app.model.now = at;
+    if place.view == "Computers" {
+        computers_account(app, false);
+    }
     if place.view == "Analytics" {
         *app.data.analytics = alfonso_core::analytics::Analytics::this_computer();
         app.data.analytics.span = donor.data.analytics.span;
@@ -136,6 +139,27 @@ pub fn prepare(app: &mut App, place: &Place, donor: &App, warm: bool) {
             app.show_view_keyed("Fleet");
         }
     }
+}
+
+fn computers_account(app: &mut App, answered: bool) {
+    use alfonso_fed::RuntimeState;
+
+    let state = if answered {
+        RuntimeState::Joined {
+            device_list_revision: 0,
+            pairing: None,
+        }
+    } else {
+        RuntimeState::Starting
+    };
+    app.panes.computers.account = crate::source::desktop_account::Driver::for_test(state);
+}
+
+pub fn computer_inventory_failure(app: &mut App, why: &str) {
+    use alfonso_core::wire::computers::DeviceEvent;
+
+    app.data
+        .apply_computer_devices(DeviceEvent::Ended(Some(why.into())));
 }
 
 pub fn open_details(app: &mut App, tx: &mut Tx) {

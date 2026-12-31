@@ -700,13 +700,13 @@ fn an_unreadable_inherited_list_is_unknown_unless_overridden() {
     assert_eq!(unknown.effect, Reach::Unknown);
     assert_eq!(
         unknown.effect_words(),
-        "This list's effect is unknown: the openai/gpt rule couldn't be read."
+        "This list’s effect is unknown: the openai/gpt rule couldn’t be read."
     );
     let own = nearer(Some(json!(["review"])));
     assert_eq!(own.effect, only(&["review"]));
     assert_eq!(own.without, Some(Reach::Unknown));
     assert_eq!(
         own.without_words().unwrap(),
-        "Without this list, the openai/gpt rule applies, but it couldn't be read."
+        "Without this list, the openai/gpt rule applies, but it couldn’t be read."
     );
 }

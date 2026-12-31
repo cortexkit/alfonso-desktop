@@ -43,7 +43,7 @@ pub const OTHER_ENTRY_MEMBER: &str = "Correct the other fields in this entry fir
 pub const COMPLETE_SECTION: &str = "Complete the required fields in this section first.";
 /// A protection or a rule of this level declines the new value, and the
 /// refusing code has no words of its own.
-pub const NOT_AT_THIS_LEVEL: &str = "This item can't be added at this level.";
+pub const NOT_AT_THIS_LEVEL: &str = "This item can’t be added at this level.";
 
 /// Adding would leave an enclosing object without the required field
 /// titled `title`.

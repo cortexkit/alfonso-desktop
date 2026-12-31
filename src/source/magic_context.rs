@@ -3263,7 +3263,7 @@ fn notes_scene(s: &mut App, scene: NotesScene) {
     let rows = [
         (
             14,
-            "Ask Ada whether the shop closes early on New Year's Eve",
+            "Ask Ada whether the shop closes early on New Year’s Eve",
         ),
         (
             15,
@@ -3273,7 +3273,7 @@ fn notes_scene(s: &mut App, scene: NotesScene) {
              ## What to check\n\n\
              - Whether the week page takes the day from the **order** or from the slot.\n\
              - Whether `opens_at` counts midnight as the end of a day or as its start.\n\
-             - How the same order looks on the shop's printed slip.\n\n\
+             - How the same order looks on the shop’s printed slip.\n\n\
              ## Then\n\n\
              1. Fix it where the slots are made, not on the page.\n\
              2. Add a test with an order at midnight on a Sunday.\n\n\
@@ -3285,9 +3285,9 @@ fn notes_scene(s: &mut App, scene: NotesScene) {
         ),
         (
             72,
-            "The green of a free slot is hard to tell from the shop's green",
+            "The green of a free slot is hard to tell from the shop’s green",
         ),
-        (73, "The price list doesn't fit on a phone held upright"),
+        (73, "The price list doesn’t fit on a phone held upright"),
         (
             74,
             "Take the old opening hours out of the footer after the move",

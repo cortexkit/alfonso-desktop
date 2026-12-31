@@ -641,13 +641,13 @@ fn a_search_tells_reading_partial_unavailable_and_empty_apart() {
     assert_eq!(results.notes(), [words::SEARCH_INCOMPLETE]);
 
     let mut unavailable = Fixture::new(Level::User);
-    unavailable.state.modules = Some(Err("CortexKit isn't running.".into()));
+    unavailable.state.modules = Some(Err("CortexKit isn’t running.".into()));
     let results = unavailable.find("microphone");
     assert_eq!(goals(&results), [Goal::Control(Control::Microphone)]);
     assert_eq!(
         results.notes(),
         [format!(
-            "{} CortexKit isn't running.",
+            "{} CortexKit isn’t running.",
             words::SEARCH_UNAVAILABLE
         )]
     );

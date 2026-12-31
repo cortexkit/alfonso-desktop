@@ -273,15 +273,15 @@ impl CannotStart {
             ),
             // The driver isn't one file a person could look for.
             (None, [only @ Missing::VulkanDriver]) => format!(
-                "{program} needs {}, which this computer doesn't have.",
+                "{program} needs {}, which this computer doesn’t have.",
                 only.name()
             ),
             (None, [only]) => format!(
-                "{program} needs a file this computer doesn't have: {}.",
+                "{program} needs a file this computer doesn’t have: {}.",
                 only.name()
             ),
             (None, _) => format!(
-                "{program} needs {} files this computer doesn't have: {}.",
+                "{program} needs {} files this computer doesn’t have: {}.",
                 missing.len(),
                 listed(missing)
             ),
@@ -301,8 +301,8 @@ impl CannotStart {
             event: "cannot_start",
             code: "driver_unusable",
             message: format!(
-                "The Vulkan graphics driver on this computer doesn't work. Update or \
-                 reinstall it from your distribution's packages, then open {program} again."
+                "The Vulkan graphics driver on this computer doesn’t work. Update or \
+                 reinstall it from your distribution’s packages, then open {program} again."
             ),
             command: None,
             count: 0,

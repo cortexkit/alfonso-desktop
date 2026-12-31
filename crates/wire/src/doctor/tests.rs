@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+use super::issue::decode_issue_preview;
 use super::*;
 
 mod agent;
@@ -53,6 +54,10 @@ fn fixture_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/ck-doctor-stream-v1")
 }
 
+fn pretag_root() -> PathBuf {
+    fixture_root().with_file_name("ck-doctor-stream-v1-0.25.69")
+}
+
 fn read_file(path: &str) -> String {
     fs::read_to_string(fixture_root().join(path)).unwrap_or_else(|error| panic!("{path}: {error}"))
 }
@@ -65,9 +70,14 @@ fn exit(path: &str) -> i32 {
     read_file(&format!("{path}.exit")).trim().parse().unwrap()
 }
 
-fn replay(path: &str, mode: Mode, mut apply: impl FnMut(Line)) {
+fn replay(path: &str, mode: Mode, apply: impl FnMut(Line)) {
+    replay_at(&fixture_root(), path, mode, apply);
+}
+
+fn replay_at(root: &Path, path: &str, mode: Mode, mut apply: impl FnMut(Line)) {
     let mut unknown = Vec::new();
-    for (index, line) in stdout(path).lines().enumerate() {
+    let stdout = fs::read_to_string(root.join(format!("{path}.stdout.jsonl"))).unwrap();
+    for (index, line) in stdout.lines().enumerate() {
         let line = decode_line(mode, line.as_bytes()).unwrap_or_else(|error| {
             panic!(
                 "{path}, line {} must be readable: {}",
@@ -86,6 +96,35 @@ fn replay(path: &str, mode: Mode, mut apply: impl FnMut(Line)) {
         assert_eq!(unknown, ["future_event"]);
     } else {
         assert!(unknown.is_empty(), "{path}: {unknown:?}");
+    }
+}
+
+#[test]
+fn pretag_replays_every_mode_the_app_reads() {
+    let root = pretag_root();
+    for (folder, mode, cases) in [
+        ("check", Mode::Check, CHECKS),
+        ("check", Mode::Check, &["module-advice"][..]),
+        ("fix", Mode::Fix, FIXES),
+        ("agent", Mode::Agent, AGENTS),
+        ("issue", Mode::Issue, ISSUES),
+    ] {
+        for name in cases {
+            let path = format!("{folder}/{name}");
+            if folder == "issue" && name.starts_with("preview") {
+                let stdout = fs::read(root.join(format!("{path}.stdout.jsonl"))).unwrap();
+                decode_issue_preview(&stdout).unwrap_or_else(|error| panic!("{path}: {error}"));
+                continue;
+            }
+            let mut end = None;
+            replay_at(&root, &path, mode, |line| {
+                if let Event::End(event) = line.unwrap().event {
+                    assert!(end.replace(event.exit_code).is_none(), "{path}");
+                }
+            });
+            let exit = fs::read_to_string(root.join(format!("{path}.exit"))).unwrap();
+            assert_eq!(end, Some(exit.trim().parse().unwrap()), "{path}");
+        }
     }
 }
 

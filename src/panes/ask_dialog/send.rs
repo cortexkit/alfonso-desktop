@@ -870,6 +870,7 @@ fn send_command(
         opened.approval_sending = Some((row, card.round));
         opened.answer_starts();
     }
+    follow_answer(s, which);
     if request.checks_command() {
         s.panes.ask_dialog.command_checks.insert(
             card.id.clone(),
@@ -1407,6 +1408,7 @@ fn commit_plain(s: &mut App, send: PlainAnswer, press: Press) {
         opened.settings_sent = settings;
         *opened.changed.get_mut() = None;
     }
+    follow_answer(s, which);
     if send_approval(s, &request) {
         // The same card was used to build or recover this request and no
         // incoming updates can land during this press.
@@ -1607,6 +1609,7 @@ fn activate_fleet_allow(
         opened.approval_sending = opened.approval_round.map(|round| (index, round));
         opened.answer_starts();
     }
+    follow_answer(s, window);
     fleet::send_commit(s, window, &key);
 }
 
@@ -1841,6 +1844,7 @@ fn activate_paired_fleet_allow(
         opened.approval_sending = opened.approval_round.map(|round| (index, round));
         opened.answer_starts();
     }
+    follow_answer(s, here);
     s.panes.ask_dialog.fleet_paired_issued.push((here, issued));
     if let Some(live) = s.live.as_ref() {
         live.sign_paired_fleet(signer, job, key, here);
@@ -2011,7 +2015,11 @@ fn paired_fleet_answered(
     let key = sent.key().clone();
     let (id, round) = (key.card().to_owned(), key.round().unwrap_or_default());
     let original = paired_fleet_original(s, window, &sent);
-    let outcome = match sent.returned(reply) {
+    let returned = sent.returned(reply);
+    if matches!(&returned, Allowed::Taken) {
+        speak_accepted(s, &id, round);
+    }
+    let outcome = match returned {
         Allowed::Taken if original => Some(approval::outcome(Ok(Answered::Taken))),
         Allowed::Ended(words) if original => Some(approval::outcome(Ok(Answered::Closed(words)))),
         Allowed::Invalid(words) => {
@@ -2055,6 +2063,7 @@ fn paired_fleet_answered(
         Some(outcome) => {
             // The opening that pressed is gone: the list still learns the
             // card was answered or ended, and no other opening is told.
+            speak_outcome(s, &id, round, &outcome);
             if outcome.settled {
                 approval::settle(
                     &mut s.data.approvals,
@@ -2067,7 +2076,10 @@ fn paired_fleet_answered(
                 }
             }
         }
-        None => paired_fleet_quiet(s, window, opening, &key),
+        None => {
+            uncertain(s, &id, round);
+            paired_fleet_quiet(s, window, opening, &key);
+        }
     }
 }
 
@@ -2460,6 +2472,7 @@ fn give_vault(s: &mut App, which: impl Which, card: &Card, option: &AskOption) {
         .map(|index| (index, card.round));
     opened.answer_starts();
     *opened.changed.get_mut() = None;
+    follow_answer(s, which);
     #[cfg(test)]
     if let Some(wire) = s.panes.ask_dialog.vault_wire.clone() {
         s.panes.ask_dialog.vault_calls.push(Box::pin(async move {
@@ -2495,6 +2508,16 @@ pub(super) fn hand_over_lasting(s: &mut App, which: impl Which, request: Arc<Ans
 /// Hands off to a test's wire or the live connection at the same boundary.
 fn send_approval(s: &mut App, request: &Arc<AnswerRequest>) -> bool {
     test_wire(s, request).unwrap_or_else(|| s.send_approval(request.clone()))
+}
+
+pub(super) fn follow_answer(s: &mut App, which: impl Which) {
+    let window = s.windows.id_of(which);
+    if let Some(Dialog::Ask(opened)) = &*s.windows.get(window).dialog
+        && let Some((round, label)) = opened.answer_label()
+    {
+        let id = opened.id.clone();
+        feedback::follow_answer(s, window, id, round, label);
+    }
 }
 
 /// Hands `request` to the wire a window test stands in, when there is one.
@@ -3282,13 +3305,6 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
         }
     }
     changed |= vault_status::poll(s);
-    if let Some(Dialog::Ask(opened)) = &*s.windows.get(here).dialog
-        && opened.approval_sending.is_some()
-        && opened.exchange.sending
-        && !opened.spoken_wait.replace(true)
-    {
-        feedback::queue(s, here, feedback::ANSWER_WAITING);
-    }
     // After the replies: a refusal that landed now has its mark, and only
     // a delivery received after it can show its filing again.
     changed |= paired_fleet_observed(s);
@@ -3536,7 +3552,16 @@ fn stale_arm(s: &App, opened: &Opened) -> bool {
 fn land_approval(s: &mut App, which: impl Which, reply: ApprovalReply) {
     let ApprovalReply { request, result } = reply;
     let id = request.id();
-    super::settings_card::answered(s, &request);
+    // A reply can confirm the old answer while the dialog shows a newer
+    // request. The receipt is for the press; it does not close that request.
+    let taken = matches!(
+        &result,
+        AnswerDelivery::Settled(alfonso_core::wire::consent::Answered::Taken)
+    );
+    if taken {
+        speak_accepted(s, id, request.round());
+    }
+    super::settings_card::answered(s, &request, taken);
     if request.checks_command()
         && s.panes
             .ask_dialog
@@ -3549,6 +3574,15 @@ fn land_approval(s: &mut App, which: impl Which, reply: ApprovalReply) {
     // The old answer must not act on the replacement or on its computer's
     // presence request, even if the round number was reused.
     if !super::settings_card::accepts_reply(s, which, &request) || grant_card(s, which, id) {
+        feedback::finish_answer(s, id, request.round(), |label| match &result {
+            AnswerDelivery::Settled(alfonso_core::wire::consent::Answered::Taken) => {
+                feedback::answered(label)
+            }
+            AnswerDelivery::Settled(alfonso_core::wire::consent::Answered::Closed(reason))
+            | AnswerDelivery::NotTaken(reason) => feedback::answer_refused(reason),
+            AnswerDelivery::Uncertain(_) => feedback::ANSWER_UNKNOWN.into(),
+            _ => approval::sheet::NOT_ANSWERED.into(),
+        });
         return;
     }
     let for_newer_round = s.data.approvals.cards.get(id).is_some_and(|card| {
@@ -3595,6 +3629,9 @@ fn land_approval(s: &mut App, which: impl Which, reply: ApprovalReply) {
     }
     match result {
         AnswerDelivery::CommandNotHere if request.is_command() => {
+            feedback::finish_answer(s, id, request.round(), |_| {
+                approval::sheet::NOT_ANSWERED.into()
+            });
             s.panes
                 .ask_dialog
                 .approval_requests
@@ -3701,7 +3738,7 @@ fn land_approval(s: &mut App, which: impl Which, reply: ApprovalReply) {
         }
         AnswerDelivery::Uncertain(reason) => {
             alfonso_core::log_line!("approval answer unconfirmed: {reason}");
-            uncertain(s, which, id, request.round());
+            uncertain(s, id, request.round());
             if !for_newer_round {
                 recheck_approval(s, which, id, request.round());
             } else if sender::in_window(&s.windows, which, id)
@@ -4026,11 +4063,13 @@ fn apply_approval_outcome(
     let Some(opened) =
         sending(s, which, id).filter(|opened| opened.taken.kind == AskKind::Approval)
     else {
+        speak_outcome(s, id, round, &outcome);
         return;
     };
     if (vault || opened.taken.secret.is_some() || opened.taken.vault.is_some())
         && (for_newer_round || opened.approval_round != Some(round))
     {
+        speak_outcome(s, id, round, &outcome);
         return;
     }
     opened.approval_sending = None;
@@ -4048,12 +4087,6 @@ fn apply_approval_outcome(
     {
         refused.reason = alfonso_core::panes::approval_key::HERE_NOT_TAKEN.into();
     }
-    let spoken = opened.spoken_answer.take().and_then(|(sent_round, label)| {
-        (!for_newer_round && round == sent_round).then(|| match &outcome.dialog {
-            Ok(_) => feedback::answered(&label),
-            Err(refusal) => feedback::answer_refused(&refusal.reason),
-        })
-    });
     let access_done = (vault && outcome.dialog.is_ok())
         .then(|| {
             opened
@@ -4067,11 +4100,10 @@ fn apply_approval_outcome(
     if let Some(done) = access_done {
         opened.exchange.sending = false;
         opened.exchange.over = Some(done.into());
-        if let Some(spoken) = spoken {
-            feedback::queue(s, which, spoken);
-        }
+        speak_outcome(s, id, round, &outcome);
         return;
     }
+    let dialog = outcome.dialog.clone();
     match opened.exchange.landed(outcome.dialog, true) {
         Landed::Closes => super::answered_close(s, which, id),
         Landed::TurnedAway(refused) => {
@@ -4082,9 +4114,26 @@ fn apply_approval_outcome(
         }
         Landed::QuestionTaken => {}
     }
-    if let Some(spoken) = spoken {
-        feedback::queue(s, which, spoken);
-    }
+    speak_outcome(
+        s,
+        id,
+        round,
+        &approval::Outcome {
+            dialog,
+            settled: outcome.settled,
+        },
+    );
+}
+
+fn speak_outcome(s: &mut App, id: &str, round: u64, outcome: &approval::Outcome) {
+    feedback::finish_answer(s, id, round, |label| match &outcome.dialog {
+        Ok(_) => feedback::answered(label),
+        Err(refusal) => feedback::answer_refused(&refusal.reason),
+    });
+}
+
+fn speak_accepted(s: &mut App, id: &str, round: u64) {
+    feedback::finish_answer(s, id, round, feedback::answered);
 }
 
 fn settle_approval(s: &mut App, id: &str, round: u64) {
@@ -4099,14 +4148,8 @@ fn settle_approval(s: &mut App, id: &str, round: u64) {
     }
 }
 
-fn uncertain(s: &mut App, which: impl Which, id: &str, round: u64) {
-    if sender::in_window(&s.windows, which, id)
-        .and_then(|opened| opened.approval_sending)
-        .is_some_and(|(_, sent_round)| sent_round == round)
-    {
-        let window = s.windows.id_of(which);
-        feedback::queue(s, window, feedback::ANSWER_UNKNOWN);
-    }
+fn uncertain(s: &mut App, id: &str, round: u64) {
+    feedback::finish_answer(s, id, round, |_| feedback::ANSWER_UNKNOWN.to_owned());
 }
 
 /// Takes the open ask as the agent now asks it: each form question keeps

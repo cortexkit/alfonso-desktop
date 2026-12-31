@@ -61,12 +61,14 @@ pub enum Step {
         code: String,
         confirm_by: i64,
         peer_confirmed: bool,
+        takes_place_of: Option<OldDevice>,
     },
     /// The two computers are paired. `typed` when this system has no
     /// confirmation prompt, so the person's answer here confirmed it.
     Paired {
         name: String,
         typed: bool,
+        took_place_of: Option<OldDevice>,
     },
     /// Someone said the codes don't match, here or on the other computer.
     Declined {
@@ -103,6 +105,14 @@ pub struct OldDevice {
 pub const ALREADY_PAIRED: &str = "machine_already_paired";
 
 impl Step {
+    /// The earlier pairing the service offers to replace with this answer.
+    pub fn takes_place_of(&self) -> Option<&OldDevice> {
+        match self {
+            Self::Code { takes_place_of, .. } => takes_place_of.as_ref(),
+            _ => None,
+        }
+    }
+
     /// Whether the pairing has ended.
     pub fn ended(&self) -> bool {
         matches!(
@@ -273,6 +283,8 @@ struct Event {
     reason: Option<String>,
     /// Read on its own, so that one this app can't read still leaves the end.
     old_device: Option<Value>,
+    takes_place_of: Option<Value>,
+    took_place_of: Option<Value>,
     this_computer: Option<bool>,
     also_pairs: Option<Value>,
 }
@@ -321,6 +333,7 @@ fn event_step(event: Event) -> Result<Option<Step>, String> {
             code,
             confirm_by,
             peer_confirmed,
+            takes_place_of: replacement(event.takes_place_of),
         })),
         _ => Err("a code without its deadline".to_string()),
     };
@@ -334,6 +347,7 @@ fn event_step(event: Event) -> Result<Option<Step>, String> {
         "paired" => Some(Step::Paired {
             name: event.name.unwrap_or_default(),
             typed: event.confirmed_with.as_deref() == Some("typed"),
+            took_place_of: replacement(event.took_place_of),
         }),
         "declined" => Some(Step::Declined { here }),
         "expired" => Some(Step::Expired { here }),
@@ -352,6 +366,12 @@ fn event_step(event: Event) -> Result<Option<Step>, String> {
         }),
         _ => None,
     })
+}
+
+// An incomplete entry can't tell the person what their answer would replace.
+fn replacement(value: Option<Value>) -> Option<OldDevice> {
+    let device = OldDevice::deserialize(value?).ok()?;
+    (!device.name.trim().is_empty() && !device.fingerprint.trim().is_empty()).then_some(device)
 }
 
 /// A refusal from callosum in words for the person.
@@ -524,7 +544,13 @@ pub struct Allows {
     pub app: Option<WithApp>,
     /// That the other computer may add computers here.
     pub introductions: bool,
+    /// The earlier pairing the person saw would end, by fingerprint.
+    pub take_place_of: Option<String>,
 }
+
+/// What a replacement answer says when the earlier pairing can no longer end.
+pub const REPLACEMENT_CHANGED: &str =
+    "Something changed in the meantime. Look at it again, then answer.";
 
 /// Why an answer to a window's code did not go through.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -573,17 +599,25 @@ pub async fn send_confirm_using(
         params.insert("app".into(), named.into());
     }
     params.insert("match".into(), matches.into());
+    let replacement = allows.take_place_of.as_deref().filter(|_| matches);
+    if let Some(fingerprint) = replacement {
+        params.insert("take_place_of".into(), fingerprint.into());
+    }
     params.insert("window_id".into(), window.into());
     let options = super::operation_options(Op::CallosumPairConfirm, call_options(), Some(matches));
     call(Op::CallosumPairConfirm, params.into(), options)
         .await
         .map(|_| ())
-        .map_err(|error| Unconfirmed {
-            code: match &error {
+        .map_err(|error| {
+            let code = match &error {
                 CallError::Module(refused) => Some(refused.code.clone()),
                 _ => None,
-            },
-            words: refusal_for(&error, Some(Op::CallosumPairConfirm)),
+            };
+            let mut words = refusal_for(&error, Some(Op::CallosumPairConfirm));
+            if replacement.is_some() && code.as_deref() == Some("fed_pairing_not_pending") {
+                words = REPLACEMENT_CHANGED.into();
+            }
+            Unconfirmed { code, words }
         })
 }
 
@@ -613,6 +647,9 @@ pub async fn send_cancel_using(
 
 #[cfg(any(test, feature = "test-support"))]
 pub mod fixtures;
+
+#[cfg(test)]
+mod replacement_tests;
 
 #[cfg(test)]
 mod tests {
@@ -657,6 +694,7 @@ mod tests {
             code: "082 917".into(),
             confirm_by: 4000000120000,
             peer_confirmed,
+            takes_place_of: None,
         };
         assert_eq!(
             steps("watch_live_to_paired"),
@@ -667,7 +705,8 @@ mod tests {
                 code(true),
                 Step::Paired {
                     name: "Build box".into(),
-                    typed: false
+                    typed: false,
+                    took_place_of: None,
                 },
             ]
         );
@@ -677,17 +716,15 @@ mod tests {
             steps("watch_paired_typed"),
             [Step::Paired {
                 name: "Build box".into(),
-                typed: true
+                typed: true,
+                took_place_of: None,
             }]
         );
     }
 
     #[test]
     fn pairing_watch_applies_changes_to_peer_still_paired_within_a_step() {
-        let recording: Value =
-            serde_json::from_str(fixture!("computer-pairing-ops-v16-pretag/cases.json")).unwrap();
-        let recorded = recording["cases"].as_array().unwrap().last().unwrap();
-        assert_eq!(recorded["id"], "watch_peer_still_paired");
+        let recorded = fixtures::v17_case("watch_peer_still_paired");
         let events = recorded["events"].as_array().unwrap();
         let expected = [
             WAITING,
@@ -747,7 +784,8 @@ mod tests {
             Some(Step::Code {
                 code: "082 917".into(),
                 confirm_by: 123,
-                peer_confirmed: false
+                peer_confirmed: false,
+                takes_place_of: None,
             })
         );
         assert_eq!(
@@ -883,6 +921,7 @@ mod tests {
             let allows = Allows {
                 app: Some(recorded_app(recorded)),
                 introductions: false,
+                take_place_of: None,
             };
             let window = recorded["window_id"].as_u64().unwrap();
             let matches = recorded["match"].as_bool().unwrap();
@@ -948,6 +987,7 @@ mod tests {
         let allows = Allows {
             app: Some(recorded_app(params)),
             introductions: true,
+            take_place_of: None,
         };
         let window = params["window_id"].as_u64().unwrap();
         let answered = send_confirm_using(window, true, &allows, async |op, sent, _| {
@@ -972,6 +1012,7 @@ mod tests {
                 approval_key: None,
             }),
             introductions: false,
+            take_place_of: None,
         };
         let lost = send_confirm_using(7, true, &allows, async |_, params, _| {
             assert_eq!(

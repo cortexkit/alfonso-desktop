@@ -56,7 +56,7 @@ fn message(value: Option<Value>, why: &'static str) -> Reference<String> {
 /// the prompt rather than a reply.
 pub(crate) fn start_mid<'de, D: Deserializer<'de>>(d: D) -> Result<Reference<String>, D::Error> {
     let value = Option::<Value>::deserialize(d)?;
-    Ok(message(value, "a start_mid that isn't a message id"))
+    Ok(message(value, "a start_mid that isn’t a message id"))
 }
 
 /// A locator's `first_reply_mid`: the first reply the run's model wrote.
@@ -64,13 +64,13 @@ pub(crate) fn first_reply_mid<'de, D: Deserializer<'de>>(
     d: D,
 ) -> Result<Reference<String>, D::Error> {
     let value = Option::<Value>::deserialize(d)?;
-    Ok(message(value, "a first_reply_mid that isn't a message id"))
+    Ok(message(value, "a first_reply_mid that isn’t a message id"))
 }
 
 /// A call's `reply_mid`: the reply the call stored.
 pub(crate) fn reply_mid<'de, D: Deserializer<'de>>(d: D) -> Result<Reference<String>, D::Error> {
     let value = Option::<Value>::deserialize(d)?;
-    Ok(message(value, "a reply_mid that isn't a message id"))
+    Ok(message(value, "a reply_mid that isn’t a message id"))
 }
 
 /// A locator's `chat`: an object naming both the store and the session,
@@ -80,7 +80,7 @@ pub(crate) fn chat<'de, D: Deserializer<'de>>(d: D) -> Result<Reference<StoredCh
         return Ok(Reference::Absent);
     };
     let Value::Object(chat) = value else {
-        return Ok(Reference::Unreadable("a chat that isn't an object"));
+        return Ok(Reference::Unreadable("a chat that isn’t an object"));
     };
     let named = |member: &str| match chat.get(member) {
         Some(Value::String(name)) if !name.is_empty() => Some(name.clone()),
@@ -130,7 +130,7 @@ mod tests {
         );
         assert_eq!(given.start_mid, Reference::Given("m".into()));
         for (chat, why) in [
-            (json!("pi"), "a chat that isn't an object"),
+            (json!("pi"), "a chat that isn’t an object"),
             (json!({"session": "s"}), "a chat without a harness"),
             (
                 json!({"harness": "", "session": "s"}),
@@ -149,7 +149,7 @@ mod tests {
         for start in [json!(""), json!(7), json!(["m"])] {
             assert_eq!(
                 read(json!({ "start_mid": start })).start_mid,
-                Reference::Unreadable("a start_mid that isn't a message id")
+                Reference::Unreadable("a start_mid that isn’t a message id")
             );
         }
     }

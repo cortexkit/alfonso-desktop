@@ -71,7 +71,7 @@ fn a_failed_or_missing_list_never_shows_the_page() {
 
     for link in [
         Link::Connecting,
-        Link::Unavailable("CortexKit isn't running.".into()),
+        Link::Unavailable("CortexKit isn’t running.".into()),
     ] {
         let page = page(
             Source::Live,

@@ -36,6 +36,39 @@ pub struct Device {
     pub fonsos: Vec<String>,
 }
 
+/// Whether the readable backup rows establish that account removal also
+/// removes this computer from the backup.
+pub fn leaves_backup(device: &Device, computers: Option<&[crate::wire::backup::Computer]>) -> bool {
+    if device.kind != Kind::Computer {
+        return false;
+    }
+    let mut fingerprint = String::new();
+    for c in device.fingerprint.chars() {
+        if c.is_ascii_hexdigit() {
+            fingerprint.push(c.to_ascii_lowercase());
+        } else if !matches!(c, ':' | '-' | ' ') {
+            return false;
+        }
+    }
+    if fingerprint.len() != 32 {
+        return false;
+    }
+    let mut found = false;
+    for row in computers.into_iter().flatten().filter(|row| !row.removed) {
+        if row
+            .fingerprint
+            .as_deref()
+            .is_some_and(|key| key.eq_ignore_ascii_case(&fingerprint))
+        {
+            if row.leaves_with_account != Some(true) {
+                return false;
+            }
+            found = true;
+        }
+    }
+    found
+}
+
 /// A paired phone's account membership isn't in the local inventory. The
 /// service checks membership before starting a removal.
 pub fn device(held: &Computers, id: &str) -> Option<Device> {
@@ -106,4 +139,60 @@ fn fonsos(names: &[String]) -> Option<String> {
     Some(format!(
         "{who}. They work on that computer and won’t show in this app any more."
     ))
+}
+
+#[cfg(test)]
+mod backup_tests {
+    use super::*;
+    use crate::wire::backup::{self, Computer, Page};
+    use serde_json::{Value, json};
+
+    #[test]
+    fn removal_backup_matching_and_words() {
+        // The pinned project-files reply predates these two members; add what
+        // engram 0.1.6 sends to its existing peer row.
+        let samples: Value = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../fixtures/engram-project-files-v1/replies.json"
+        )))
+        .unwrap();
+        let mut reply = samples["samples"]["computers"]["reply"].clone();
+        let key = "0123456789abcdef0123456789abcdef";
+        reply["result"]["items"][1]["fingerprint"] = json!(key);
+        reply["result"]["items"][1]["leavesWithAccount"] = json!(true);
+        let page: Page<Computer> =
+            backup::page(Ok(serde_json::to_vec(&reply).unwrap()), "computer").unwrap();
+        let mut device = Device {
+            fingerprint: "01:23:45:67:89:AB:CD:EF:01:23:45:67:89:AB:CD:EF".into(),
+            name: "Studio".into(),
+            kind: Kind::Computer,
+            fonsos: vec![],
+        };
+        let rows = page.items;
+        assert!(leaves_backup(&device, Some(&rows)));
+        let yes = flow::words::question(&device, false, &[], true);
+        assert_eq!(yes.loses.last(), Some(&"Its place in your cloud backup"));
+        assert!(!yes.stays.iter().any(|line| line.contains("cloud backup")));
+        let no = flow::words::question(&device, false, &[], false);
+        assert_eq!(no.loses, flow::words::LOSES);
+        assert!(no.stays.iter().any(|line| line
+            == "If it used your cloud backup, it may still be able to read your backups."));
+        assert!(!leaves_backup(&device, None));
+        let mut peer = rows[1].clone();
+        peer.leaves_with_account = Some(false);
+        assert!(!leaves_backup(
+            &device,
+            Some(&[rows[1].clone(), peer.clone()])
+        ));
+        peer.leaves_with_account = None;
+        assert!(!leaves_backup(&device, Some(&[peer.clone()])));
+        peer.leaves_with_account = Some(true);
+        peer.removed = true;
+        assert!(!leaves_backup(&device, Some(&[peer])));
+        device.fingerprint = "bad".into();
+        assert!(!leaves_backup(&device, Some(&rows)));
+        device.fingerprint = key.into();
+        device.kind = Kind::Phone;
+        assert!(!leaves_backup(&device, Some(&rows)));
+    }
 }

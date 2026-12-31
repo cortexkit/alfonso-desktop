@@ -62,7 +62,7 @@ fn only_a_working_sign_in_that_this_computer_keeps_can_be_moved() {
     );
     for (why, member, value) in [
         ("a key", "kind", json!("api_key")),
-        ("a kind this app doesn't know", "kind", json!("later")),
+        ("a kind this app doesn’t know", "kind", json!("later")),
         (
             "a copy",
             "home_computer",

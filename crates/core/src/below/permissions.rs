@@ -12,7 +12,7 @@ fn vector(text: &str) -> Value {
 fn full_of(read: InventoryRead) -> Inventory {
     match read {
         InventoryRead::Full(inventory) => inventory,
-        InventoryRead::Unchanged(version) => panic!("nothing changed since {version}"),
+        InventoryRead::Unchanged { version, .. } => panic!("nothing changed since {version}"),
     }
 }
 

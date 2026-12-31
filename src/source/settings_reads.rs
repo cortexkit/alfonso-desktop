@@ -217,6 +217,8 @@ struct LevelInbox {
     vault_due: bool,
     vault_reading: bool,
     vault_reply: Option<Result<Vec<Connector>, ()>>,
+    /// A visible spending card or paused chat needs a name from the vault.
+    spend_sign_ins: bool,
     /// Whether any window showed Budgets at the last poll. Read sign-ins
     /// on entry only if the app has no list yet.
     budgets: bool,
@@ -410,6 +412,7 @@ pub(crate) struct Demand {
     /// module's page. It holds the watch open and asks for nothing else.
     watch_alone: bool,
     review_levels: Vec<DraftKey>,
+    spend_sign_ins: bool,
 }
 
 /// What one window shows of Settings: the module and level it draws, the
@@ -459,6 +462,7 @@ impl Demand {
             windows,
             watch_alone: false,
             review_levels: Vec::new(),
+            spend_sign_ins: false,
         }
     }
 
@@ -472,6 +476,11 @@ impl Demand {
     /// the watch.
     pub(crate) fn with_watch_alone(mut self, shown: bool) -> Self {
         self.watch_alone = shown;
+        self
+    }
+
+    pub(crate) fn with_spend_sign_ins(mut self, shown: bool) -> Self {
+        self.spend_sign_ins = shown;
         self
     }
 
@@ -1603,7 +1612,7 @@ impl Driver {
         let shown = demand.shown();
         let schemas_due = if linked {
             let due = Self::retry_schemas(data, now);
-            self.poll_levels(live, data, shown);
+            self.poll_levels(live, data, shown || demand.spend_sign_ins);
             due
         } else {
             None
@@ -1909,6 +1918,12 @@ impl Driver {
                 level.vault_due = true;
             }
             level.budgets = budgets;
+            // A failed read leaves the list absent. Still ask only when the
+            // need comes into sight, not at every poll while it stays there.
+            if demand.spend_sign_ins && !level.spend_sign_ins && cold && !level.vault_reading {
+                level.vault_due = true;
+            }
+            level.spend_sign_ins = demand.spend_sign_ins;
             cancelled || changed || menu_changed || searched_changed
         });
     }
@@ -1934,7 +1949,7 @@ impl Driver {
         wait
     }
 
-    fn poll_levels(&mut self, live: Option<&Live>, data: &mut Data, shown: bool) {
+    fn poll_levels(&mut self, live: Option<&Live>, data: &mut Data, vault_shown: bool) {
         let level = &mut Shown::quiet(&mut data.settings_reads).levels;
         // When Subconscious reports `stamped: true`, an Everywhere plan
         // can list effects for each registered project. Read the registry
@@ -1991,7 +2006,7 @@ impl Driver {
             level.reads.registry_asked();
             self.send(live, Request::Registry);
         }
-        if shown && level.vault_due && !level.vault_reading {
+        if vault_shown && level.vault_due && !level.vault_reading {
             level.vault_due = false;
             level.vault_reading = true;
             self.send(live, Request::Connectors);

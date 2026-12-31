@@ -100,15 +100,15 @@ impl SigningKeys {
         let root = self
             .root
             .as_ref()
-            .ok_or("this build has no root key for CortexKit's list of signing keys")?;
+            .ok_or("this build has no root key for CortexKit’s list of signing keys")?;
         let list =
-            verify(signed, root).map_err(|error| format!("the list doesn't verify ({error})"))?;
+            verify(signed, root).map_err(|error| format!("the list doesn’t verify ({error})"))?;
         let mut held = self.held.lock().expect("signing key list lock");
         // The service could give an older list, which still names a key that was
         // withdrawn since.
         if let Some(held) = &*held {
             check_successor(held, &list)
-                .map_err(|error| format!("the service's list doesn't follow the last ({error})"))?;
+                .map_err(|error| format!("the service’s list doesn’t follow the last ({error})"))?;
         }
         *held = Some(list);
         Ok(())

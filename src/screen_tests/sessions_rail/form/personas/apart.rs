@@ -125,7 +125,7 @@ fn no_save_from_any_window_moves_the_persona_a_message_goes_out_with() {
 #[test]
 fn a_persona_saved_away_locks_send_until_another_is_picked() {
     for own in [true, false] {
-        let case = if own { "its own save" } else { "another's" };
+        let case = if own { "its own save" } else { "another’s" };
         let mut desk = unplaced().on_studio().with_recorded_choices();
         desk.clicks(&persona_key(2));
         desk.types("Hello");

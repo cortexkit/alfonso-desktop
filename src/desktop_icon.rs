@@ -14,6 +14,41 @@ const NAME: &str = "app-icon.ico";
 #[cfg(target_os = "linux")]
 const NAME: &str = "app-icon.png";
 
+/// The icon's name in the person's icon theme, which setup's desktop entry
+/// gives instead of a file. A desktop such as GNOME keeps the picture of a
+/// fixed file until the person signs in again; that of a name it reads anew
+/// when the app is opened the next time.
+#[cfg(target_os = "linux")]
+const THEMED: &str = "io.cortexkit.alfonso-desktop.png";
+
+/// A file that may hold the picked icon.
+struct Place {
+    path: PathBuf,
+    /// Setup has to have put a picture there before; otherwise only its folder
+    /// has to be there. The theme's folder belongs to every program.
+    replaces_only: bool,
+}
+
+/// Where the pick goes, below the person's data folder.
+fn places(data: &Path) -> Vec<Place> {
+    vec![
+        Place {
+            path: data.join("Alfonso").join(NAME),
+            replaces_only: false,
+        },
+        #[cfg(target_os = "linux")]
+        Place {
+            path: theme(data).join("256x256/apps").join(THEMED),
+            replaces_only: true,
+        },
+    ]
+}
+
+#[cfg(target_os = "linux")]
+fn theme(data: &Path) -> PathBuf {
+    data.join("icons/hicolor")
+}
+
 /// A copy that doesn't apply a pick still uses the normal icon, not the
 /// desktop entry's picture, which could be the regular app's picked color.
 #[cfg(target_os = "linux")]
@@ -25,33 +60,30 @@ pub(crate) fn start_default(run: Run) {
 
 /// The same choice for open and future windows, and the menu entry after quit.
 pub(crate) fn show(run: Run, icon: AppIcon) {
-    show_with(
-        run,
-        icon,
-        || dirs::data_local_dir().map(|data| data.join("Alfonso")),
-        show_window,
-        refresh_menu,
-    );
+    show_with(run, icon, dirs::data_local_dir, show_window, refresh_menu);
 }
 
 fn show_with(
     run: Run,
     icon: AppIcon,
-    folder: impl FnOnce() -> Option<PathBuf>,
+    data: impl FnOnce() -> Option<PathBuf>,
     window: impl FnOnce(AppIcon),
-    changed: impl FnOnce(),
+    changed: impl FnOnce(&Path),
 ) {
     run.desktop(|| {
         window(icon);
-        if let Some(folder) = folder() {
-            match update(&folder, picture(icon)) {
-                Ok(true) => changed(),
-                Ok(false) => (),
-                Err(error) => log_line!(
-                    "app icon: couldn't write {}: {error}",
-                    folder.join(NAME).display()
-                ),
+        let Some(data) = data() else { return };
+        let mut any = false;
+        for place in places(&data) {
+            match update(&place, picture(icon)) {
+                Ok(written) => any |= written,
+                Err(error) => {
+                    log_line!("app icon: couldn't write {}: {error}", place.path.display())
+                }
             }
+        }
+        if any {
+            changed(&data);
         }
     });
 }
@@ -72,34 +104,50 @@ fn window_icon(icon: AppIcon) -> rune::AppIcon {
     rune::AppIcon::Image(picture(icon).to_vec())
 }
 
-/// Don't make a folder that setup hasn't made, or replace a file already
-/// holding the pick. `write_picked` makes the new file private and renames it
+/// Don't make a folder or a themed picture that setup hasn't made, or replace
+/// a file already holding the pick. `write_picked` makes the new file private and renames it
 /// into place only after all of it has been written.
-fn update(folder: &Path, bytes: &[u8]) -> io::Result<bool> {
+fn update(place: &Place, bytes: &[u8]) -> io::Result<bool> {
+    let path = &place.path;
+    let folder = path.parent().expect("a place is a file in a folder");
     if !folder.try_exists()? {
         return Ok(false);
     }
-    let path = folder.join(NAME);
     match path.symlink_metadata() {
         Ok(metadata) if !metadata.is_file() => {
             return Err(io::Error::other("the icon path is not a regular file"));
         }
-        Ok(metadata) if metadata.len() == bytes.len() as u64 && fs::read(&path)? == bytes => {
+        Ok(metadata) if metadata.len() == bytes.len() as u64 && fs::read(path)? == bytes => {
             return Ok(false);
         }
         Ok(_) => (),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => (),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            if place.replaces_only {
+                return Ok(false);
+            }
+        }
         Err(error) => return Err(error),
     }
-    saved_copies::write_picked(&path, bytes)?;
+    saved_copies::write_picked(path, bytes)?;
     Ok(true)
 }
 
+/// A desktop that keeps a list of the theme's pictures reads them anew once the
+/// theme's folder is newer than its list.
 #[cfg(target_os = "linux")]
-fn refresh_menu() {}
+fn refresh_menu(data: &Path) {
+    let theme = theme(data);
+    let touched =
+        fs::File::open(&theme).and_then(|folder| folder.set_modified(std::time::SystemTime::now()));
+    if let Err(error) = touched
+        && error.kind() != io::ErrorKind::NotFound
+    {
+        log_line!("app icon: couldn't touch {}: {error}", theme.display());
+    }
+}
 
 #[cfg(target_os = "windows")]
-fn refresh_menu() {
+fn refresh_menu(_: &Path) {
     use std::{ffi::c_void, ptr};
 
     #[link(name = "shell32")]

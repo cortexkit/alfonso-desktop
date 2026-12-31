@@ -63,6 +63,8 @@ const SCENES: &[Scene] = &[
     ("details-refused", refused),
     ("details-persona-today", persona_today),
     ("details-persona-waiting", persona_waiting),
+    ("details-instructions-pending", instructions_pending),
+    ("details-instructions-use-now", instructions_use_now),
     ("details-persona-catalog", |s| {
         persona_catalog(s, false, false)
     }),
@@ -660,7 +662,7 @@ pub(in crate::dialog) fn rename_cannot_ask(s: &mut App, typed_name: &str) {
         typed_name,
         json!({
             "code": "operator_presence_unavailable",
-            "message": "Verify it's you isn't set up on this computer; run `ck setup operator-prompt`",
+            "message": "Verify it’s you isn’t set up on this computer; run `ck setup operator-prompt`",
             "detail": { "reason": "operator_prompt_setup_required" }
         }),
     );
@@ -725,6 +727,42 @@ fn persona_waiting(s: &mut App) {
     let held = s.data.details.by_agent.get_mut(&id).unwrap();
     held.persona = read.persona;
     held.persona_pending = read.persona_pending;
+}
+
+fn instructions_pending(s: &mut App) {
+    start(s, false, false);
+    let which = s.windows.first_id();
+    let id = super::opened(s, which).unwrap().agent().to_owned();
+    if let Some(agent) = s.model.agents.iter_mut().find(|agent| agent.id == id) {
+        agent.name = "vesper".into();
+    }
+    s.data.details.by_agent.get_mut(&id).unwrap().persona = Some(wire::Persona {
+        id: "@cortexkit/persona-assistant".into(),
+        title: "Assistant".into(),
+        source: wire::PersonaSource::Catalog {
+            package: "@cortexkit/persona-assistant".into(),
+            version: "1.0.3".into(),
+        },
+    });
+    s.data.persona_list.sets_fonso_persona = true;
+    s.data.persona_list.for_fonso = Some(alfonso_core::panes::persona_for_fonso::Method::Together);
+    super::instructions_saved(
+        s,
+        which,
+        &id,
+        wire::Persona {
+            id: "local:assistant-for-vesper".into(),
+            title: "Assistant for vesper".into(),
+            source: wire::PersonaSource::Local {
+                digest: Some("ab".repeat(32)),
+            },
+        },
+    );
+}
+
+fn instructions_use_now(s: &mut App) {
+    instructions_pending(s);
+    super::pending_persona::scene(s, s.windows.first_id());
 }
 
 fn long_persona(s: &mut App) {

@@ -54,7 +54,7 @@ pub(super) fn replacement(s: &mut App) {
 
 pub(super) fn awaits(s: &mut App) {
     let samples: Value = serde_json::from_str(include_str!(
-        "../../../../fixtures/secret-edit-v1-pretag/list-awaits.json"
+        "../../../../fixtures/secret-edit-v1/list-awaits.json"
     ))
     .unwrap();
     show(
@@ -66,7 +66,7 @@ pub(super) fn awaits(s: &mut App) {
 
 pub(super) fn behind(s: &mut App) {
     let samples: Value = serde_json::from_str(include_str!(
-        "../../../../fixtures/secret-edit-v1-pretag/list-behind.json"
+        "../../../../fixtures/secret-edit-v1/list-behind.json"
     ))
     .unwrap();
     let mut peers = samples["before"]["behind"].clone();
@@ -77,7 +77,7 @@ pub(super) fn behind(s: &mut App) {
 pub(super) fn refused(s: &mut App) {
     opened(s);
     let samples: Value = serde_json::from_str(include_str!(
-        "../../../../fixtures/secret-edit-v1-pretag/refusals.json"
+        "../../../../fixtures/secret-edit-v1/refusals.json"
     ))
     .unwrap();
     let Reply::Refused(error) =

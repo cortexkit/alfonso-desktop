@@ -158,6 +158,34 @@ fn the_outside_line_says_how_far_the_run_is() {
     assert_eq!(run(usize::MAX).outside_line(), None);
 }
 
+/// From CortexKit 0.25.69 on, a backup says how much of it is written.
+#[test]
+fn a_backup_counts_what_it_has_written_and_the_next_stage_doesnt() {
+    let mut run = Run::started(DIGEST);
+    let mut lines: Vec<String> = Vec::new();
+    for line in recorded("updated.jsonl").lines() {
+        run.apply(decode_line(line.as_bytes()));
+        if let Some(said) = run.outside_line()
+            && lines.last() != Some(&said)
+        {
+            lines.push(said);
+        }
+    }
+    let at = lines
+        .iter()
+        .position(|line| line.starts_with("Backing up"))
+        .unwrap();
+    assert_eq!(
+        lines[at..at + 3],
+        [
+            "Backing up, 0 B of 120 MB",
+            "Backing up, 64 MB of 120 MB",
+            "Backing up, 120 MB of 120 MB",
+        ]
+    );
+    assert!(lines[at + 3].starts_with("Installing"), "{}", lines[at + 3]);
+}
+
 /// Parts report in turns while they download at the same time. Neither the
 /// Updates page's line nor the list's place may jump between them.
 #[test]
@@ -1089,6 +1117,33 @@ fn a_review_in_place_says_chats_go_on() {
     assert!(review_lines(&false_in_place).iter().any(|line| {
         line.contains("Your Fonsos pause for about a minute while CortexKit restarts.")
     }));
+}
+
+/// What an update couldn't finish by itself stands among the end's quiet
+/// notes, once, also when a notice of the run said the same.
+#[test]
+fn what_an_update_left_to_do_is_a_note_on_a_good_end() {
+    const SENTENCE: &str = "Open Chrome once, so that its extension can be put in.";
+    let lines = recorded("updated.jsonl");
+    let (before, end) = lines.trim_end().rsplit_once('\n').unwrap();
+    let mut end: Value = serde_json::from_str(end).unwrap();
+    end["upgrade"]["still_to_do"] = json!([
+        {"code": "chrome_extension", "module_id": "cerebellum",
+         "name": "Browser and Computer Use", "sentence": SENTENCE},
+    ]);
+    let run = played(&format!("{before}\n{end}"));
+    assert_eq!(shown(&run), Page::Updated);
+    let said = |run: &Run| {
+        end_notes(run)
+            .iter()
+            .filter(|note| *note == SENTENCE)
+            .count()
+    };
+    assert_eq!(said(&run), 1);
+
+    let mut noticed = run;
+    noticed.state.notices.push(SENTENCE.into());
+    assert_eq!(said(&noticed), 1);
 }
 
 #[test]

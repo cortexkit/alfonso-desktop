@@ -553,7 +553,7 @@ fn refused(op: Op, code: &str) -> Refusal {
         "tools_not_from_server" => (Refusal::NotFromServer, "tools_not_from_server"),
         "credential_returning_tool" => (Refusal::ReturnsCredentials, "credential_returning_tool"),
         "invalid_request" => (Refusal::InvalidRequest, "invalid_request"),
-        _ => (Refusal::Other, "a code this app doesn't know"),
+        _ => (Refusal::Other, "a code this app doesn’t know"),
     };
     crate::log_line!("{}: refused ({named})", op.name());
     refusal
@@ -624,7 +624,7 @@ fn answered(
             crate::log_line!("{}: declined", op.name());
             Err(Refusal::Declined.into())
         }
-        _ => Err(unconfirmed(op, "an outcome this app doesn't know").into()),
+        _ => Err(unconfirmed(op, "an outcome this app doesn’t know").into()),
     }
 }
 

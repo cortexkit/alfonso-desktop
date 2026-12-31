@@ -97,7 +97,7 @@ pub(super) fn draw(
         .expires_at
         .map(|at| (left_phrase(at, now), at.saturating_sub(now) <= 60_000));
     let head = header(s, &asker, deadline.as_ref(), agent, &icons::USER);
-    let recording = super::spoken::Scope::begin(s, opened, escape::TITLE);
+    let recording = super::spoken::Scope::begin(s, opened, escape::TITLE, &asker);
     // What follows the command, whose height says how much of the command
     // itself is still below the edge.
     let after = || {
@@ -236,7 +236,7 @@ pub(super) fn draw(
     let silence = record
         .no_answer
         .as_deref()
-        .unwrap_or("If you don't answer: Don't run");
+        .unwrap_or("If you don’t answer: Don’t run");
     let description = recording.finish(s, opened, deadline.as_ref(), Some(silence));
 
     let guidance = target

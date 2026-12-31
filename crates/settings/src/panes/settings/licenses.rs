@@ -104,7 +104,7 @@ impl fmt::Display for Unreadable {
         match self {
             Self::File(error) => write!(f, "{error}"),
             Self::TooLarge => write!(f, "it is larger than {MAX_BYTES} bytes"),
-            Self::NotText => f.write_str("it isn't UTF-8 text"),
+            Self::NotText => f.write_str("it isn’t UTF-8 text"),
             Self::Unexpected { line, expected } => {
                 write!(f, "line {line}: expected {expected}")
             }

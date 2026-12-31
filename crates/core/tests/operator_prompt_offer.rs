@@ -156,7 +156,7 @@ fn sentences_with_and_without_the_button_follow_the_chosen_words() {
     );
     assert!(!words.contains("ck setup") && !words.contains('`'));
 
-    let said = "This computer can't ask whether it's you. On a computer with a screen, run ck setup operator-prompt, then try again. Nothing was sent.";
+    let said = "This computer can’t ask whether it’s you. On a computer with a screen, run ck setup operator-prompt, then try again. Nothing was sent.";
     let (words, button) = rules::confirmation_setup_line(said, true, true);
     assert!(button);
     assert_eq!(

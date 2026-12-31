@@ -51,7 +51,7 @@ use crate::{
     dialog::{Dialog, FOOT, MARGIN, SURFACE},
     palette::Theme,
     panes::projects::removal::review::{
-        self, CLOSE, CONFIRM, COUNT, Hosted, LIST_ONLY, Port, RETRY as RETRY_BUTTON, STOP_CLOSE,
+        self, CLOSE, CONFIRM, Hosted, LIST_ONLY, Port, RETRY as RETRY_BUTTON, STOP_CLOSE,
         TRY_REVIEW,
     },
     screen_tests::{rect_of, top_of, window_at_scale, window_of},
@@ -298,17 +298,20 @@ fn a_review_with_records_reads_previews_removes_and_follows_in_one_offline_windo
     let read = preview_read(&recorder);
     until(&mut rt, |rt| top_of(rt, "Also delete").is_some());
     for words in [
-        "Shared records",
+        "On both computers",
         "Studio · This computer",
         "Workshop",
-        "Studio · This computer · 1 folder",
+        "This removes the project from CortexKit on Studio and Workshop. Its folders and files stay on disk.",
+        "Future backups no longer include these folders as part of this project.",
         "1 memory",
         CHECKING_CHANGES,
+        "Only what you check is deleted. You can’t undo it.",
+        "What stays",
     ] {
         assert!(top_of(&rt, words).is_some(), "the review shows {words}");
     }
     assert_eq!(
-        words_of(&rt, COUNT).as_deref(),
+        count_of(&rt).as_deref(),
         Some("No data selected for deletion")
     );
     assert_eq!(words_of(&rt, CONFIRM).as_deref(), Some("Remove project"));
@@ -321,7 +324,7 @@ fn a_review_with_records_reads_previews_removes_and_follows_in_one_offline_windo
     let check = "removal-check-0-MemoriesShared";
     press(&mut rt, check);
     until(&mut rt, |rt| {
-        words_of(rt, COUNT).as_deref() == Some("1 group selected for deletion")
+        count_of(rt).as_deref() == Some("1 group selected for deletion")
     });
     assert_eq!(
         words_of(&rt, CONFIRM).as_deref(),
@@ -331,6 +334,19 @@ fn a_review_with_records_reads_previews_removes_and_follows_in_one_offline_windo
     let read = preview_read(&recorder);
     answer(&mut rt, vec![read], |read| previewed(&read.request));
     until(&mut rt, |rt| enabled(rt, CONFIRM));
+    assert_eq!(
+        control(&rt.elements(), CONFIRM).unwrap().label.as_deref(),
+        Some(
+            "Remove and delete selected. 1 group selected for deletion. This computer asks you to verify it’s you."
+        )
+    );
+    for words in [
+        "1 group selected for deletion",
+        "This computer asks you to verify it’s you.",
+        "Studio · This computer · 1 folder",
+    ] {
+        assert!(top_of(&rt, words).is_none(), "not drawn: {words}");
+    }
     assert!(recorder.writes().is_empty(), "choosing writes nothing");
     assert!(crate::gate::take_authorized().is_empty());
 
@@ -420,7 +436,6 @@ const SHARING_OFF: &str =
 const RECORDS_DIGEST: &str = "f8d83359c204999b2f8f575d82273ee9b5fb1462d40e617662399a3631a93bb3";
 /// The dialog's body, which scrolls between its head and its foot.
 const BODY: &str = "dialog-content";
-const READY: &str = "removal-review-ready";
 
 // The checkboxes the tests press. Section 0 is the shared records, 1 is
 // Studio (this computer) and 2 is Workshop.
@@ -433,15 +448,15 @@ const TOOLS_HERE: &str = "removal-check-1-RecordsDisplay";
 const NOTES_HERE: &str = "removal-check-1-Notes";
 const NOTES_THERE: &str = "removal-check-2-Notes";
 
-const ROSTER_STOP: &str = "The computers with records of this project can't be listed right now. You can still take the project off your lists. Its records stay on every computer.";
+const ROSTER_STOP: &str = "The computers with records of this project can’t be listed right now. You can still take the project off your lists. Its records stay on every computer.";
 const EXPIRED_STOP: &str =
     "This review expired. Close it and review the project again. Nothing was removed.";
 const CHANGED_STOP: &str =
     "The project changed. Close this review and check the list again. Nothing was removed.";
-const WORKSHOP_REFUSED: &str = "The records on Workshop can't be reviewed right now. You can still take the project off your lists. Its records stay on every computer.";
-const STUDIO_REFUSED: &str = "The records on Studio can't be reviewed right now. You can still take the project off your lists. Its records stay on every computer.";
-const UNANSWERED_STOP: &str = "Workshop didn't answer, so its records of this project can't be reviewed. You can still take the project off your lists. Its records stay on every computer.";
-const STUDIO_UNANSWERED: &str = "Studio didn't answer, so its records of this project can't be reviewed. You can still take the project off your lists. Its records stay on every computer.";
+const WORKSHOP_REFUSED: &str = "The records on Workshop can’t be reviewed right now. You can still take the project off your lists. Its records stay on every computer.";
+const STUDIO_REFUSED: &str = "The records on Studio can’t be reviewed right now. You can still take the project off your lists. Its records stay on every computer.";
+const UNANSWERED_STOP: &str = "Workshop didn’t answer, so its records of this project can’t be reviewed. You can still take the project off your lists. Its records stay on every computer.";
+const STUDIO_UNANSWERED: &str = "Studio didn’t answer, so its records of this project can’t be reviewed. You can still take the project off your lists. Its records stay on every computer.";
 const NEW_REVIEW_ACTIONS: [&str; 3] = [LIST_ONLY, TRY_REVIEW, STOP_CLOSE];
 
 /// The digest of the recorded review of `service`.
@@ -1245,7 +1260,7 @@ fn last_warning(shown: &Shown) -> Option<String> {
 }
 
 /// At the smallest window: the foot is wholly in the window from the
-/// start, and each end of the body (the confirmation line, the last
+/// start, and each end of the body (what stays, the last
 /// warning, the last checkbox, the last group of the results or the words
 /// of a stop) can be scrolled wholly into sight above it.
 fn assert_ends_in_sight(host: &mut Host, state: State, size: (f32, f32), what: &str) {
@@ -1263,7 +1278,7 @@ fn assert_ends_in_sight(host: &mut Host, state: State, size: (f32, f32), what: &
     match &shown {
         Shown::Review { .. } => {
             if state.ready() {
-                ends.push(("the end of the review".into(), by_key(READY)));
+                ends.push(("what stays".into(), by_words("What its chats cost, your answers to its Fonsos’ questions, and their boards. A chat that changes before it’s deleted stays, too.")));
             }
             if let Some(warning) = last_warning(&shown) {
                 ends.push((
@@ -1486,10 +1501,20 @@ fn removal(preview: &Request, key: &str) -> Value {
     })
 }
 
-/// The words of the footer's count and of Remove.
+/// The count is spoken with Remove, but isn't drawn next to it.
+fn count_of(rt: &Runtime<App>) -> Option<String> {
+    let elements = rt.elements();
+    let label = control(&elements, CONFIRM)?.label.as_deref()?;
+    let (_, count) = label.split_once(". ")?;
+    count
+        .strip_suffix(". This computer asks you to verify it’s you.")
+        .map(str::to_owned)
+}
+
+/// The spoken count and the visible words of Remove.
 fn footer(rt: &Runtime<App>) -> (String, String) {
     (
-        words_of(rt, COUNT).expect("the count is drawn"),
+        count_of(rt).expect("Remove names the count and verification"),
         words_of(rt, CONFIRM).expect("Remove is drawn"),
     )
 }
@@ -1625,12 +1650,32 @@ fn assert_lines(host: &mut Host, what: &str) {
 }
 
 #[test]
+fn a_records_review_without_choices_does_not_show_what_stays() {
+    let host = ready(SIZES[0], |_, service, result| {
+        result["groups"] = json!([]);
+        if service == "magic-context" {
+            result["sharing"] = json!("off");
+        }
+    });
+    assert!(top_of(&host.rt, "1 quick session is still in use and will stay.").is_some());
+    assert!(checkboxes(&host.rt).is_empty());
+    assert!(top_of(&host.rt, "What stays").is_none());
+    assert_eq!(
+        footer(&host.rt),
+        (
+            "No data selected for deletion".into(),
+            "Remove project".into()
+        )
+    );
+}
+
+#[test]
 fn every_state_stands_centred_at_its_width_with_its_foot_and_ends_in_sight() {
     for size in SIZES {
         for state in State::ALL {
             let mut host = stage(state, size, Look::Light, 1.);
             let what = format!("{} at {}x{}", state.name(), size.0, size.1);
-            let width = if state.removed() { 620. } else { 580. };
+            let width = if state.removed() { 620. } else { 520. };
             assert_framed(&host.rt, size, width, state.down(), &what);
             let elements = host.rt.elements();
             let foot = control(&elements, FOOT).expect("the dialog has a foot");
@@ -1645,7 +1690,7 @@ fn every_state_stands_centred_at_its_width_with_its_foot_and_ends_in_sight() {
     }
     // A window narrower than the dialog and the frame's margins narrows it.
     for (state, size) in [
-        (State::Initial, (600., 640.)),
+        (State::Initial, (540., 640.)),
         (State::Results, (640., 640.)),
     ] {
         let host = stage(state, size, Look::Light, 1.);
@@ -1877,7 +1922,7 @@ fn every_stop_says_why_beside_its_actions_and_sends_nothing() {
 #[test]
 fn shared_records_name_their_computers_only_when_fewer_than_all_share() {
     let host = ready(SIZES[1], as_recorded);
-    assert!(top_of(&host.rt, "Shared records").is_some());
+    assert!(top_of(&host.rt, "On both computers").is_some());
     drop(host);
 
     // Workshop has sharing off. It is still read and offers its own
@@ -1885,7 +1930,7 @@ fn shared_records_name_their_computers_only_when_fewer_than_all_share() {
     let mut host = ready(SIZES[1], workshop_alone);
     let heading = "Shared records · Studio · This computer";
     assert!(top_of(&host.rt, heading).is_some());
-    assert!(top_of(&host.rt, "Shared records").is_none());
+    assert!(top_of(&host.rt, "On both computers").is_none());
     host.press(SHARED_MEMORIES);
     host.press(NOTES_THERE);
     let request = host.preview();
@@ -2319,7 +2364,7 @@ fn the_keyboard_reaches_every_checkbox_in_order_and_presses_the_one_it_holds() {
     tab_to(&mut host.rt, SHARED_MEMORIES);
     space(&mut host.rt);
     until(&mut host.rt, |rt| {
-        words_of(rt, COUNT).as_deref() == Some("1 group selected for deletion")
+        count_of(rt).as_deref() == Some("1 group selected for deletion")
     });
     let checked = |host: &mut Host| {
         host.hosted(|hosted| hosted.update(|editor| editor.checked(A, GroupId::MemoriesShared)))
@@ -2328,7 +2373,7 @@ fn the_keyboard_reaches_every_checkbox_in_order_and_presses_the_one_it_holds() {
     assert_eq!(keys::focused(&host.rt).as_deref(), Some(SHARED_MEMORIES));
     key(&mut host.rt, Key::Enter);
     until(&mut host.rt, |rt| {
-        words_of(rt, COUNT).as_deref() == Some("No data selected for deletion")
+        count_of(rt).as_deref() == Some("No data selected for deletion")
     });
     assert!(!checked(&mut host));
     assert_eq!(keys::focused(&host.rt).as_deref(), Some(SHARED_MEMORIES));

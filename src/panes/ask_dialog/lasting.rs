@@ -741,6 +741,7 @@ fn go(s: &mut App, which: WindowId, row: usize, request: Arc<AnswerRequest>, by_
         opened.answer_starts();
         *opened.changed.get_mut() = None;
     }
+    send::follow_answer(s, which);
     send::hand_over_lasting(s, which, request);
 }
 

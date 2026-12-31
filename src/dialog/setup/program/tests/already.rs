@@ -87,7 +87,7 @@ fn an_installed_alfonso_opens_once_the_way_each_system_does_and_the_program_ends
         let request = requests.try_recv().expect("Return opened nothing");
         match (system, &request.start) {
             (System::MacOs, Start::Bundle(path)) => {
-                assert!(path.ends_with("/Applications/Alfonso.app"), "{path}")
+                assert_eq!(path, "/Applications/Alfonso.app")
             }
             (System::Windows | System::Linux, start) => assert_eq!(*start, installed_ck()),
             (_, start) => panic!("macOS started {start:?}"),
@@ -118,7 +118,7 @@ fn an_alfonso_that_didnt_open_says_where_it_is_and_opens_on_the_next_press() {
     wait(&mut rt, "the page never said Alfonso didn't open", |rt| {
         shows(
             rt,
-            "Alfonso didn't open. Try again, or open it from the Start menu.",
+            "Alfonso didn’t open. Try again, or open it from the Start menu.",
         )
     });
     assert!(shows(&rt, "open Alfonso and go to Settings → Setup."));
@@ -142,7 +142,7 @@ fn a_computer_without_its_ck_is_offered_the_whole_setup() {
         |rt| {
             shows(
                 rt,
-                "CortexKit isn't complete on this computer. Set it up again.",
+                "CortexKit isn’t complete on this computer. Set it up again.",
             )
         },
     );
@@ -167,7 +167,7 @@ fn a_computer_without_its_ck_is_offered_the_whole_setup() {
 #[test]
 fn alfonso_is_installed_by_the_installed_ck_where_it_is_missing() {
     let (mut rt, requests) = page(false, System::Linux);
-    assert!(shows(&rt, "Alfonso isn't on this computer yet."));
+    assert!(shows(&rt, "Alfonso isn’t on this computer yet."));
     assert!(!shows(&rt, "terminal") && !shows(&rt, "ck setup"));
     rt.update(|s, _| {
         s.setup_recording = Some(Recording::Stream {

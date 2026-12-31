@@ -184,7 +184,7 @@ fn warnings_naming_a_long_computer_wrap_whole() {
                 vec![Answered::Enumerated(Ok(none))],
             );
         });
-        let warning = format!("This project isn't available on {LONG_NAME}.");
+        let warning = format!("This project isn’t available on {LONG_NAME}.");
         until(&mut rt, "the warning", |rt| {
             drawn(rt, |text| text == warning).is_some()
         });

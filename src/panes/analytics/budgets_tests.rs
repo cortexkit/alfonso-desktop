@@ -447,6 +447,26 @@ fn budgets_says_none_is_set_in_its_own_words() {
 }
 
 #[test]
+fn budgets_show_a_damaged_tracker_instead_of_an_unread_list() {
+    use alfonso_core::wire::{DamagedRead, spend_limits::Unread};
+    let mut rt = window_of((1280., 800.));
+    rt.update(|s, _| {
+        s.show_view_keyed("Analytics");
+        s.data.analytics.tab = alfonso_core::analytics::Tab::Budgets;
+        let damage = DamagedRead::from_refusal(
+            "astrocyte",
+            "store_damaged",
+            "The spending limits are damaged.",
+        )
+        .unwrap();
+        s.data.spending.take(Err(Unread::Damaged(damage)));
+    });
+    settle(&mut rt, 4);
+    assert!(shows(&rt, "The spending limits are damaged."));
+    assert!(rect_of(&rt, &crate::panes::damaged_doctor_key(pane_of(&rt))).is_some());
+}
+
+#[test]
 fn budgets_shows_only_the_intro_and_a_notice_until_the_tracker_answers() {
     let mut rt = ready(Sample::Reading, (1280., 800.));
     assert!(shows(&rt, rules::BUDGETS_INTRO));

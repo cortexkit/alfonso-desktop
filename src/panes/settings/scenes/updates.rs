@@ -50,6 +50,7 @@ pub(crate) const UPDATES_SCENES: &[crate::Scene] = &[
     ("settings-updates-mixed", |s| scene(s, mixed)),
     ("settings-updates-partial", |s| scene(s, partial)),
     ("settings-updates-skipped", |s| scene(s, skipped)),
+    ("settings-updates-still-to-do", |s| scene(s, still_to_do)),
     ("settings-updates-together", |s| scene(s, together)),
     ("settings-updates-ready-check-failed", |s| {
         light_report(s, |at| reported(at, true, false))
@@ -394,6 +395,7 @@ pub(crate) fn mixed(checked_at: Option<i64>) -> Updates {
                 )),
             ],
             skipped: vec![model_catalog()],
+            ..Computer::default()
         }),
         catalog: Section::Known(vec![persona()]),
     }
@@ -420,6 +422,7 @@ pub(crate) fn partial(checked_at: Option<i64>) -> Updates {
                     "Some parts will stay as they are because their versions are unknown.",
                 ),
             ],
+            ..Computer::default()
         }),
         catalog: Section::Known(vec![persona()]),
     }
@@ -436,6 +439,23 @@ pub(crate) fn skipped(checked_at: Option<i64>) -> Updates {
                 skip("Automations", "No release is available for this computer."),
                 model_catalog(),
             ],
+            ..Computer::default()
+        }),
+        catalog: Section::Known(vec![persona()]),
+    }
+}
+
+/// Everything is current, and the last update left one thing to the person.
+pub(crate) fn still_to_do(checked_at: Option<i64>) -> Updates {
+    Updates {
+        checked_at,
+        own: Own::default(),
+        computer: Section::Known(Computer {
+            still_to_do: vec![skip(
+                "Browser and Computer Use",
+                "Chrome has never been opened here, so its extension is missing. \
+                 Open Chrome once, then run ck setup.",
+            )],
             ..Computer::default()
         }),
         catalog: Section::Known(vec![persona()]),

@@ -218,7 +218,7 @@ impl TryFrom<Object<ContextSourceFields>> for ContextSource {
             ("default", None) => Ok(Self::Default),
             ("sample", None) => Ok(Self::Sample),
             ("agent", Some(agent_id)) => Ok(Self::Agent { agent_id }),
-            _ => Err("not a preview's context source".into()),
+            _ => Err("not a preview’s context source".into()),
         }
     }
 }

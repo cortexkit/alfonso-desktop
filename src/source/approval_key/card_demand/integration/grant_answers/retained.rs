@@ -226,7 +226,7 @@ fn a_one_pressed_while_allow_is_quiet_never_answers_the_allow_its_frame_enables(
         "Allow enabled"
     );
     physical_number(&mut w, '1');
-    w.until("the key store's check", |_| prompt.asked() == 1);
+    w.until("the key store’s check", |_| prompt.asked() == 1);
     assert_eq!(crate::gate::take_authorized().len(), 1, "one press spent");
     prompt.answer(CheckOutcome::Approved);
     w.until("the accepted answer closes the review", |s| {
@@ -355,7 +355,7 @@ fn number_while_sending(digit: char) {
     );
     physical_number(&mut w, digit);
     if digit == '1' {
-        w.until("the key store's check", |_| prompt.asked() == 1);
+        w.until("the key store’s check", |_| prompt.asked() == 1);
     } else {
         w.until("the second Decline", |_| answers(&a).len() == 2);
     }

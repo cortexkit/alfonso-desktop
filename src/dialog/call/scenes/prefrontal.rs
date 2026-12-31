@@ -18,7 +18,7 @@ const WORK: &str = "wi_aabbccdd";
 const WORK_TITLE: &str = "Review the station reader before the next export";
 const RAIN: &str = "Close the lid on the coastal gauge.";
 const BRIEF: &str = "The station reader needs to keep the last good observation while it waits for the next one.\n\n**Why**\n\nAn interrupted read can leave a whole gap in the chart. Show the gap once, beside the two times it lies between, so the reader can tell a quiet station from a missing file. Check the example with a late report and the example where no fresh reading comes at all.\n\nKeep the labels short enough to fit beside the time. Compare the narrow window with the wide one, and leave the existing export alone.";
-const ANSWER: &str = "**1. Read the station clock first**\n\nThe time on each reading comes from the station. The file's own date is only used to name the export.\n\n**2. Keep the last good reading**\n\nThe reader skips a damaged entry but does not blank the chart. It keeps the last good reading and marks the period where the file was incomplete.";
+const ANSWER: &str = "**1. Read the station clock first**\n\nThe time on each reading comes from the station. The file’s own date is only used to name the export.\n\n**2. Keep the last good reading**\n\nThe reader skips a damaged entry but does not blank the chart. It keeps the last good reading and marks the period where the file was incomplete.";
 
 pub(super) fn scene(s: &mut App, name: &str) -> Option<Opened> {
     let agent = s.model.agents.first();

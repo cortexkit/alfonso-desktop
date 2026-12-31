@@ -3,7 +3,7 @@ use crate::wire::health::Health;
 use serde_json::{Value, json};
 
 fn recordings() -> Vec<Value> {
-    let vectors: Value = serde_json::from_str(fixture!("start-anew-v1-pretag/cases.json")).unwrap();
+    let vectors: Value = serde_json::from_str(fixture!("start-anew-v2/cases.json")).unwrap();
     vectors["cases"].as_array().unwrap().clone()
 }
 
@@ -188,7 +188,7 @@ fn computers_start_anew_done_does_not_unhide_the_old_automatic_restart_report() 
 #[test]
 fn computers_start_anew_replays_every_recorded_health_and_outcome() {
     let cases = recordings();
-    assert_eq!(cases.len(), 16);
+    assert_eq!(cases.len(), 19);
     for row in cases {
         let id = row["id"].as_str().unwrap();
         let recorded = &row["health"];
@@ -204,12 +204,11 @@ fn computers_start_anew_replays_every_recorded_health_and_outcome() {
         health.set_entries(Ok(entries));
         let mut held = Held::default();
         held.observe(Some(1), health.callosum_identity());
-        let issue = match id {
-            "not_needed" => None,
-            "starting_anew_other_identity" | "identity_came_back" => {
-                Some(IdentityError::AnotherComputer)
-            }
-            _ => Some(IdentityError::Missing),
+        let issue = match recorded["identity_error"].as_str() {
+            None => None,
+            Some("identity_missing") => Some(IdentityError::Missing),
+            Some("identity_of_another_computer") => Some(IdentityError::AnotherComputer),
+            Some(other) => panic!("{id} has the unknown reason {other}"),
         };
         assert_eq!(held.review().map(|review| review.issue), issue, "{id}");
         let Some(review) = held.review() else {
@@ -255,8 +254,10 @@ fn computers_start_anew_replays_every_recorded_health_and_outcome() {
                 continue;
             }
             "busy" => "That’s already under way.",
-            "declined" => "Nothing changed. Verify it’s you to start as a new computer.",
-            "could_not_ask" => {
+            "declined" | "operator_declined" => {
+                "Nothing changed. Verify it’s you to start as a new computer."
+            }
+            "could_not_ask" | "operator_could_not_ask" => {
                 "This computer can’t ask you to verify it’s you right now. Nothing changed."
             }
             "vault_too_old" => "Update the Credential Vault first.",
