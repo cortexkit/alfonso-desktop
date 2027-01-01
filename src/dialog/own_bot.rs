@@ -716,8 +716,9 @@ fn step_row(s: &InWindow, agent: &str, bot: &Bot, at: usize, step: rules::StepLi
         .w_full()
         .min_w(0.)
         .min_h(STEP_HEIGHT)
-        // A reason of several lines keeps its distance from the next step.
-        .pb(S16)
+        // A reason of two lines fills the step exactly, and a longer one keeps
+        // this distance from the next step.
+        .pb(S10)
         .gap(S10)
         .items_start()
         .child(mark(s, step.mark))

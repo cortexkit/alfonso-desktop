@@ -393,10 +393,11 @@ pub(crate) fn show(s: &mut App, scene: &str) {
             );
         }
         if let Some(overview) = held.overview.as_mut() {
-            if setup.state.before_the_first() {
+            let before = setup.state.before_the_first();
+            overview.setup = Some(setup);
+            if before {
                 super::outside_a_backup(held);
             }
-            overview.setup = Some(setup);
         }
     }
     s.windows

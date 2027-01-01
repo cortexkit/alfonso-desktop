@@ -147,7 +147,8 @@ fn within(path: &str, ancestor: &str) -> bool {
 
 fn named_control(shown: &[rune::ElementInfo], value: &rune::ElementInfo, text: &str) -> bool {
     shown.iter().any(|el| {
-        el.focusable
+        // A button that can't be pressed yet still says its own name.
+        (el.focusable || el.disabled && el.role == "button")
             && !el.exiting
             && !el.inert
             && el
