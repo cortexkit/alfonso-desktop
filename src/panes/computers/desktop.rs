@@ -197,6 +197,11 @@ pub(super) fn area(s: &InWindow, pane: u64, list: &[Candidate]) -> Option<El> {
         || preview.is_some_and(scenes::Preview::may_be_listed);
     let gain = gain
         .filter(|_| one_step.is_none())
+        .filter(|gain| {
+            !matches!(gain.action, Some(GainAction::SignIn))
+                || preview.is_some()
+                || s.panes.computers.add_here.here().is_some()
+        })
         .map(|gain| gain.after_leaving(may_be_listed));
     // The row that goes on from pairing its computer shows this itself.
     let pair = pair.filter(|(id, ..)| !super::onward::shows(s, s.id(), pane, id));
@@ -1067,16 +1072,19 @@ pub(super) fn key(s: &mut App, pane: u64, name: &str, tx: &mut Tx) -> bool {
 /// Shows the ways to sign in where nobody has begun yet. It changes nothing
 /// outside this app.
 pub(super) fn start_choosing(s: &mut App, window: impl Which) -> bool {
-    let begins = !s.windows.get(window).gate.looks_only()
-        && s.panes.computers.desktop.preview.is_none()
-        && s.panes.computers.account.ended.is_none()
-        && !s.panes.computers.account.checking_key_store()
-        && deletion::signing_in(s).is_none()
-        && matches!(joining(s), Some(Joining::NotJoined { .. }));
+    let begins = !s.windows.get(window).gate.looks_only() && offers_sign_in(s);
     if begins {
         s.panes.computers.account.choose();
     }
     begins
+}
+
+pub(super) fn offers_sign_in(s: &App) -> bool {
+    s.panes.computers.desktop.preview.is_none()
+        && s.panes.computers.account.ended.is_none()
+        && !s.panes.computers.account.checking_key_store()
+        && deletion::signing_in(s).is_none()
+        && matches!(joining(s), Some(Joining::NotJoined { .. }))
 }
 
 /// A press of `action`, by pointer or (`key`) by its pane key, for the

@@ -7,6 +7,29 @@ use super::found::{self, Off};
 use super::setup::Listing as ModelList;
 use super::setup::{self, Alfonso, Models, Setup, Workspace};
 use super::*;
+
+#[test]
+fn our_import_copy_calls_it_legacy_magic_context_not_its_version() {
+    for words in [
+        TITLE,
+        OPEN,
+        found::READING,
+        found::STORE_PLUGIN,
+        found::STORE_NONE,
+        found::STORE_UNREADABLE,
+        review::PROMISE,
+        review::PROMISE_ALONE,
+        run::AFTER,
+        gone::REMEMBERED,
+        programs::REMEMBERED,
+    ] {
+        assert!(!words.contains("0.49"), "{words}");
+        assert!(
+            words.contains("Legacy Magic Context") || words.contains("the old plugin"),
+            "{words}"
+        );
+    }
+}
 use crate::panes::details_dialog::harness::Offered;
 use crate::wire::harness_switch::ModelRef;
 use crate::wire::head_model::Billing;
@@ -508,7 +531,7 @@ fn one_memory_or_one_note_takes_a_singular_verb() {
 
 /// Chats group under the project their folder lies in, or their own
 /// folder; groups and rows go newest first; each row has its size, harness,
-/// age and 0.49 history.
+/// age and Legacy Magic Context history.
 #[test]
 fn chats_group_by_project_newest_first() {
     let (scan, known) = (scan(), known());
@@ -555,7 +578,7 @@ fn chats_group_by_project_newest_first() {
                 "Billing API: invoices and retries",
                 "2,140 messages",
                 "OpenCode 2",
-                "2 h ago",
+                "Today",
                 "2 summaries",
                 true
             ),
@@ -571,7 +594,7 @@ fn chats_group_by_project_newest_first() {
                 "Load test for the ledger",
                 "860 messages",
                 "Pi",
-                "3 days ago",
+                "5 Dec",
                 "None",
                 true
             ),
@@ -639,14 +662,14 @@ fn picks_start_from_the_scan_and_then_follow_the_person() {
 }
 
 #[test]
-fn last_active_words_follow_the_picture() {
+fn chat_dates_show_the_day_without_telling_the_time() {
     let at = |ago: i64| last_active(now(), now() - ago, Zone::Utc);
-    assert_eq!(at(20_000), "Just now");
-    assert_eq!(at(25 * 60_000), "25 min ago");
-    assert_eq!(at(2 * HOUR), "2 h ago");
+    assert_eq!(at(20_000), "Today");
+    assert_eq!(at(25 * 60_000), "Today");
+    assert_eq!(at(2 * HOUR), "Today");
     assert_eq!(at(5 * HOUR), "Today");
     assert_eq!(at(DAY), "Yesterday");
-    assert_eq!(at(5 * DAY), "5 days ago");
+    assert_eq!(at(5 * DAY), "3 Dec");
     assert_eq!(at(26 * DAY), "12 Nov");
     assert_eq!(at(400 * DAY), "3 Nov 2025");
     assert_eq!(thousands(4380), "4,380");

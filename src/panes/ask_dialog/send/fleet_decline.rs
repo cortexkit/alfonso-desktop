@@ -127,7 +127,14 @@ fn held(s: &App, review: &Review, card: &Card) -> Option<Held> {
 /// A press on the Decline a fleet card drew, acting on `drawn`, the review
 /// that row was drawn from. As any card's Decline, a first press readies
 /// it and the next one answers.
-pub(super) fn pressed(s: &mut App, index: usize, drawn: Review, press: Press, tx: &mut Tx) {
+pub(super) fn pressed(
+    s: &mut App,
+    index: usize,
+    drawn: Review,
+    press: Press,
+    decline: Option<&super::DeclineOnce>,
+    tx: &mut Tx,
+) {
     let can = super::can_act(s, tx.window_key());
     let clock = shared_clock::now(s, tx);
     let Some(opened) = super::waiting(s, tx.window_key()) else {
@@ -142,16 +149,16 @@ pub(super) fn pressed(s: &mut App, index: usize, drawn: Review, press: Press, tx
     };
     match approval::pick_confirmed(&opened.taken, index, press, shown, false, false) {
         approval::Pick::Nothing | approval::Pick::Unsupported => {}
-        approval::Pick::Ready => {
+        approval::Pick::Ready if decline.is_none() => {
             super::arm(opened, Armed::Option(index), clock, tx);
             if press == Press::Assistive {
                 crate::source::screen_reader::announce(s, tx, "Press again to answer");
             }
         }
-        approval::Pick::Answer => {
+        approval::Pick::Ready | approval::Pick::Answer => {
             opened.armed = None;
             let opening = opened.serial;
-            if press == Press::Assistive && !s.sample() {
+            if press == Press::Assistive && decline.is_none() && !s.sample() {
                 let Some(card) = s.data.approvals.cards.get(drawn.card()).cloned() else {
                     return;
                 };
@@ -179,6 +186,7 @@ pub(super) fn pressed(s: &mut App, index: usize, drawn: Review, press: Press, tx
                             drawn,
                             &super::option_key(index),
                             press,
+                            None,
                         );
                     },
                 );
@@ -190,6 +198,7 @@ pub(super) fn pressed(s: &mut App, index: usize, drawn: Review, press: Press, tx
                 drawn,
                 &super::option_key(index),
                 press,
+                decline,
             );
         }
     }
@@ -208,6 +217,7 @@ fn activate(
     drawn: Review,
     control: &str,
     press: Press,
+    decline: Option<&super::DeclineOnce>,
 ) {
     let now = s.app_clock_ms();
     let operation = super::bound(
@@ -226,7 +236,20 @@ fn activate(
     // The filing ends on the clock of the computer that lists it.
     let clock = s.data.approvals.clock_of(drawn.card());
     let valid = current.as_ref() == Some(&drawn) && drawn.open_at(clock.their_time(now));
-    if !s.allows_press(which, control, &operation, press) || !valid {
+    let admitted = if let Some(decline) = decline {
+        let valid = valid
+            && s.data
+                .approvals
+                .cards
+                .get(drawn.card())
+                .is_some_and(|card| {
+                    decline.names(card, fleet_secret_card::DECLINE, clock.their_time(now))
+                });
+        valid && s.allows_decline_once(s.windows.id_of(which), control, decline, press)
+    } else {
+        s.allows_press(which, control, &operation, press)
+    };
+    if !admitted || !valid {
         return;
     }
     let id = drawn.card().to_owned();

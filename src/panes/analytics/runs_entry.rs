@@ -61,9 +61,14 @@ pub(super) struct Figure {
 impl Figure {
     /// The figure whose steps are `steps`, as Explore shows it now.
     pub(super) fn of(s: &App, steps: Vec<(Grouping, Key)>) -> Self {
+        let selection = crate::shown::Shown::peek(&s.data.analytics).drawn_selection();
         Figure {
-            span: s.data.analytics.span,
-            drills: s.data.analytics.filters(),
+            span: selection.span,
+            drills: selection
+                .drills
+                .iter()
+                .map(|drill| (drill.grouping, drill.value.clone()))
+                .collect(),
             steps,
         }
     }
@@ -73,6 +78,7 @@ impl Figure {
     fn shown(&self, s: &App, window: WindowId, pane: u64) -> bool {
         let held = &s.data.analytics;
         if held.tab != Tab::Explore
+            || !held.can_act_on_content()
             || held.unmanaged()
             || !s
                 .shown_panes(window)

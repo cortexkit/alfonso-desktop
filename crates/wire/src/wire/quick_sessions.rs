@@ -8,6 +8,7 @@ use super::{Op, head_model::Selection};
 pub mod driver;
 mod model;
 mod outcomes;
+mod rename;
 mod replies;
 mod selectors;
 
@@ -16,6 +17,7 @@ pub use outcomes::{
     Failure, Refusal, RefusalCode, RefusalSlot, delete_outcome, list_outcome, open_outcome,
     personas_outcome, set_personas_outcome,
 };
+pub use rename::{RENAME_CAPABILITY, rename, rename_outcome};
 pub use replies::{
     Activity, Candidate, Computer, Cursor, DroppedRow, Host, HostState, MalformedNotice, Notice,
     Page, PersonaChoices, PersonaReason, Row, RowError, SET_MODEL, Slot, SlotState,

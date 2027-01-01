@@ -48,6 +48,50 @@ fn card(id: &str) -> String {
 }
 
 #[test]
+fn a_new_project_keeps_the_kind_rows_place_until_its_own_answer() {
+    const KIND: &str = "projects-fact:domain";
+    let mut rt = cards_window();
+    let from = "home-energy";
+    let to = "phrasebook";
+    rt.update(|s, _| {
+        s.data
+            .projects
+            .facts
+            .domains
+            .insert(from.into(), Some("@example/energy-design".into()));
+        s.data.projects.facts.domains.remove(to);
+        s.data.projects.facts.packs.remove(to);
+    });
+    press(&mut rt, &card(from));
+    reach(&mut rt, "the first Kind has answered", |rt| {
+        !words_in(rt, KIND).is_empty()
+    });
+
+    key(&mut rt, Key::Right);
+    reach(&mut rt, "the second project is named in the side", |rt| {
+        words_in(rt, DETAIL).contains(&to.to_owned())
+    });
+    let shown = words_in(&rt, DETAIL);
+    assert!(!shown.contains(&from.to_owned()));
+    assert!(!rt.state.data.projects.facts.domains.contains_key(to));
+    assert!(words_in(&rt, KIND).is_empty());
+    let room =
+        rect_of(&rt, KIND).expect("the chosen project’s Kind has a place even before it answers");
+
+    rt.update(|s, _| {
+        s.data
+            .projects
+            .facts
+            .domains
+            .insert(to.into(), Some("@example/recorded-language".into()));
+    });
+    reach(&mut rt, "the second project’s Kind has answered", |rt| {
+        !words_in(rt, KIND).is_empty()
+    });
+    assert_eq!(rect_of(&rt, KIND), Some(room));
+}
+
+#[test]
 fn projects_arrows_cross_a_row_end_and_stop_on_each_workspace_heading() {
     let mut rt = cards_window();
     let y = |rt: &Runtime<App>, id: &str| rect_of(rt, &card(id)).expect("the card is drawn")[1];

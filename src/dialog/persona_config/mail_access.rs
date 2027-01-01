@@ -3,13 +3,15 @@
 
 use alfonso_core::panes::persona_config::abilities::ChoicesRead;
 use alfonso_core::panes::settings::computer_permissions::{
-    CHECK_AGAIN, Feature, NOT_OFFERED, OPEN_SETTINGS,
+    CHECK_AGAIN, Feature, NOT_OFFERED, OPEN_SETTINGS, UNVERIFIED,
 };
-use alfonso_core::wire::ability_access::{Reader, Refusal};
+use alfonso_core::wire::ability_access::{Ability, Reader, Refusal, State};
 use rune::{El, Tx, col, row};
 use subc_client_rs::PermissionSetupPermission;
 
-use super::{AccessAt, Opened, Tab, ability_key, ability_place, fresh_abilities, opened, source};
+use super::{
+    AccessAt, Opened, Tab, ability_key, ability_place, fresh_abilities, opened, opened_mut, source,
+};
 use crate::dialog::BODY_TAB;
 use crate::source::permission_setup;
 use crate::state::{App, InWindow, WindowId};
@@ -17,8 +19,96 @@ use crate::ui::action::{self, Size, Weight};
 use crate::ui::scale::{S4, S8};
 
 /// How strongly "Check again" shows while it checks, as a button that is off.
-const CHECKING: f32 = 0.55;
 const READERS: [Reader; 2] = [Reader::Mail, Reader::Messages];
+
+/// A switch pressed on this page, not an instruction to save or to turn on
+/// every reader that can now work. Any other edit or visit drops it.
+pub(super) struct Switch {
+    ability: Ability,
+    needs_permission: bool,
+}
+
+impl Switch {
+    pub(super) fn pressed(at: &AccessAt, ability: &Ability) -> Option<Self> {
+        (*at == AccessAt::Here
+            && READERS
+                .into_iter()
+                .any(|reader| reader.ability() == ability.ability))
+        .then(|| Self {
+            ability: ability.clone(),
+            needs_permission: false,
+        })
+    }
+}
+
+pub(super) fn restore(s: &mut App, window: WindowId) -> bool {
+    let Some(page) = opened(s, window) else {
+        return false;
+    };
+    let Some(press) = &page.permission_switch else {
+        return false;
+    };
+    let id = press.ability.ability.as_str();
+    let current = ability_place(s, page)
+        .filter(|place| {
+            page.shows(Tab::Abilities)
+                && page.abilities_at == AccessAt::Here
+                && place.at == AccessAt::Here
+                && place.changeable
+                && !page.sending()
+        })
+        .and_then(|place| fresh_abilities(s, page, &place))
+        .and_then(|held| {
+            let list = held.abilities.as_deref()?;
+            let listed = list.iter().find(|listed| listed.ability == id)?;
+            (listed == &press.ability
+                && listed.state == State::None
+                && listed.unavailable.is_none())
+            .then(|| {
+                (
+                    listed,
+                    held.choices.get(id),
+                    source::choices_checking(held, id),
+                )
+            })
+        });
+    let mut resume = None;
+    match current {
+        Some((_, _, true)) => return false,
+        Some((listed, choices @ Some(ChoicesRead::Refused(Refusal::SetupNeeded)), false))
+            if page.abilities.reader_setup(listed, choices) =>
+        {
+            if !press.needs_permission
+                && let Some(page) = opened_mut(s, window)
+                && let Some(press) = &mut page.permission_switch
+            {
+                press.needs_permission = true;
+                return true;
+            }
+            return false;
+        }
+        Some((listed, Some(ChoicesRead::Read(_)), false))
+            if press.needs_permission && page.abilities.on(listed) == Some(false) =>
+        {
+            resume = Some(listed.clone());
+        }
+        _ => {}
+    }
+    let Some(page) = opened_mut(s, window) else {
+        return false;
+    };
+    page.permission_switch = None;
+    // Only the reader's successful choices reply proves that it can read.
+    // Stage the same switch directly: no second read or Save is sent here.
+    if let Some(ability) = resume
+        && page
+            .abilities
+            .toggle(std::slice::from_ref(&ability), &ability.ability)
+    {
+        page.draft_changed();
+    }
+    true
+}
 
 fn waiting(s: &App, page: &Opened, reader: Reader) -> bool {
     if !page.shows(Tab::Abilities) || page.abilities_at != AccessAt::Here {
@@ -136,7 +226,9 @@ pub(super) fn buttons(s: &InWindow, page: &Opened, id: &str) -> Option<El> {
     let problem = match &line {
         Some(line) if setup => {
             let failed = |row| held.press_failed(row);
-            if line.program.as_ref().is_some_and(failed) {
+            if line.program.is_none() {
+                Some(UNVERIFIED)
+            } else if line.program.as_ref().is_some_and(failed) {
                 Some(NOT_OFFERED)
             } else if line.press.is_none() {
                 line.note.as_deref()
@@ -151,8 +243,9 @@ pub(super) fn buttons(s: &InWindow, page: &Opened, id: &str) -> Option<El> {
     let button = |enabled| command(OPEN_SETTINGS, "full-disk-access", enabled);
     let open = match line.as_ref().map(|line| line.program.clone()) {
         _ if !setup => None,
-        None => Some(button(false)),
-        Some(None) => None,
+        // Without a verified app there is nothing to open the list for. The
+        // person may just have pressed the button, so it keeps its place.
+        None | Some(None) => Some(button(false)),
         Some(Some(_)) if held.press_waits() => Some(button(false)),
         Some(Some(file)) => {
             let target = target.clone();
@@ -164,21 +257,17 @@ pub(super) fn buttons(s: &InWindow, page: &Opened, id: &str) -> Option<El> {
     };
     // While it checks, the button stays where it is, dimmed and with the
     // keyboard. Had it gone, the rows below would move up under the pointer.
-    let again = command(CHECK_AGAIN, "read-again", true);
+    let again = command(CHECK_AGAIN, "read-again", true).focus_on_press();
     let again = if checking {
-        again.opacity(CHECKING).cursor(rune::Cursor::Default)
+        action::dim_waiting(again)
     } else {
-        again
-    };
-    let again = crate::ui::pressable(
-        again.aria_disabled(checking),
-        move |s: &mut App, tx: &mut Tx| {
+        crate::ui::pressable(again, move |s: &mut App, tx: &mut Tx| {
             let window = s.windows.id_of(tx.window_key());
-            if !checking && target.shown(s, window) {
+            if target.shown(s, window) {
                 retry(s, window, reader);
             }
-        },
-    );
+        })
+    };
     let actions = row()
         .w_full()
         .min_w(0.)

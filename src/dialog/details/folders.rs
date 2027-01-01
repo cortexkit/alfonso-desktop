@@ -10,6 +10,7 @@ use crate::ui::scale::{BODY, DETAILS_ROW_GAP, DETAILS_ROW_PAD, S4, S6, S8, S10, 
 use crate::{dialog::Weight, icons, state::App, ui::icon};
 
 mod there;
+pub(super) use there::{Feedback, poll_feedback};
 pub(super) use there::{
     begin_reads as begin_reads_there, changed as changed_there, listed as listed_there,
     reads_due as reads_due_there, resolved, shown as shown_there,
@@ -26,7 +27,7 @@ const REMOVE: &str = "details-folder-remove";
 type Press = Box<dyn Fn(&mut App, &mut Tx)>;
 
 /// A row's Remove: whether it can act, and what a press does.
-type RemoveButton = (bool, Press);
+type RemoveButton = (bool, crate::ui::action::Waiting, Press);
 
 fn remove_key(path: &str) -> String {
     format!("{REMOVE}-{path}")
@@ -79,8 +80,7 @@ fn picked(
     phase: usize,
     tx: &mut Tx,
 ) {
-    use crate::ui::file_dialog::{Kind, answer};
-    let result = answer(result, Kind::Folder, "project folder picker");
+    let result = crate::panes::projects::picked_path(result);
     if !s.windows.has(window) {
         return;
     }
@@ -93,8 +93,7 @@ fn picked(
         return;
     };
     let path = match result {
-        Ok(Some(path)) => path.into_os_string().into_string().ok(),
-        Ok(None) => None,
+        Ok(path) => path,
         Err(words) => {
             opened_mut(s, window).unwrap().folders.picker_problem = Some(words);
             None
@@ -309,12 +308,16 @@ fn local_notice(s: &InWindow, held: &rules::Folders, notice: &str) -> El {
 
 /// The page's one card while there are no folders to list: why, in words.
 fn said(s: &App, words: &str, action: Option<El>) -> El {
-    card(s)
-        .key("details-folders-row")
-        .child(fact_of(s, words, action))
+    said_dimmed(s, words, action, false)
 }
 
-fn fact_of(s: &App, words: &str, action: Option<El>) -> El {
+fn said_dimmed(s: &App, words: &str, action: Option<El>, dim: bool) -> El {
+    card(s)
+        .key("details-folders-row")
+        .child(fact_of(s, words, action, dim))
+}
+
+fn fact_of(s: &App, words: &str, action: Option<El>, dim: bool) -> El {
     row()
         .w_full()
         .min_w(0.)
@@ -323,7 +326,12 @@ fn fact_of(s: &App, words: &str, action: Option<El>) -> El {
         .gap(DETAILS_ROW_GAP)
         .center_y()
         .child(glyph(s, &icons::FOLDER))
-        .child(draw::wrap(words, 12., s.palette.ink_2).grow(1.).shrink())
+        .child(
+            draw::wrap(words, 12., s.palette.ink_2)
+                .grow(1.)
+                .shrink()
+                .opacity(if dim { 0.55 } else { 1. }),
+        )
         .children(action)
 }
 
@@ -429,7 +437,7 @@ fn local_remove(folder: &rules::Folder<'_>, enabled: bool) -> Option<RemoveButto
     let path = folder.path.to_owned();
     folder.can_remove().then(|| {
         let press: Press = Box::new(move |s, tx| change(s, Some(&path), tx));
-        (enabled, press)
+        (enabled, crate::ui::action::Waiting::Ready, press)
     })
 }
 
@@ -475,14 +483,26 @@ fn folder_row(
         .children(remove)
 }
 
-fn remove_control(s: &App, path: &str, (enabled, press): RemoveButton, tab: i32) -> El {
-    draw::button(s, REMOVE, rules::REMOVE, Weight::Plain, enabled, press)
-        .control
-        .key(remove_key(path))
-        .label(rules::remove_label(&alfonso_core::visible_text::spoken(
+fn remove_control(s: &App, path: &str, (enabled, wait, press): RemoveButton, tab: i32) -> El {
+    draw::feedback_action(
+        s,
+        REMOVE,
+        (rules::REMOVE, "Removing…"),
+        Weight::Plain,
+        enabled,
+        wait,
+        press,
+    )
+    .control
+    .key(remove_key(path))
+    .label(if wait.words(rules::REMOVE, "Removing…") == rules::REMOVE {
+        rules::remove_label(&alfonso_core::visible_text::spoken(
             &alfonso_core::visible_text::folder(path),
-        )))
-        .tab_index(tab)
+        ))
+    } else {
+        "Removing…".into()
+    })
+    .tab_index(tab)
 }
 
 fn folder_line(path: &str, size: f32, ink: rune::Color) -> El {

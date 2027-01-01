@@ -146,7 +146,7 @@ fn tools(s: &InWindow) -> El {
     let p = &s.palette;
     let window = s.id();
     let held = s.magic();
-    let key = held.view.memories.key();
+    let key = held.view.chosen_memories();
     // Drawn as the Flows place draws its search box, at the height of the
     // regular fields under it, so the filters line up.
     let search = row()
@@ -227,12 +227,17 @@ fn status_picker(s: &InWindow, status: StatusFilter) -> El {
 /// The current status starts checked and focused for keyboard navigation.
 /// Changing it keeps the selected kind.
 fn open_statuses(s: &mut App, tx: &mut Tx) {
-    let shown = s.windows.get(tx.window_key()).magic.memories.key().status;
+    let shown = s
+        .windows
+        .get(tx.window_key())
+        .magic
+        .chosen_memories()
+        .status;
     let items = StatusFilter::ALL
         .into_iter()
         .map(|status| {
             menu::Item::action(status.words(), move |s: &mut App, tx: &mut Tx| {
-                let key = s.windows.get(tx.window_key()).magic.memories.key();
+                let key = s.windows.get(tx.window_key()).magic.chosen_memories();
                 if key.status != status {
                     let category = key.category.clone();
                     s.change_magic(tx.window_key(), |view, pages| {
@@ -255,7 +260,7 @@ fn card_rows(lines: &[Line]) -> Vec<ListRow> {
         lines.iter().map(|line| match line {
             Line::Category(..) => Part::Heading,
             Line::Memory(..) => Part::Card,
-            Line::Reading(..) | Line::More(..) => Part::More,
+            Line::Reading(..) | Line::Room(..) | Line::More(..) => Part::More,
         }),
         1,
     )
@@ -388,7 +393,8 @@ pub(super) fn list(s: &InWindow, filters: bool) -> El {
     let held = s.magic();
     let lines = Rc::new(held.lines());
     let rows = Rc::new(card_rows(&lines));
-    let (keys, sight) = (lines.clone(), rows);
+    let (keys, heights, sight) = (lines.clone(), lines.clone(), rows);
+    let pending = held.view.memory_filter.is_some();
     let has_importance = held.view.memories.has_importance(
         &held.held.pages,
         held.categories()
@@ -457,8 +463,26 @@ pub(super) fn list(s: &InWindow, filters: bool) -> El {
                 .min_h(0.)
                 .min_w(0.)
                 .role("list")
-                .label("Memories")
+                .label(if pending {
+                    "Memories, busy"
+                } else {
+                    "Memories"
+                })
+                .opacity(if held.view.memory_faded() { 0.55 } else { 1. })
                 .scroll(ScrollSpec::default())
+                .on_drawn_layout(move |s: &mut App, rect| {
+                    let room = (2. * rect[3] / PREVIEW_PITCH).ceil() as usize;
+                    if let Some(state) = s.windows.find(window)
+                        && state.magic.memory_viewport != room.max(1)
+                    {
+                        let waiting = state.magic.memory_filter.is_some();
+                        Shown::quiet(&mut s.windows.get_mut(window).magic).memory_viewport =
+                            room.max(1);
+                        if waiting {
+                            s.wake_for_poll();
+                        }
+                    }
+                })
                 .child(
                     col()
                         .w_full()
@@ -480,6 +504,14 @@ pub(super) fn list(s: &InWindow, filters: bool) -> El {
                             Shown::version(&s.window().magic),
                             s.model.now,
                         ))
+                        .virtual_row_heights(move |_: &App, at| {
+                            match heights[at] {
+                                Line::Room(_, count) => Some(count as f32 * PREVIEW_PITCH),
+                                Line::Memory(..) | Line::More(_, _, true) => Some(PREVIEW_PITCH),
+                                _ => None,
+                            }
+                            .map(|height| height + if at + 1 == heights.len() { S24 } else { 0. })
+                        })
                         .virtual_overscan(0., 0.)
                         .on_visible_rows(move |s: &mut App, range| {
                             let range = cards::lines_in(&sight, range);
@@ -565,7 +597,8 @@ fn line_key(line: &Line) -> String {
         Line::Category(category, _) => category_key(category),
         Line::Memory(_, _, id) => row_key(*id),
         Line::Reading(category) => format!("mc-reading-{category}"),
-        Line::More(category, _) => format!("mc-more-{category}"),
+        Line::Room(category, _) => format!("mc-room-{category}"),
+        Line::More(category, ..) => format!("mc-more-{category}"),
     }
 }
 
@@ -578,7 +611,15 @@ fn list_row(s: &InWindow, lines: &[Line], at: usize, has_importance: bool) -> El
     let inner = match line {
         Line::Category(category, count) => heading(s, category, *count),
         Line::Reading(_) => quiet_line(s, "Reading…".into()),
-        Line::More(_, count) => quiet_line(s, count.more_words()),
+        Line::Room(_, count) => el().h(*count as f32 * PREVIEW_PITCH).a11y_hidden(),
+        Line::More(_, count, reserved) => {
+            let line = quiet_line(s, count.more_words());
+            if *reserved {
+                line.h(PREVIEW_PITCH)
+            } else {
+                line
+            }
+        }
         Line::Memory(..) => preview(s, lines, at, has_importance),
     };
     col()
@@ -647,6 +688,9 @@ fn heading(s: &InWindow, category: &str, count: KindCount) -> El {
         .pb(S10)
         .child(crate::ui::pressable(control, move |s, tx| {
             let view = &mut s.windows.get_mut(tx.window_key()).magic;
+            if view.memory_filter.is_some() {
+                return;
+            }
             if !view.closed.remove(&category) {
                 view.closed.insert(category.clone());
             }
@@ -978,6 +1022,9 @@ fn mark(s: &App, mark: rules::Mark) -> El {
 }
 
 fn pick(s: &mut App, id: u64, step: RowStep, tx: &mut Tx) {
+    if s.windows.get(tx.window_key()).magic.memory_filter.is_some() {
+        return;
+    }
     let window = s.windows.id_of(tx.window_key());
     let lines = s.magic_context(window).lines();
     let rows = card_rows(&lines);

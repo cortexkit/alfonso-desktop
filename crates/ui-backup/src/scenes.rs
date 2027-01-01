@@ -24,7 +24,7 @@ use super::boxes::{self, Boxed};
 use super::dialog::{self, Opened};
 use alfonso_desktop::dialog::Dialog;
 use alfonso_desktop::source::backup::{
-    Deleting, Finishing, Listing, Moving, Writing, export_about,
+    Deleting, Finishing, Held, Listing, Moving, Writing, export_about,
 };
 use alfonso_desktop::state::App;
 use alfonso_desktop::ui::setup_offer;
@@ -76,6 +76,20 @@ pub(crate) const SCENES: &[alfonso_desktop::Scene] = &[
     ("backup-calm-parts", |s| calmer::point(s, true)),
     ("backup-calm-invite", |s| calmer::enrollment(s, false)),
     ("backup-calm-invited", |s| setup::show(s, "off")),
+    ("backup-calm-invited-more-info", |s| {
+        setup::show(s, "off");
+        alfonso_desktop::ui::more_info::picture(
+            s,
+            alfonso_desktop::ui::more_info::Info {
+                id: "backup-setup-here-about".into(),
+                label: "About Backup & Restore",
+                paragraphs: alfonso_core::panes::backup::setup::INTRO_DETAILS
+                    .iter()
+                    .map(|words| (*words).to_owned())
+                    .collect(),
+            },
+        );
+    }),
     ("backup-calm-account", |s| calmer::enrollment(s, true)),
     ("backup-calm-folder-not-saved", calmer::folder_not_saved),
     ("backup-calm-long", calmer::long),
@@ -115,6 +129,12 @@ pub(crate) const SCENES: &[alfonso_desktop::Scene] = &[
     ("backup-recovery-refused", |s| recovery(s, "refused")),
     ("backup-recovery-none", |s| recovery(s, "none")),
     ("backup-recovery-none-local", |s| recovery(s, "none-local")),
+    ("backup-vault-key-missing", |s| {
+        recovery(s, "vault-key-missing")
+    }),
+    ("backup-vault-key-unchecked", |s| {
+        recovery(s, "vault-key-unchecked")
+    }),
     ("backup-out-of-credit", |s| recovery(s, "out-of-credit")),
     ("backup-removal-owed", |s| removal(s, "itself")),
     ("backup-removal-unfinished", |s| removal(s, "rest")),
@@ -282,6 +302,7 @@ fn fill(s: &mut App, overview: &str, computers: &str) {
     s.data
         .backup
         .seed(overview, usage, computers, history, points);
+    alfonso_desktop::area::sample_vault_recovery(s, MATCHING_VAULT_KEY);
 }
 
 fn listing_of_entries() -> Listing {
@@ -345,6 +366,14 @@ fn partway() -> Status {
     status.objects_done = Some(1);
     status.result = None;
     status
+}
+
+/// The restore points of a computer that isn't in a backup yet: engram
+/// refuses the list instead of answering an empty one.
+pub(super) fn outside_a_backup(held: &mut Held) {
+    held.points = None;
+    held.points_failure = Some("Backups aren’t set up for this account yet.".into());
+    held.not_in_backup = true;
 }
 
 pub(crate) fn story(s: &mut App, state: &str) {
@@ -858,6 +887,11 @@ pub(crate) fn cannot_ask(s: &mut App, what: &str) {
 /// The removed computer of the samples.
 pub(crate) const REMOVED_COMPUTER: &str = "66666666666666666666666666666666";
 
+pub(crate) const MATCHING_VAULT_KEY: &[u8] =
+    include_bytes!("../../../fixtures/recovery-import-desktop-v1/already-kept.reply.json");
+pub(crate) const NO_VAULT_KEY: &[u8] =
+    include_bytes!("../../../fixtures/recovery-status-desktop-v1/status.no-key.json");
+
 /// The Recovery card's states, and the head of an account out of credit, from
 /// the v5 samples. `overview-recovery-move-ready` is the one recorded move; the
 /// waiting and declined moves are that sample with engram's other two states,
@@ -868,11 +902,25 @@ pub(crate) fn recovery(s: &mut App, state: &str) {
     let overview = match state {
         "out-of-credit" => "overview-out-of-credit",
         "none-local" => "overview-local-only",
+        "vault-key-missing" | "vault-key-unchecked" => "overview",
         _ => "overview-recovery-move-ready",
     };
     // The card stands beside the account's two named computers, as the rest scene
     // shows them.
     fill(s, overview, "computers-with-names");
+    match state {
+        "vault-key-missing" | "vault-key-unchecked" => {
+            let reply = if state == "vault-key-missing" {
+                NO_VAULT_KEY
+            } else {
+                include_bytes!(
+                    "../../../fixtures/recovery-status-desktop-v1/status.unreadable.json"
+                )
+            };
+            alfonso_desktop::area::sample_vault_recovery(s, reply);
+        }
+        _ => {}
+    }
     let peer = |name: &str| RecoveryMove {
         state: MoveState::Waiting,
         waiting_for: vec![Some(name.into())],

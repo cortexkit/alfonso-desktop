@@ -6,20 +6,23 @@
 //! (`src/dialog/add_phone.rs`) calls [`open`] and [`confirm`] only after the
 //! input gate allowed exactly that press, once. Ending the window needs no
 //! press of its own: the press that opened it covers it, and it goes once,
-//! when no window shows the dialog any more. Nothing is sent again.
+//! when no window shows the dialog any more. A refusal before a code was made
+//! can allow a bounded retry of the same open, on the same connection.
 //!
 //! The attempt belongs to the app, not to the window that shows its dialog,
 //! so a dialog moved to another window goes on as it was.
 
-use std::time::Duration;
+use std::sync::{Arc, Weak};
+use std::time::{Duration, Instant};
 
 use alfonso_core::model::Source;
 use alfonso_core::panes::computers::add_phone::attempt::{Attempt, Next, Stage};
 use alfonso_core::wire::computers::{DeviceEvent, Inventory, Proof};
 use alfonso_core::wire::phone_code::{
-    self as wire, Notice, Opened, Purpose, Refusal, Reply, Write,
+    self as wire, Notice, OpenRefusal, Opened, Purpose, Refusal, Reply, Write,
 };
 use rune::Tx;
+use subc_client_rs::SubcConsumer;
 use tokio::sync::mpsc;
 use tokio::task::AbortHandle;
 
@@ -31,12 +34,35 @@ use crate::ui::qr::Code;
 
 /// How long quitting waits for the window to be ended.
 const LAST_WORD: Duration = Duration::from_millis(500);
+const RETRY_DELAYS_MS: [i64; 3] = [1_000, 2_000, 4_000];
+const RETRY_LIMIT_MS: i64 = 10_000;
+
+struct Retry {
+    stands: Weak<()>,
+    computer: Option<String>,
+    connection: Option<(Weak<SubcConsumer>, u64)>,
+    until: i64,
+    deadline: Instant,
+    tries: usize,
+    at: Option<i64>,
+}
+
+impl Retry {
+    fn refused(&mut self, now: i64) -> bool {
+        self.at = RETRY_DELAYS_MS
+            .get(self.tries)
+            .map(|delay| now.saturating_add(*delay))
+            .filter(|&at| at <= self.until);
+        self.at.is_some()
+    }
+}
 
 /// Where the keyboard goes once the dialog shows another page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Focus {
     Words,
     Page,
+    Footer,
 }
 
 /// The attempt under way, and what is due for it.
@@ -50,6 +76,7 @@ pub(crate) struct Held {
     due: Vec<Next>,
     focus: Option<Focus>,
     watch: Option<AbortHandle>,
+    retry: Option<Retry>,
 }
 
 impl Held {
@@ -101,17 +128,39 @@ pub(super) fn observe(data: &mut Data, offers: bool) {
 
 /// Applies what came back for attempt `number`, at `now`.
 pub(crate) fn arrive(data: &mut Data, number: u64, event: Event, now: i64) {
+    if matches!(
+        &event,
+        Event::Opened(Err(Refusal::Open(OpenRefusal::NotReady)))
+    ) && number == Shown::peek(&data.phone_code).attempt.number()
+        && Shown::quiet(&mut data.phone_code)
+            .retry
+            .as_mut()
+            .is_some_and(|retry| retry.refused(now))
+    {
+        return;
+    }
     let held = &mut *data.phone_code;
     let before = held.attempt.stage().map(std::mem::discriminant);
+    let refocus = held.attempt.making_from().is_some();
     let next = match event {
         Event::Opened(result) => {
+            if number == held.attempt.number() {
+                held.retry = None;
+            }
             let opened = match result {
                 Ok(Reply::Opened(opened)) => Some(opened),
-                _ => None,
+                Err(Refusal::Open(why)) => {
+                    held.attempt.open_refused(number, why);
+                    None
+                }
+                _ => {
+                    held.attempt.open_refused(number, OpenRefusal::Unanswered);
+                    None
+                }
             };
-            let next = held
-                .attempt
-                .opened(number, opened.as_ref().map(|o| (o.window, o.expires_at)));
+            let next = opened
+                .as_ref()
+                .and_then(|o| held.attempt.opened(number, Some((o.window, o.expires_at))));
             match (opened, next) {
                 (Some(opened), Some(Next::Watch(_))) => show(held, number, &opened, next),
                 (_, next) => next,
@@ -156,6 +205,7 @@ pub(crate) fn arrive(data: &mut Data, number: u64, event: Event, now: i64) {
     if held.attempt.stage().map(std::mem::discriminant) != before {
         held.focus = match held.attempt.stage() {
             Some(Stage::Words { .. }) => Some(Focus::Words),
+            Some(_) if refocus => Some(Focus::Footer),
             Some(_) => Some(Focus::Page),
             None => None,
         };
@@ -202,12 +252,25 @@ fn logged(notice: &Notice) -> &'static str {
 
 /// Opens a window for `purpose`, which a press has just authorized, in place
 /// of the attempt before it.
-pub(crate) fn open(s: &mut App, purpose: Purpose) {
+pub(crate) fn open(s: &mut App, purpose: Purpose, stands: &Arc<()>, keep_page: bool) {
+    let retry = Retry {
+        stands: Arc::downgrade(stands),
+        computer: fingerprint(s).map(str::to_owned),
+        connection: s.live.as_ref().and_then(|live| {
+            let connection = live.consumer.get()?;
+            Some((Arc::downgrade(connection), connection.current_epoch()))
+        }),
+        until: s.app_clock_ms().saturating_add(RETRY_LIMIT_MS),
+        deadline: Instant::now() + Duration::from_millis(RETRY_LIMIT_MS as u64),
+        tries: 0,
+        at: None,
+    };
     let held = &mut *s.data.phone_code;
     stop(held);
     held.code = None;
     held.focus = None;
-    let number = held.attempt.begin(purpose.clone());
+    held.retry = Some(retry);
+    let number = held.attempt.begin_from(purpose.clone(), keep_page);
     write(s, number, Write::Open(purpose));
 }
 
@@ -215,12 +278,12 @@ pub(crate) fn open(s: &mut App, purpose: Purpose) {
 pub(crate) fn confirm(s: &mut App, words: Write) {
     let held = &mut *s.data.phone_code;
     held.attempt.sent();
-    held.focus = Some(Focus::Page);
     let number = held.attempt.number();
     write(s, number, words);
 }
 
 fn stop(held: &mut Held) {
+    held.retry = None;
     if let Some(watch) = held.watch.take() {
         watch.abort();
     }
@@ -237,7 +300,7 @@ fn shown_in_a_window(s: &App) -> bool {
 /// moves the clock it counts by.
 pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
     let changed = settle(s);
-    count(s, tx) | changed
+    retry(s, tx) | count(s, tx) | changed
 }
 
 /// Ends the attempt once no window shows its dialog, and asks what is due.
@@ -261,6 +324,86 @@ pub(crate) fn settle(s: &mut App) -> bool {
         changed = true;
     }
     changed
+}
+
+fn fingerprint(s: &App) -> Option<&str> {
+    Shown::peek(&s.data.computers)
+        .inventory
+        .as_ref()
+        .and_then(|inventory| inventory.fingerprint.as_deref())
+}
+
+fn retry(s: &mut App, tx: &mut Tx) -> bool {
+    let held = Shown::peek(&s.data.phone_code);
+    let Some(plan) = held.retry.as_ref() else {
+        return false;
+    };
+    let Some(at) = plan.at else { return false };
+    if plan.stands.strong_count() == 0
+        || !s.window_holds(&Holds::AddPhone, s.windows.id_of(tx.window_key()))
+    {
+        return false;
+    }
+    let now = s.app_clock_ms();
+    let number = held.attempt.number();
+    let connection = plan.connection.as_ref().and_then(|(connection, epoch)| {
+        let current = s.live.as_ref()?.consumer.get()?;
+        (Weak::ptr_eq(connection, &Arc::downgrade(current)) && current.current_epoch() == *epoch)
+            .then(|| (current.clone(), *epoch))
+    });
+    let test_transport = {
+        #[cfg(test)]
+        {
+            s.computer_call.is_some()
+        }
+        #[cfg(not(test))]
+        {
+            false
+        }
+    };
+    let current = plan
+        .computer
+        .as_deref()
+        .is_some_and(|id| Some(id) == fingerprint(s))
+        && (connection.is_some() || test_transport)
+        && !s.windows.get(tx.window_key()).gate.looks_only();
+    if !current || now > plan.until || Instant::now() > plan.deadline {
+        arrive(
+            &mut s.data,
+            number,
+            Event::Opened(Err(Refusal::Open(OpenRefusal::DeviceListMissing))),
+            now,
+        );
+        return true;
+    }
+    if now < at {
+        tx.wake_at(tx.clock() + (at - now) as f64 / 1000.);
+        return false;
+    }
+    let purpose = held.attempt.purpose().expect("an open to retry").clone();
+    let (stands, deadline) = (plan.stands.clone(), plan.deadline);
+    if let Some(plan) = &mut Shown::quiet(&mut s.data.phone_code).retry {
+        plan.at = None;
+        plan.tries += 1;
+    }
+    if let (Some((consumer, epoch)), Some(live)) = (connection, s.live.as_ref()) {
+        let slot = live.consumer.clone();
+        let out = live.out.clone();
+        live.runtime.spawn(async move {
+            let result = wire::retry_open(&consumer, purpose, epoch, || {
+                stands.strong_count() != 0
+                    && Instant::now() <= deadline
+                    && slot
+                        .get()
+                        .is_some_and(|current| Arc::ptr_eq(current, &consumer))
+            })
+            .await;
+            out.change_at(move |data, now| arrive(data, number, Event::Opened(result), now));
+        });
+    } else {
+        write(s, number, Write::Open(purpose));
+    }
+    true
 }
 
 /// Moves the clock once a second while the dialog counts down, in the window

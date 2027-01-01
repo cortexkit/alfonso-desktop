@@ -255,6 +255,7 @@ impl Op {
             | Op::CoreSessionList
             | Op::CoreSessionWatch
             | Op::CoreSessionDelete
+            | Op::CoreSessionRename
             | Op::CoreSessionSetModel
             | Op::CoreSessionModelChangeCosts
             | Op::CoreSessionPersonas

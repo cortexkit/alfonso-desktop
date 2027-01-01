@@ -23,7 +23,7 @@ use super::{ChatRef, TRY_AGAIN, count, thousands};
 
 pub const KNOWLEDGE: &str = "Knowledge";
 pub const STARTING: &str = "Starting the import\u{2026}";
-pub const AFTER: &str = "You can close this. The import goes on, and Import from Magic Context 0.49\u{2026} in Settings or Projects shows it again.";
+pub const AFTER: &str = "You can close this. The import goes on, and Import from Legacy Magic Context\u{2026} in Settings or Projects shows it again.";
 pub const KNOWLEDGE_DONE: &str = "Memories, notes, primers and commits are in";
 /// A project's knowledge is in, and Prefrontal gives no counts.
 pub const HERE: &str = "Its memories and notes are here.";
@@ -79,8 +79,8 @@ pub fn step_words(step: &str) -> (String, String) {
         "install" => ("Copying the chat", "copy the chat"),
         "code_history" => ("Copying its undo history", "copy its undo history"),
         "history" => (
-            "Bringing its Magic Context history",
-            "bring its Magic Context history",
+            "Bringing its Legacy Magic Context history",
+            "bring its Legacy Magic Context history",
         ),
         "first_view" => ("Preparing its first view", "prepare its first view"),
         "adopt" => ("Starting it", "start it"),
@@ -108,6 +108,7 @@ pub fn reason(stopped: &Stopped) -> Option<String> {
 /// A stop can have a code and a message without a reason this app can show.
 pub const NO_REASON: &str =
     "Alfonso couldn’t explain why the import stopped. See the Alfonso log for details.";
+const INTERRUPTED_CHAT: &str = "This chat was cut off on its way here. Try again.";
 
 /// Under a row whose persona is from a publisher this computer doesn't trust.
 pub const UNTRUSTED_PERSONA: &str = "This computer doesn’t trust the publisher of its persona yet. You can decide that in the Catalog.";
@@ -164,11 +165,36 @@ fn stopped_over_attachment(row: &Row) -> bool {
 /// The second line of a failed row: Prefrontal's own sentence for a stop this
 /// app has no words for, but never one with a package's name in it. None for
 /// every other row.
-fn why(row: &Row) -> Option<String> {
+fn why(row: &Row, names: Supervisors) -> Option<String> {
     let stop = row
         .stopped
         .as_ref()
         .filter(|_| row.state == RowState::Failed)?;
+    if stop.retry_model {
+        return stop
+            .detail
+            .as_ref()
+            .and_then(|detail| detail.model.as_ref())
+            .zip(row.chat.as_ref())
+            .map(|(model, chat)| {
+                let program =
+                    super::runner_of(&chat.harness).map_or(chat.harness.as_str(), |(_, runs)| runs);
+                let model_name = (names.model_name)(program, model);
+                let program = super::harness_words(program);
+                match model.variant.as_deref() {
+                    Some(effort) => {
+                        let effort = crate::panes::model_dialog::Options::Effort.words(effort);
+                        format!("{program} can’t use {model_name} with effort {effort}.")
+                    }
+                    None => format!("{program} can’t use {model_name}."),
+                }
+            })
+            .or_else(|| {
+                stop.message
+                    .as_deref()
+                    .map(|message| message.replace('\'', "’"))
+            });
+    }
     // The import creates the agent before copying the chat's summaries.
     // Agent Coordination can offer another try after an upgrade even if
     // the version that stopped the import marked this row as final.
@@ -200,13 +226,25 @@ fn why(row: &Row) -> Option<String> {
         return Some(UNTRUSTED_PERSONA.into());
     }
     let message = stop.message.as_deref().map_or("", str::trim);
-    Some(if message.is_empty() || names_a_code(message, &stop.code) {
-        NO_REASON.into()
-    } else if stop.code == PERSONA_INSTALL_FAILED && names_a_package(message) {
-        PERSONA_NOT_INSTALLED.into()
-    } else {
-        message.to_owned()
-    })
+    // For this cause Prefrontal's sentence says only that the step failed,
+    // which the row's first line says already.
+    let repeats = stop
+        .causes
+        .first()
+        .is_some_and(|cause| cause.code == "import_project_memories_stopped");
+    Some(
+        if message.is_empty() || repeats || names_a_code(message, &stop.code) {
+            if row.kind == RowKind::Chat && stop.retryable == Some(true) {
+                INTERRUPTED_CHAT.into()
+            } else {
+                NO_REASON.into()
+            }
+        } else if stop.code == PERSONA_INSTALL_FAILED && names_a_package(message) {
+            PERSONA_NOT_INSTALLED.into()
+        } else {
+            message.to_owned()
+        },
+    )
 }
 
 /// Whether a failed row offers Try again: a row whose name is taken always
@@ -279,6 +317,7 @@ fn supervisor_gone(row: &Row) -> bool {
 pub struct RetryEdits {
     pub name: bool,
     pub tag: bool,
+    pub model: bool,
 }
 
 fn retry_edits(row: &Row) -> RetryEdits {
@@ -289,6 +328,7 @@ fn retry_edits(row: &Row) -> RetryEdits {
     RetryEdits {
         name: matches!(code, Some(NAME_CONFLICT | INVALID_NAME)),
         tag: matches!(code, Some(NAME_CONFLICT | INVALID_NAME | INVALID_TAG)),
+        model: row.stopped.as_ref().is_some_and(|stop| stop.retry_model),
     }
 }
 
@@ -521,6 +561,7 @@ pub struct Supervisors<'a> {
     /// Whether the sheet takes projects without a chat. A project's row
     /// above its chats then counts what is there, as one without chats does.
     pub counts: bool,
+    pub model_name: &'a dyn Fn(&str, &crate::wire::import_run::RetryModel) -> String,
 }
 
 /// A name that has words.
@@ -676,7 +717,7 @@ pub fn view(run: &Run, projects: &BTreeMap<String, String>, names: Supervisors) 
                         tag: row.tag.clone(),
                         mark: mark(&row.state),
                         says: says(row, &run.rows, ended, names),
-                        why: why(row),
+                        why: why(row, names),
                         dots: (row.kind != RowKind::Project).then(|| dots(row)),
                         button,
                         catalog_package: catalog_package(row),
@@ -799,6 +840,8 @@ pub fn retry(
     row: &Row,
     name: Option<&str>,
     tag: Option<&str>,
+    original: Option<&crate::wire::import_run::RetryModel>,
+    picked: Option<&crate::wire::import_run::RetryModel>,
 ) -> Option<(crate::gate::Operation, crate::wire::agent_details::Request)> {
     if !offers_again(row) {
         return None;
@@ -810,7 +853,8 @@ pub fn retry(
     let tag = tag.map(str::trim).filter(|tag| {
         edits.tag && (1..=256).contains(&tag.len()) && Some(*tag) != row.tag.as_deref()
     });
-    let request = crate::wire::import_run::retry(import, &row.row_id, name, tag);
+    let model = picked.filter(|model| edits.model && Some(*model) != original);
+    let request = crate::wire::import_run::retry(import, &row.row_id, name, tag, model);
     Some((request.operation(), request))
 }
 
@@ -835,6 +879,9 @@ pub fn retry_words(failure: &RetryFailure) -> &'static str {
         "row_not_retryable" => "That row stopped for a reason trying again can’t fix.",
         "name_not_allowed" => "You can’t change the name for this retry.",
         "tag_not_allowed" => "You can’t change the tag for this retry.",
+        "model_not_allowed" => {
+            "Another model can only be chosen when the chat’s program didn’t start."
+        }
         "operator_required" => "Only the desktop app on this computer can import chats.",
         _ => "Try again didn’t go through. Try again in a moment.",
     }

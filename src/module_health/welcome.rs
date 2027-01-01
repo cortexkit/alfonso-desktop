@@ -75,6 +75,10 @@ pub(crate) fn stand_alone(s: &InWindow, whole: El) -> El {
 }
 
 pub(super) fn draw(s: &InWindow, welcome: Welcome) -> El {
+    #[cfg(test)]
+    if let Some(preview) = tests::machine::preview(s) {
+        return preview;
+    }
     let download = download(s, welcome).is_some();
     let note = if s.run().is_setup() && !welcome.can_set_up() {
         // The setup program carries its own `ck`, so only a damaged

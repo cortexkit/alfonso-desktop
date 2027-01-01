@@ -495,6 +495,7 @@ fn paired_offers_list_only_the_shared_operations_with_their_exact_kinds() {
             CoreSessionOpen,
             CoreSessionSetPersonas,
             CoreSessionDelete,
+            CoreSessionRename,
             CoreWorkerControl,
             AgentArchiveWatch,
             ProjectFolderJobsWatch,

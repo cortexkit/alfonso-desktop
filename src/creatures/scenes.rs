@@ -25,6 +25,27 @@ pub(crate) fn show(app: &mut App) {
     app.creatures.sheet = Sheet(true);
 }
 
+/// A scene with live readings also needs the genome rows a connected window would receive.
+#[cfg(any(test, feature = "tooling"))]
+pub(crate) fn give_sample_avatars(app: &mut App) {
+    let rows = fixture_rows::entries();
+    assert!(app.model.agents.len() <= rows.len());
+    let (asked, genomes): (Vec<_>, Vec<_>) = app
+        .model
+        .agents
+        .iter_mut()
+        .zip(rows)
+        .map(|(agent, entry)| {
+            let fingerprint = format!("sample-{}", agent.id);
+            let mut genome = entry.stored();
+            genome.agent_id.clone_from(&agent.id);
+            agent.creature = Some(fingerprint.clone());
+            ((agent.id.clone(), fingerprint), genome)
+        })
+        .unzip();
+    app.data.genomes.apply(asked, Some(genomes));
+}
+
 pub(crate) fn sheet(app: &App) -> Option<El> {
     if !crate::shown::Shown::peek(&app.creatures).sheet.0 {
         return None;

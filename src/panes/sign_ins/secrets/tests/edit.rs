@@ -147,6 +147,88 @@ fn exact_public_request(mut observed: Value, recorded: &Value) {
 }
 
 #[test]
+fn waiting_controls_saved_secret_forms() {
+    use crate::test_support::waiting::observe;
+
+    for (part, lost) in [
+        (Part::Websites, false),
+        (Part::Websites, true),
+        (Part::Key, false),
+        (Part::Password, false),
+    ] {
+        let (row, recorded) = match part {
+            Part::Websites => (row_before(), sample(SCOPE)),
+            Part::Key => {
+                let value = sample(VALUE);
+                let mut row = value["stale"]["result"]["error"]["row"].clone();
+                row["revision"] = json!(1);
+                (row, value)
+            }
+            Part::Password => {
+                let mut row = row_before();
+                row.as_object_mut().unwrap().remove("rules");
+                row.as_object_mut().unwrap().remove("location");
+                row["kind"] = json!("site_login");
+                row["origin"] = json!("https://site.test");
+                (row, sample(LOGIN_VALUE))
+            }
+        };
+        let mut rt = opened(row.clone(), true);
+        match part {
+            Part::Websites => new_scope(&mut rt),
+            Part::Key => new_value(&mut rt),
+            Part::Password => {
+                press(&mut rt, &opener(Part::Password));
+                focused_field(&mut rt, 0);
+                rt.paste_content(ClipboardContent::new("second-fixture-password"));
+                rt.frame(0.);
+            }
+        }
+        let key = "secret-edit-save";
+        rt.update(|_, tx| crate::ui::focus(tx, key));
+        settle(&mut rt, 3);
+        let seen = observe(
+            &mut rt,
+            key,
+            |_| {
+                REQUESTS
+                    .with_borrow(|calls| calls.len() == 1 && calls[0].1["method"] == "operator.op")
+            },
+            |rt| {
+                if lost {
+                    unanswered::unanswered(rt, "operator.op");
+                    list(rt, vec![row]);
+                } else {
+                    exact_public_request(edit_reply(rt, &recorded["result"]), &recorded);
+                    let mut current = match part {
+                        Part::Websites => row_after(),
+                        Part::Key => recorded["stale"]["result"]["error"]["row"].clone(),
+                        Part::Password => row,
+                    };
+                    current["revision"] = recorded["result"]["revision"].clone();
+                    list(rt, vec![current]);
+                }
+            },
+            |rt| {
+                if lost {
+                    has_words(rt, Part::Websites.uncertain())
+                } else {
+                    rt.state.panes.sign_ins.secrets.edit.is_none()
+                }
+            },
+        );
+        let moved = seen.while_waiting();
+        assert!(moved.is_empty(), "{part:?}, lost={lost}: {moved:?}");
+        assert!(
+            seen.waits_with_focus(),
+            "{part:?}, lost={lost}: {:?}",
+            seen.focus_problem()
+        );
+        quiet("a secret edit never sends itself again");
+    }
+}
+
+#[test]
 fn secrets_edit_window_old_vault_has_no_controls_or_key_fact() {
     let mut rt = opened(row_before(), false);
     wait(&mut rt, "the row is open", |rt| has_words(rt, "Key goes"));

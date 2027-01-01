@@ -951,7 +951,28 @@ fn typed_sudo(s: &mut App) {
     let reply = include_bytes!(
         "../../../fixtures/local-secret-cards-served-v1.3/sudo-typed-desktop-get-pending.json"
     );
-    let mut record: serde_json::Value = serde_json::from_slice(reply).expect("a recorded reply");
+    // The recording's placeholders, in the words of the sample's own people.
+    let mut said = String::from_utf8(reply.to_vec()).expect("a recorded reply");
+    for (recorded, sample) in [
+        ("\"ALF\"", "\"Clio\""),
+        ("fake-computer", "studio"),
+        ("for alice", "for ada"),
+        ("outside AFT\u{27}s sandbox", "outside the sandbox"),
+        ("-- id\"", "-- apt-get install cups\""),
+        ("/work/project", "/home/ada/bakery-orders"),
+        (
+            "Inspect the fake deployment",
+            "Install the printer service for the order slips",
+        ),
+        (
+            "The fake change succeeds",
+            "The kitchen printer appears in the list",
+        ),
+        ("\"unknown\"", "\"yes\""),
+    ] {
+        said = said.replace(recorded, sample);
+    }
+    let mut record: serde_json::Value = serde_json::from_str(&said).expect("a recorded reply");
     if let Some(result) = record.get_mut("result") {
         record = result.take();
     }

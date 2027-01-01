@@ -12,7 +12,7 @@ use crate::panes::LINE_HEIGHT;
 use crate::shown::Shown;
 use crate::state::{App, InWindow};
 use crate::ui::action::{self, Size, Weight};
-use crate::ui::scale::{CONTROL_REGULAR, RADIUS_CARD, RADIUS_CONTROL, S6, S8, S10, S12, S16};
+use crate::ui::scale::{CONTROL_REGULAR, RADIUS_CARD, RADIUS_CONTROL, S8, S10, S12, S16};
 use crate::ui::{MEDIUM, REGULAR, icon, pressable};
 
 mod cards;
@@ -169,7 +169,7 @@ fn entry_row(s: &App, entry: &Entry, width: f32, key: &str) -> El {
             .center_y()
             .gap(S8)
             .px(S10)
-            .py(S6)
+            .py(S8)
             .radius(RADIUS_CARD)
             .border(1., p.rule)
             .border_layout()

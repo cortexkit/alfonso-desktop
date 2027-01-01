@@ -272,6 +272,7 @@ impl Dialog {
             Self::Commands(opened) => opened.asks(),
             // A reading, until one of its own forms opens in it.
             Self::Details(_) => self.form_open(),
+            Self::Import049(opened) => opened.holds_choices(),
             Self::Of(dialog) => dialog.kind().is_form(),
             // The doctor's assistant can be at work here, and what the person
             // types to it is kept nowhere.
@@ -283,7 +284,6 @@ impl Dialog {
             | Self::ModelMoment
             | Self::PersonaConfig(_)
             | Self::Hire(_)
-            | Self::Import049(_)
             | Self::Restore(_)
             | Self::RemovalReview(_)
             | Self::NewRoom(_)

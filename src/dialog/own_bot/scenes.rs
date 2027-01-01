@@ -3,7 +3,9 @@
 //! fills what the app holds and opens the page as a press on the row does.
 
 use alfonso_core::panes::details_dialog::window::Part;
-use alfonso_core::panes::own_bot::{self as rules, Accounts, Bot, End, Pick, Run, Standing, Step};
+use alfonso_core::panes::own_bot::{
+    self as rules, Accounts, Bot, End, Pick, Run, Standing, Step, Work,
+};
 use rune::Tx;
 
 use crate::Scene;
@@ -20,6 +22,14 @@ pub(crate) const SCENES: &[Scene] = &[
     ("own-bot-row-key", |s| row(s, Standing::NoBot { key: true })),
     ("own-bot-row-no-key", |s| {
         row(s, Standing::NoBot { key: false });
+    }),
+    ("own-bot-row-setting-up", |s| {
+        row(s, Standing::NoBot { key: false });
+        hold(s, |bot| {
+            bot.work = Some(Work::Setup);
+            bot.run = Some(Run::new());
+            bot.page_open = true;
+        });
     }),
     ("own-bot-row-unfinished", |s| row(s, Standing::Unfinished)),
     ("own-bot-row-waiting", |s| row(s, Standing::Waiting)),
@@ -102,6 +112,9 @@ pub(crate) const SCENES: &[Scene] = &[
     ("own-bot-end-not-known", |s| {
         end(s, Step::Create, "github_app_conversion_unknown");
     }),
+    ("own-bot-end-create-not-finished", |s| {
+        end(s, Step::Create, "create_not_finished");
+    }),
     ("own-bot-end-elsewhere", |s| {
         end(s, Step::Create, "agent_held_elsewhere");
     }),
@@ -121,7 +134,12 @@ pub(crate) const SCENES: &[Scene] = &[
         end(s, Step::Allow, "vault_unavailable");
     }),
     ("own-bot-end-other", |s| {
-        end(s, Step::Allow, "github_app_failed");
+        run(s, Run::at(Step::Allow));
+        hold(s, |bot| {
+            let end =
+                End::new("github_app_failed").with_message("The vault couldn’t finish the setup.");
+            bot.run.as_mut().expect("the sheet shows the steps").end = Some(end);
+        });
     }),
     ("own-bot-end-notices-full", |s| {
         end(s, Step::Allow, "relay_slot_limit")
@@ -136,6 +154,10 @@ pub(crate) const SCENES: &[Scene] = &[
         long(s, |bot| bot.run = Some(Run::new()));
         open(s);
         ended(s, Step::Create, "github_app_conversion_unknown");
+    }),
+    ("own-bot-step-create-long", |s| {
+        long(s, |bot| bot.run = Some(Run::new()));
+        open(s);
     }),
 ];
 
@@ -222,10 +244,8 @@ fn end(s: &mut App, at: Step, code: &str) {
 
 fn ended(s: &mut App, at: Step, code: &str) {
     let mut run = Run::at(at);
-    run.end = Some(End {
-        code: code.into(),
-        computer: Some("studio".into()),
-        slug: None,
-    });
+    let mut end = End::new(code);
+    end.computer = Some("studio".into());
+    run.end = Some(end);
     hold(s, |bot| bot.run = Some(run));
 }

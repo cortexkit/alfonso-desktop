@@ -1,5 +1,5 @@
-//! Importing from Magic Context 0.49: the sheet that brings a person's chats
-//! and project knowledge from the 0.49 plugin's old store into the stack.
+//! Importing from Legacy Magic Context: the sheet that brings a person's chats
+//! and project knowledge from the old plugin's store into the stack.
 //! The old setup is only read and keeps working; each chat picked continues
 //! here as a copy, with its whole history, as an Alfonso of its own.
 //!
@@ -44,9 +44,9 @@ mod tests;
 
 pub use crate::wire::import_run::ChatRef;
 
-pub const TITLE: &str = "Import from Magic Context 0.49";
+pub const TITLE: &str = "Import from Legacy Magic Context";
 /// Where Settings and the Projects place offer the sheet.
-pub const OPEN: &str = "Import from Magic Context 0.49\u{2026}";
+pub const OPEN: &str = "Import from Legacy Magic Context\u{2026}";
 pub const SUBTITLE: &str = "Your old setup keeps working. Each chat you bring continues here as a copy, with its whole history.";
 pub const WIDTH: f32 = 1040.;
 
@@ -179,21 +179,15 @@ pub fn thousands(n: u64) -> String {
     out
 }
 
-/// When a chat was last active: minutes and hours while recent, then
-/// "Today", "Yesterday", the days within the week, and its date.
+/// A chat's last active day, in the same time zone as the rest of the window.
 pub fn last_active(now: i64, then: i64, zone: Zone) -> String {
-    let minutes = (now - then).max(0) / 60_000;
     let (Some(at), Some(today)) = (zone.at(then), zone.at(now)) else {
         return String::new();
     };
     let days = (today.date_naive() - at.date_naive()).num_days();
     match days {
-        0 if minutes < 1 => "Just now".into(),
-        0 if minutes < 60 => format!("{minutes} min ago"),
-        0 if minutes < 4 * 60 => format!("{} h ago", minutes / 60),
         0 => "Today".into(),
         1 => "Yesterday".into(),
-        days if days < 7 && days > 1 => format!("{days} days ago"),
         _ if at.year() == today.year() => at.format("%-d %b").to_string(),
         _ => at.format("%-d %b %Y").to_string(),
     }

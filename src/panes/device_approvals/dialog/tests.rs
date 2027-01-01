@@ -120,7 +120,9 @@ fn either_card_button_or_key_opens_its_question_without_sending_and_only_for_ans
     });
     press(&mut rt, Key::Down);
     for (letter, action) in [("a", "approve"), ("c", "cancel")] {
-        assert!(rect_of(&rt, &format!("device-{action}-2-0")).is_none());
+        // While its answer is on the way, a card's buttons keep their places.
+        tap(&mut rt, &format!("device-{action}-2-0"));
+        assert!(closed(&rt), "a press opens nothing meanwhile");
         press(&mut rt, Key::Text(letter.into()));
         assert!(closed(&rt), "an unanswerable card cannot open its answer");
     }
@@ -331,6 +333,9 @@ fn taken_closes_the_dialog_and_the_read_shows_the_answered_card() {
     let mut rt = window();
     tap(&mut rt, "device-cancel-2-0");
     tap(&mut rt, SEND);
+    assert!(top_of(&rt, "Sending…").is_none());
+    rt.update(|s, _| crate::test_support::gate_later(s, 0.6));
+    crate::screen_tests::let_pass(&mut rt, 0.6);
     assert!(top_of(&rt, "Sending…").is_some());
     land(&mut rt, Ok(br#"{"outcome":"taken"}"#.to_vec()));
     assert!(closed(&rt));
@@ -444,6 +449,50 @@ fn lost_answer_closes_and_blocks_another_answer_until_an_explicit_read_still_lis
         sent,
         "only the next person's answer could send again"
     );
+}
+
+#[test]
+fn waiting_controls_in_place_device_approval() {
+    use crate::test_support::waiting;
+
+    let mut rt = window();
+    tap(&mut rt, "device-cancel-2-0");
+    rt.update(|_, tx| crate::ui::focus(tx, SEND));
+    settle(&mut rt, 2);
+    let answer = waiting::observe(
+        &mut rt,
+        SEND,
+        |rt| {
+            requests(rt)
+                .first()
+                .is_some_and(|(op, _)| *op == Op::CallosumDeviceApprovalAnswer)
+        },
+        |rt| land(rt, Err(CallError::OutcomeUnknown("lost reply".into()))),
+        closed,
+    );
+    let still_listed =
+        || Ok(serde_json::to_vec(&case("read_each_answerable_kind")["reply"]).unwrap());
+    assert_eq!(requests(&rt)[1], read_request());
+    land(&mut rt, still_listed());
+    let check = "device-check-2-0";
+    rt.update(|_, tx| crate::ui::focus(tx, check));
+    settle(&mut rt, 2);
+    let checked = waiting::observe(
+        &mut rt,
+        check,
+        |rt| requests(rt).get(2) == Some(&read_request()),
+        |rt| land(rt, still_listed()),
+        |rt| rect_of(rt, "device-approve-2-0").is_some(),
+    );
+    for (key, report) in [(SEND, answer), (check, checked)] {
+        assert!(
+            report.while_waiting().is_empty(),
+            "{key}: {:#?}",
+            report.while_waiting()
+        );
+        assert_eq!(report.focus_problem(), None, "{key}");
+    }
+    assert_eq!(requests(&rt).len(), 3);
 }
 
 #[test]

@@ -41,7 +41,13 @@ pub(in crate::panes) const KEY_ACCESS: &str = "approval-key-access";
 /// The box that has lasting access cover the Fonso's workers, too.
 pub(in crate::panes) const ALSO_WORKERS_BOX: &str = "vault-also-workers";
 
-pub(super) fn draw(s: &InWindow, opened: &Opened, index: usize, section: Section<'_>) -> El {
+pub(super) fn draw(
+    s: &InWindow,
+    opened: &Opened,
+    index: usize,
+    section: Section<'_>,
+    width: f32,
+) -> El {
     let window = s.id();
     let p = &s.palette;
     match section {
@@ -202,6 +208,7 @@ pub(super) fn draw(s: &InWindow, opened: &Opened, index: usize, section: Section
                             expired: one.expired,
                             switch: None,
                         },
+                        width,
                     )
                 }))
         })
@@ -322,7 +329,7 @@ pub(super) fn draw(s: &InWindow, opened: &Opened, index: usize, section: Section
                     )
                     .iter()
                     .map(|group| {
-                        crate::panes::settings::file_change::worded_card(s, group, behind)
+                        crate::panes::settings::file_change::worded_card(s, group, behind, width)
                     }),
                 )
         }
@@ -333,12 +340,7 @@ pub(super) fn draw(s: &InWindow, opened: &Opened, index: usize, section: Section
 /// Shows or hides what the settings file holds for the change at `at` of the
 /// plan on the open card.
 fn toggle_exact(s: &mut App, at: usize, tx: &mut Tx) {
-    with_opened(s, tx.window_key(), |opened| {
-        let open = &mut opened.approval_folds.exact_settings;
-        if !open.remove(&at) {
-            open.insert(at);
-        }
-    });
+    with_opened(s, tx.window_key(), |opened| opened.toggle_exact_setting(at));
 }
 
 fn report_explanation_height(s: &mut App, id: &str, height: f32, tx: &mut Tx) {
@@ -1127,11 +1129,14 @@ pub(super) fn foot(
             .gap(S6)
             .child(words(s, &stopped.message(), SMALL, ink).key("vault-stopped-message"))
             .children(foot.retry.map(|title| {
+                let wait = opened.vault_retry_wait;
+                let shown = wait.words(title, "Sending…");
                 let retry = row()
                     .key(VAULT_RETRY)
                     .role("button")
-                    .label_static(title)
+                    .label_static(shown)
                     .focusable(true)
+                    .preserve_focus_on_press(true)
                     .tab_index(80)
                     .center_y()
                     .px(9.)
@@ -1141,9 +1146,11 @@ pub(super) fn foot(
                     .border(1., p.neutral_rule)
                     .border_layout()
                     .cursor(Cursor::Pointer)
-                    .child(label(title, CONTROL_LABEL_SIZE, SEMIBOLD, p.ink));
+                    .child(label(shown, CONTROL_LABEL_SIZE, SEMIBOLD, p.ink).truncate());
                 // It goes on with an Allow, so it waits as one does.
-                if opened.sight.waits() {
+                if wait.busy() {
+                    crate::ui::action::dim_waiting(retry)
+                } else if opened.sight.waits() {
                     sight::quiet(retry, title).opacity(0.4)
                 } else {
                     retry.on_press(send::retry_vault)
@@ -1372,9 +1379,23 @@ pub(super) fn answer(
     }
     let index = choice.index;
     let active = matches!(choice.state, ChoiceState::Ready | ChoiceState::Readied);
+    let is_decline = matches!(choice.effect, sheet::Effect::Decline);
+    let decline = choice
+        .option
+        .id
+        .as_deref()
+        .filter(|_| is_decline)
+        .and_then(|id| send::draw_decline(s, opened, id));
     let look = answer_look(s, opened, choice, after, subdued);
     if active {
-        look.on_press(move |s: &mut App, tx: &mut Tx| send::option_clicked(s, index, tx))
+        let look = if is_decline && decline.is_none() {
+            look.description(send::DECLINE_CHECK_SPOKEN)
+        } else {
+            look
+        };
+        look.on_press(move |s: &mut App, tx: &mut Tx| {
+            send::option_clicked_as_drawn(s, index, decline.as_ref(), tx)
+        })
     } else {
         look
     }
@@ -1394,8 +1415,11 @@ pub(super) fn answer_look(
     let option = choice.option;
     let index = choice.index;
     let danger = option.danger;
-    let readied = matches!(choice.state, ChoiceState::Readied);
     let sending = matches!(choice.state, ChoiceState::Sending);
+    let held = opened.approval_choice_feedback.filter(|_| sending);
+    let named = held.is_some_and(|(wait, _)| !wait.words("", rules::SENDING_ANSWER).is_empty());
+    let readied =
+        matches!(choice.state, ChoiceState::Readied) || held.is_some_and(|(_, readied)| readied);
     let quiet = matches!(choice.state, ChoiceState::Quiet);
     let declined = matches!(choice.effect, Effect::Decline);
     let subdued = subdued && declined && !danger;
@@ -1447,11 +1471,11 @@ pub(super) fn answer_look(
     for line in &under {
         let _ = write!(a11y, ", {line}");
     }
-    if sending {
+    if sending && (held.is_none() || named) {
         let _ = write!(a11y, ", {}", rules::SENDING_ANSWER);
     } else if quiet && !choice.unread {
         a11y.push_str(", unavailable");
-    } else if let Some(tag) = tag {
+    } else if let Some(tag) = tag.filter(|_| held.is_none()) {
         let _ = write!(a11y, ", {tag}");
     } else if option.grant
         && opened
@@ -1461,7 +1485,7 @@ pub(super) fn answer_look(
     {
         a11y.push_str(", enter the requested text first");
     }
-    let label_text = if sending {
+    let label_text = if sending && held.is_none() {
         rules::SENDING_ANSWER
     } else {
         &choice.label
@@ -1474,16 +1498,33 @@ pub(super) fn answer_look(
     } else {
         p.rule
     };
+    let title = answer_words(s, label_text, crate::ui::scale::ANSWER, tone)
+        .key(format!("ask-option-{index}-label"));
+    let title = if named {
+        // A shorter status must not take away the room used by a wrapped
+        // choice, or the next choice would move up while the answer is out.
+        col()
+            .min_w(0.)
+            .child(title.opacity(0.).a11y_hidden())
+            .child(
+                answer_words(s, rules::SENDING_ANSWER, crate::ui::scale::ANSWER, tone)
+                    .absolute(0., 0.)
+                    .w_full()
+                    .truncate(),
+            )
+    } else {
+        title
+    };
     let button = answer_box(p, rule)
         .key(send::option_key(index))
         .role("button")
         .label(a11y.clone())
-        .focusable(!quiet && !sending)
+        .focusable(!quiet && (!sending || held.is_some()))
         // Rune gives Return to a focused button only when it asks for it;
         // with the keyboard on an answer, Return answers as its number
         // key does.
         .press_on_return()
-        .disabled(quiet || sending)
+        .disabled(quiet || (sending && held.is_none()))
         .tab_index(if danger { 501 } else { 100 } + i32::try_from(index).unwrap_or(0))
         .hover_border(if readied {
             if danger { p.ink } else { p.picked_rule_strong }
@@ -1491,7 +1532,7 @@ pub(super) fn answer_look(
             p.rule_2
         })
         .cursor(crate::ui::hand_if(!(quiet || sending)))
-        .child(if sending {
+        .child(if sending && held.is_none() {
             icon(&SENDING_RING, ANSWER_SIGN, p.ink_2)
         } else {
             dimmed(icon(
@@ -1513,10 +1554,7 @@ pub(super) fn answer_look(
                 .min_w(0.)
                 .grow(1.)
                 .shrink()
-                .child(dimmed(
-                    answer_words(s, label_text, crate::ui::scale::ANSWER, tone)
-                        .key(format!("ask-option-{index}-label")),
-                ))
+                .child(dimmed(title))
                 .children(under.iter().enumerate().map(|(at, line)| {
                     let key = if at == 0 {
                         format!("ask-option-{index}-detail")
@@ -1529,14 +1567,18 @@ pub(super) fn answer_look(
         .children(
             choice
                 .check
-                .filter(|_| !sending)
+                .filter(|_| !sending || held.is_some())
                 .map(|check| check_badge(check, p).key(format!("ask-option-{index}-check"))),
         )
-        .children(
-            tag.filter(|_| !sending)
-                .map(|tag| readied_tag(s, index, tag)),
-        )
-        .children((tag.is_none() && !sending).then(|| {
+        .children(tag.filter(|_| !sending || held.is_some()).map(|tag| {
+            let tag = readied_tag(s, index, tag);
+            if held.is_some() && readied {
+                tag.opacity(0.).a11y_hidden()
+            } else {
+                tag
+            }
+        }))
+        .children((tag.is_none() && (!sending || held.is_some())).then(|| {
             let number = super::number(number, p);
             if quiet {
                 number.opacity(0.).a11y_hidden()
@@ -1549,7 +1591,9 @@ pub(super) fn answer_look(
     } else {
         button
     };
-    if quiet && !reason {
+    if held.is_some() {
+        crate::ui::action::dim_waiting(button)
+    } else if quiet && !reason {
         button.opacity(0.4)
     } else {
         button

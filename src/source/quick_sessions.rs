@@ -53,6 +53,7 @@ pub(crate) mod models;
 mod proof;
 pub(crate) mod readers;
 pub(crate) mod readiness;
+pub(crate) mod rename;
 pub(crate) mod restore;
 pub(crate) mod saves;
 pub(crate) mod scene;
@@ -90,6 +91,7 @@ pub(crate) struct Host {
     pub(crate) deletes: deletes::Deletes,
     /// The answers to changes of sessions' models.
     models: models::Models,
+    renames: rename::Renames,
     /// The last number given to a visit to a session, and those given to the
     /// panes visits are drawn in. None is given twice.
     last_visit: u64,
@@ -167,6 +169,7 @@ impl Default for Host {
             readers: readers::Readers::default(),
             deletes: deletes::Deletes::default(),
             models: models::Models::default(),
+            renames: rename::Renames::default(),
             last_visit: 0,
             pane_numbers: area::visit::Numbers::default(),
             holds: BTreeMap::new(),
@@ -593,13 +596,14 @@ pub(crate) fn poll(s: &mut App, tx: &mut rune::Tx) -> bool {
     chats::speak_sends(s, tx);
     let shared = pass(s, tx) | area::refocus(s, tx);
     let followed = forms::send::follow(s, tx) | saves::follow(s, tx) | deletes::follow(s, tx);
+    let edited = crate::rail::session_name::follow(s, tx);
     let held = chats::poll_window(s, tx);
     let reached = crate::rail::by_command::follow(s, tx);
     let answered =
         crate::rail::quick_form::follow_computers(s) | crate::rail::quick_folder::poll(s, tx);
     // What each window draws of its session, from everything above.
     let looks = look::refresh(s);
-    looks | leaves_check_again(s, tx) | held | followed | shared | reached | answered
+    looks | leaves_check_again(s, tx) | held | followed | shared | reached | answered | edited
 }
 
 /// Once the session's computer can be reached again, the line with Check again
@@ -709,6 +713,15 @@ fn pass(s: &mut App, tx: &mut rune::Tx) -> bool {
     let cached = cache::watched(s);
     let shown_owners: BTreeSet<OwnerKey> = proof::owners(s, None)
         .into_iter()
+        .chain(deletes::listed_sheets(s).map(|(_, asked)| asked.shown.row.owner.clone()))
+        .chain(
+            s.data
+                .quick_sessions
+                .engine
+                .rename_changes()
+                .filter(|(_, change)| change.state.pending())
+                .map(|(row, _)| row.owner.clone()),
+        )
         .filter(|owner| outcome.listed.contains(owner) && !outcome.exits.contains(owner))
         .collect();
     let serving = readiness::serving(&s.data, &outcome.bindings);
@@ -821,7 +834,9 @@ fn pass(s: &mut App, tx: &mut rune::Tx) -> bool {
     changed |= settled;
     changed |= host.answer_opens();
     let models_answered = host.answer_models();
-    changed |= models_answered;
+    let names_answered = host.answer_renames();
+    changed |= models_answered | names_answered;
+    shown |= rename::sync(host);
     host.proofs.look(&host.engine);
     host.lists.look(&host.engine, &host.holds);
     let withdrawn = host.proofs.take_withdrawn();
@@ -846,6 +861,8 @@ fn pass(s: &mut App, tx: &mut rune::Tx) -> bool {
     for chat in &retired_chats {
         data.drop_deleted_chat(&chat.listed());
     }
+    deletes::before_rail_removes(s, &retired);
+    let data = &mut s.data;
     let host = &mut data.quick_sessions;
 
     // Rows are listed again only when the driver changed some or a window's
@@ -951,6 +968,7 @@ fn pass(s: &mut App, tx: &mut rune::Tx) -> bool {
 
     for window in s.windows.ids() {
         shown |= proof::learn(s, window);
+        shown |= crate::rail::sessions::menu::refresh(s, window);
     }
     deletes::refused(s, &refused);
     deletes::retired(s, &retired);
@@ -966,7 +984,7 @@ fn pass(s: &mut App, tx: &mut rune::Tx) -> bool {
     changed |= readers::poll(s);
     shown |= note_readiness(s);
     wake_when_due(s, now);
-    if models_answered {
+    if models_answered || names_answered {
         // A row that is to be read once more is asked for at the start of
         // the pass, which is over for this poll.
         s.wake_for_poll();

@@ -23,8 +23,12 @@ use crate::panes::settings::UpdatesSource;
 use crate::state::App;
 
 mod many;
+mod more_info;
 
 pub(crate) const UPDATES_SCENES: &[crate::Scene] = &[
+    ("settings-updates-more-info", more_info::closed),
+    ("settings-updates-more-info-message", more_info::message),
+    ("settings-updates-more-info-edge", more_info::edge),
     ("settings-updates-many", many::show),
     ("settings-updates-many-narrow", many::narrow),
     ("settings-updates-many-open-short", many::open_short),

@@ -8,11 +8,26 @@ use rune::{El, Tx, col, row};
 use super::super::{Edge, Page, fields, frame, views};
 use super::{App, drawn_updates, styled};
 use crate::source::catalog_reads::automatic;
-use crate::ui::scale::{S4, S8, S12, SETTINGS_ROW_TITLE, UPDATES_DETAIL, UPDATES_ROW_START};
-use crate::ui::setup_offer;
+use crate::ui::scale::{
+    AUTOMATIC_NOTE_NARROW, S4, S8, S12, SETTINGS_ROW_TITLE, UPDATES_DETAIL, UPDATES_DETAIL_LINE,
+    UPDATES_ROW_START,
+};
+use crate::ui::{more_info::Info, setup_offer};
 
-pub(super) fn card(s: &crate::state::InWindow, pane: u64, reading: bool) -> El {
+pub(in crate::panes::settings) fn info(pane: u64) -> Info {
+    Info {
+        id: format!("automatic-{pane}-about"),
+        label: rules::ABOUT,
+        paragraphs: rules::DETAILS
+            .iter()
+            .map(|words| (*words).to_owned())
+            .collect(),
+    }
+}
+
+pub(super) fn card(s: &crate::state::InWindow, pane: u64, width: f32, reading: bool) -> El {
     let p = &s.palette;
+    let info = info(pane);
     let notice = automatic::message(s);
     // While a change is out, or its answer waits for the read sent after
     // it, the answer's words (if any) take the note's place.
@@ -39,11 +54,7 @@ pub(super) fn card(s: &crate::state::InWindow, pane: u64, reading: bool) -> El {
             None => fields::activate(switch, switch_key(pane), |_, _| {}),
         };
         let control = row().key(drawn_key(pane, serial)).child(switch);
-        (
-            control,
-            notice.unwrap_or_else(|| rules::explanation(on)),
-            notice.is_some(),
-        )
+        (control, notice.unwrap_or(rules::SUMMARY), notice.is_some())
     } else if reading {
         (row(), alfonso_core::panes::settings::MODULE_READING, false)
     } else {
@@ -59,55 +70,68 @@ pub(super) fn card(s: &crate::state::InWindow, pane: u64, reading: bool) -> El {
     } else {
         setup_offer::OfferedLine::unchanged(note)
     };
-    let body = col()
+    let title = info.heading(
+        s,
+        styled(rules::TITLE, SETTINGS_ROW_TITLE, p.ink)
+            .role("heading")
+            .label(rules::TITLE)
+            .focusable(true)
+            .truncate(),
+    );
+    let note_height = UPDATES_DETAIL_LINE
+        * if width <= AUTOMATIC_NOTE_NARROW {
+            2.
+        } else {
+            1.
+        };
+    let note = setup_offer::element(
+        s,
+        &format!("automatic-{pane}-setup-operator-prompt"),
+        &offer,
+        |note| {
+            row()
+                .w_full()
+                .min_w(0.)
+                .min_h(note_height)
+                .items_start()
+                .child(
+                    crate::ui::refusal_text(
+                        note,
+                        !s.windows.get(s.id()).gate.looks_only(),
+                        |words| {
+                            styled(
+                                words,
+                                UPDATES_DETAIL,
+                                if warning { p.page_warning } else { p.ink_3 },
+                            )
+                        },
+                    )
+                    .key(info.line_key())
+                    .min_w(0.)
+                    .shrink()
+                    .wrap(),
+                )
+        },
+    );
+    let body = row()
         .w_full()
         .min_w(0.)
         .px(UPDATES_ROW_START)
         .py(S12)
-        .gap(S4)
+        .gap(S8)
+        .center_y()
         .child(
-            row()
-                .w_full()
+            col()
+                .grow(1.)
                 .min_w(0.)
-                .gap(S8)
-                .center_y()
-                .child(
-                    styled(rules::TITLE, SETTINGS_ROW_TITLE, p.ink)
-                        .grow(1.)
-                        .min_w(0.)
-                        .shrink()
-                        .wrap(),
-                )
-                .child(control),
+                .shrink()
+                .gap(S4)
+                .child(title)
+                .child(note),
         )
-        .child(
-            styled(rules::SCOPE, UPDATES_DETAIL, p.ink_3)
-                .w_full()
-                .wrap(),
-        )
-        .child(
-            styled(rules::ACCESS, UPDATES_DETAIL, p.ink_3)
-                .w_full()
-                .wrap(),
-        )
-        .child(setup_offer::element(
-            s,
-            &format!("automatic-{pane}-setup-operator-prompt"),
-            &offer,
-            |note| {
-                crate::ui::refusal_text(note, !s.windows.get(s.id()).gate.looks_only(), |words| {
-                    styled(
-                        words,
-                        UPDATES_DETAIL,
-                        if warning { p.page_warning } else { p.ink_3 },
-                    )
-                })
-                .pt(S4)
-                .w_full()
-                .wrap()
-            },
-        ));
+        .child(row().key(info.control_key()).child(control));
     col()
+        .key(format!("automatic-{pane}-card"))
         .w_full()
         .min_w(0.)
         .child(frame(body, Edge::at(0, 1), p))

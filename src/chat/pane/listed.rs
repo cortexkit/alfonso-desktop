@@ -154,7 +154,7 @@ impl PaneChat {
     /// beside its rows. `held` is the list that `drawn` was made from.
     pub(crate) fn take_drawn(&mut self, drawn: &Drawn, held: &Held, lines: &Lines<'_>) -> Synced {
         let parts = drawn.shown().making().parts();
-        let mut pane = false;
+        let mut pane = self.close_unseen_standing();
         if self.controls != *lines.controls {
             self.set_controls(lines.controls.clone());
             pane = true;
@@ -177,6 +177,7 @@ impl PaneChat {
                 // can have other names.
                 if is_another {
                     self.turned += 1;
+                    self.standing.clear();
                 } else if all && !self.list.rows().is_empty() {
                     self.arrivals += 1;
                 }

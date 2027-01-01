@@ -51,6 +51,21 @@ fn all_plans(name: &str) -> Vec<PlanView> {
     decode_level_plans(&serde_json::to_vec(&json(name)["reply"]).unwrap()).unwrap()
 }
 
+fn recorded_refusals(name: &str) -> Vec<PlanView> {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/config-level-refusals-pretag")
+        .join(name);
+    let recording: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    decode_level_plans(&serde_json::to_vec(&recording["reply"]).unwrap()).unwrap()
+}
+
+fn plans_with_refusals() -> (PlanView, PlanView) {
+    let [good, refused] = recorded_refusals("plan-level-all-stamped-partial-refusal.json")
+        .try_into()
+        .unwrap();
+    (good, refused)
+}
+
 fn review_for(page: &mut Safety, level: SafetyLevel) -> u64 {
     page.pick(level);
     let Some(Request::Review {
@@ -183,6 +198,101 @@ fn safety_level_all_separates_changes_from_written_defaults_and_undo_removes_the
     assert!(edits.iter().any(|edit| edit.module_id == "sample-sync"
         && edit.path == "/confirm"
         && edit.action == EditAction::Remove));
+}
+
+#[test]
+fn safety_level_all_applies_only_the_reviewed_changes_in_either_reply_order() {
+    let (good, refused) = plans_with_refusals();
+    for plans in [
+        vec![good.clone(), refused.clone()],
+        vec![refused.clone(), good.clone()],
+    ] {
+        let mut levels = balanced();
+        levels
+            .entries
+            .iter_mut()
+            .find(|entry| entry.module_id == "sample-reports")
+            .unwrap()
+            .display_name = "Sample reports".into();
+        let mut page = page(levels);
+        page.describe(Some(true));
+        let serial = review_for(&mut page, SafetyLevel::Locked);
+        assert!(page.review_answered(serial, Planned::Plans(plans)));
+        let review = page.review().unwrap().unwrap();
+        assert_eq!(review.changes.len(), 7);
+        assert!(review.written.is_empty());
+        assert_eq!(review.refused.len(), 1);
+        let part = &review.refused[0];
+        assert_eq!(part.module_id, "sample-reports");
+        assert_eq!(part.display_name.as_deref(), Some("Sample reports"));
+        assert_eq!(part.sentences, ["the module refused this field"]);
+
+        let op = page.operation().unwrap();
+        assert_eq!(op.target, format!("locked:{}", good.digest));
+        let Some(Request::Apply { press, digest }) = page.send_apply(&op) else {
+            panic!("the review should apply the good plan");
+        };
+        assert_eq!(digest, good.digest);
+        let next = page.applied(press, &digest, Answer::Applied(3));
+        assert!(matches!(next.as_slice(), [Request::Shows { modules, .. }]
+            if modules.iter().all(|id| id != "sample-reports")));
+    }
+}
+
+#[test]
+fn safety_level_all_can_show_refusals_without_an_apply() {
+    let plans = recorded_refusals("plan-level-all-stamped-only-refusals.json");
+    let mut page = page(balanced());
+    page.describe(Some(true));
+    let serial = review_for(&mut page, SafetyLevel::Locked);
+    assert!(page.review_answered(serial, Planned::Plans(plans)));
+    let review = page.review().unwrap().unwrap();
+    assert!(review.changes.is_empty());
+    assert!(review.written.is_empty());
+    assert!(!review.has_writes());
+    assert_eq!(review.refused.len(), 1);
+    assert!(page.operation().is_none());
+}
+
+#[test]
+fn safety_level_all_lists_each_parts_distinct_refusal_sentences_together() {
+    let mut plans = recorded_refusals("plan-level-all-stamped-only-refusals.json");
+    let refusals = &mut plans[0].refusals;
+    let mut repeated = refusals[0].clone();
+    repeated.path = "/exports".into();
+    refusals.push(repeated.clone());
+    repeated.message = "Scheduled reports need a separate review.".into();
+    refusals.push(repeated);
+    let mut page = page(balanced());
+    page.describe(Some(true));
+    let serial = review_for(&mut page, SafetyLevel::Locked);
+    assert!(page.review_answered(serial, Planned::Plans(plans)));
+    let review = page.review().unwrap().unwrap();
+    assert_eq!(review.refused.len(), 1);
+    assert_eq!(
+        review.refused[0].sentences,
+        [
+            "the module refused this field",
+            "Scheduled reports need a separate review."
+        ]
+    );
+}
+
+#[test]
+fn safety_level_all_rejects_mixed_fields_and_refusals_or_two_refusal_views() {
+    let (good, refused) = plans_with_refusals();
+    let mut mixed = good.clone();
+    mixed.refusals.clone_from(&refused.refusals);
+    let mut second_refused = refused.clone();
+    second_refused.digest = good.digest.clone();
+    for plans in [vec![mixed], vec![refused, second_refused]] {
+        let mut page = page(balanced());
+        page.describe(Some(true));
+        let serial = review_for(&mut page, SafetyLevel::Locked);
+        assert!(page.review_answered(serial, Planned::Plans(plans)));
+        assert!(matches!(page.review(), Some(Err(_))));
+        assert!(page.operation().is_none());
+    }
 }
 
 #[test]

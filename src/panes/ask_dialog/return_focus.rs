@@ -121,11 +121,3 @@ fn follow_answer(s: &mut App, which: WindowId, tx: &mut Tx) -> bool {
     }
     true
 }
-
-pub(crate) fn check_refused(s: &mut App, window: WindowId, opening: u64, reason: &'static str) {
-    if let Some(Dialog::Ask(opened)) = &mut *s.windows.get_mut(window).dialog
-        && opened.serial() == opening
-    {
-        opened.approval_check_refusal = Some(reason);
-    }
-}

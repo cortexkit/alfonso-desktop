@@ -44,6 +44,7 @@ pub(super) use mail::back as back_mail;
 pub(in crate::dialog) use mail::draw_help as mail_help;
 pub(crate) use mail::{
     list_shown as mail_list_shown, poll as poll_mail, prepared as mail_prepared,
+    result_agent as mail_result_agent,
 };
 
 /// The shown page, from its title to its foot. Going into it gives the
@@ -108,6 +109,14 @@ impl Window {
 impl Opened {
     pub(super) fn on_about(&self) -> bool {
         self.window.part == Part::About
+    }
+
+    pub(super) fn shows_about_rows(&self) -> bool {
+        self.on_about() && !inside(self)
+    }
+
+    pub(super) fn shows_folders(&self) -> bool {
+        self.window.part == Part::Folders && !inside(self)
     }
 
     pub(in crate::dialog) fn made_of(&self) -> &MadeOf {

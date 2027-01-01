@@ -8,6 +8,7 @@ use std::time::Duration;
 use alfonso_core::artifacts_list::{FilterChoice, PlaceFilter, filter_choices};
 use alfonso_core::commands::{self as rules, Action, Choices, Lead, Row, Section, ViewKind};
 use alfonso_core::panes::command_sheet as chat_rules;
+use alfonso_core::panes::new_alfonso::picker::Pick as PlacePick;
 use alfonso_core::panes::settings::{self as settings, Page};
 use alfonso_core::views::{PageAction, PageInfo, STATUS_PAGE_PLACE, TEMPLATE_PROMPT};
 use rune::{
@@ -105,6 +106,7 @@ enum Content {
 #[derive(Clone)]
 pub(crate) enum Pending {
     Approvals,
+    Phone(alfonso_core::panes::computers::add_phone::Availability),
     /// A command in the window's command list or workspace picker.
     Command(Action),
     ArtifactsFilter(PlaceFilter),
@@ -242,7 +244,7 @@ impl Opened {
     fn steps(flow: Box<new_alfonso::Flow>, typed: String) -> Self {
         let mut list = Self::with_choices(
             alfonso_core::panes::new_alfonso::CRUMB,
-            flow.rules.placeholder(),
+            "",
             Vec::new(),
             Vec::new(),
         );
@@ -255,7 +257,6 @@ impl Opened {
     /// Rebuilds only when the query changes, keeping the draw and hover paths
     /// free of any scan through matching words or clone of all the rows.
     fn refresh(&mut self) {
-        let steps;
         self.lines.clear();
         self.picks.clear();
         self.version += 1;
@@ -265,14 +266,7 @@ impl Opened {
         let sections = if let Some(flow) = &self.flow {
             // The steps already rank their matches, including names they
             // search but don't draw, and put the ways to add a project last.
-            steps = flow.sections(&self.edit.text);
-            steps
-                .iter()
-                .map(|section| Section {
-                    title: section.title,
-                    entries: section.entries.iter().collect(),
-                })
-                .collect()
+            flow.sections(&self.edit.text)
         } else {
             let sections = if self.edit.text.is_empty() {
                 &self.brief
@@ -287,10 +281,17 @@ impl Opened {
                 });
                 (&r.label, detail)
             })
+            .into_iter()
+            .map(|section| {
+                (
+                    section.title.map(str::to_owned),
+                    section.entries.into_iter().cloned().collect(),
+                )
+            })
+            .collect()
         };
-        for section in sections {
-            let mut entries = section
-                .entries
+        for (title, rows) in sections {
+            let mut entries = rows
                 .into_iter()
                 .filter(|row| {
                     show_holds || !matches!(row.action, Pending::Command(Action::Hold { .. }))
@@ -299,7 +300,7 @@ impl Opened {
             if entries.peek().is_none() {
                 continue;
             }
-            if let Some(title) = section.title {
+            if let Some(title) = title {
                 self.lines.push(Line {
                     key: key(self.lines.len()),
                     content: Content::Heading(title.to_uppercase()),
@@ -311,10 +312,7 @@ impl Opened {
                 self.picks.push(self.lines.len());
                 self.lines.push(Line {
                     key: key(self.lines.len()),
-                    content: Content::Option {
-                        pick,
-                        row: row.clone(),
-                    },
+                    content: Content::Option { pick, row },
                 });
                 self.height += ROW;
             }
@@ -647,7 +645,7 @@ pub fn open(s: &mut App, which: impl Which) {
 }
 
 /// Updates the parts of an open list that depend on answers: chat commands,
-/// the Approvals entry, the modules' Settings rows, and the reviews the
+/// the Approvals and phone entries, the modules' Settings rows, and the reviews the
 /// focused Fonso's details would offer. Returns whether the list changed.
 pub(crate) fn sync_window_choices(s: &mut App, which: impl Which) -> bool {
     let Some(list) = opened(s, which).filter(|list| list.name == COMMANDS) else {
@@ -674,6 +672,19 @@ pub(crate) fn sync_window_choices(s: &mut App, which: impl Which) -> bool {
             .iter()
             .any(|row| matches!(row.action, Pending::Approvals))
     });
+    let phone = super::computers::phone_command(s);
+    let had_phone = list
+        .full
+        .iter()
+        .flat_map(|section| &section.entries)
+        .find_map(|row| {
+            if let Pending::Phone(action) = row.action {
+                Some(action)
+            } else {
+                None
+            }
+        });
+    let phone_changed = phone.map(|(action, _)| action) != had_phone;
     let chat_changed = list.chat_commands != section;
     let detail_reviews = detail_reviews(s, list.details_agent.as_deref());
     let reviews_changed = list.detail_reviews != detail_reviews;
@@ -687,7 +698,12 @@ pub(crate) fn sync_window_choices(s: &mut App, which: impl Which) -> bool {
             .find(|section| section.title == Some("App"))
             .is_some_and(|app| settings_rows(&app.entries) != settings_rows(settings))
     });
-    if !chat_changed && !reviews_changed && approvals == had_approvals && settings.is_none() {
+    if !chat_changed
+        && !reviews_changed
+        && !phone_changed
+        && approvals == had_approvals
+        && settings.is_none()
+    {
         if stale
             && let Some(Dialog::Commands(list)) =
                 crate::shown::Shown::quiet(&mut s.windows.get_mut(which).dialog)
@@ -733,6 +749,16 @@ pub(crate) fn sync_window_choices(s: &mut App, which: impl Which) -> bool {
         app.entries.splice(at..at, settings);
     }
     for rows in [&mut list.full, &mut list.brief] {
+        if phone_changed
+            && let Some(app) = rows.iter_mut().find(|section| section.title == Some("App"))
+        {
+            app.entries
+                .retain(|row| !matches!(row.action, Pending::Phone(_)));
+            if let Some((action, label)) = phone {
+                app.entries
+                    .push(agent_command(label.into(), Pending::Phone(action)));
+            }
+        }
         if approvals != had_approvals
             && let Some(app) = rows.iter_mut().find(|section| section.title == Some("App"))
         {
@@ -1110,6 +1136,12 @@ fn picked(s: &mut App, action: Pending, tx: &mut Tx) {
     }
     // A write uses the press that selected it, not the poll which normally
     // follows closing the list and restoring focus.
+    if let Pending::Phone(command) = action {
+        s.close_dialog(tx.window_key());
+        super::computers::press_phone_command(s, command, tx);
+        tx.instant();
+        return;
+    }
     if let Pending::Command(Action::Hold {
         agent,
         kind,
@@ -1292,7 +1324,7 @@ fn run_pending_in(s: &mut App, tx: &mut Tx, after_arrivals: bool) -> bool {
             return true;
         }
         // Picked in place, never after the list closes.
-        Pending::NewAlfonso(_) => return false,
+        Pending::NewAlfonso(_) | Pending::Phone(_) => return false,
         Pending::NewProject(picked) => {
             new_project::run(s, picked, tx);
             return true;
@@ -1444,11 +1476,16 @@ pub fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
 pub fn draw(s: &InWindow, list: &Opened, height: f32, cx: &Cx<App>) -> Frame {
     let window = s.id();
     let p = &s.palette;
+    let above = list.flow.as_ref().map(|flow| flow.above());
+    let placeholder = above.as_ref().map_or_else(
+        || list.placeholder.to_owned(),
+        |above| sentences::text(&above.search),
+    );
     let mut field = text_input(&list.edit, TextStyle::new(15., REGULAR))
         .key(FIELD)
-        .label(list.placeholder)
+        .label(placeholder.clone())
         .single_line()
-        .placeholder(list.placeholder, p.ink_3)
+        .placeholder(placeholder, p.ink_3)
         .color(p.ink)
         .caret(p.ink, p.text_selection)
         .grow(1.)
@@ -1475,7 +1512,9 @@ pub fn draw(s: &InWindow, list: &Opened, height: f32, cx: &Cx<App>) -> Frame {
                 .map(|flow| new_alfonso::crumbs(s, &flow.rules.crumbs())),
         )
         .child(field);
-    let question = list.flow.as_ref().and_then(|flow| flow.rules.question());
+    let question = above
+        .as_ref()
+        .and_then(|above| above.question.as_ref().map(sentences::text));
     let tallest = (height * 0.72).clamp(260., 640.);
     let viewport = cx.layout(LIST);
     let visible: Vec<_> = list
@@ -1501,10 +1540,11 @@ pub fn draw(s: &InWindow, list: &Opened, height: f32, cx: &Cx<App>) -> Frame {
     let rows = if list.lines.is_empty() {
         // A step whose rows aren't read yet says so, rather than that
         // nothing matches.
-        let words = list
-            .flow
+        let line = above
             .as_ref()
-            .and_then(|flow| flow.waiting())
+            .and_then(|above| above.line.as_ref().map(sentences::text));
+        let words = line
+            .as_deref()
             .or_else(|| list.chooser.as_ref().and_then(|chooser| chooser.waiting()))
             .unwrap_or(NO_RESULTS);
         row()
@@ -1674,12 +1714,12 @@ fn draw_line(s: &InWindow, list: &Opened, at: usize) -> El {
             Pending::TryConnecting => Some(&icons::PLUG),
             Pending::NewWindow => Some(&icons::APP_WINDOW),
             Pending::Rail(command) => Some(command.icon()),
-            Pending::NewAlfonso(new_alfonso::Picked::Row(
-                alfonso_core::panes::new_alfonso::Pick::Project { .. },
-            )) => Some(&icons::FOLDER),
-            Pending::NewAlfonso(new_alfonso::Picked::Row(
-                alfonso_core::panes::new_alfonso::Pick::AnotherComputer,
-            )) => Some(&icons::MONITOR),
+            Pending::NewAlfonso(new_alfonso::Picked::Row(PlacePick::Project { .. })) => {
+                Some(&icons::FOLDER)
+            }
+            Pending::NewAlfonso(new_alfonso::Picked::Row(PlacePick::AnotherComputer)) => {
+                Some(&icons::MONITOR)
+            }
             Pending::NewAlfonso(_) => Some(&icons::PLUS),
             Pending::NewProject(new_project::Picked::NewWorkspace) => Some(&icons::PLUS),
             Pending::NewProject(new_project::Picked::ReadAgain) => Some(&icons::REFRESH_CCW),

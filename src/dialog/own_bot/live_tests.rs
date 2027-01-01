@@ -5,7 +5,8 @@ use serde_json::json;
 
 use super::*;
 use crate::dialog::details;
-use crate::screen_tests::{click, rect_of, settle, top_of};
+use crate::screen_tests::{click, keyboard_at, rect_of, settle, top_of};
+use crate::test_support::waiting;
 
 const BOT: &str = "mira-alfonso";
 const SIZE: (f32, f32) = (1440., 1100.);
@@ -14,6 +15,24 @@ fn settled_click(rt: &mut Runtime<App>, key: &str) {
     rt.update(|s, _| *s.windows.first_mut().gate = Gate::settled(crate::gate::now(s)));
     click(rt, rect_of(rt, key).unwrap_or_else(|| panic!("no {key}")));
     settle(rt, 3);
+}
+
+fn keypress(rt: &mut Runtime<App>, key: Key) {
+    rt.key(KeyEvent {
+        key,
+        mods: Mods::default(),
+    });
+    settle(rt, 3);
+}
+
+fn tab_to(rt: &mut Runtime<App>, key: &str) {
+    for _ in 0..8 {
+        if keyboard_at(rt).as_deref() == Some(key) {
+            return;
+        }
+        keypress(rt, Key::Tab);
+    }
+    assert_eq!(keyboard_at(rt).as_deref(), Some(key));
 }
 
 fn at(rt: &Runtime<App>) -> Option<rules::Step> {
@@ -91,6 +110,150 @@ fn own_bot_secret_page_is_redacted_and_never_part_of_the_sheet() {
     settled_click(&mut rt, button_key(RunButton::OpenPageAgain));
     assert!(rt.take_url_requests() == requests, "opens the same page");
     assert_eq!(source::starts(&rt.state).len(), 1);
+}
+
+#[test]
+fn own_bot_row_continues_the_same_run_and_takes_its_words_from_the_service_afterward() {
+    let (mut rt, id) = window();
+    settled_click(&mut rt, CONTINUE);
+    keypress(&mut rt, Key::Escape);
+    assert!(top_of(&rt, "Its bot is being set up").is_some());
+    assert!(top_of(&rt, "Continue…").is_some());
+    assert!(top_of(&rt, "Give Mira its own bot…").is_none());
+    settled_click(&mut rt, details::own_bot::BUTTON);
+    assert_eq!(at(&rt), Some(rules::Step::Create));
+    assert_eq!(source::starts(&rt.state).len(), 1);
+
+    rt.update(|s, _| {
+        source::finish(
+            s,
+            &id,
+            &json!({"event":"refused", "code":"create_not_finished"}),
+        );
+    });
+    settle(&mut rt, 3);
+    assert!(top_of(&rt, "GitHub didn’t send back an answer that CortexKit can use. The bot may exist on GitHub all the same. Look there before you start again.").is_some());
+    assert!(top_of(&rt, "create_not_finished").is_none());
+    keypress(&mut rt, Key::Escape);
+    assert!(top_of(&rt, "Its bot is being set up").is_none());
+    assert!(top_of(&rt, "Doesn’t write on GitHub yet").is_some());
+    assert!(
+        top_of(&rt, "Continue…").is_some(),
+        "the end can still be recovered"
+    );
+}
+
+#[test]
+fn own_bot_refusal_uses_a_message_if_present_without_showing_its_code() {
+    for (message, visible) in [
+        (Some("GitHub didn’t confirm the bot’s account."), true),
+        (None, false),
+    ] {
+        let (mut rt, id) = window();
+        settled_click(&mut rt, CONTINUE);
+        let mut reply = json!({"event":"refused", "code":"bot_user_unavailable"});
+        if let Some(message) = message {
+            reply["message"] = json!(message);
+        }
+        rt.update(|s, _| source::finish(s, &id, &reply));
+        settle(&mut rt, 3);
+        assert!(top_of(&rt, "Mira’s bot couldn’t be finished.").is_some());
+        assert!(top_of(&rt, "bot_user_unavailable").is_none());
+        assert_eq!(
+            top_of(&rt, "GitHub didn’t confirm the bot’s account.").is_some(),
+            visible
+        );
+    }
+}
+
+#[test]
+fn own_bot_start_again_waits_for_exit_and_keeps_late_lines_out_of_the_next_run() {
+    let (mut rt, id) = window();
+    keypress(&mut rt, Key::Down);
+    assert_eq!(keyboard_at(&rt).as_deref(), Some(FIELD));
+    for letter in "studioo".chars() {
+        keypress(&mut rt, Key::Text(letter.to_string()));
+    }
+    rt.update(|s, _| *s.windows.first_mut().gate = Gate::settled(crate::gate::now(s)));
+    keypress(&mut rt, Key::Enter);
+    assert!(source::starts(&rt.state)[0].1.ends_with(&[
+        "--org".into(),
+        "studioo".into(),
+        "--json".into()
+    ]));
+    let old = source::run_number(&rt.state, &id);
+    let late = json!({"event":"created", "name":"Fern", "slug":"fern-alfonso"});
+    rt.update(|s, _| {
+        let url = format!("http://{}:{}/start", "127.0.0.1", 49152);
+        source::output(
+            s,
+            &id,
+            &json!({"event":"open", "step":"create", "sensitive":true, "url":url}),
+        );
+    });
+    settle(&mut rt, 3);
+
+    let again = button_key(RunButton::StartAgain);
+    let reopen = button_key(RunButton::OpenPageAgain);
+    tab_to(&mut rt, again);
+    let still_waiting = waiting::observe_after_hold(
+        &mut rt,
+        again,
+        |rt| {
+            rt.update(|s, _| *s.windows.first_mut().gate = Gate::settled(crate::gate::now(s)));
+            keypress(rt, Key::Enter);
+            rt.update(|s, _| source::output_for(s, &id, old, &late));
+        },
+        |rt| !source::has_page(&rt.state, &id),
+        |rt| {
+            assert_eq!(at(rt), Some(rules::Step::Create));
+            assert!(source::running(&rt.state, &id));
+            assert!(rect_of(rt, CONTINUE).is_none());
+            assert_eq!(source::starts(&rt.state).len(), 1);
+            rt.update(|s, _| source::finish(s, &id, &json!(null)));
+        },
+        |rt| rect_of(rt, FIELD).is_some(),
+    );
+    assert_eq!(
+        still_waiting.while_waiting_at(&[again, reopen]),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        opened(&rt.state, rt.state.windows.first_id())
+            .unwrap()
+            .typed
+            .text,
+        "studioo"
+    );
+    assert!(!source::running(&rt.state, &id));
+    assert_eq!(
+        crate::gate::take_authorized()
+            .iter()
+            .map(|one| one.kind)
+            .collect::<Vec<_>>(),
+        ["own_bot.create", "own_bot.stop_create"]
+    );
+
+    tab_to(&mut rt, FIELD);
+    keypress(&mut rt, Key::End);
+    keypress(&mut rt, Key::Backspace);
+    rt.update(|s, _| *s.windows.first_mut().gate = Gate::settled(crate::gate::now(s)));
+    keypress(&mut rt, Key::Enter);
+    assert_eq!(source::starts(&rt.state).len(), 2);
+    assert!(source::starts(&rt.state)[1].1.ends_with(&[
+        "--org".into(),
+        "studio".into(),
+        "--json".into()
+    ]));
+    let current = source::run_number(&rt.state, &id);
+    assert_ne!(current, old);
+    rt.update(|s, _| source::output_for(s, &id, old, &late));
+    settle(&mut rt, 3);
+    assert_eq!(at(&rt), Some(rules::Step::Create));
+    rt.update(|s, _| source::output_for(s, &id, current, &late));
+    settle(&mut rt, 3);
+    assert_eq!(at(&rt), Some(rules::Step::Repositories));
+    assert!(rect_of(&rt, again).is_none());
 }
 
 #[test]

@@ -5,16 +5,17 @@
 //! new computer opens; engram once sealed it with a Backup and Restore code
 //! of its own, which the app no longer shows.
 //!
-//! The card follows `backup.overview`: `recoveryKey` says whether the
-//! vault's recovery key seals the copy, and `recoveryMove` whether the old
-//! seal can be moved now, waits for another computer, or was declined at
-//! this computer's check. The person's last press of Move stands in for
-//! what the overview will say until the overview read after it answers.
+//! The backup overview names the key that seals the account's recovery copy.
+//! Only the vault can tell whether that key also opens this computer's backup
+//! of the vault.
+//! The person's last press of Move stands in for the move's state until the
+//! overview read after it answers.
 
 use super::jobs::{self, Action};
 use super::{DASH, Tone};
 use crate::phrases::and_list;
 use crate::wire::backup::{Failure, MoveState, Overview, WHO};
+use crate::wire::recovery::Status;
 
 /// The card's title.
 pub const TITLE: &str = "Recovery";
@@ -25,14 +26,72 @@ pub const MOVE: &str = "Move to my recovery key\u{2026}";
 /// The button that opens the vault's Recovery key strip on Sign-ins & keys.
 pub const OPEN_SIGN_INS: &str = "Open Sign-ins & keys";
 
+pub const SET_UP: &str = "Set up recovery key…";
+pub const CANNOT_RECOVER: &str =
+    "If you lose this computer, the sign-ins and keys saved on it can’t come back.";
+pub const CANNOT_CHECK: &str = "Couldn’t check whether this computer has your recovery key.";
+
+/// A read may still be on its way, or it may have failed with older data cached.
+#[derive(Clone, Copy, Default)]
+pub enum Read<T> {
+    #[default]
+    Pending,
+    Answered(T),
+    Failed,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LocalKey {
+    /// There is no account key to compare yet.
+    #[default]
+    NoAccountKey,
+    Checking,
+    Matches,
+    NeedsSetup,
+    CouldNotCheck,
+}
+
+impl LocalKey {
+    pub fn compare(overview: Read<&Overview>, vault: Read<&Status>) -> Self {
+        let account = match overview {
+            Read::Pending => return Self::Checking,
+            Read::Failed => return Self::CouldNotCheck,
+            Read::Answered(overview) => overview.recovery_key.as_ref().filter(|key| key.set),
+        };
+        let Some(account) = account else {
+            return Self::NoAccountKey;
+        };
+        let Some(id) = account.id.as_deref() else {
+            return Self::CouldNotCheck;
+        };
+        match vault {
+            Read::Pending => Self::Checking,
+            Read::Failed => Self::CouldNotCheck,
+            Read::Answered(status) if status.opened_by(id) => Self::Matches,
+            Read::Answered(status) if status.recovery_key_unreadable => Self::CouldNotCheck,
+            Read::Answered(_) => Self::NeedsSetup,
+        }
+    }
+
+    /// The local warning is also used while this computer is joining the backup.
+    pub fn warning(self) -> Option<(&'static str, Button)> {
+        match self {
+            Self::NeedsSetup => Some((CANNOT_RECOVER, Button::SetUp)),
+            Self::CouldNotCheck => Some((CANNOT_CHECK, Button::TryAgain)),
+            _ => None,
+        }
+    }
+}
+
 /// The vault's recovery key seals the recovery copy.
 pub fn sealed() -> String {
-    "Keep your recovery key safe. If you lose all your computers, it brings these backups back, with a later version of CortexKit.".into()
+    "Keep your recovery key safe. It brings these backups back if you lose all your computers, with a later version of CortexKit.".into()
 }
 
 /// The old code still seals the copy, and every computer can read a moved
 /// one.
-pub const READY: &str = "These backups are still protected by the old Backup and Restore code. Move them to your recovery key, so that you only need to keep that key. The old code then stops working.";
+pub const READY: &str = "Move these backups to your recovery key. The old code then stops working.";
+pub const READY_DETAILS: &str = "They’re still protected by the old Backup and Restore code. After the move, you keep only the recovery key.";
 
 /// Under Move, once the person cancelled this computer's check for it.
 pub const DECLINED: &str = concat!(
@@ -43,11 +102,11 @@ pub const DECLINED: &str = concat!(
 
 /// A cloud account whose vault has no recovery key yet: the move waits for
 /// one.
-pub const NO_KEY: &str = "Your vault has no recovery key yet. One recovery key will protect the vault and these backups: create it, then press Move here once.";
+pub const NO_KEY: &str = "Create a recovery key in Sign-ins & keys first, then press Move here.";
+pub const NO_KEY_DETAILS: &str = "One recovery key then protects the vault and these backups.";
 
 /// A computer that backs up only to itself, whose vault has no recovery key.
-pub const NO_KEY_LOCAL: &str =
-    "Your vault has no recovery key yet. Create one in Sign-ins & keys; it protects the vault.";
+pub const NO_KEY_LOCAL: &str = "Create a recovery key in Sign-ins & keys. It protects your vault.";
 
 /// engram's health code for a computer not set up for cloud backup, which
 /// keeps its backups on this computer alone.
@@ -118,6 +177,8 @@ pub enum Button {
     Move,
     /// [`OPEN_SIGN_INS`]: the vault's Recovery key strip, to create the key.
     OpenSignIns,
+    SetUp,
+    TryAgain,
 }
 
 /// What the card shows.
@@ -154,12 +215,27 @@ impl Card {
 /// The card for `overview`, and for the person's last press of Move:
 /// `sending` while it waits for engram and this computer's check, `after`
 /// once it moved nothing.
-pub fn card(overview: Option<&Overview>, sending: bool, after: Option<&After>) -> Card {
+pub fn card(
+    overview: Option<&Overview>,
+    local_key: LocalKey,
+    sending: bool,
+    after: Option<&After>,
+) -> Card {
+    if let Some((line, button)) = local_key.warning() {
+        return Card {
+            warn: true,
+            button: Some(button),
+            ..Card::says(line)
+        };
+    }
+    if local_key == LocalKey::Matches {
+        return Card::says(sealed());
+    }
     let Some(overview) = overview else {
         return Card::says(DASH);
     };
-    if overview.recovery_key.as_ref().is_some_and(|key| key.set) {
-        return Card::says(sealed());
+    if local_key == LocalKey::Checking {
+        return Card::says(DASH);
     }
     let moving = overview.recovery_move.as_ref();
     let names = moving

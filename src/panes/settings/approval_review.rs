@@ -137,7 +137,7 @@ fn words(value: impl Into<String>, ink: Color) -> El {
         .wrap_anywhere()
 }
 
-pub(crate) fn draw(s: &InWindow) -> Frame {
+pub(crate) fn draw(s: &InWindow, width_for: impl FnOnce(f32) -> f32) -> Frame {
     let p = &s.palette;
     let view = view(s);
     let title = view
@@ -146,7 +146,10 @@ pub(crate) fn draw(s: &InWindow) -> Frame {
     let mut head = Head::new(s, title);
     head.fill = Some(p.raised);
     let (body, foot) = match &view {
-        Some(view) => (body(s, view), foot(s, view)),
+        Some(view) => (
+            body(s, view, width_for(SETTINGS_DIALOG_WIDTH)),
+            foot(s, view),
+        ),
         None => {
             // The review just ended; the window's poll closes the dialog.
             let mut foot = Foot::new([]);
@@ -166,7 +169,7 @@ pub(crate) fn draw(s: &InWindow) -> Frame {
     }
 }
 
-fn body(s: &InWindow, view: &ReviewView) -> El {
+fn body(s: &InWindow, view: &ReviewView, width: f32) -> El {
     let p = &s.palette;
     let column = col()
         .key("settings-approval-body")
@@ -217,9 +220,11 @@ fn body(s: &InWindow, view: &ReviewView) -> El {
             if groups.is_empty() {
                 column.child(words(rules::NO_CHANGES, p.ink_2))
             } else {
-                column
-                    .child(heading(rules::CHANGES_HEADING, p))
-                    .children(groups.iter().map(|group| file_change::plan_card(s, group)))
+                column.child(heading(rules::CHANGES_HEADING, p)).children(
+                    groups
+                        .iter()
+                        .map(|group| file_change::plan_card(s, group, width - 2. * GUTTER)),
+                )
             }
         }
     }

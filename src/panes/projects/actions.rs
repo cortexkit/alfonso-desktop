@@ -530,6 +530,16 @@ fn choose(s: &mut App, workspace: bool, pane: u64, tx: &mut Tx) {
 }
 
 pub(crate) fn picked_path(result: rune::FileDialogResult) -> Result<Option<String>, &'static str> {
+    let path = folder_dialog_path(result)?;
+    if let Some(path) = path.as_deref() {
+        alfonso_core::panes::projects::project_folder::check_here(path)?;
+    }
+    Ok(path)
+}
+
+pub(super) fn folder_dialog_path(
+    result: rune::FileDialogResult,
+) -> Result<Option<String>, &'static str> {
     use crate::ui::file_dialog::{Kind, answer};
     answer(result, Kind::Folder, "projects: folder picker")
         .map(|path| path.and_then(|path| path.into_os_string().into_string().ok()))
@@ -553,7 +563,10 @@ pub(super) fn clear_folder_picker_problem(s: &mut App, target: &Target) {
         .projects
         .feedback
         .get(target)
-        .is_some_and(|feedback| Kind::Folder.is_notice(&feedback.words))
+        .is_some_and(|feedback| {
+            Kind::Folder.is_notice(&feedback.words)
+                || feedback.words == alfonso_core::panes::projects::project_folder::GIT_FOLDER
+        })
     {
         s.panes.projects.feedback.remove(target);
     }

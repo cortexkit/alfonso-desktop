@@ -2,8 +2,9 @@
 //! key, focus order and press, including any hold or authorization it needs.
 
 use std::rc::{Rc, Weak};
+use std::time::{Duration, Instant};
 
-use rune::{Color, El, Icon, row, text};
+use rune::{Color, El, Icon, Tx, WakeKey, row, text};
 
 use super::scale::{
     ACTION_LABEL, ACTION_ROW_INSET, CONTROL_REGULAR, CONTROL_SMALL, RADIUS_CONTROL, S4, S6, S12,
@@ -68,6 +69,100 @@ pub enum Weight {
 pub enum Size {
     Form,
     Compact,
+}
+
+const NAME_AFTER: Duration = Duration::from_millis(500);
+const FEEDBACK_FOR: Duration = Duration::from_millis(400);
+
+/// A press is visible immediately. Words are worth changing only for a
+/// longer wait, and only while they still name the same action.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum Waiting {
+    #[default]
+    Ready,
+    Pending {
+        name_at: Instant,
+    },
+    Named {
+        keep_until: Instant,
+    },
+    Finishing {
+        keep_until: Instant,
+        named: bool,
+    },
+}
+
+impl Waiting {
+    pub(crate) fn start(now: Instant) -> Self {
+        Self::Pending {
+            name_at: now + NAME_AFTER,
+        }
+    }
+
+    pub(crate) fn busy(self) -> bool {
+        self != Self::Ready
+    }
+
+    pub(crate) fn words<'a>(self, rest: &'a str, waiting: &'a str) -> &'a str {
+        if matches!(
+            self,
+            Self::Named { .. } | Self::Finishing { named: true, .. }
+        ) {
+            waiting
+        } else {
+            rest
+        }
+    }
+
+    /// Keep a little feedback for an unchanged answer. Never keep a word
+    /// that no longer describes the button drawn by the answer.
+    pub(crate) fn answered(self, now: Instant, unchanged: bool, same_action: bool) -> Self {
+        let (keep_until, named) = match self {
+            Self::Pending { name_at } if unchanged && same_action => {
+                (name_at - NAME_AFTER + FEEDBACK_FOR, false)
+            }
+            Self::Named { keep_until } if same_action => (keep_until, true),
+            _ => return Self::Ready,
+        };
+        if keep_until > now {
+            Self::Finishing { keep_until, named }
+        } else {
+            Self::Ready
+        }
+    }
+
+    pub(crate) fn advance(self, now: Instant) -> Self {
+        match self {
+            Self::Pending { name_at } if name_at <= now => Self::Named {
+                keep_until: now + FEEDBACK_FOR,
+            },
+            Self::Finishing { keep_until, .. } if keep_until <= now => Self::Ready,
+            _ => self,
+        }
+    }
+
+    /// Ask for one wake at the next visible change. Cancel it when there is
+    /// no more feedback to show, or the window no longer shows the page.
+    pub(crate) fn wake(self, now: Instant, key: WakeKey, tx: &mut Tx) {
+        match self {
+            Self::Pending { name_at: at } | Self::Finishing { keep_until: at, .. } => {
+                tx.wake_after_key(key, at.saturating_duration_since(now));
+            }
+            _ => tx.cancel_wake(key),
+        }
+    }
+}
+
+/// The button keeps its focus order. Swallow activation so a press doesn't
+/// fall through to a surrounding row or a form's default Return action.
+pub(crate) fn dim_waiting(button: El) -> El {
+    super::pressable(
+        button
+            .aria_disabled(true)
+            .opacity(0.55)
+            .cursor(super::hand_if(false)),
+        |_, _| {},
+    )
 }
 
 const GLYPH: f32 = 14.;
@@ -166,6 +261,72 @@ fn face(
 /// keep their own selection and keyboard handling.
 pub fn button(p: &Palette, label: &str, weight: Weight, size: Size, enabled: bool) -> El {
     with_icon(p, label, weight, size, None, enabled)
+}
+
+/// A pending command wears the same face and takes the same room as the
+/// command the person pressed, even after its words change.
+pub(crate) fn waiting_button(
+    p: &Palette,
+    rest: &str,
+    waiting: &str,
+    weight: Weight,
+    size: Size,
+    state: Waiting,
+) -> El {
+    if !state.busy() {
+        return button(p, rest, weight, size, true);
+    }
+    waiting_face(
+        p,
+        rest,
+        state.words(rest, waiting),
+        weight,
+        size,
+        super::scale::ACTION_MAX_WIDTH,
+    )
+    .0
+}
+
+/// A pending face for a caller that owns the width of the row it sits in.
+pub(crate) fn waiting_face(
+    p: &Palette,
+    rest: &str,
+    shown: &str,
+    weight: Weight,
+    size: Size,
+    max_width: f32,
+) -> (El, f32) {
+    let (face, room) = reserved_face(p, shown, rest, weight, size, max_width, false);
+    (
+        dim_waiting(face.focusable(true).keyboard_focus_only()),
+        room,
+    )
+}
+
+/// A face with room reserved for another label, even when the words drawn
+/// now need less space.
+pub(crate) fn reserved_face(
+    p: &Palette,
+    shown: &str,
+    reserve_for: &str,
+    weight: Weight,
+    size: Size,
+    max_width: f32,
+    enabled: bool,
+) -> (El, f32) {
+    let room = width(reserve_for, weight, size, false).min(max_width);
+    (
+        face(p, shown, weight, size, None, room, enabled).0.w(room),
+        room,
+    )
+}
+
+pub(crate) fn longer_label<'a>(a: &'a str, b: &'a str, weight: Weight, size: Size) -> &'a str {
+    if width(a, weight, size, false) >= width(b, weight, size, false) {
+        a
+    } else {
+        b
+    }
 }
 
 /// A command that opens a menu, with the arrow every menu's button has.

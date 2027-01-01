@@ -78,6 +78,9 @@ pub(crate) use folders::{
 };
 pub(crate) use heads::{heads_in_sight, members as head_members, workspace_heads_of};
 pub(crate) use heads_scenes::{HEADS_SCENES, SampleHead, place_heads};
+pub(crate) use locate::{
+    git_folder_scene as locate_git_folder_scene, version_scene as locate_version_scene,
+};
 pub(crate) use no_folder::place_refusal as no_folder_refusal;
 pub(crate) use no_folder_scenes::NO_FOLDER_SCENES;
 pub(crate) use places_scenes::PLACEMENT_SCENES;
@@ -442,7 +445,7 @@ enum FormKind {
 #[derive(Clone)]
 enum Action {
     AddWorkspace,
-    /// "Import from Magic Context 0.49…": opens the import sheet.
+    /// "Import from Legacy Magic Context…": opens the import sheet.
     Import049,
     AddProject {
         workspace: String,

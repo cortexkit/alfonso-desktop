@@ -12,6 +12,45 @@ pub(crate) fn live_rooms_readings(s: &mut App) {
     s.model.now = 1_800_000_046_000;
 }
 
+pub(crate) fn room_search_scene(s: &mut App, query: &str) {
+    use alfonso_core::wire::snapshot::Update;
+    use views::{Axis, Child, Extent, Node};
+
+    live_rooms_readings(s);
+    let mut rooms: Vec<_> = s.data.rooms.rows.values().cloned().collect();
+    let samples: Vec<_> = rooms
+        .iter()
+        .filter(|room| room.state == "active" && !room.title.starts_with("Fleet"))
+        .cloned()
+        .collect();
+    for i in rooms.len()..174 {
+        let mut room = samples[i % samples.len()].clone();
+        room.id = format!("sample-room-{i}");
+        room.updated_at = Some(1_799_900_000_000 - (i as i64) * 3_600_000);
+        room.unread = None;
+        room.mentions = None;
+        rooms.push(room);
+    }
+    s.data.apply_rooms(Update::All {
+        rows: rooms,
+        at: None,
+    });
+    s.pick_theme(alfonso_core::appearance::Theme::Light);
+    s.windows
+        .scene_mut()
+        .panes
+        .room_list
+        .sample_search(2, query);
+    pane_outside(s, Component::RoomList);
+    s.set_shown_root(Node::Split {
+        axis: Axis::Row,
+        children: vec![Child {
+            node: Node::pane(2, Component::RoomList),
+            size: Extent::Px(420. + 2. * shell::PANE_INSET),
+        }],
+    });
+}
+
 /// Shows a three-digit membership beside its title in a measured pane.
 pub(crate) fn narrow_members_scene(s: &mut App, width: f32) {
     use views::{Axis, Child, Extent, Node};

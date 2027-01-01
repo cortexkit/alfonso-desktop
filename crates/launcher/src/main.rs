@@ -34,7 +34,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::{Command, ExitCode, Stdio};
 use std::time::Duration;
 
 // Named so that the linker takes its functions into the program.
@@ -179,7 +179,7 @@ async fn ask_until_taken<F: Future<Output = Asked>>(mut ask: impl FnMut() -> F) 
 }
 
 #[tokio::main(flavor = "current_thread")]
-async fn main() {
+async fn main() -> ExitCode {
     match ask_until_taken(ask).await {
         Next::Done => {}
         Next::AlreadyOpen(pid) => show_running_app(pid),
@@ -187,10 +187,15 @@ async fn main() {
             eprintln!("alfonso-launcher: starting Alfonso directly, since {why}");
             if let Err(error) = start_here() {
                 tell(&format!("Alfonso couldn’t be opened: {error}."));
+                return ExitCode::FAILURE;
             }
         }
-        Next::Stop(why) => tell(&why),
+        Next::Stop(why) => {
+            tell(&why);
+            return ExitCode::FAILURE;
+        }
     }
+    ExitCode::SUCCESS
 }
 
 /// The app's program file, which stands beside the launcher.
@@ -238,7 +243,9 @@ fn start_here() -> std::io::Result<()> {
 /// Tells the person why Alfonso didn't open. On Windows the launcher has no
 /// console, so this is a message box. On Linux it is a desktop notification,
 /// since nobody reads what a program from the applications menu prints, unless
-/// the person started the launcher in a terminal and reads it there.
+/// the person started the launcher in a terminal and reads it there. It is
+/// printed either way: a script, or a computer without a notification service,
+/// would otherwise see a launcher that ends without a word.
 fn tell(text: &str) {
     #[cfg(windows)]
     alfonso_launcher::message_box(APP_NAME, text, alfonso_launcher::MB_ICONERROR);
@@ -263,9 +270,8 @@ fn tell_with(
     print: impl FnOnce(&str),
     notify: impl FnOnce(&str, &str),
 ) {
-    if in_terminal {
-        print(&format!("alfonso-launcher: {text}"));
-    } else {
+    print(&format!("alfonso-launcher: {text}"));
+    if !in_terminal {
         notify(APP_NAME, text);
     }
 }
@@ -475,11 +481,10 @@ mod tests {
                 |line| printed = Some(line.to_owned()),
                 |title, text| notified = Some((title.to_owned(), text.to_owned())),
             );
-            let expected = if in_terminal {
-                (Some(format!("alfonso-launcher: {why}")), None)
-            } else {
-                (None, Some(("Alfonso".to_owned(), why.clone())))
-            };
+            let expected = (
+                Some(format!("alfonso-launcher: {why}")),
+                (!in_terminal).then(|| ("Alfonso".to_owned(), why.clone())),
+            );
             assert_eq!(
                 (printed, notified),
                 expected,

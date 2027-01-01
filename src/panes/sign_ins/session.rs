@@ -135,6 +135,30 @@ pub(super) struct Face<'a> {
     pub key_note: Option<&'a str>,
 }
 
+pub(super) struct RetryFace {
+    id: WriteId,
+    phase: PanelPhase,
+    words: Option<PanelWords>,
+    problem: Option<String>,
+    account_id: Option<String>,
+    key_note: Option<String>,
+    label: &'static str,
+}
+
+impl RetryFace {
+    fn of(panel: &Panel, key_note: Option<&str>) -> Option<Self> {
+        Some(Self {
+            id: panel.id(),
+            phase: panel.phase().clone(),
+            words: panel.words(),
+            problem: panel.problem().map(str::to_owned),
+            account_id: panel.account_id().map(str::to_owned),
+            key_note: key_note.map(str::to_owned),
+            label: panel.start_again_label()?,
+        })
+    }
+}
+
 impl<'a> From<&'a Panel> for Face<'a> {
     fn from(panel: &'a Panel) -> Self {
         Self {
@@ -167,6 +191,27 @@ pub(super) fn row_face<'a>(s: &'a App, row: &str) -> Option<Face<'a>> {
         .map(|panel| Face {
             key_note: view.vault.panel_key_note(panel),
             ..Face::from(panel)
+        })
+        .and_then(|mut face| {
+            let Some(start) = view
+                .row_feedback
+                .start
+                .as_ref()
+                .filter(|start| start.at.id == row && Some(start.id) == face.id)
+            else {
+                return Some(face);
+            };
+            let super::row_feedback::From::Retry(retry) = &start.from else {
+                return None;
+            };
+            face.id = Some(retry.id);
+            face.phase = retry.phase.clone();
+            face.words = retry.words.clone();
+            face.problem = retry.problem.as_deref();
+            face.account_id = retry.account_id.as_deref();
+            face.key_note = retry.key_note.as_deref();
+            face.retry = Some(retry.label);
+            Some(face)
         })
         .or_else(|| view.preview.and_then(|scene| scene.session(row)))
 }
@@ -234,6 +279,21 @@ pub(super) fn draw(s: &App, pane: u64, face: Face<'_>) -> El {
     };
     let prefix = step_key(pane, id);
     let dismiss = if failure { words::CLOSE } else { words::CANCEL };
+    let feedback = &s.panes.sign_ins.row_feedback;
+    let retry_wait = feedback
+        .start
+        .as_ref()
+        .and_then(|start| match &start.from {
+            super::row_feedback::From::Retry(retry) if Some(retry.id) == id => Some(start.wait),
+            _ => None,
+        })
+        .unwrap_or_default();
+    let submit_face = feedback
+        .submit
+        .as_ref()
+        .filter(|submit| Some(submit.id) == id);
+    let submit_wait = submit_face.map(|submit| submit.wait).unwrap_or_default();
+    let problem = submit_face.map_or(problem, |submit| submit.previous_problem.as_deref());
     let control = |label, key, face, hint, disabled, pick: fn(&mut App, WriteId, &mut Tx)| {
         action(s, label, key, face, hint, disabled, move |s, tx| {
             if let Some(id) = id {
@@ -253,7 +313,13 @@ pub(super) fn draw(s: &App, pane: u64, face: Face<'_>) -> El {
         if !key_face {
             None
         } else if let Some(problem) = problem {
-            Some(problem_line(s, problem))
+            Some(
+                problem_line(s, problem).opacity(if retry_wait.busy() || submit_wait.busy() {
+                    0.55
+                } else {
+                    1.
+                }),
+            )
         } else if key_note.is_none() {
             Some(note(
                 s,
@@ -395,24 +461,51 @@ pub(super) fn draw(s: &App, pane: u64, face: Face<'_>) -> El {
                 .flex_wrap()
                 .center_y()
                 .gap(7.)
-                .children(
-                    retry.map(|label| control(label, RETRY, ENDS, Some("s"), false, start_again)),
-                )
+                .children(retry.map(|label| {
+                    action_with_hint(
+                        s,
+                        super::list::waiting_command(
+                            s,
+                            (label, "Signing in…"),
+                            ENDS,
+                            true,
+                            retry_wait,
+                            move |s: &mut App, tx: &mut Tx| {
+                                if let Some(id) = id {
+                                    start_again(s, id, tx);
+                                }
+                            },
+                        )
+                        .key(RETRY),
+                        Some("s"),
+                    )
+                }))
                 .children((edit.is_some() && retry.is_none()).then(|| {
-                    control(
-                        if key_face {
-                            words::SAVE_KEY
-                        } else {
-                            words::CONTINUE
-                        },
-                        SUBMIT,
-                        ENDS,
+                    let label = if key_face {
+                        words::SAVE_KEY
+                    } else {
+                        words::CONTINUE
+                    };
+                    let disabled = submit.is_none()
+                        || (!sample_key
+                            && (!s.panes.sign_ins.secret.belongs_to(id)
+                                || s.panes.sign_ins.secret.empty()));
+                    action_with_hint(
+                        s,
+                        super::list::waiting_command(
+                            s,
+                            (label, "Saving…"),
+                            ENDS,
+                            !disabled,
+                            submit_wait,
+                            move |s: &mut App, tx: &mut Tx| {
+                                if let Some(id) = id {
+                                    submit_secret(s, id, tx);
+                                }
+                            },
+                        )
+                        .key(SUBMIT),
                         key_face.then_some("Return"),
-                        submit.is_none()
-                            || (!sample_key
-                                && (!s.panes.sign_ins.secret.belongs_to(id)
-                                    || s.panes.sign_ins.secret.empty())),
-                        submit_secret,
                     )
                 }))
                 // Opening or copying the link and copying the code help with the sign-in
@@ -557,11 +650,19 @@ pub(super) fn action(
     if let Some(key) = hint {
         spoken::line(key);
     }
+    action_with_hint(
+        s,
+        command(s, label, weight, size, !disabled, pick).key(key),
+        hint,
+    )
+}
+
+pub(super) fn action_with_hint(s: &App, control: El, hint: Option<&str>) -> El {
     row()
         .min_w(0.)
         .center_y()
         .gap(S6)
-        .child(command(s, label, weight, size, !disabled, pick).key(key))
+        .child(control)
         .children(hint.map(|key| key_cap(key, &s.palette).a11y_hidden()))
 }
 
@@ -605,14 +706,60 @@ pub(super) fn submit_secret(s: &mut App, id: WriteId, tx: &mut Tx) {
         return;
     };
     actions::control(s, SUBMIT, tx, move |state, input| {
+        let now = input.now;
+        let previous = state
+            .vault
+            .panel()
+            .and_then(Panel::problem)
+            .map(str::to_owned);
         state.vault.set_secret(id, secret);
-        state.vault.submit(id, input)
+        let effect = state.vault.submit(id, input);
+        if matches!(
+            effect,
+            Some(alfonso_core::sign_ins::state::Effect::Write {
+                kind: alfonso_core::sign_ins::state::WriteKind::Complete,
+                ..
+            })
+        ) {
+            super::row_feedback::submitted(state, id, previous, now);
+        }
+        effect
     });
 }
 
 pub(super) fn start_again(s: &mut App, id: WriteId, tx: &mut Tx) {
     actions::control(s, RETRY, tx, |state, input| {
-        state.vault.start_again(id, input)
+        use alfonso_core::sign_ins::state::{Effect, WriteKind};
+        let now = input.now;
+        let at = actions::opened(state);
+        let retry = state
+            .vault
+            .panel()
+            .filter(|panel| {
+                panel.id() == id && panel.row_id() == at.as_ref().map(|at| at.id.as_str())
+            })
+            .and_then(|panel| RetryFace::of(panel, state.vault.panel_key_note(panel)));
+        let effect = state.vault.start_again(id, input);
+        if let (
+            Some(at),
+            Some(retry),
+            Some(Effect::Write {
+                id,
+                kind: WriteKind::Start,
+                ..
+            }),
+        ) = (at, retry, &effect)
+        {
+            super::row_feedback::started(
+                state,
+                at.clone(),
+                *id,
+                Some(at),
+                super::row_feedback::From::Retry(Box::new(retry)),
+                now,
+            );
+        }
+        effect
     });
 }
 

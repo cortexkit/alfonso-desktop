@@ -74,13 +74,19 @@ mod stand_in {
             .unwrap();
         let child = ck::Running::default();
         let held = child.process();
+        let (_stop, stopped) = oneshot::channel();
         let mut events = Vec::new();
         let result = runtime.block_on(async {
             tokio::time::timeout(
                 Duration::from_secs(5),
-                program::follow(&held, path.to_str().unwrap(), mode, AGENT, |event| {
-                    events.push(event)
-                }),
+                program::follow(
+                    &held,
+                    path.to_str().unwrap(),
+                    mode,
+                    AGENT,
+                    stopped,
+                    |event| events.push(event),
+                ),
             )
             .await
             .unwrap()

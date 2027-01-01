@@ -187,6 +187,54 @@ fn attempted() -> Vec<&'static str> {
         .collect()
 }
 
+#[test]
+fn waiting_controls_keep_about_edits_in_place() {
+    let agent = focus_agent();
+    for (name, method) in [
+        ("Purpose / Save", SET_PURPOSE),
+        ("Persona / Change now", SET_PERSONA),
+    ] {
+        let workshop = holder(&agent, "local", Some(&OFFERS));
+        let mut w = open_on(&[(WORKSHOP, WORKSHOP_BOX, Some(&workshop))]);
+        w.until("the workshop's offers", offers_known);
+        w.idle();
+        let key = if method == SET_PURPOSE {
+            key_press(&mut w, details::PURPOSE_CHANGE);
+            w.until("the purpose's field", |rt| {
+                rect_of(rt, details::PURPOSE_FIELD).is_some()
+            });
+            type_words(&mut w, TYPED);
+            details::PURPOSE_SAVE
+        } else {
+            press(&mut w, details::PERSONA);
+            w.until("the workshop's list", |rt| drawn(rt, PERSONA));
+            press(&mut w, "details-persona-choice-1");
+            CHANGE_NOW
+        };
+        w.until("the editor's action", |rt| enabled(rt, key) == Some(true));
+        let resume = crate::test_support::waiting::hold_reply(&workshop, method);
+        w.rt.update(|_, tx| crate::ui::focus(tx, key));
+        settle(&mut w.rt, 3);
+        let seen = crate::test_support::waiting::observe(
+            &mut w.rt,
+            key,
+            |_| writes(&workshop, method).len() == 1,
+            |_| resume(),
+            |rt| workshop.answered(method) == 1 && rect_of(rt, key).is_none(),
+        );
+        assert!(
+            seen.while_waiting().is_empty(),
+            "{name}: {:#?}",
+            seen.while_waiting(),
+        );
+        assert!(
+            seen.waits_with_focus(),
+            "{name}: {:?}",
+            seen.focus_problem()
+        );
+    }
+}
+
 /// The bug this guards: the rows said "Change this on Workshop" whatever
 /// the workshop offered. While it offers both changes and its personas,
 /// both rows have their Change… instead, and Save sends the words as typed

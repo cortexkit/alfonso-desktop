@@ -168,7 +168,7 @@ fn backup_rest_draws_how_backups_stand_from_the_samples() {
             // The v5 overview's recovery copy is sealed with the vault's
             // recovery key; the old code's card is gone.
             "Recovery",
-            "Keep your recovery key safe. If you lose all your computers, it brings these backups back, with a later version of CortexKit.",
+            "Keep your recovery key safe. It brings these backups back if you lose all your computers, with a later version of CortexKit.",
         ],
     );
     assert!(!shows(&rt, "Recovery code"));
@@ -482,6 +482,9 @@ struct Engram {
     entry_pages: Arc<Mutex<std::collections::VecDeque<Answer>>>,
     /// The reads engram refuses for now.
     refuses: Arc<Mutex<Vec<Op>>>,
+    /// This computer isn't in a backup: engram answers how that stands, and
+    /// refuses every read of what a backup holds.
+    outside: Arc<Mutex<bool>>,
     /// Whether the restore points go on past the first page, and the code
     /// engram refuses the next one with, if it does.
     older: Arc<Mutex<Option<Option<&'static str>>>>,
@@ -553,6 +556,11 @@ impl Engram {
                 match op {
                     _ if engram.refuses.lock().unwrap().contains(&op) => {
                         Err(refused("store_error"))
+                    }
+                    Op::BackupUsage | Op::BackupComputers | Op::BackupHistory | Op::BackupList
+                        if *engram.outside.lock().unwrap() =>
+                    {
+                        Err(refused("not_enrolled"))
                     }
                     Op::BackupOverviewWatch if engram.overview.lock().unwrap().is_some() => {
                         Ok(serde_json::to_vec(&*engram.overview.lock().unwrap()).unwrap())

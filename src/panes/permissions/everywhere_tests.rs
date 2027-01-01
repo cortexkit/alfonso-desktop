@@ -99,19 +99,12 @@ fn a_waiting_row_a_no_and_a_stopped_row_say_so_and_offer_their_own_buttons() {
             &format!("Stopped by \u{201c}{NO_LINE}\u{201d}"),
         ],
     );
-    // The waiting row's one line also counts its computers and unfolds them.
-    says(&rt, &["\u{b7} 1 of 2 confirmed"]);
+    // The waiting row says where it counts and whose answer is missing.
+    says(&rt, &["This computer hasn’t answered yet"]);
     let waiting = identity(&rt, "cedar-notion");
-    let fold = element(&rt, &shared::disclosure_key(PANE, &waiting));
-    assert_eq!(
-        fold.label.as_deref(),
-        Some(
-            "Needs your confirmation on this computer, 1 of 2 confirmed, \
-             Notion for Cedar, collapsed"
-        )
-    );
-    let line = top_of(&rt, "Needs your confirmation on this computer").unwrap();
-    assert!(fold.rect[1] <= line && line < fold.rect[1] + fold.rect[3]);
+    let card = element(&rt, &shared::card_key(PANE, &waiting));
+    let line = top_of(&rt, "This computer hasn’t answered yet").unwrap();
+    assert!(card.rect[1] <= line && line < card.rect[1] + card.rect[3]);
     // One waiting row needs no line for several.
     assert!(
         !live(&rt)
@@ -125,7 +118,6 @@ fn a_waiting_row_a_no_and_a_stopped_row_say_so_and_offer_their_own_buttons() {
             .find(|e| e.text.as_deref() == Some(words));
         found.expect(words).text_color.expect("words have an ink")
     };
-    assert_eq!(ink("Notion"), palette.ink_3, "it doesn't read as in force");
     assert_eq!(
         ink("Needs your confirmation on this computer"),
         palette.page_warning
@@ -140,28 +132,22 @@ fn a_waiting_row_a_no_and_a_stopped_row_say_so_and_offer_their_own_buttons() {
 }
 
 #[test]
-fn the_confirmation_banner_leaves_each_card_its_computer_count_and_disclosure() {
-    let mut rt = page("permission-everywhere-waiting");
+fn the_confirmation_banner_keeps_named_computer_warnings_on_their_cards() {
+    let rt = page("permission-everywhere-waiting");
     says(
         &rt,
         &[
             "4 permissions need your confirmation on this computer",
-            "1 of 2 confirmed",
+            "This computer hasn’t answered yet",
         ],
     );
-    assert!(top_of(&rt, "Needs your confirmation on this computer").is_none());
     let waiting = identity(&rt, "cedar-notion");
+    let card = element(&rt, &shared::card_key(PANE, &waiting));
     let fold = shared::disclosure_key(PANE, &waiting);
-    let laptop = shared::computer_key(PANE, &waiting, "75bc40e39a2f6d18c4b7e0a3d5f1c8b2");
-    let control = element(&rt, &fold);
-    assert_eq!(
-        control.label.as_deref(),
-        Some("1 of 2 confirmed, Notion for Cedar, collapsed")
-    );
-    assert!(!live(&rt).iter().any(|e| e.key.as_deref() == Some(&laptop)));
-    click(&mut rt, control.rect);
-    settle(&mut rt, 2);
-    assert!(live(&rt).iter().any(|e| e.key.as_deref() == Some(&laptop)));
+    assert!(!live(&rt).iter().any(|e| e.key.as_deref() == Some(&fold)));
+    assert!(live(&rt).iter().any(|e| e.rect[1] >= card.rect[1]
+        && e.rect[1] < card.rect[1] + card.rect[3]
+        && e.text.as_deref() == Some("This computer hasn’t answered yet")));
     sent_nothing(&rt);
 }
 
@@ -288,17 +274,16 @@ fn a_stopped_row_leads_to_its_no_where_x_does_nothing() {
     );
     click(&mut rt, line.rect);
     settle(&mut rt, 3);
-    let reached = rt.state.palette.picked_rule;
-    let card = shared::card_key(PANE, &identity(&rt, "no-mail-example"));
-    // Rune eases an edge to its new colour over a few frames.
-    let mut frames = 0;
-    while element(&rt, &card).border_color != Some(reached) {
-        assert!(frames < 120, "the row it leads to shows as reached");
-        settle(&mut rt, 1);
-        frames += 1;
-    }
-    let other = shared::card_key(PANE, &identity(&rt, "marble-docs"));
-    assert_ne!(element(&rt, &other).border_color, Some(reached));
+    let face = |rt: &Runtime<App>, id: &str| {
+        super::cards::face_key(&shared::card_key(PANE, &identity(rt, id)))
+    };
+    let stopping = face(&rt, "no-mail-example");
+    assert!(
+        element(&rt, &stopping).fill.a > 0.,
+        "the stopping rule is reached"
+    );
+    let other = face(&rt, "marble-docs");
+    assert_eq!(element(&rt, &other).fill.a, 0.);
     for key in [Key::Text("x".into()), Key::Delete, Key::Backspace] {
         press(&mut rt, key);
         assert!(rt.state.windows.first().dialog.is_none());
@@ -320,21 +305,22 @@ fn a_stopped_row_leads_to_its_no_where_x_does_nothing() {
 }
 
 #[test]
-fn a_waiting_rows_line_unfolds_its_computers() {
+fn a_waiting_rows_named_warning_is_not_a_disclosure_control() {
     let mut rt = page("permission-everywhere-page");
     let waiting = identity(&rt, "cedar-notion");
-    let fold = shared::disclosure_key(PANE, &waiting);
-    let laptop = "75bc40e39a2f6d18c4b7e0a3d5f1c8b2";
-    let laptop = shared::computer_key(PANE, &waiting, laptop);
-    let drawn = |rt: &Runtime<App>| live(rt).iter().any(|e| e.key.as_deref() == Some(&laptop));
-    assert!(!drawn(&rt));
-    let rect = element(&rt, &fold).rect;
-    click(&mut rt, rect);
+    let card = shared::card_key(PANE, &waiting);
+    let rect = element(&rt, &card).rect;
+    let warning = live(&rt)
+        .into_iter()
+        .find(|e| e.text.as_deref() == Some("This computer hasn’t answered yet"))
+        .unwrap();
+    assert_ne!(warning.role, "button");
+    click(&mut rt, warning.rect);
     settle(&mut rt, 2);
-    assert!(drawn(&rt));
-    focus(&mut rt, &fold);
+    focus(&mut rt, &crate::holder::pane_key(PANE));
     press(&mut rt, Key::Enter);
-    assert!(!drawn(&rt));
+    assert_eq!(element(&rt, &card).rect, rect);
+    says(&rt, &["This computer hasn’t answered yet"]);
     sent_nothing(&rt);
 }
 

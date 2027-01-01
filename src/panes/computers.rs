@@ -5,6 +5,7 @@ use std::collections::{HashMap, HashSet};
 use alfonso_core::computer_labels::Called;
 use alfonso_core::panes::computers::{
     self as rules, Control, Detail, DeviceRow, Disclosure, Navigation, View,
+    add_phone::{self as phone, Availability},
     desktop::{Gain, GainAction, Joining},
 };
 use alfonso_core::panes::computers::{actions as access, remote::Adding};
@@ -22,7 +23,7 @@ use super::{
 };
 use crate::state::{InWindow, Which, WindowId};
 use crate::ui::action::{self, Size, Weight};
-use crate::ui::scale::{QUESTION, RADIUS_PANEL, S2, S4, S6, S8, S10, S12};
+use crate::ui::scale::{CONTROL_SMALL, QUESTION, RADIUS_PANEL, S2, S4, S6, S8, S10, S12};
 use crate::{
     holder::pane_key,
     palette::Palette,
@@ -515,6 +516,10 @@ pub(super) fn approvals_answered(s: &App) -> bool {
 /// Draws the Computers pane, independent of which Alfonso the window shows.
 pub fn pane(s: &InWindow, pane: u64) -> Option<Drawn> {
     let held = &s.data.computers;
+    let phone = phone_availability(s);
+    let sign_in = phone == Availability::SignIn
+        && (desktop::offers_sign_in(s) || s.panes.computers.storyboard.is_some());
+    let reading = phone == Availability::Reading;
     let account_computers = &s.panes.computers.account_computers.rows;
     let (local, message, list) = match rules::view(held, Some(()), account_computers) {
         View::Notice(message) => {
@@ -536,6 +541,7 @@ pub fn pane(s: &InWindow, pane: u64) -> Option<Drawn> {
             list,
         ),
     };
+    let has_local = local.is_some();
     let p = &s.palette;
     let pick = s.window().panes.computers.panes.get(&pane);
     let removed = pick.is_some_and(|pick| pick.show_removed);
@@ -561,44 +567,83 @@ pub fn pane(s: &InWindow, pane: u64) -> Option<Drawn> {
             account_computers,
             list.and_then(|list| rules::removed_fold(list, removed)),
         ))
+        .children(sign_in.then(|| phone_sign_in(s, pane)))
         .children(introductions::lines(s, pane))
         .children(
-            message.map(|message| line(message.words(), 12.5, REGULAR, p.ink_3).pt(S4).wrap()),
+            message
+                .filter(|message| {
+                    phone != Availability::SignIn
+                        && !reading
+                        && !(has_local
+                            && phone == Availability::Unknown
+                            && matches!(
+                                message,
+                                rules::Notice::Reading | rules::Notice::WaitingForAccount
+                            ))
+                })
+                .map(|message| computer_notice(message.words(), p)),
         )
-        .children(rules::in_account(held).then(|| missing::line_of(s, pane)));
+        // The account list can arrive without another computer. Keep the
+        // same room for its notice and help while awaiting that answer.
+        .children(reading.then(|| {
+            computer_notice(rules::Notice::Empty.words(), p)
+                .opacity(0.)
+                .inert()
+                .a11y_hidden()
+        }))
+        .children(
+            (phone != Availability::SignIn && rules::in_account(held) || reading).then(|| {
+                let help = missing::line_of(s, pane);
+                if reading {
+                    help.opacity(0.).inert().a11y_hidden()
+                } else {
+                    help
+                }
+            }),
+        );
     let devices = held
         .inventory
         .as_ref()
         .map_or(&[][..], |i| i.devices.as_slice());
     let devices = rules::device_rows(devices, s.data.computers.names(), cursor(s, s.id(), pane));
-    let add = crate::dialog::add_phone::offered(s).then(|| add_phone(s, pane));
-    if devices.is_some() || add.is_some() {
+    let add = phone == Availability::Add && crate::dialog::add_phone::offered(s);
+    if devices.is_some() || add || reading {
         let caption = devices
             .as_ref()
             .map_or(rules::PHONES, |devices| devices.caption.as_str());
-        content = content.child(
-            heading(caption, p)
-                .child(rune::el().grow(1.).min_w(0.))
-                .children(add),
-        );
+        let heading = heading(caption, p)
+            .key(format!("computers-{pane}-phones"))
+            .child(rune::el().grow(1.).min_w(0.))
+            .children(add.then(|| add_phone(s, pane)))
+            .children(reading.then(|| {
+                let space = row().h(CONTROL_SMALL).min_w(0.).shrink().center_y();
+                if devices.is_some() {
+                    space.child(reading_phones(p))
+                } else {
+                    space
+                }
+            }));
+        content = content.child(heading);
         content = content.child(match devices {
             Some(devices) => device_access::devices(s, pane, devices.rows),
             None => sheet(false, p).child(
-                rune::text(rules::add_phone::NONE)
-                    .font(QUESTION)
-                    .color(p.ink_3)
-                    .min_w(0.)
-                    .wrap(),
+                rune::text(if reading {
+                    phone::READING_ACCOUNT
+                } else {
+                    phone::NONE
+                })
+                .font(QUESTION)
+                .color(p.ink_3)
+                .min_w(0.)
+                .wrap(),
             ),
         });
     }
-    content = content
-        .children(removal::missing_ends(s, pane))
-        .child(account_area(
-            s,
-            pane,
-            list.map_or(&[], |list| &list.devices),
-        ));
+    content = content.children(removal::missing_ends(s, pane)).children(
+        (!sign_in)
+            .then(|| account_area(s, pane, list.map_or(&[], |list| &list.devices), has_local))
+            .flatten(),
+    );
     let scroll =
         sight::follow(s, s.id(), pane, viewport(pane, format!("computers-{pane}"))).child(content);
     Some(Drawn {
@@ -619,6 +664,78 @@ pub fn pane(s: &InWindow, pane: u64) -> Option<Drawn> {
     })
 }
 
+fn reading_phones(p: &Palette) -> El {
+    rune::text(phone::READING_ACCOUNT)
+        .font(QUESTION)
+        .color(p.ink_3)
+        .min_w(0.)
+        .shrink()
+        .truncate()
+}
+
+fn computer_notice(words: &str, p: &Palette) -> El {
+    rune::text(words)
+        .font(QUESTION)
+        .color(p.ink_3)
+        .pt(S4)
+        .wrap()
+}
+
+fn phone_sign_in(s: &InWindow, pane: u64) -> El {
+    gain_line(
+        s,
+        pane,
+        Gain {
+            title: phone::SIGN_IN_TITLE.into(),
+            words: Some(phone::SIGN_IN_WORDS.into()),
+            note: None,
+            action: Some(GainAction::SignIn),
+        },
+        |_| {
+            crate::ui::pressable(
+                control(phone::SIGN_IN, &Control::Primary, Size::Form, &s.palette)
+                    .key(format!("computers-{pane}-desktop-join")),
+                open_account,
+            )
+        },
+    )
+}
+
+fn phone_availability(s: &App) -> Availability {
+    let availability = phone::availability(
+        s.panes.computers.add_here.here(),
+        rules::in_account(&s.data.computers),
+    );
+    if availability == Availability::Reading && matches!(s.data.computers.read, Some(Err(_))) {
+        Availability::Unknown
+    } else {
+        availability
+    }
+}
+
+pub(crate) fn phone_command(s: &App) -> Option<(Availability, &'static str)> {
+    match phone_availability(s) {
+        Availability::SignIn if desktop::offers_sign_in(s) => {
+            Some((Availability::SignIn, phone::SIGN_IN_COMMAND))
+        }
+        Availability::Add if crate::dialog::add_phone::offered(s) => {
+            Some((Availability::Add, phone::ADD_KEY.1))
+        }
+        _ => None,
+    }
+}
+
+pub(crate) fn press_phone_command(s: &mut App, command: Availability, tx: &mut Tx) {
+    if phone_command(s).map(|(action, _)| action) != Some(command) {
+        return;
+    }
+    match command {
+        Availability::SignIn => open_account(s, tx),
+        Availability::Add => crate::dialog::add_phone::open(s, Purpose::Add, tx),
+        _ => {}
+    }
+}
+
 /// The phone at the cursor of `pane` that may prove itself again.
 fn unproven_at(s: &App, which: impl Which, pane: u64) -> Option<String> {
     let device = rules::picked_device(&s.data.computers, cursor(s, which, pane))?;
@@ -634,9 +751,7 @@ pub(crate) fn add_phone_hints(
     pane: Option<u64>,
     keys: &mut Vec<alfonso_core::pane_keys::Hint>,
 ) {
-    let Some(pane) = pane.filter(|&pane| {
-        crate::dialog::add_phone::offered(s) && rename::hints(s, pane).is_none_or(types_nothing)
-    }) else {
+    let Some(pane) = pane.filter(|&pane| rename::hints(s, pane).is_none_or(types_nothing)) else {
         return;
     };
     let before = keys.iter().position(|(key, _)| *key == "e");
@@ -645,7 +760,7 @@ pub(crate) fn add_phone_hints(
     // row is open, so that they don't build the status bar anew before.
     let pick = s.window().panes.computers.panes.get(&pane);
     let checks = pick
-        .filter(|pick| pick.id.is_some())
+        .filter(|pick| pick.id.is_some() && crate::dialog::add_phone::offered(s))
         .and_then(|_| unproven_at(s, s.id(), pane))
         .map(|_| rules::add_phone::CHECK_KEY);
     // An open computer's row has its own `a`, which adds phones there.
@@ -653,7 +768,10 @@ pub(crate) fn add_phone_hints(
         cursor_computer(s, s.id(), pane)
             .is_some_and(|computer| computer.fingerprint == open && computer.state == "paired")
     });
-    let adds = (!own).then_some(rules::add_phone::ADD_KEY);
+    let adds = (!own)
+        .then(|| phone_command(s))
+        .flatten()
+        .map(|(_, label)| (phone::ADD_KEY.0, label));
     keys.splice(at..at, adds.into_iter().chain(checks));
 }
 
@@ -666,12 +784,16 @@ fn types_nothing(hints: alfonso_core::pane_keys::Hints) -> bool {
 /// The keys of Add a phone… and Check this phone again…, which press their
 /// buttons.
 fn phone_key(s: &mut App, pane: u64, key: &str, tx: &mut Tx) -> bool {
-    if !crate::dialog::add_phone::offered(s) {
-        return false;
+    if key == phone::ADD_KEY.0
+        && let Some((command, _)) = phone_command(s)
+    {
+        if !tx.key_repeat() {
+            press_phone_command(s, command, tx);
+        }
+        return true;
     }
-    let purpose = if key == rules::add_phone::ADD_KEY.0 {
-        Purpose::Add
-    } else if key == rules::add_phone::CHECK_KEY.0
+    let purpose = if key == phone::CHECK_KEY.0
+        && crate::dialog::add_phone::offered(s)
         && let Some(phone) = unproven_at(s, tx.window_key(), pane)
     {
         Purpose::Check(phone)
@@ -695,7 +817,7 @@ fn add_phone(s: &InWindow, pane: u64) -> El {
             true,
         )
         .key(format!("computers-{pane}-add-phone")),
-        |s: &mut App, tx: &mut Tx| crate::dialog::add_phone::open(s, Purpose::Add, tx),
+        |s: &mut App, tx: &mut Tx| press_phone_command(s, Availability::Add, tx),
     )
 }
 
@@ -730,16 +852,16 @@ fn other_names<'a>(s: &'a App, list: &[Candidate]) -> Vec<&'a str> {
         .collect()
 }
 
-fn account_area(s: &InWindow, pane: u64, list: &[Candidate]) -> El {
+fn account_area(s: &InWindow, pane: u64, list: &[Candidate], has_local: bool) -> Option<El> {
     use rules::desktop as account;
     let not_joined = Joining::NotJoined { ended: None };
     if let Some(scene) = s.panes.computers.storyboard {
         if scene == Storyboard::Joined {
-            return member_line(
+            return Some(member_line(
                 s,
                 account::MEMBER,
                 crate::ui::action::compact(s, &account::LEAVE.label, None, true, |_, _| {}),
-            );
+            ));
         }
         let gain = account::gain(
             &not_joined,
@@ -751,24 +873,22 @@ fn account_area(s: &InWindow, pane: u64, list: &[Candidate]) -> El {
             &s.data.computers,
         )
         .unwrap();
-        return gain_line(s, pane, gain, |action| {
+        return Some(gain_line(s, pane, gain, |action| {
             control(
                 action.label(&s.data.computers),
                 &Control::Primary,
                 Size::Form,
                 &s.palette,
             )
-        });
+        }));
     }
-    if let Some(area) = desktop::area(s, pane, list) {
-        return area;
-    }
-    // Until the account state is known, the app may be in an account already,
-    // so nothing here speaks of signing in or offers it.
-    let gain = Gain {
-        words: None,
-        action: None,
-        ..account::gain(
+    desktop::area(s, pane, list).or_else(|| {
+        // Until even this computer's row is known, describe the view without
+        // offering to sign in on the strength of a read that hasn't answered.
+        if has_local {
+            return None;
+        }
+        let gain = account::gain(
             &not_joined,
             local_name(s),
             false,
@@ -776,11 +896,17 @@ fn account_area(s: &InWindow, pane: u64, list: &[Candidate]) -> El {
             &[],
             &[],
             &s.data.computers,
-        )
-        .unwrap()
-    };
-    gain_line(s, pane, gain, |_| {
-        unreachable!("the action was taken out above")
+        )?;
+        Some(gain_line(
+            s,
+            pane,
+            Gain {
+                words: None,
+                action: None,
+                ..gain
+            },
+            |_| unreachable!(),
+        ))
     })
 }
 
@@ -1209,6 +1335,12 @@ pub(crate) fn tab_key(s: &App, pane: u64, back: bool, tx: &mut Tx) -> bool {
             .iter()
             .map(|one| account_only::button_key(pane, one)),
     );
+    if phone_availability(s) == Availability::Add && crate::dialog::add_phone::offered(s) {
+        controls.push(format!("computers-{pane}-add-phone"));
+    }
+    if phone_availability(s) == Availability::SignIn && desktop::offers_sign_in(s) {
+        controls.push(format!("computers-{pane}-desktop-join"));
+    }
     controls.extend(desktop::controls(s, pane));
     let in_list = controls.len();
     device_access::foot_controls(&InWindow::new(s, window), pane, &mut controls);

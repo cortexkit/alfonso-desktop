@@ -11,7 +11,7 @@ use std::rc::Rc;
 use alfonso_core::gate::Operation;
 use alfonso_core::panes::details_dialog::flows::{SWITCH_REFUSED, persona_failure};
 use alfonso_core::panes::persona_config::copies::{Host, RETURNING, SwitchState};
-use alfonso_core::panes::persona_config::{Item, SAVING, Tab};
+use alfonso_core::panes::persona_config::{Item, Tab};
 use alfonso_core::views::Component;
 use alfonso_core::wire::Op;
 use alfonso_core::wire::agent_configuration::Refused;
@@ -44,6 +44,7 @@ enum Answer {
     Never,
     Accept,
     Refuse,
+    Lost,
 }
 
 /// The stand-in for Prefrontal: how it answers a switch, and the persona
@@ -156,6 +157,9 @@ fn switch_window(answer: Answer) -> (Runtime<App>, String, Calls, Stand) {
                     Answer::Never => None,
                     Answer::Accept => Some(Ok(receipt(&params))),
                     Answer::Refuse => Some(Err(refusal())),
+                    Answer::Lost => Some(Err(subc_client_rs::CallError::OutcomeUnknown(
+                        std::io::Error::other("the reply was lost").into(),
+                    ))),
                 },
                 Op::CorePersonaFlowsList => Some(match &stand.list {
                     Some(list) => Ok(list.to_string().into_bytes()),
@@ -291,8 +295,52 @@ fn turn_off_in_a_copys_disclosure_sends_the_gated_override_once() {
     assert!(!holds_changes(&rt.state, page), "nothing waits for Save");
 }
 
-/// While the write is on its way the switch is greyed and every other copy
-/// of the declaration says it is saving; a refusal of the write itself
+#[test]
+fn waiting_controls_automations_switch() {
+    use crate::test_support::waiting::observe;
+
+    for lost in [false, true] {
+        let (mut rt, id, calls, stand) =
+            switch_window(if lost { Answer::Lost } else { Answer::Accept });
+        let agent = id.clone();
+        rt.update(move |s, _| hold_board_twice(s, &agent));
+        stand.borrow_mut().list = Some(board_twice_list(&id));
+        open_copy(&mut rt, BOARD_COPY);
+        open_copy(&mut rt, SECOND_BOARD);
+        let host = Host::Copy(BOARD_COPY.into());
+        let key = switch_key(&host);
+        bring(&mut rt, &tab::facts_key(BOARD_COPY));
+        rt.update(|s, tx| {
+            s.gate_clock += 1.;
+            s.held_persona_override = Some(None);
+            crate::ui::focus(tx, &key);
+        });
+        settle(&mut rt, 3);
+        let before = calls.borrow().len();
+        let seen = observe(
+            &mut rt,
+            &key,
+            |_| calls.borrow().len() == before + 1,
+            |rt| rt.update(|s, _| s.held_persona_override.take().flatten().unwrap()(s)),
+            |rt| {
+                calls.borrow().len() == before + 2
+                    && drawn(rt, &key).is_some_and(|button| !button.disabled)
+            },
+        );
+        let moved = seen.while_waiting_at(&[&key, &tab::outcome_key(&copy_key(SECOND_BOARD))]);
+        assert!(moved.is_empty(), "lost={lost}: {moved:?}");
+        assert!(
+            seen.waits_with_focus(),
+            "lost={lost}: {:?}",
+            seen.focus_problem()
+        );
+        assert_eq!(calls.borrow()[before].0, Op::CorePersonaFlowsOverride);
+        assert_eq!(calls.borrow()[before + 1].0, Op::CorePersonaFlowsList);
+    }
+}
+
+/// The switch carries the waiting feedback without moving the disclosures
+/// of its other copies; a refusal of the write itself
 /// shows on every copy, and the switch may be pressed again; a list that
 /// couldn't be read after an accepted write shows the details' words on
 /// every copy, never a refusal, and the switch waits for a list.
@@ -321,7 +369,10 @@ fn busy_refusal_and_a_failed_reread_show_on_every_copy_of_the_declaration() {
     });
     bring(&mut rt, &tab::facts_key(BOARD_COPY));
     let switch = drawn(&rt, &key).expect("the switch stays");
-    assert!(switch.disabled && !switch.focusable, "greyed while busy");
+    assert!(
+        switch.disabled && switch.focusable,
+        "greyed but still a focus stop"
+    );
     assert_eq!(
         outcome_of(&mut rt, BOARD_COPY),
         None,
@@ -329,15 +380,9 @@ fn busy_refusal_and_a_failed_reread_show_on_every_copy_of_the_declaration() {
     );
     assert_eq!(
         outcome_of(&mut rt, SECOND_BOARD).as_deref(),
-        Some(SAVING),
-        "the other copy says it is saving"
+        None,
+        "no new line makes the other copy jump"
     );
-    for copy in [BOARD_COPY, SECOND_BOARD] {
-        assert!(
-            row_label(&mut rt, copy).ends_with(SAVING),
-            "{copy} speaks it"
-        );
-    }
     rt.update(|s, _| s.gate_clock += 1.);
     let busy = toggle_at(&rt, &host).unwrap();
     deliver(&mut rt, busy);

@@ -1,12 +1,31 @@
 //! Words for a hired Fonso whose chat has not started yet.
 
 use crate::phrases::capitalized;
-use crate::wire::start_status::StartStatus;
+use crate::wire::start_status::{ImportRow, StartCauses, StartStatus};
 
 pub const RETIRE: &str = "Retire…";
 /// Opens the form that hires a Fonso, in the same project or workspace.
 pub const HIRE_AGAIN: &str = "Hire again…";
 pub const OPEN_CARD: &str = "Open the card";
+
+/// A stopped import can resume from its own page, without retiring or
+/// reconfiguring the Fonso that the import already made.
+pub fn import_action(status: &StartStatus) -> Option<(&ImportRow, &'static str)> {
+    let StartStatus::Failed {
+        import: Some(row),
+        causes,
+        ..
+    } = status
+    else {
+        return None;
+    };
+    let label = if *causes == StartCauses::ImportModelNotUsable {
+        "Choose a model…"
+    } else {
+        "Open the import…"
+    };
+    Some((row, label))
+}
 
 /// Whether the chat waits because the persona needs a module that the person
 /// hasn't allowed, or has said no to. Its text says which module.
@@ -38,18 +57,19 @@ pub fn danger(status: &StartStatus) -> bool {
 
 /// A stopped chat cannot take messages here. It can still work elsewhere.
 pub fn cannot_start_here(status: &StartStatus) -> bool {
-    matches!(
-        status,
-        StartStatus::Failed {
-            retrying: Some(false),
-            ..
-        }
-    )
+    import_action(status).is_some()
+        || matches!(
+            status,
+            StartStatus::Failed {
+                retrying: Some(false),
+                ..
+            }
+        )
 }
 
 /// The shortcuts to retire and rehire belong only to a failed first start.
 pub fn can_retire(status: &StartStatus) -> bool {
-    cannot_start_here(status) && status.first_hire()
+    import_action(status).is_none() && cannot_start_here(status) && status.first_hire()
 }
 
 /// The approval card whose answer lets it start, while that card is open.
@@ -89,6 +109,9 @@ pub fn text(status: &StartStatus) -> Option<&str> {
 
 pub fn explanation(status: &StartStatus) -> Option<String> {
     let words = text(status)?;
+    if import_action(status).is_some() {
+        return Some(words.replace('\'', "’"));
+    }
     if failed(status)
         && let Some(rest) = words
             .strip_prefix("Couldn't start its chat: ")
@@ -103,6 +126,54 @@ pub fn explanation(status: &StartStatus) -> Option<String> {
 mod tests {
     use super::*;
     use serde_json::{Value, json};
+
+    #[test]
+    fn import_chat_start_actions_only_follow_a_failed_import_link() {
+        let sample: Value = serde_json::from_str(include_str!(
+            "../../../../fixtures/import-run-app-v1/status-model-not-usable.json"
+        ))
+        .unwrap();
+        let run = &sample["replies"][0]["import"];
+        let row = &run["rows"][1];
+        let stop = &row["stopped"];
+        let mut raw = json!({
+            "state": "failed", "code": stop["code"], "retrying": false,
+            "text": stop["message"], "causes": stop["causes"],
+            "import": {"importId": run["importId"], "rowId": row["rowId"]}
+        });
+        let read = |raw: &Value| serde_json::from_value::<StartStatus>(raw.clone()).unwrap();
+        let status = read(&raw);
+        let (target, label) = import_action(&status).unwrap();
+        assert_eq!(
+            (&*target.import_id, &*target.row_id, label),
+            (
+                run["importId"].as_str().unwrap(),
+                row["rowId"].as_str().unwrap(),
+                "Choose a model…"
+            )
+        );
+        assert_eq!(title(&status, "Ada"), "Ada’s chat didn’t start");
+        let catalogue: Value = serde_json::from_str(include_str!(
+            "../../../../fixtures/causes-prefrontal-v1.5-extract/import-model-not-usable.json"
+        ))
+        .unwrap();
+        assert_eq!(stop["causes"][0]["code"], catalogue["code"]);
+        assert_eq!(stop["message"], catalogue["about"]);
+        assert_eq!(
+            explanation(&status).as_deref(),
+            Some("The chat’s program can’t use the chat’s model here.")
+        );
+        assert!(cannot_start_here(&status) && !can_retire(&status));
+
+        raw["causes"][0]["code"] = json!("other");
+        assert_eq!(import_action(&read(&raw)).unwrap().1, "Open the import…");
+        raw["state"] = json!("waiting");
+        assert!(import_action(&read(&raw)).is_none());
+
+        raw["state"] = json!("failed");
+        raw.as_object_mut().unwrap().remove("import");
+        assert!(import_action(&read(&raw)).is_none());
+    }
 
     #[test]
     fn structured_start_causes_named_by_the_reader_are_in_the_catalogue() {

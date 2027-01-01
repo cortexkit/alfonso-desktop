@@ -20,7 +20,10 @@ pub const UNASSIGN: &str = "Unassign…";
 pub const VERIFY: &str = "Verify it’s you";
 pub const WIDER: &str = "The wider rule counts for mail that arrives after you save.";
 pub const UNCERTAIN: &str = "This change may not have been made. Alfonso is checking.";
+pub const RESULT_UNKNOWN: &str = "Alfonso doesn’t know whether this change was made.";
+pub const CHECK_AGAIN: &str = "Check again";
 pub const PREPARING: &str = "Checking the change…";
+pub const TRY_AGAIN: &str = "Try again";
 pub const READING: &str = "Reading mail…";
 pub const READING_ADDRESSES: &str = "Reading addresses…";
 pub const ADDRESSES_FAILED: &str = "Some addresses couldn’t be read.";
@@ -237,6 +240,9 @@ impl Assignment {
             Status::Starting => "Checks haven’t started yet.".into(),
             Status::Unknown => UNKNOWN.into(),
             Status::MailClosed => {
+                if source == Source::AppleMail && self.mailbox.computer.here {
+                    action = Some(Action::Open(source));
+                }
                 format!("Mail is closed on {computer}. Open it there and let it fetch new mail.")
             }
             Status::SignInNeeded(how) => {
@@ -506,6 +512,7 @@ impl Address {
                     Availability::NotReadable => Some("Can’t read this address".into()),
                     Availability::Unreachable => Some(format!("Can’t reach {computer}")),
                     Availability::TooOld => Some(format!("Update CortexKit on {computer}")),
+                    Availability::NotYet => Some("Comes with a later version".into()),
                     Availability::Unknown => Some("Can’t check this address".into()),
                     Availability::Elsewhere | Availability::UseGmail => unreachable!(),
                 },
@@ -699,7 +706,10 @@ impl Refusal {
             Self::NotAnAddress => "From has an address that wasn’t accepted.".into(),
             Self::SubjectTooLong(max) => format!("At most {max} characters."),
             Self::Unreachable(on) => format!("Alfonso can’t reach {}.", on.name),
-            Self::TooOld(on) => format!("Update CortexKit on {} to make this change.", on.name),
+            Self::TooOld(on) => format!(
+                "Update CortexKit on {} to make this change. If you no longer have it, remove it under Computers.",
+                on.name
+            ),
             Self::Other => "The change couldn’t be made.".into(),
         }
     }

@@ -16,12 +16,11 @@ use super::{
     ChatRef, Known, KnownProject, count, folder_words, harness_words, last_active, thousands,
 };
 
+pub mod page;
+
 pub const NEXT: &str = "Set up the projects";
 pub const SELECT_ALL: &str = "Select all";
 pub const DESELECT_ALL: &str = "Deselect all";
-pub const HARNESS: &str = "Harness";
-pub const LAST_ACTIVE: &str = "Last active";
-pub const HISTORY: &str = "0.49 history";
 pub const NONE_PICKED: &str = "No chat picked";
 pub const NEW_PROJECT: &str = "New project";
 pub const MAY_BE_SUBAGENT: &str = "May be a subagent";
@@ -403,13 +402,24 @@ pub struct Row {
     pub why: Option<String>,
     pub harness: String,
     pub when: String,
-    /// What Magic Context 0.49 holds for it; empty for a chat that can't
+    /// What Legacy Magic Context holds for it; empty for a chat that can't
     /// come.
     pub history: String,
     pub mark: Option<Mark>,
     /// Whether it can be picked.
     pub can: bool,
     pub picked: bool,
+}
+
+impl Row {
+    /// A chat's size and summaries, in one quiet line beside the title.
+    pub fn detail(&self) -> String {
+        if self.history.is_empty() || self.history == "None" {
+            self.sub.clone()
+        } else {
+            format!("{} · {}", self.sub, self.history)
+        }
+    }
 }
 
 /// What a chat that can't come shows: its mark and the line under its
@@ -549,8 +559,10 @@ pub fn any_unpicked(groups: &[Group], picks: &Picks) -> bool {
 }
 
 /// A row the arrow keys reach.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Place {
+    /// A section heading with a button of its own.
+    Section(page::Section),
     /// The menu in the heading of a folder that can't stay as it is.
     Goes(GroupKey),
     /// A project's memories and notes, also while they come with its chats:

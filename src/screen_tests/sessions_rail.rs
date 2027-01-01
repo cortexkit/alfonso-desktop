@@ -36,6 +36,7 @@ mod hands;
 mod header;
 mod isolation;
 mod pictures;
+mod rename;
 mod rows;
 mod scopes;
 mod selection;

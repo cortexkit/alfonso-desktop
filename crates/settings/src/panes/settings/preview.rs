@@ -189,6 +189,11 @@ impl Visit {
     }
 
     pub fn check(&mut self, selection: &Selection) -> Option<Query> {
+        self.check_with_previous(selection).map(|(query, _)| query)
+    }
+
+    /// Begin the same check, returning the last result for display only.
+    pub fn check_with_previous(&mut self, selection: &Selection) -> Option<(Query, ResultState)> {
         let Self::Listed { tasks, result } = self else {
             return None;
         };
@@ -196,8 +201,7 @@ impl Visit {
             return None;
         }
         let request = selection.query(tasks)?;
-        *result = ResultState::Checking;
-        Some(request)
+        Some((request, std::mem::replace(result, ResultState::Checking)))
     }
 
     /// The caller checks window, request and provider identity before passing

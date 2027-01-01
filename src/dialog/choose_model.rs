@@ -53,6 +53,7 @@ pub(crate) enum Of {
     Hire(String),
     /// The import's card for the Fonso that continues this chat.
     Import(ChatRef),
+    ImportRetry(alfonso_core::wire::start_status::ImportRow),
     /// A quick session that runs, by the visit whose message box opened it.
     Session(Asked),
     /// The person's own order of models for this task.
@@ -73,6 +74,8 @@ pub(crate) struct RunsOn {
 /// A form's list of models.
 pub(crate) enum List<'a> {
     Read(Offers<'a>),
+    /// The same routing choices, without speed because retry can’t send it.
+    Retry(Choices),
     /// What can join a task's order.
     Joins(Choices),
     /// Still to come, as after a new connection to the same computer.
@@ -121,7 +124,7 @@ impl Opened {
     pub(super) fn session(&self) -> Option<&QuickChatKey> {
         match &self.of {
             Of::Session(asked) => Some(&asked.shown.chat),
-            Of::Quick(_) | Of::Hire(_) | Of::Import(_) | Of::Order(_) => None,
+            Of::Quick(_) | Of::Hire(_) | Of::Import(_) | Of::ImportRetry(_) | Of::Order(_) => None,
         }
     }
 }
@@ -150,6 +153,7 @@ fn held<'a>(s: &'a App, window: WindowId, of: &Of) -> Option<Held<'a>> {
         Of::Quick(id) => quick(s, window, *id),
         Of::Hire(opening) => hire::model_choice(s, window, opening),
         Of::Import(chat) => import049::model_choice(s, window, chat),
+        Of::ImportRetry(target) => import049::retry_model::choice(s, window, target),
         Of::Session(asked) => session(s, window, asked),
         Of::Order(task) => settings::order_joins(s, window, task).map(Held::of_order),
     }
@@ -232,7 +236,7 @@ fn computer(s: &App, window: WindowId, of: &Of, runs_on: &RunsOn) -> Option<Stri
             .map(|owner| crate::rail::quick_form::on(s, owner)),
         Of::Session(asked) => Some(models::computer(s, &asked.shown).1),
         Of::Hire(opening) => hire::model_computer(s, window, opening),
-        Of::Import(_) | Of::Order(_) => None,
+        Of::Import(_) | Of::ImportRetry(_) | Of::Order(_) => None,
     }
 }
 
@@ -251,6 +255,9 @@ pub(crate) fn open(s: &mut App, of: Of, field: String, tx: &mut Tx) {
     let names = Shown::peek(&s.data.model_names);
     let picker = match list {
         List::Read(offers) if !offers.is_empty() => Picker::for_form(model, true, offers, names),
+        List::Retry(choices) if !choices.models.is_empty() => {
+            Picker::for_import_retry(model, Offers::Listed(&choices), names)
+        }
         List::Joins(choices) if !choices.models.is_empty() => Picker::for_order(choices, names),
         _ => return,
     };
@@ -261,7 +268,7 @@ pub(crate) fn open(s: &mut App, of: Of, field: String, tx: &mut Tx) {
             rules::choose_subtitle(runs_on.harness, computer.as_deref())
         }
     };
-    let over_dialog = matches!(of, Of::Hire(_) | Of::Import(_));
+    let over_dialog = matches!(of, Of::Hire(_) | Of::Import(_) | Of::ImportRetry(_));
     let opened = Dialog::ChooseModel(Box::new(Opened {
         subtitle,
         of,
@@ -355,13 +362,15 @@ fn next(s: &App, window: WindowId) -> Next {
         List::Failed => Next::Close,
         List::Read(offers) if offers.is_empty() && opened.over.is_none() => Next::Close,
         List::Read(offers) if !opened.panel.picker.holds(offers) => Next::List(offers.choices()),
-        List::Joins(choices) if choices.models.is_empty() => Next::Close,
-        List::Joins(choices) if !opened.panel.picker.holds(Offers::Listed(&choices)) => {
+        List::Joins(choices) | List::Retry(choices) if choices.models.is_empty() => Next::Close,
+        List::Joins(choices) | List::Retry(choices)
+            if !opened.panel.picker.holds(Offers::Listed(&choices)) =>
+        {
             Next::List(choices)
         }
-        List::Read(_) | List::Joins(_) if !opened.ready => Next::Ready(true),
+        List::Read(_) | List::Joins(_) | List::Retry(_) if !opened.ready => Next::Ready(true),
         List::Reading if opened.ready => Next::Ready(false),
-        List::Read(_) | List::Joins(_) | List::Reading => Next::Nothing,
+        List::Read(_) | List::Joins(_) | List::Retry(_) | List::Reading => Next::Nothing,
     }
 }
 
@@ -536,6 +545,7 @@ pub(super) fn take(s: &mut App, tx: &mut Tx, shown: &Painted<Selection>) {
             Of::Quick(id) => forms::pick_model(s, *id, to),
             Of::Hire(opening) => hire::take_model(s, window, opening, to),
             Of::Import(chat) => import049::take_model(s, window, chat, to),
+            Of::ImportRetry(target) => import049::retry_model::take(s, window, target, to),
             Of::Order(task) => settings::add_to_order(s, window, task, to),
             Of::Session(_) => false,
         };

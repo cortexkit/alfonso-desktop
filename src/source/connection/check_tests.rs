@@ -560,11 +560,20 @@ fn live(
     let dialed = dials.clone();
     let readiness = crate::source::approval_key::operator_local::Readiness::for_run(true);
     let live = Live::start_with(Arc::new(|| {}), readiness, move |out, slot| {
+        // Shared by every try of one connection, as the app shares it.
+        let machine_job = crate::source::machine::jobs();
         Calls::new(
             move || {
                 dialed.fetch_add(1, Ordering::SeqCst);
                 let dial = dial(file.clone(), call_timeout);
-                connect(out.clone(), slot.clone(), dial, platform, readiness)
+                connect(
+                    out.clone(),
+                    slot.clone(),
+                    dial,
+                    platform,
+                    readiness,
+                    machine_job.clone(),
+                )
             },
             move |after, fire| {
                 let _ = schedule.send((after, fire));
@@ -822,7 +831,11 @@ fn a_drop_between_the_reads_fails_the_try_and_a_later_one_connects() {
         assert_eq!(pause, Duration::from_secs(1));
         daemon.wait_for_closed();
         for op in daemon.held().asked().concat() {
-            assert!([DESCRIBE, LAUNCH, CATALOG].contains(&op), "{name}: {op}");
+            // The service is asked whether this computer is a copy, too.
+            assert!(
+                [DESCRIBE, SERVICE, LAUNCH, CATALOG].contains(&op),
+                "{name}: {op}"
+            );
         }
 
         let before = daemon.held().connections.len();
@@ -1154,6 +1167,7 @@ fn opening_for_a_copy_not_recognised_writes_one_line_that_names_the_report() {
                 dial,
                 platform,
                 crate::source::approval_key::operator_local::Readiness::for_run(true),
+                crate::source::machine::jobs(),
             )));
         });
         assert_eq!(link, Some(CONNECTED), "{report:?}");

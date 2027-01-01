@@ -14,8 +14,7 @@ const MESSAGE: &str = "SENTINEL module text";
 
 const REFUSED: &str = "This computer refused it.";
 
-const NO_CODE: &str = "This computer can\u{2019}t make a code just now. Check that it\u{2019}s on a \
-                       network and signed in to your account, then try again.";
+const NO_CODE: &str = "This computer couldn\u{2019}t make a code.";
 
 const NOT_CHECKED: &str =
     "This computer couldn\u{2019}t check it just now. Nothing was added yet. Try again.";

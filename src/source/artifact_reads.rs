@@ -74,7 +74,11 @@ pub(crate) fn places_in_sight(s: &App) -> HashSet<String> {
     s.windows
         .ids()
         .into_iter()
-        .filter_map(|window| place_shown(s, window))
+        .filter_map(|window| {
+            place_shown(s, window)
+                .map(|key| [key, crate::panes::artifacts::drawn_place_key(s, window)])
+        })
+        .flatten()
         .filter_map(|key| alfonso_core::artifacts_list::plan_of_key(&key, &facts))
         .flat_map(|plan| plan.keys().collect::<Vec<_>>())
         .collect()

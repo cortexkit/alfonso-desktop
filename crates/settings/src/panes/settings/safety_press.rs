@@ -281,7 +281,9 @@ impl Safety {
             return false;
         }
         let answer = match answer {
-            Planned::Plans(plans) => Review::new(self.picked(), plans)
+            Planned::Plans(plans) => self
+                .levels()
+                .and_then(|levels| Review::new(self.picked(), &levels.entries, plans))
                 .ok_or_else(|| crate::wire::settings::lifecycle::UNREADABLE.to_owned()),
             Planned::Changed => Err(changed_since()),
             Planned::Failed(why) => Err(why),

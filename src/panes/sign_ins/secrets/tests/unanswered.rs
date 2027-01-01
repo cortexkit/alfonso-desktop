@@ -64,8 +64,8 @@ fn secrets_window_a_delete_waits_for_the_person_and_reads_the_list_when_unanswer
     });
     assert!(!has_words(&rt, computer_check::WAITING));
     press(&mut rt, draw::CONFIRM);
-    wait(&mut rt, "the page says what it waits for", |rt| {
-        has_words(rt, computer_check::WAITING)
+    wait(&mut rt, "the confirmation says it’s deleting", |rt| {
+        has_words(rt, "Deleting…")
     });
     REQUESTS.with_borrow(|requests| {
         let (purpose, _) = &requests[0];
@@ -83,6 +83,7 @@ fn secrets_window_a_delete_waits_for_the_person_and_reads_the_list_when_unanswer
         )
     });
     assert!(!has_words(&rt, computer_check::WAITING));
+    assert!(!has_words(&rt, "Deleting…"));
     reply(&mut rt, "secret.list", LIST);
     quiet("a delete is never sent again by itself");
 }

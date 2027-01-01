@@ -65,7 +65,8 @@ impl State {
 pub(super) struct Entry {
     pub source: Source,
     pub computer: String,
-    link: Link,
+    // A picture has a review to draw but no connection to send over.
+    link: Option<Link>,
     list: u64,
     remote: Option<Peer>,
 }
@@ -97,6 +98,7 @@ pub(super) struct Review {
     change: Change,
     pub number: u64,
     pub step: Step,
+    pub checking: bool,
     // Paired list reads have their own serial, independent of local refreshes.
     after: u64,
 }
@@ -237,7 +239,7 @@ pub(super) fn entry(s: &App, project: &str, path: &str, machine: Option<&str>) -
     };
     Some(Entry {
         source: Source::missing(listing, project, path)?,
-        link,
+        link: Some(link),
         list: held.lists,
         remote,
         computer,
@@ -289,13 +291,37 @@ impl Review {
     pub(super) fn to(&self) -> &str {
         self.change.to()
     }
-    pub(super) fn controls(&self) -> Vec<Action> {
+    pub(super) fn has_update(&self, s: &App) -> bool {
+        // Settings’ update check only describes the computer running Alfonso.
+        if self.checking || self.entry().machine().is_some() {
+            return false;
+        }
+        let Some(id) = self.step.update_module() else {
+            return false;
+        };
+        let Some(updates) = s.data.updates.as_ref() else {
+            return false;
+        };
+        use alfonso_core::{module_names::plain, panes::settings::updates::Section};
+        let Section::Known(computer) = &updates.facts.computer else {
+            return false;
+        };
+        computer.pending.iter().any(|row| {
+            (row.id == id || plain(id).is_some_and(|name| plain(&row.id) == Some(name)))
+                && row
+                    .from
+                    .as_ref()
+                    .is_none_or(|from| alfonso_core::versions::newer(&row.to, from))
+        })
+    }
+
+    pub(super) fn controls(&self, s: &App) -> Vec<Action> {
         let mut keys = Vec::new();
         if self.step.choose() {
             keys.push(Action::Locate(Press::Pick(self.number)));
         }
         keys.push(Action::Locate(Press::Back(self.number)));
-        if let Some(next) = self.step.next() {
+        if let Some(next) = self.step.next(self.has_update(s)) {
             keys.push(Action::Locate(Press::Next(self.number, next)));
         }
         keys
@@ -328,7 +354,7 @@ pub(super) fn activate(s: &mut App, pane: u64, press: Press, tx: &mut Tx) {
             choose(s, owner, None, tx);
         }
         Press::Pick(n) => {
-            if let Some(r) = shown.filter(|r| r.number == n && r.step.choose()) {
+            if let Some(r) = shown.filter(|r| r.number == n && r.step.choose() && !r.checking) {
                 choose(s, r.owner.clone(), Some(n), tx);
             }
         }
@@ -337,13 +363,24 @@ pub(super) fn activate(s: &mut App, pane: u64, press: Press, tx: &mut Tx) {
             back(s, window, pane, tx);
         }
         Press::Next(n, next) => {
-            let Some(r) = shown.filter(|r| r.number == n && r.step.next() == Some(next)) else {
+            let Some(r) = shown.filter(|r| {
+                r.number == n && !r.checking && r.step.next(r.has_update(s)) == Some(next)
+            }) else {
                 return;
             };
-            if next == Next::Check {
-                r.owner.entry.clone().refresh(s);
-            } else {
-                send(s, window, pane, tx);
+            match next {
+                Next::Check if r.step != Step::Unconfirmed => {
+                    if !r.owner.uncovered(s) || s.windows.get(window).gate.looks_only() {
+                        return;
+                    }
+                    let entry = r.owner.entry.clone();
+                    s.panes.projects.locate.review.as_mut().unwrap().checking = true;
+                    crate::ui::focus(tx, Press::Next(n, next).key());
+                    entry.refresh(s);
+                }
+                Next::Check => r.owner.entry.clone().refresh(s),
+                Next::Updates => crate::shell::open_updates(s, tx),
+                Next::Approve | Next::Confirm | Next::Retry => send(s, window, pane, tx),
             }
         }
         _ => {}
@@ -379,7 +416,14 @@ fn choose(s: &mut App, owner: Owner, parent: Option<u64>, tx: &mut Tx) {
                 ..Default::default()
             },
             move |s: &mut App, result, tx| {
-                picked(s, window, pane, number, actions::picked_path(result), tx);
+                picked(
+                    s,
+                    window,
+                    pane,
+                    number,
+                    actions::folder_dialog_path(result),
+                    tx,
+                );
             },
         );
     }
@@ -439,7 +483,17 @@ pub(super) fn picked(
         None => s.data.projects.registry.as_ref(),
     };
     let Some(listing) = listing else { return };
-    let step = change.conflict(listing).map_or(Step::Review, Step::Blocked);
+    use alfonso_core::panes::projects::project_folder::{check_here, check_listed};
+    let checked = if owner.entry.machine().is_some() {
+        check_listed(change.to())
+    } else {
+        check_here(change.to())
+    };
+    let step = if checked.is_err() {
+        Step::GitFolder
+    } else {
+        change.conflict(listing).map_or(Step::Review, Step::Blocked)
+    };
     let state = &mut *s.panes.projects;
     state.made = None;
     state.locate.review = Some(Review {
@@ -447,6 +501,7 @@ pub(super) fn picked(
         change,
         number,
         step,
+        checking: false,
         after: 0,
     });
     crate::ui::focus_when_shown(tx, Press::Back(number).key());
@@ -487,7 +542,10 @@ fn send(s: &mut App, window: WindowId, pane: u64, tx: &Tx) {
         .operation(None, operation);
         Route::Paired(to)
     } else {
-        Route::Here(entry.link.clone())
+        let Some(link) = entry.link.clone() else {
+            return;
+        };
+        Route::Here(link)
     };
     let owner = review.owner.clone();
     let change = review.change.clone();
@@ -564,7 +622,7 @@ pub(super) fn answered(s: &mut App, number: u64, answer: Answer) {
 
 fn read_back(s: &App, review: &Review) -> bool {
     let entry = review.entry();
-    if Link::current(s).as_ref() != Some(&entry.link) {
+    if Link::current(s) != entry.link {
         return false;
     }
     let listing = if let Some(remote) = &entry.remote {
@@ -594,6 +652,17 @@ fn read_back(s: &App, review: &Review) -> bool {
     listing.is_some_and(|list| review.change.confirmed_by(list))
 }
 
+fn checking(s: &App, entry: &Entry) -> bool {
+    if Link::current(s) != entry.link {
+        return false;
+    }
+    if let Some(machine) = entry.machine() {
+        s.data.project_computers.refreshing(machine)
+    } else {
+        s.data.projects.refresh_due || s.data.projects.list_pending.is_some()
+    }
+}
+
 pub(super) fn settle(s: &mut App) -> bool {
     if let Some(p) = &s.panes.projects.locate.picker
         && (!p.owner.selected(s)
@@ -616,13 +685,107 @@ pub(super) fn settle(s: &mut App) -> bool {
         s.panes.projects.locate.review = None;
         return true;
     }
+    if review.checking {
+        if checking(s, review.entry()) {
+            return false;
+        }
+        s.panes.projects.locate.review = None;
+        return true;
+    }
     if review.step == Step::Unconfirmed && read_back(s, review) {
         s.panes.projects.locate.review.as_mut().unwrap().step = Step::Updated;
         return true;
     }
-    if review.step.choose() && !review.entry().current(s) {
+    if review.step.choose() && review.entry().link.is_some() && !review.entry().current(s) {
         s.panes.projects.locate.review = None;
         return true;
     }
     false
+}
+
+pub(crate) fn version_scene(s: &mut App, has_update: bool) {
+    if has_update {
+        model_runner_update(s, "broca");
+    }
+    review_scene(
+        s,
+        Step::Blocked(Block::Chats(
+            alfonso_core::wire::projects::locate::ChatBlock::UpdateProgram(Some("broca".into())),
+        )),
+        "/home/ada/Current Projects/field-notes",
+    );
+}
+
+pub(super) fn model_runner_update(s: &mut App, id: &str) {
+    use alfonso_core::panes::settings::updates::{Computer, Finish, Pending, Section, Updates};
+    *s.data.updates = Some(crate::panes::settings::UpdatesSource {
+        facts: Updates {
+            checked_at: None,
+            own: Default::default(),
+            computer: Section::Known(Computer {
+                pending: vec![Pending {
+                    id: id.into(),
+                    name: "Model Runner".into(),
+                    from: Some("1.0.0".into()),
+                    to: "1.1.0".into(),
+                    finish: Finish::ModuleRestarts,
+                    notes: None,
+                    changes: None,
+                }],
+                ..Default::default()
+            }),
+            catalog: Section::Unavailable,
+        },
+        record: None,
+        installs: false,
+        opening: None,
+    });
+}
+
+fn review_scene(s: &mut App, step: Step, to: &str) {
+    super::scene(s, "missing-folder");
+    let window = s.windows.first_id();
+    let (pane, project) = actions::detail_project(s, window).unwrap();
+    let listing = s.data.projects.registry.as_mut().unwrap();
+    let row = listing
+        .projects
+        .as_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|row| row.id() == Some(project.as_str()))
+        .unwrap();
+    let root = &mut row.root_records.as_mut().unwrap()[0];
+    root.registration_revision = Some("sample-revision".into());
+    root.approval = None;
+    let path = root.root.clone();
+    let source = Source::missing(listing, &project, &path).expect("the sample’s previous location");
+    let change = source.choose(to.into()).unwrap();
+    s.windows.get_mut(window).gate.look_only();
+    s.panes.projects.locate.review = Some(Review {
+        owner: Owner {
+            window,
+            pane,
+            visit: s.panes.projects.visit,
+            entry: Entry {
+                source,
+                computer: "This computer".into(),
+                link: None,
+                list: s.data.projects.lists,
+                remote: None,
+            },
+        },
+        change,
+        number: 1,
+        step,
+        checking: false,
+        after: 0,
+    });
+}
+
+pub(crate) fn git_folder_scene(s: &mut App) {
+    review_scene(
+        s,
+        Step::GitFolder,
+        "/home/ada/Current Projects/field-notes/.git/objects",
+    );
 }

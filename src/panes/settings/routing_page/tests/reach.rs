@@ -120,7 +120,8 @@ fn in_table(control: &ElementInfo) -> bool {
 }
 
 /// How many pictures of the ways to use several sign-ins there are. Tab
-/// comes to one of them, and the arrow keys go on to the others.
+/// comes to one of them, the arrow keys go on to the others, and the next Tab
+/// to the "?" of the one that the keyboard stands on or of a later one.
 const WAYS: usize = 4;
 
 #[test]
@@ -157,9 +158,16 @@ fn tab_comes_to_every_control_and_brings_it_into_sight() {
                 if !reached.insert(key) {
                     break;
                 }
-                for _ in 1..if is_way { WAYS } else { 1 } {
-                    push(&mut rt, Key::Right);
-                    reached.extend(focused(&rt));
+                if is_way {
+                    let first = focused(&rt);
+                    for _ in 1..WAYS {
+                        push(&mut rt, Key::Right);
+                        reached.extend(focused(&rt));
+                    }
+                    for _ in 1..WAYS {
+                        push(&mut rt, Key::Left);
+                    }
+                    assert_eq!(focused(&rt), first, "{page}: the arrows lead back");
                 }
                 push(&mut rt, Key::Tab);
             }

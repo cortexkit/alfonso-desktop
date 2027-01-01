@@ -48,7 +48,14 @@ pub(super) fn draw(s: &InWindow, made: &MadeOf, name: &str, tab: i32, width: f32
     let (note, warning) = persona_config::waiting(s, made)?;
     let ink = if warning { p.danger } else { p.ink };
     let titles = persona_config::changed_titles(s, made);
-    let note = words(note, ink).key(persona_config::NOTE);
+    let note =
+        words(note, ink)
+            .key(persona_config::NOTE)
+            .opacity(if persona_config::note_dimmed(made) {
+                0.55
+            } else {
+                1.
+            });
     let note = if titles.is_empty() {
         note
     } else {

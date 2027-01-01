@@ -469,7 +469,7 @@ pub enum Later {
     Phone,
     Backup,
     Account,
-    /// Chats a scan found in Magic Context 0.49, the version before this one.
+    /// Chats a scan found in Legacy Magic Context.
     OldChats,
 }
 
@@ -480,7 +480,7 @@ impl Later {
             Self::Phone => "Add a phone",
             Self::Backup => "Turn on backup",
             Self::Account => "Sign in to a CortexKit account",
-            Self::OldChats => "Bring chats from Magic Context 0.49\u{2026}",
+            Self::OldChats => "Bring chats from Legacy Magic Context\u{2026}",
         }
     }
 }

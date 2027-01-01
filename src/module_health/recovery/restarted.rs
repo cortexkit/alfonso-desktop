@@ -8,16 +8,15 @@
 //! has the keyboard, so the person can write on until this copy closes. The
 //! rules and the words are core's ([`alfonso_core::service_restart`]).
 //!
-//! It happens once in this process, and only after Subconscious recognised it
-//! for a minute, so a service that doesn't recognise the next copy either, or
-//! that crashes again and again, never makes Alfonso close and open in a loop.
+//! It happens once in this process, so a service that doesn't recognise the
+//! next copy either never makes Alfonso close and open in a loop. A service
+//! that crashes each time it has opened Alfonso could still do that, so a copy
+//! it recognised for less than a minute writes the time down before it closes,
+//! and the next one doesn't do it again for a while
+//! ([`app_update::reopened_lately`]).
 //!
 //! The same goes for a copy that was opened while no service ran: the launcher
 //! then starts the program itself, and the service that comes doesn't know it.
-//! A service that crashes each time it has opened Alfonso would leave every
-//! copy in that case, so the time is written down before the copy closes, and
-//! the next one doesn't do it again for a while
-//! ([`app_update::reopened_lately`]).
 //!
 //! In every other case the page of [`super`] stands, with its button. A press
 //! on it goes the same way from here on ([`for_a_press`]).
@@ -80,9 +79,10 @@ pub(crate) struct Restarted {
     /// The person pressed the notice's button: only work that must never be
     /// cut off still holds it up.
     pressed: bool,
-    /// The service never recognised this copy, which was opened while none
-    /// ran.
-    alone: bool,
+    /// The service recognised this copy only for a moment, or never, since none
+    /// ran as it was opened. It opens itself again only if the next copy will
+    /// know of it.
+    guarded: bool,
 }
 
 /// What no draw reads.
@@ -207,9 +207,9 @@ pub(crate) fn look(s: &mut App) {
     let long_enough = clock
         .recognised
         .is_some_and(|since| now.saturating_duration_since(since) >= rules::RECOGNISED_FOR);
-    let alone = clock.alone && clock.recognised.is_none();
+    let guarded = !long_enough && (clock.alone || clock.recognised.is_some());
     // A window that a script drives sends nothing.
-    let may = (long_enough || (alone && !app_update::reopened_lately(s)))
+    let may = (long_enough || (guarded && !app_update::reopened_lately(s)))
         && !rune::quitting()
         && !s.windows.iter().any(|window| window.gate.looks_only());
     let unfinished = if may {
@@ -229,7 +229,7 @@ pub(crate) fn look(s: &mut App) {
         stage: if may { Stage::Waits } else { Stage::Page },
         unfinished,
         pressed: false,
-        alone,
+        guarded,
     };
 }
 
@@ -322,7 +322,7 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
         .any(|window| window.pending_command.is_some());
     let mut unfinished = crate::unfinished::list(s);
     let held_press = held.pressed;
-    let held_alone = held.alone;
+    let held_guarded = held.guarded;
     if held_press {
         unfinished.retain(|one| one.at_work());
     }
@@ -349,7 +349,7 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
         // answer closes Alfonso, or this goes on after it.
         Stage::Waits if app_update::awaits_answer(s) => {}
         Stage::Waits => {
-            if !app_update::note_reopening(s) && held_alone {
+            if !app_update::note_reopening(s) && held_guarded {
                 // Nothing would keep the next copy from doing the same.
                 s.restarted.stage = Stage::Page;
                 return true;
@@ -389,7 +389,7 @@ pub(super) fn for_a_press(s: &mut App) {
         stage: Stage::Asked,
         unfinished,
         pressed: true,
-        alone: false,
+        guarded: false,
     };
     app_update::open_again(s);
 }
@@ -507,7 +507,7 @@ pub(crate) fn scene(s: &mut App) {
         stage: Stage::Waits,
         unfinished: crate::unfinished::list(s),
         pressed: false,
-        alone: false,
+        guarded: false,
     };
 }
 

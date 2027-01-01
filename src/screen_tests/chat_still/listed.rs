@@ -315,7 +315,7 @@ fn each_level(play: impl Fn(Level) -> Vec<String>) {
 }
 
 /// What `play` fails with, if it does.
-fn fault(play: impl FnOnce()) -> Option<String> {
+pub(super) fn fault(play: impl FnOnce()) -> Option<String> {
     let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(play)).err()?;
     let words = failed.downcast_ref::<String>().cloned();
     let words = words.or_else(|| failed.downcast_ref::<&str>().map(|words| (*words).into()));

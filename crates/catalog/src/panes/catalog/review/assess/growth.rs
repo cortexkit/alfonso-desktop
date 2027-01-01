@@ -8,15 +8,20 @@ use std::collections::HashSet;
 
 const UNKNOWN: &str = "This automation requests additional access that Alfonso can’t describe.";
 
+/// What stands there when the service has no words for a change of a template.
+pub(in crate::panes::catalog::review) const TEMPLATE_CHANGED: &str =
+    "The automation template changed.";
+
 /// A line for each change, and whether every one could be said.
-pub(super) fn describe(update: &FlowUpdate) -> (Vec<AccessLine>, bool) {
+pub(super) fn describe(update: &FlowUpdate, together: bool) -> (Vec<AccessLine>, bool) {
     let mut seen = HashSet::new();
     let mut lines = Vec::new();
     let mut all = true;
     for row in update.access.iter().flat_map(|access| &access.growth) {
-        if seen.insert((&row.kind, &row.item)) {
+        let own_words = (together || row.kind == "template_changed").then_some(&row.text);
+        if seen.insert((&row.kind, &row.item, own_words)) {
             let line = described(row).or_else(|| {
-                line(&row.kind, &row.item).map(|words| AccessLine { words, exact: None })
+                line(&row.kind, &row.item, together).map(|words| AccessLine { words, exact: None })
             });
             all &= line.is_some();
             lines.push(line.unwrap_or_else(|| AccessLine {
@@ -51,11 +56,14 @@ fn described(row: &Growth) -> Option<AccessLine> {
         "op_mutate" => format!("Can now change data with this: {text}{end}"),
         "op_model_spend" => format!("Can spend money on model calls with this: {text}{end}"),
         "delegate_added" => format!("Can do this on behalf of another Fonso: {text}{end}"),
+        "template_changed" => format!("{text}{end}"),
         _ => return None,
     };
     Some(AccessLine {
         words,
-        exact: Some(row.item.clone()),
+        // Which part of the template changed is the service's own name for it,
+        // and its sentence says it already.
+        exact: (row.kind != "template_changed").then(|| row.item.clone()),
     })
 }
 
@@ -77,7 +85,7 @@ fn recipient(item: &str) -> &str {
     }
 }
 
-fn line(kind: &str, item: &str) -> Option<String> {
+fn line(kind: &str, item: &str, together: bool) -> Option<String> {
     if item
         .chars()
         .any(|c| c.is_control() || crate::code_text::is_invisible(c))
@@ -163,8 +171,9 @@ fn line(kind: &str, item: &str) -> Option<String> {
         ("spend_cap_higher", "usd") => "Can spend more on model calls.".into(),
         ("spend_cap_higher", "window") => "Can spend the allowed amount again sooner.".into(),
         ("event_trigger_added", _) => format!("Can start when {item} reports an event."),
+        ("template_changed", _) if together => TEMPLATE_CHANGED.into(),
         ("template_changed", "params") => "The template settings changed.".into(),
-        ("template_changed", "template") => "The automation template changed.".into(),
+        ("template_changed", "template") => TEMPLATE_CHANGED.into(),
         _ => return None,
     })
 }

@@ -16,6 +16,7 @@ use rune::{Key, KeyEvent, Mods, TextEdit, Tx};
 use super::{Dialog, Drawing};
 use crate::source::agent_dialogs::details::{self as source, Answer, Call, Reply};
 use crate::state::{App, InWindow, Which, WindowId};
+use crate::ui::action::Waiting;
 
 pub(crate) mod archive;
 mod avatar;
@@ -43,8 +44,10 @@ pub(crate) use window::permissions::{
     return_from_review as return_from_permission_review, review as permission_review,
     review_mut as permission_review_mut,
 };
-pub(crate) use window::scenes::permission_sample as linked_permissions_sample;
-pub(crate) use window::{mail_list_shown, mail_prepared, poll_mail};
+pub(crate) use window::scenes::{
+    PERMISSION_SAMPLE_NOW, permission_sample as linked_permissions_sample,
+};
+pub(crate) use window::{mail_list_shown, mail_prepared, mail_result_agent, poll_mail};
 
 pub(crate) const RENAME: &str = "details-rename";
 pub(crate) const NAME: &str = "details-name";
@@ -74,9 +77,13 @@ pub struct Opened {
     phase: usize,
     original: Agent,
     page: Page,
+    about_feedback: Waiting,
+    about_face: Option<AboutFace>,
     edit: TextEdit,
     pack: Reading<projects::PackRead>,
     folders: rules::folders::Folders,
+    folder_feedback: folders::Feedback,
+    browse_feedback: browse::Feedback,
     persona_choices: rules::ChoiceRead,
     /// The persona change on its way, and the page visit it was sent from,
     /// which its answer comes back with: an answer to an earlier change is
@@ -144,6 +151,20 @@ pub struct Opened {
     window: window::Window,
 }
 
+enum AboutFace {
+    Identity(avatar::EditNotes),
+    Purpose {
+        label: &'static str,
+        note: Option<(&'static str, bool)>,
+    },
+    Persona {
+        pressed: &'static str,
+        labels: [&'static str; 2],
+        notes: [Option<String>; 2],
+        saved: Option<(Apply, rules::SavedPersona)>,
+    },
+}
+
 impl Opened {
     /// The person answered a request to let this computer's routing see
     /// withheld keys. The harnesses' lists that are empty because it couldn't
@@ -175,9 +196,13 @@ impl Opened {
             phase: 0,
             original: agent.clone(),
             page: Page::Rows,
+            about_feedback: Waiting::Ready,
+            about_face: None,
             edit: TextEdit::new(""),
             pack: Reading::Queued,
             folders: rules::folders::Folders::default(),
+            folder_feedback: folders::Feedback::default(),
+            browse_feedback: browse::Feedback::default(),
             persona_choices: rules::ChoiceRead::default(),
             persona_write: None,
             pending_persona: Default::default(),
@@ -259,6 +284,8 @@ impl Opened {
         self.phase += 1;
         self.belongs(&page);
         self.page = page;
+        self.about_feedback = Waiting::Ready;
+        self.about_face = None;
         self.assistive_ready = false;
         self.assistive_review = None;
         self.archive = None;
@@ -775,6 +802,10 @@ fn save_purpose(s: &mut App, drawn: Option<&Drawn>, tx: &mut Tx) {
         return;
     };
     let text = opened.edit.text.clone();
+    let face = AboutFace::Purpose {
+        label: change.button(&text),
+        note: change.note(opened.agent(), &text, hire),
+    };
     if !edit_allowed(
         s,
         which,
@@ -787,6 +818,7 @@ fn save_purpose(s: &mut App, drawn: Option<&Drawn>, tx: &mut Tx) {
     ) {
         return;
     }
+    start_about_feedback(s, which, face, tx);
     let opened = opened_mut(s, tx.window_key()).expect("the purpose row is open");
     let Page::Purpose(change) = &mut opened.page else {
         unreachable!()
@@ -959,9 +991,11 @@ fn change_persona(
     } else {
         draw::apply_key(apply)
     };
+    let face = persona_face(s, opened, browser, control);
     if !edit_allowed(s, which, control, drawn, Change::Persona, &picked, op, tx) {
         return;
     }
+    start_about_feedback(s, which, face, tx);
     let opened = opened_mut(s, which).expect("the persona browser is open");
     let Page::Persona(browser) = &mut opened.page else {
         unreachable!()
@@ -995,13 +1029,85 @@ fn read_saved_persona(s: &mut App, which: WindowId) {
 
 fn check_saved_persona_again(s: &mut App, tx: &mut Tx) {
     let which = s.windows.id_of(tx.window_key());
+    let face = opened(s, which).and_then(|held| match &held.page {
+        Page::Persona(browser) => Some(persona_face(s, held, browser, draw::PERSONA_CHECK)),
+        _ => None,
+    });
     if let Some(opened) = opened_mut(s, which)
         && let Page::Persona(browser) = &mut opened.page
         && browser.check_saved_again()
     {
+        if let Some(face) = face {
+            start_about_feedback(s, which, face, tx);
+        }
         read_saved_persona(s, which);
         tx.instant();
     }
+}
+
+fn persona_face(
+    s: &App,
+    held: &Opened,
+    browser: &rules::Browser,
+    pressed: &'static str,
+) -> AboutFace {
+    let source = s.data.shown_source(held.agent());
+    let computer = rules::persona_computer(held.edit_for.as_ref().unwrap_or(&source));
+    let actions = [Apply::NextRefresh, Apply::Now];
+    AboutFace::Persona {
+        pressed,
+        labels: actions.map(|apply| browser.button(apply)),
+        notes: actions.map(|apply| browser.note(apply, computer)),
+        saved: browser.saved(),
+    }
+}
+
+const ABOUT_WAKE: rune::WakeKey = rune::WakeKey::new(0x4445_5441_424f_5554);
+
+fn start_about_feedback(s: &mut App, which: WindowId, face: AboutFace, tx: &mut Tx) {
+    let now = crate::gate::now(s);
+    let held = opened_mut(s, which).expect("About is editing");
+    held.about_face = Some(face);
+    held.about_feedback = Waiting::start(now);
+    held.about_feedback.wake(now, ABOUT_WAKE, tx);
+}
+
+fn poll_about_feedback(s: &mut App, which: WindowId, tx: &mut Tx) -> bool {
+    let now = crate::gate::now(s);
+    let Some(held) = opened(s, which) else {
+        tx.cancel_wake(ABOUT_WAKE);
+        return false;
+    };
+    let feedback = held.about_feedback;
+    let pending = match (&held.about_face, &held.page) {
+        (Some(AboutFace::Identity(_)), Page::Identity(change)) => {
+            held.shows_about_rows() && change.sending()
+        }
+        (Some(AboutFace::Purpose { .. }), Page::Purpose(change)) => change.sending(),
+        (Some(AboutFace::Persona { pressed, .. }), Page::Persona(browser)) => {
+            if *pressed == draw::PERSONA_CHECK {
+                matches!(browser.saved(), Some((_, rules::SavedPersona::Checking)))
+            } else {
+                browser.sending()
+            }
+        }
+        _ => false,
+    };
+    let next = if pending {
+        feedback.advance(now)
+    } else {
+        Waiting::Ready
+    };
+    next.wake(now, ABOUT_WAKE, tx);
+    if next == feedback {
+        return false;
+    }
+    let held = opened_mut(s, which).expect("About is editing");
+    held.about_feedback = next;
+    if !next.busy() {
+        held.about_face = None;
+    }
+    true
 }
 
 fn send(s: &mut App, call: Call, tx: &mut Tx) {
@@ -1074,7 +1180,13 @@ pub(super) fn poll(s: &mut App, tx: &mut Tx) -> bool {
     let window = s.windows.id_of(tx.window_key());
     let typed = questions::settle_typing(s, window) | questions::settle_idle(s, window);
     let pending_changed = pending_persona::settle(s, tx);
-    let pictures_changed = avatar::poll(s, tx.window_key()) || typed || pending_changed;
+    let questions_changed = questions::poll_feedback(s, window, tx);
+    let about_changed = poll_about_feedback(s, window, tx);
+    let pictures_changed = avatar::poll(s, tx.window_key())
+        || typed
+        || pending_changed
+        || questions_changed
+        || about_changed;
     let archive_changed = archive::poll(s, tx.window_key());
     // A scene has no link and holds the state it was given; see
     // `source::send` for what a look-only window with a link may do.
@@ -1088,7 +1200,9 @@ pub(super) fn poll(s: &mut App, tx: &mut Tx) -> bool {
     // A folder picker whose holder, link, binding or permission no longer
     // holds ends here, shown or covered by another dialog, before anything
     // below could read for it.
-    let settled = browse::settle(s, s.windows.id_of(tx.window_key()));
+    let settled = browse::settle(s, window)
+        | browse::poll_feedback(s, window, tx)
+        | folders::poll_feedback(s, window, tx);
     let Some(held) = opened(s, tx.window_key()) else {
         return archive_changed || observed || settled;
     };

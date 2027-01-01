@@ -148,7 +148,8 @@ pub(super) fn page(s: &InWindow, pane: u64) -> El {
                     .grow(1.)
                     .min_h(0.)
                     .scroll(ScrollSpec::default())
-                    .child(notice),
+                    .child(notice)
+                    .child(super::recovery::card(s, pane)),
             );
         }
         page.child(notice)
@@ -175,7 +176,13 @@ pub(super) fn page(s: &InWindow, pane: u64) -> El {
         );
     }
     if !super::page_ready(s) {
-        return page.children(notice(s));
+        return page.children(notice(s)).children(
+            s.data
+                .backup
+                .overview_failure
+                .is_some()
+                .then(|| super::recovery::card(s, pane)),
+        );
     }
     let open = own(s, s.id()).open.clone();
     let narrow = alfonso_desktop::panes::room(pane).is_some_and(|[width, _]| one_column(width));

@@ -30,6 +30,7 @@ use crate::state::App;
 
 mod counts;
 pub(crate) mod places;
+pub(crate) mod retry_model;
 pub(super) mod walk;
 
 /// Registered in `scene_table.rs`.
@@ -37,16 +38,22 @@ pub(crate) const SCENES: &[Scene] = &[
     ("import049-found", found),
     ("import049-resume", resume),
     ("import049-copy-stopped", copy_stopped),
+    ("import049-chat-interrupted", chat_interrupted),
     ("import049-count-unknown", count_unknown),
     ("import049-chats", chats_page),
     ("import049-project", project),
     ("import049-project-workspace", project_workspace),
     ("import049-project-models", project_models),
+    ("import049-retry-model", retry_model::row),
+    ("import049-retry-model-picker", retry_model::picker),
+    ("import049-retry-model-chat", retry_model::chat),
     ("import049-review", review),
     ("import049-review-labelled", review_labelled),
     ("import049-review-unlisted", review_unlisted),
     ("import049-project-labelled", project_labelled),
     ("import049-running", running),
+    ("import049-link-down", link_down),
+    ("import049-link-back", done),
     ("import049-name-conflict", name_conflict),
     ("import049-invalid-name", invalid_name),
     ("import049-invalid-tag", invalid_tag),
@@ -96,6 +103,13 @@ pub(crate) const SCENES: &[Scene] = &[
     ("import049-places-project", places::project),
     ("import049-places-review", places::review),
     ("import049-places-long", places::long),
+    ("import049-calm", places::calm),
+    ("import049-calm-found", places::calm_found),
+    ("import049-calm-drive", places::unplugged),
+    ("import049-calm-one-program", places::gone),
+    ("import049-calm-no-missing", places::calm_no_missing),
+    ("import049-calm-narrow", places::long),
+    ("import049-calm-dark", places::calm_dark),
     ("import049-walk-missing", walk::missing),
     ("import049-walk-installing", walk::installing),
     ("import049-walk-no-model", walk::no_model),
@@ -735,6 +749,33 @@ fn copy_stopped(s: &mut App) {
     open(s, Stage::Import, Some(stopped_at_copy()));
 }
 
+fn chat_interrupted(s: &mut App) {
+    let mut chat = row(
+        "r-ledger",
+        "pj-billing-api",
+        "head",
+        "Ledger",
+        "pi",
+        "Billing API: invoices and retries",
+        F,
+        [F, P, P, P, P, P, P, P],
+    );
+    chat["stopped"] = json!({
+        "code": "claim_unavailable",
+        "message": "This chat's import stopped (claim_unavailable).",
+        "retryable": true,
+    });
+    open(
+        s,
+        Stage::Import,
+        Some(run_of(
+            "stopped",
+            vec![knowledge("r-kb", "pj-billing-api", D), chat],
+        )),
+    );
+    named(s);
+}
+
 fn count_unknown(s: &mut App) {
     found(s);
     let scan = Shown::quiet(&mut s.data.import049)
@@ -1095,6 +1136,14 @@ fn running(s: &mut App) {
     );
     open(s, Stage::Import, Some(run));
     named(s);
+}
+
+fn link_down(s: &mut App) {
+    running(s);
+    Shown::apply(&mut s.data.import049, |held| {
+        held.disconnected = true;
+        true
+    });
 }
 
 /// A row stopped at `create` as the recorded row whose name was taken.

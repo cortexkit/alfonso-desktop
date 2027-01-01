@@ -728,6 +728,35 @@ fn the_browser_names_the_computer_and_hands_back_its_folder_byte_for_byte() {
 }
 
 #[test]
+fn a_paired_windows_project_cannot_choose_a_git_subfolder() {
+    let path = r"C:\Projects\Atlas\.GIT\objects";
+    let shed = paired(&shed_listing(), &EVERY);
+    browsing(&shed, path, "objects");
+    let mut w = window(&shed);
+    open_project_form(&mut w);
+    w.until("the shed pickable", |rt| {
+        placing::choice_words(&rt.state).get(2) == Some(&("Shed".to_owned(), true))
+    });
+    pick(&mut w, Some(SHED_BOX));
+    read_shed(&mut w);
+    press(&mut w.rt, "projects-button-choose");
+    w.until("the browser's first page", |rt| drawn(rt, "Home"));
+    w.rt.update(move |s, _| {
+        let first = s.windows.first_id();
+        assert!(browse::press_row_for_test(s, first, path));
+    });
+    w.until("Git's own folder is refused", |rt| {
+        drawn(
+            rt,
+            "This is Git’s own folder. Choose the folder that it is in.",
+        )
+    });
+    w.rt.update(browse::choose_for_test);
+    assert!(form(&w).unwrap().project_folder.is_none());
+    assert!(writes(&shed).is_empty());
+}
+
+#[test]
 fn a_typed_name_survives_another_computer_and_each_folder_says_what_it_is_for() {
     let shed = paired(&shed_listing(), &EVERY);
     browsing(&shed, "/srv/garden", "garden");

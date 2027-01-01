@@ -4,9 +4,10 @@ use alfonso_core::{
 };
 use rune::{Key, KeyEvent, LiveRegion, TextEdit, Tx};
 
-use super::{Call, NAME, Opened, Page, RENAME, SAVE, opened, opened_mut, rules, send};
+use super::{AboutFace, Call, NAME, Opened, Page, RENAME, SAVE, opened, opened_mut, rules, send};
 use crate::dialog::avatar_picker::{self as shared, Actions, Artwork, Keys, fill, random_result};
 use crate::state::Which;
+use crate::ui::setup_offer::OfferedLine;
 use crate::{
     creatures::{AVATAR_KINDS, Drawn, PickerSize, avatar_kind},
     state::App,
@@ -52,6 +53,12 @@ struct PickerArt {
     old_fingerprint: Option<String>,
     art: Artwork,
     scene: bool,
+}
+
+pub(super) struct EditNotes {
+    name: Option<OfferedLine>,
+    avatar: Option<OfferedLine>,
+    name_saved: bool,
 }
 
 struct Saved {
@@ -297,6 +304,7 @@ fn save(s: &mut App, tx: &mut Tx, drawn: Option<&DrawnEdit>) {
     ) else {
         return;
     };
+    let notes = draw::notes(s, &held.edit.text, edit);
     if !s.allows(SAVE, &write.operation(), tx) {
         return;
     }
@@ -306,6 +314,8 @@ fn save(s: &mut App, tx: &mut Tx, drawn: Option<&DrawnEdit>) {
     if let Page::Identity(edit) = &mut held.page {
         edit.start(&held.edit.text, &write);
     }
+    let which = s.windows.id_of(tx.window_key());
+    super::start_about_feedback(s, which, AboutFace::Identity(notes), tx);
     send(s, Call::Identity(Box::new(write)), tx);
 }
 

@@ -669,19 +669,16 @@ mod tests {
             [
                 (
                     "Keep conversations on their account",
-                    "Best for long chats. New ones start where unused quota would expire first."
+                    "Best for long chats."
                 ),
                 (
                     "Keep conversations, spread new ones",
                     "Running chats stay. New ones go to the least busy sign-in."
                 ),
-                (
-                    "Spread every run",
-                    "Every run goes to the least busy sign-in. Long chats cost more quota this way."
-                ),
+                ("Spread every run", "Long chats cost more quota this way."),
                 (
                     "Fixed order",
-                    "Uses the first sign-in until it is full, then the next."
+                    "Uses the first sign-in until it’s full, then the next."
                 )
             ]
         );
@@ -1028,7 +1025,7 @@ mod tests {
         assert_eq!(first.title, "Only when no plan can");
         assert_eq!(
             first.about,
-            "A key you pay by use takes a job only when none of your plans can do it."
+            "Costs money only when none of your plans can do the job."
         );
         assert!(first.chosen && !card.tiles[1].chosen);
         assert_eq!(
@@ -1040,7 +1037,7 @@ mod tests {
         assert_eq!(second.title, "Whenever it’s cheaper");
         assert_eq!(
             second.about,
-            "A key you pay by use takes a job when it costs less than your plans, even if a plan could do it."
+            "Can cost money even when a plan could do the job."
         );
         assert_eq!(
             body(&second.change),

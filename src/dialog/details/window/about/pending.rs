@@ -2,6 +2,7 @@ use alfonso_core::panes::details_dialog::PendingPersona;
 use rune::text::Span;
 use rune::{El, Tx, row, text};
 
+use super::super::super::draw::feedback_action;
 use super::super::cards::fact_of;
 use super::{Opened, button, glyph, icons, pending_persona, title, under};
 use crate::dialog::Weight;
@@ -45,16 +46,13 @@ pub(super) fn question(
             pending_persona::cancel(s, tx);
         },
     );
-    let use_now = button(
+    let use_now = feedback_action(
         s,
         pending_persona::CONFIRM,
-        if sending {
-            "Changing…"
-        } else {
-            waiting.confirm()
-        },
+        (waiting.confirm(), "Changing…"),
         Weight::Primary,
         !sending,
+        opened.pending_persona.feedback(),
         move |s, tx| pending_persona::confirm(s, &question, tx),
     );
     let actions = row()

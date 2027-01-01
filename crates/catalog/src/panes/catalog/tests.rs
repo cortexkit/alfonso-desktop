@@ -38,15 +38,21 @@ fn names<'a>(shown: &[&'a Package]) -> Vec<&'a str> {
 #[test]
 fn every_warning_of_the_open_directory_says_that_reads_run_without_asking() {
     let rule = "Tools that the server marks as read-only run without asking. Your settings decide whether the others ask you first.";
-    for (said, before) in [
-        (MORE_NOTE, "Services CortexKit hasn\u{2019}t reviewed."),
-        (
-            DIRECTORY_WARNING,
-            "Not reviewed by CortexKit. Its listing comes from the open MCP directory.",
-        ),
-    ] {
-        assert_eq!(said, format!("{before} {rule}"));
-    }
+    assert_eq!(
+        MORE_NOTE,
+        "CortexKit hasn’t reviewed these. Some of their tools run without asking."
+    );
+    assert_eq!(
+        MORE_DETAILS,
+        [
+            "The server itself marks tools as read-only, and those run without asking.",
+            "For the others, your settings decide whether you’re asked first.",
+        ]
+    );
+    assert_eq!(
+        DIRECTORY_WARNING,
+        format!("Not reviewed by CortexKit. Its listing comes from the open MCP directory. {rule}")
+    );
     // A row leaves the rule to the note above the list, and promises nothing.
     assert_eq!(NOT_REVIEWED, "Not reviewed.");
 }

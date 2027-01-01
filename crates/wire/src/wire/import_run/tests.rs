@@ -62,10 +62,51 @@ fn is_refusal(reply: &Value) -> bool {
     reply.get("code").is_some()
 }
 
+#[test]
+fn import_model_retry_reads_the_recorded_status_acceptance_and_refusal() {
+    let status: Value =
+        serde_json::from_str(fixture!("import-run-app-v1/status-model-not-usable.json")).unwrap();
+    let run = status_reply(live(&status["replies"][0])).unwrap();
+    assert_eq!(run.rows.len(), 2);
+    let row = &run.rows[1];
+    let stop = row.stopped.as_ref().unwrap();
+    assert!(stop.retry_model);
+    assert_eq!(stop.retryable, Some(true));
+    assert_eq!(
+        stop.detail.as_ref().unwrap().model,
+        Some(RetryModel {
+            provider: "anthropic".into(),
+            model: "claude".into(),
+            variant: Some("fast".into()),
+        })
+    );
+
+    let accepted: Value =
+        serde_json::from_str(fixture!("import-run-app-v1/retry-model-accepted.json")).unwrap();
+    let picked = RetryModel {
+        provider: "openai".into(),
+        model: "gpt-5".into(),
+        variant: Some("low".into()),
+    };
+    let request = retry(&run.import_id, &row.row_id, None, None, Some(&picked));
+    assert_eq!(request.params(), &accepted["request"]["params"]);
+    let retried = retry_reply(live(&accepted["replies"][0])).unwrap();
+    assert_eq!(retried.row_id, row.row_id);
+    assert_eq!(retried.state, RowState::Pending);
+    assert!(retried.stopped.is_none());
+
+    let refused: Value =
+        serde_json::from_str(fixture!("import-run-app-v1/retry-model-not-allowed.json")).unwrap();
+    assert_eq!(request.params(), &refused["request"]["params"]);
+    let failure = retry_reply(refusal(&refused["replies"][0])).unwrap_err();
+    assert!(!failure.may_go_on());
+    assert!(matches!(failure, RetryFailure::Refused { code, .. } if code == "model_not_allowed"));
+}
+
 /// The set is its producer's bytes: `SHA256SUMS` lists every file but
 /// itself and this app's provenance note, and each one matches.
 #[test]
-fn the_pinned_samples_are_the_producers_bytes() {
+fn import_run_pinned_samples_are_the_producers_bytes() {
     let sums = String::from_utf8(bytes("SHA256SUMS")).unwrap();
     let mut listed = BTreeSet::new();
     for line in sums.lines() {
@@ -79,10 +120,10 @@ fn the_pinned_samples_are_the_producers_bytes() {
         .filter(|name| !matches!(name.as_str(), "SHA256SUMS" | "PROVENANCE.md"))
         .collect();
     assert_eq!(held, listed);
-    assert_eq!(listed.len(), 79, "78 samples and the README");
+    assert_eq!(listed.len(), 82, "81 samples and the README");
     assert_eq!(
         hex::encode(Sha256::digest(bytes("SHA256SUMS"))),
-        "454ee315d21900cda87f347c8958bf22d8193cb328719dd1b85747cace0c6c23",
+        "717058dd7c1f0bce857a72356a74e353eedb49ecf80c1a6d880529ac5f902b30",
         "the SHA256SUMS PROVENANCE.md names"
     );
 }
@@ -92,9 +133,9 @@ fn the_pinned_samples_are_the_producers_bytes() {
 /// module's error with its code and sentence, each watch frame bare. No run,
 /// row or step is passed over as unreadable.
 #[test]
-fn every_pinned_sample_decodes() {
+fn import_run_every_pinned_sample_decodes() {
     let all = samples();
-    assert_eq!(all.len(), 78, "the pinned set has 78 samples");
+    assert_eq!(all.len(), 81, "the pinned set has 81 samples");
     let steps = |row: &Value| row["steps"].as_array().map_or(0, Vec::len);
     let whole = |name: &str, run: &Run, sent: &Value| {
         let rows = sent["rows"].as_array().unwrap();
@@ -503,7 +544,7 @@ fn try_again_names_its_row_and_any_replacements() {
         let params = &recorded["request"]["params"];
         let import = params["importId"].as_str().unwrap();
         let row = params["rowId"].as_str().unwrap();
-        let request = retry(import, row, name, tag);
+        let request = retry(import, row, name, tag, None);
         let mut wanted = recorded["request"].clone();
         wanted.sort_all_objects();
         assert_eq!(
@@ -520,7 +561,7 @@ fn try_again_names_its_row_and_any_replacements() {
         assert_eq!(answered.tag.as_deref(), Some(new_tag), "{fixture}");
     }
     assert_eq!(
-        retry("run", "row", None, None).params(),
+        retry("run", "row", None, None, None).params(),
         &json!({"importId": "run", "rowId": "row"})
     );
     assert_eq!(

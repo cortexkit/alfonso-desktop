@@ -176,6 +176,92 @@ enum Edit {
     Ability,
 }
 
+#[test]
+fn waiting_controls_skills_check_read() {
+    observe_check_read(Tab::Skills, Edit::Skill);
+}
+
+#[test]
+fn waiting_controls_tools_check_read() {
+    observe_check_read(Tab::Tools, Edit::Tool);
+}
+
+#[test]
+fn waiting_controls_tools_save() {
+    use crate::test_support::waiting::observe;
+
+    for lost in [false, true] {
+        let mut page = Page::open();
+        page.edit(Edit::Tool);
+        if lost {
+            page.service.borrow_mut().answers.push_back(Answered::Lost);
+        }
+        let release = hold_configuration(&mut page.rt, Op::CoreAgentConfigure);
+        page.rt.update(|_, tx| crate::ui::focus(tx, SAVE));
+        settle(&mut page.rt, 3);
+        let calls = page.calls.clone();
+        let seen = observe(
+            &mut page.rt,
+            SAVE,
+            |_| sent(&calls, Op::CoreAgentConfigure).len() == 1,
+            release,
+            |rt| {
+                if lost {
+                    note(rt).is_some_and(|words| words.contains("may have been saved"))
+                } else {
+                    page_done(rt)
+                }
+            },
+        );
+        let moved = seen.while_waiting();
+        assert!(moved.is_empty(), "lost={lost}: {moved:?}");
+        assert!(
+            seen.waits_with_focus(),
+            "lost={lost}: {:?}",
+            seen.focus_problem()
+        );
+        assert_eq!(page.writes(), ["agent.configure"]);
+    }
+}
+
+fn observe_check_read(tab: Tab, edit: Edit) {
+    use crate::test_support::waiting::observe;
+
+    let mut page = Page::open();
+    show_tab(&mut page.rt, tab);
+    page.edit(edit);
+    page.service.borrow_mut().down = true;
+    let agent = page.agent.clone();
+    page.rt.update(|s, _| Page::hint(s, &agent));
+    page.until("the read’s refusal", Page::failed);
+    let reads = page.reads();
+    page.service.borrow_mut().down = false;
+    let release = hold_configuration(&mut page.rt, Op::CoreAgentConfiguration);
+    page.rt.update(|_, tx| crate::ui::focus(tx, CHECK_READ));
+    settle(&mut page.rt, 3);
+    let calls = page.calls.clone();
+    let seen = observe(
+        &mut page.rt,
+        CHECK_READ,
+        |_| sent(&calls, Op::CoreAgentConfiguration).len() == reads + 1,
+        release,
+        |rt| element(rt, |e| e.key.as_deref() == Some(SAVE) && !e.disabled).is_some(),
+    );
+    let moved = seen.while_waiting();
+    assert!(moved.is_empty(), "{tab:?}: {moved:?}");
+    assert!(
+        seen.waits_with_focus(),
+        "{tab:?}: {:?}",
+        seen.focus_problem()
+    );
+    assert_eq!(
+        seen.first_and_last_waiting_labels(),
+        (Some("Check again"), Some("Checking…"))
+    );
+    assert_eq!(page.reads(), reads + 1);
+    assert!(page.writes().is_empty());
+}
+
 impl Page {
     pub(super) fn open() -> Self {
         let (mut rt, agent, calls) = crate::dialog::details::tests::window();

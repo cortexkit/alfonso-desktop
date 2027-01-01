@@ -128,6 +128,7 @@ expected_reach! {
         CoreSessionList,
         CoreSessionWatch,
         CoreSessionDelete,
+        CoreSessionRename,
         CoreSessionSetModel,
         CoreSessionModelChangeCosts,
         CoreSessionPersonas,

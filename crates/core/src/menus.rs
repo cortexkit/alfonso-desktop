@@ -22,6 +22,27 @@ pub enum Row<A> {
     Separator,
 }
 
+/// Commands on a quick session's sidebar row. Opening its delete sheet
+/// doesn't open the session or send the request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QuickSessionAction {
+    Open,
+    Rename,
+    AutomaticName,
+    Delete,
+}
+
+pub fn quick_session(
+    can_rename: bool,
+    named: bool,
+) -> impl Iterator<Item = Row<QuickSessionAction>> {
+    [Row::Command(QuickSessionAction::Open)]
+        .into_iter()
+        .chain(can_rename.then_some(Row::Command(QuickSessionAction::Rename)))
+        .chain((can_rename && named).then_some(Row::Command(QuickSessionAction::AutomaticName)))
+        .chain([Row::Separator, Row::Command(QuickSessionAction::Delete)])
+}
+
 /// The entry that copies the selected words, in every menu that has it.
 pub const COPY: &str = "Copy";
 pub const COPY_PAIRING_ID: &str = "Copy pairing id";

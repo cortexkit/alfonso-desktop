@@ -38,7 +38,7 @@ pub use press::{
 };
 #[path = "safety_review.rs"]
 mod review;
-pub use review::{Review, ReviewField};
+pub use review::{RefusedPart, Review, ReviewField};
 
 /* ---------------------------------------------------------------- words */
 
@@ -63,6 +63,14 @@ pub const CLOSEST: &str = "Closest to yours";
 pub const THE_DEFAULT: &str = "The default";
 pub const LOOSER: &str = "Looser";
 pub const NEVER_CHANGES: &str = "What never changes, at any level";
+pub const STAYS_AS_IT_IS: &str = "STAYS AS IT IS";
+/// The same for a screen reader, which would spell capitals out.
+pub const STAYS_SPOKEN: &str = "Stays as it is";
+
+pub fn nothing_can_change(level: SafetyLevel) -> String {
+    format!("Nothing can be changed to {} right now.", level.name())
+}
+
 /// Why Undo did nothing: another setting changed since the level, which
 /// Undo would take back too.
 pub const UNDO_GONE: &str = "Undo is no longer available: another setting changed since.";
@@ -364,6 +372,12 @@ pub fn module_name(state: &SettingsState, names: &ModuleNames, entry: &Entry) ->
             })
             .unwrap_or_else(|| module_own_name(&entry.module_id)),
     }
+}
+
+pub fn refused_part_name(state: &SettingsState, names: &ModuleNames, part: &RefusedPart) -> String {
+    part.display_name
+        .clone()
+        .unwrap_or_else(|| super::file_change::module_name(state, names, &part.module_id))
 }
 
 /// `entries` by module, in the order the reply first names each module.

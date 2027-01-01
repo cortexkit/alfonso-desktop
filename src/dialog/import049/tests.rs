@@ -25,6 +25,8 @@ mod model;
 mod persona_catalog;
 mod places;
 mod programs;
+mod reconnect;
+mod retry_model_offer;
 mod setup_offer;
 mod walk;
 
@@ -295,7 +297,13 @@ fn resume_never_offers_a_retry_from_a_stale_list_alone() {
         assert_eq!(stage(&rt.state), Some(expected));
         assert_eq!(sent_of(&sent, Op::CoreImportStatus).len(), 1);
         assert!(rect_of(&rt, &row_button_key("r-hook")).is_none());
-        rt.update(|s, tx| retry(s, "r-hook", tx));
+        rt.update(|s, tx| {
+            if let Some(press) =
+                opened(s, tx.window_key()).and_then(|sheet| retry_model::press(s, sheet, "r-hook"))
+            {
+                press.send(s, tx);
+            }
+        });
         settle(&mut rt, 3);
         assert!(sent_of(&sent, Op::CoreImportStart).is_empty());
         assert!(sent_of(&sent, Op::CoreImportRetry).is_empty());
@@ -1506,7 +1514,7 @@ fn the_run_names_each_supervisor_by_id_and_stops_a_hire_whose_head_was_retired()
     says(
         &mut rt,
         "r-ledger",
-        "Ledger, Reports to Ada, Bringing its Magic Context history",
+        "Ledger, Reports to Ada, Bringing its Legacy Magic Context history",
     );
     says(&mut rt, "r-load", "Load, Reports to Ada, Waits its turn");
     says(
@@ -1539,7 +1547,7 @@ fn the_run_names_each_supervisor_by_id_and_stops_a_hire_whose_head_was_retired()
     says(
         &mut rt,
         "r-ledger",
-        "Ledger, Reports to Bea, Bringing its Magic Context history",
+        "Ledger, Reports to Bea, Bringing its Legacy Magic Context history",
     );
     says(&mut rt, "r-hook", "Hook, Hire, Checking the chat");
     says(

@@ -243,10 +243,7 @@ pub(crate) fn fonso_row(s: &InWindow, agent: &str) -> Option<El> {
 pub(crate) fn quick_row(s: &InWindow) -> Option<El> {
     let visit = area::visit(s, s.id())?;
     let link = models::link(s, &visit.shown)?;
-    let asked = Asked {
-        shown: visit.shown.clone(),
-        at: visit.at(),
-    };
+    let asked = Asked::visit(visit.shown.clone(), visit.at());
     pending_row(s, For::Quick { asked, link })
 }
 

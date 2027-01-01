@@ -30,6 +30,8 @@ pub(crate) struct Sheet<'a> {
     pub(crate) purpose: String,
     /// Whether what the browser shows still stands.
     pub(crate) current: bool,
+    /// Why the open folder must not be used, even after it was listed.
+    pub(crate) refusal: Option<&'static str>,
 }
 
 /// The dialog's buttons: their keys, and what each does.
@@ -96,6 +98,7 @@ pub(crate) fn frame<H: Host>(s: &InWindow, sheet: Sheet<'_>, buttons: Buttons) -
         computer,
         purpose,
         current,
+        refusal,
     } = sheet;
     let title = browse_title(computer);
     let mut head = Head::new(s, title.clone());
@@ -114,7 +117,11 @@ pub(crate) fn frame<H: Host>(s: &InWindow, sheet: Sheet<'_>, buttons: Buttons) -
     foot.actions.push(action(
         s,
         buttons.choose,
-        CHOOSE_THIS,
+        if refusal.is_some() {
+            "Choose another…"
+        } else {
+            CHOOSE_THIS
+        },
         Weight::Primary,
         current && browser.complete().is_some(),
     ));
@@ -157,7 +164,13 @@ pub(crate) fn frame<H: Host>(s: &InWindow, sheet: Sheet<'_>, buttons: Buttons) -
         .child(rule(s))
         .child(list::<H>(s, &seen, computer, &status, &again))
         .child(rule(s))
-        .children(folder_lines::<H>(s, browser, computer, &status, &again));
+        .children(folder_lines::<H>(s, browser, computer, &status, &again))
+        .children(refusal.map(|words| {
+            rune::text(words)
+                .color(p.danger)
+                .wrap_anywhere()
+                .role("status")
+        }));
     Frame {
         width: WIDTH,
         label: title,

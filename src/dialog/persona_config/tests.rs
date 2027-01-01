@@ -22,6 +22,27 @@ mod served_by;
 mod skills;
 mod tabs;
 
+fn hold_configuration(
+    rt: &mut Runtime<App>,
+    op: alfonso_core::wire::Op,
+) -> impl FnOnce(&mut Runtime<App>) + use<> {
+    rt.update(|s, _| s.data.agent_dialogs.held_configuration_replies = Some((op, Vec::new())));
+    move |rt| {
+        rt.update(|s, _| {
+            let (_, replies) = s
+                .data
+                .agent_dialogs
+                .held_configuration_replies
+                .take()
+                .unwrap();
+            assert_eq!(replies.len(), 1, "one held reply for {op:?}");
+            for reply in replies {
+                reply(&mut s.data);
+            }
+        });
+    }
+}
+
 /// What the page says when the change is refused because the Fonso is moving.
 /// The sample window has read no fleet, so its Fonso has no name here.
 const MOVING: &str = "This Fonso is moving to another computer. Try again in a moment.";
@@ -162,6 +183,11 @@ fn the_tools_page_stands_on_the_one_read_of_the_opening() {
     assert_eq!(shown_tab(&rt), Tab::Tools);
     assert!(text(&rt, "15 capabilities"));
     assert!(text(&rt, &rules::tools_about(&name).words));
+    press(&mut rt, "persona-config-tools-about-sign");
+    let details = rules::tools_about(&name).details;
+    wait_for(&mut rt, "the tools explanation", |rt| {
+        details.iter().all(|words| text(rt, words))
+    });
 }
 
 #[test]

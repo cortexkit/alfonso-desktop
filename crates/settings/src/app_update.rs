@@ -332,7 +332,10 @@ pub enum Placement {
 /// code the app doesn't know says only what holds for every failure.
 fn why(code: &str) -> &'static str {
     match code {
-        "download_changed" => "Its download was damaged and has been deleted.",
+        // The file is damaged, or the list that named it isn’t there any more.
+        "download_changed" => {
+            "Its download no longer matches the list of updates and has been deleted."
+        }
         "withdrawn" => "It\u{2019}s no longer offered.",
         "not_managed" => "This Alfonso wasn\u{2019}t installed by CortexKit\u{2019}s setup.",
         _ => "The version you have wasn\u{2019}t changed.",
@@ -730,7 +733,7 @@ mod tests {
             ),
             (
                 "download_changed",
-                "Its download was damaged and has been deleted.",
+                "Its download no longer matches the list of updates and has been deleted.",
             ),
             ("withdrawn", "It\u{2019}s no longer offered."),
             (

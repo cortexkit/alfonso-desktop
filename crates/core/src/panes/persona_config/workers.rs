@@ -7,7 +7,8 @@ use crate::wire::cloud_catalog::browse::short_name;
 use crate::wire::worker_roles::{Contract, MASONS, PANELISTS, Role, SIDEKICKS, Source, State};
 
 pub const WORKERS: &str = "Workers it starts";
-pub const WORKERS_ABOUT: &str = "The role for each kind of worker comes from the persona, this computer\u{2019}s choice in the Catalog, or the built-in role, in that order.";
+pub const WORKERS_ABOUT: &str =
+    "The persona decides first, then this computer’s Catalog, then the built-in role.";
 /// What a row says while its role isn't known: before the read answers,
 /// while Prefrontal hasn't read the picks itself, or for an Alfonso read
 /// from another computer, which this computer's Prefrontal can't answer for.

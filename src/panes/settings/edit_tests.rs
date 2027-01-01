@@ -483,6 +483,58 @@ fn settings_invalid_text_blocks_review_after_leaving_the_field_and_fix_jumps_bac
     });
 }
 
+pub(super) fn observe_module_settings() -> [crate::test_support::waiting::Observation; 2] {
+    let mut rt = ready(sample::READER);
+    let field = value(&rt, "/limit");
+    type_over(&mut rt, &field, "5");
+    let review_id = |rt: &Runtime<App>| {
+        calls(rt).iter().find_map(|call| match call {
+            Request::LevelPlan { id, .. } => Some(id.clone()),
+            _ => None,
+        })
+    };
+    let apply = crate::dialog::settings_review::APPLY;
+    let review = crate::test_support::waiting::observe(
+        &mut rt,
+        review::REVIEW,
+        |rt| review_id(rt).is_some(),
+        |rt| {
+            let id = review_id(rt).unwrap();
+            rt.update(|s, _| {
+                take_level_plan(
+                    &mut s.data,
+                    &id,
+                    plan_rules::PlanAnswer::Plan(sample::limit_plan(5)),
+                )
+            });
+        },
+        |rt| rect_of(rt, apply).is_some(),
+    );
+
+    rt.update(|s, tx| {
+        *s.windows.first_mut().gate = Gate::settled(crate::gate::now(s));
+        crate::ui::focus(tx, apply);
+    });
+    settle(&mut rt, 2);
+    let apply_id = |rt: &Runtime<App>| {
+        calls(rt).iter().find_map(|call| match call {
+            Request::LevelApply { id, .. } => Some(id.clone()),
+            _ => None,
+        })
+    };
+    let seen = crate::test_support::waiting::observe(
+        &mut rt,
+        apply,
+        |rt| apply_id(rt).is_some(),
+        |rt| {
+            let id = apply_id(rt).unwrap();
+            rt.update(|s, _| take_level_apply(&mut s.data, &id, plan_rules::ApplyAnswer::Applied));
+        },
+        |rt| action_at(rt, "/limit").is_none(),
+    );
+    [review, seen]
+}
+
 #[test]
 fn settings_review_and_apply_stay_keyed_and_apply_obeys_the_gate() {
     let mut rt = ready(sample::READER);

@@ -39,7 +39,7 @@ pub(super) fn draw(
 ) -> El {
     let p = &s.palette;
     let draft = &editor.change.draft;
-    let add = (draft.missing().next().is_some() && enabled).then(|| {
+    let add = draft.missing().next().is_some().then(|| {
         let open = s
             .window()
             .menu
@@ -49,7 +49,11 @@ pub(super) fn draw(
             .key(ADD)
             .shrink_by(0.)
             .tab_index(BODY_TAB);
-        menu::trigger(crate::ui::pressable(button, open_menu), open)
+        if enabled {
+            menu::trigger(crate::ui::pressable(button, open_menu), open)
+        } else {
+            action::dim_waiting(button)
+        }
     });
     let says = row()
         .w_full()

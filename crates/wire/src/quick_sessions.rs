@@ -16,8 +16,8 @@ mod personas;
 pub use first_message::{
     CheckBlock, DeleteBlock, DeleteOutcome, DeletePress, DeleteState, DeleteTicket, FolderSnapshot,
     ModelBlock, ModelRead, ModelSnapshot, ModelState, ModelTicket, OpenBlock, OpenDraft,
-    OpenDraftId, OpenPicks, OpenPlace, OpenPress, OpenSnapshots, OpenState, OpenTicket,
-    VersionNotice,
+    OpenDraftId, OpenPicks, OpenPlace, OpenPress, OpenSnapshots, OpenState, OpenTicket, Rename,
+    RenameFailure, RenameState, RenameTicket, VersionNotice,
 };
 pub use list::{
     ConsumerId, ListDemand, ListFault, ListPurpose, PageReport, PageTicket, RailLabel, RailRow,

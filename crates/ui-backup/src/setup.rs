@@ -79,6 +79,11 @@ impl<'a> About<'a> {
             &rules::labelled(self.standing.setup()?, &s.data.machines()),
             rules::Known {
                 prompt: s.data.operator_prompt(),
+                local_key: if self.computer.is_none() {
+                    super::recovery::local_key(s)
+                } else {
+                    Default::default()
+                },
                 ..self.standing.known_at(alfonso_desktop::gate::now(s))
             },
             self.computer.is_none(),
@@ -140,6 +145,11 @@ pub(super) fn local_card(s: &InWindow, pane: u64) -> Option<El> {
             .children((!controls.is_empty()).then(|| row().gap(S8).children(controls)))
             .children((!copied).then(|| about.line(s)).flatten())
             .children(recovery_note(s, &face))
+            .children(
+                (!matches!(face.body, Body::Enrollment(_)))
+                    .then(|| super::recovery::setup_warning(s, pane))
+                    .flatten(),
+            )
             .children(disclosure(s, &face, false, about)),
     )
 }
@@ -163,10 +173,15 @@ pub(super) fn enrollment(s: &App) -> Option<Card> {
     rules::enrollment(held.overview.as_ref()?.setup.as_ref()?, has_backups(s))
 }
 
+/// The setup that is still open on this computer. What stands before the
+/// first backup waits until the restore points have said that there is none:
+/// by an empty list, or because this computer isn't in a backup yet.
 pub(super) fn local_setup(s: &App) -> Option<&wire::setup::Setup> {
-    s.data.backup.setup.unfinished().filter(|setup| {
-        !setup.state.before_the_first() || (!has_backups(s) && s.data.backup.points.is_some())
-    })
+    let held = &s.data.backup;
+    let none_yet = !has_backups(s) && (held.points.is_some() || held.not_in_backup);
+    held.setup
+        .unfinished()
+        .filter(|setup| !setup.state.before_the_first() || none_yet)
 }
 
 /// What a computer's row in the Computers card has about turning on backup.
@@ -381,7 +396,24 @@ fn body(s: &InWindow, face: &Card, dialog: bool, about: About) -> El {
     let section = || col().w_full().min_w(0.).gap(S8);
     let heading = |words: &str| text(words).font(TITLE).color(p.ink).role("heading").wrap();
     let state = match &face.body {
-        Body::Enrollment(words) => return line(*words, p.ink_2),
+        Body::Enrollment(words) => {
+            if *words != rules::NEEDS_ACCOUNT {
+                return line(*words, p.ink_2);
+            }
+            let info = alfonso_desktop::ui::more_info::Info {
+                id: "backup-enrollment-about".into(),
+                label: "About cloud backup",
+                paragraphs: vec![rules::ENROLLMENT_DETAILS.into()],
+            };
+            let summary = text(*words)
+                .font(BODY)
+                .color(p.ink_2)
+                .min_w(0.)
+                .shrink()
+                .wrap()
+                .key(info.line_key());
+            return info.summary(s, row().min_w(0.).child(summary), 18.);
+        }
         Body::Storage { note } => section()
             .child(
                 col()
@@ -439,11 +471,29 @@ fn body(s: &InWindow, face: &Card, dialog: bool, about: About) -> El {
         Body::Message(words, tone) => message(s, words, *tone),
         Body::Copied(copied) => return copied_card(s, face, copied, dialog, about),
     };
+    let info = alfonso_desktop::ui::more_info::Info {
+        id: format!("backup-setup-{}-about", about.computer.unwrap_or("here")),
+        label: "About Backup & Restore",
+        paragraphs: rules::INTRO_DETAILS
+            .iter()
+            .map(|words| (*words).to_owned())
+            .collect(),
+    };
+    let summary = text(rules::INTRO[0])
+        .font(BODY)
+        .color(p.ink_2)
+        .min_w(0.)
+        .shrink()
+        .wrap()
+        .key(info.line_key());
+    let intro = section()
+        .child(info.summary(s, row().min_w(0.).child(summary), 18.))
+        .child(line(rules::INTRO[1], p.ink_2));
     col()
         .w_full()
         .min_w(0.)
         .gap(S12)
-        .child(section().children(rules::INTRO.map(|words| line(words, p.ink_2))))
+        .child(intro)
         .children(
             (!matches!(face.body, Body::Storage { .. }))
                 .then(|| el().w_full().h(1.).fill(p.rule).a11y_hidden()),

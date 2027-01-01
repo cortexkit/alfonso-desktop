@@ -164,6 +164,75 @@ fn local_window() -> Runtime<App> {
     rt
 }
 
+#[test]
+fn waiting_controls_keep_the_secrets_retry_in_place() {
+    use crate::test_support::waiting::observe;
+    use alfonso_core::wire::secrets::Failure;
+    const KEY: &str = "secrets-retry";
+    for (failure, make_window) in [
+        ("secret.home", place as fn((f32, f32)) -> Runtime<App>),
+        ("secret.list", |_| local_window()),
+    ] {
+        let mut rt = make_window((1250., 960.));
+        if failure == "secret.home" {
+            let secrets = labelled(&rt, "Secrets").unwrap();
+            click(&mut rt, secrets);
+            wait(&mut rt, "the Secrets subtab opened", |rt| {
+                rt.state.panes.sign_ins.secrets.selected
+            });
+            rt.update(driver::refresh);
+            let (purpose, _) = REQUESTS.with_borrow_mut(|calls| calls.pop().unwrap());
+            rt.update(|s, tx| driver::receive(s, purpose, Err(Failure::Unanswered), tx));
+        } else {
+            rt.update(|s, tx| driver::receive(s, Purpose::List, Err(Failure::Unanswered), tx));
+        }
+        wait(&mut rt, "the refusal's retry button", |rt| {
+            rect_of(rt, KEY).is_some()
+        });
+        settle(&mut rt, 3);
+        let before = rect_of(&rt, KEY);
+        let seen = observe(
+            &mut rt,
+            KEY,
+            |_| {
+                REQUESTS.with_borrow(|calls| {
+                    calls.iter().any(|(call, _)| matches!(call, Purpose::Home))
+                })
+            },
+            |rt| {
+                reply(rt, "secret.home", HOME);
+                settle(rt, 3);
+                assert_eq!(
+                    rect_of(rt, KEY),
+                    before,
+                    "home is known but the list has not answered"
+                );
+                let retry = rt
+                    .elements()
+                    .into_iter()
+                    .find(|e| e.key.as_deref() == Some(KEY))
+                    .unwrap();
+                assert!(
+                    retry.disabled && retry.focused,
+                    "home alone does not finish the retry"
+                );
+                reply(rt, "secret.list", LIST);
+            },
+            |rt| rect_of(rt, KEY).is_none() && has_words(rt, "desktop-key"),
+        );
+        assert!(
+            seen.while_waiting().is_empty(),
+            "{failure}: {:?}",
+            seen.while_waiting()
+        );
+        assert!(
+            seen.waits_with_focus(),
+            "{failure}: {:?}",
+            seen.focus_problem()
+        );
+    }
+}
+
 fn assert_face_before(rt: &Runtime<App>, key: &str, name: &str) {
     let face = rect_of(rt, key).unwrap_or_else(|| panic!("missing avatar {key}"));
     let words = rt
@@ -172,7 +241,9 @@ fn assert_face_before(rt: &Runtime<App>, key: &str, name: &str) {
         .find(|element| !element.exiting && element.text.as_deref() == Some(name))
         .unwrap_or_else(|| panic!("missing holder {name}"));
     assert!(face[0] + face[2] <= words.rect[0]);
-    assert!(((face[1] + face[3] / 2.) - (words.rect[1] + words.rect[3] / 2.)).abs() < 1.);
+    // Under the name stands how long it lasts, and the face beside both.
+    let middle = face[1] + face[3] / 2.;
+    assert!((words.rect[1]..words.rect[1] + 2.5 * words.rect[3]).contains(&middle));
 }
 
 #[test]
@@ -934,6 +1005,90 @@ fn secrets_window_revoke_needs_the_question_and_a_second_press() {
     wait(&mut rt, "the revoke reply appears", |rt| {
         has_words(rt, "Revoked. The Fonso has to ask again.")
     });
+}
+
+#[test]
+fn waiting_controls_saved_secret_delete_preview() {
+    use crate::test_support::waiting::observe;
+
+    let mut rt = local_window();
+    press(&mut rt, "secrets-1-disclose-desktop-key");
+    let key = "secrets-delete";
+    rt.update(|_, tx| crate::ui::focus(tx, key));
+    settle(&mut rt, 3);
+    let seen = observe(
+        &mut rt,
+        key,
+        |_| {
+            REQUESTS
+                .with_borrow(|calls| calls.len() == 1 && calls[0].1["method"] == "secret.delete")
+        },
+        |rt| {
+            assert_eq!(
+                reply(rt, "secret.delete", DELETE_PREVIEW)["params"],
+                serde_json::json!({"name":"desktop-key"})
+            );
+        },
+        |rt| has_words(rt, "Delete desktop-key?"),
+    );
+    let moved = seen.while_waiting();
+    assert!(moved.is_empty(), "{moved:?}");
+    assert!(seen.waits_with_focus(), "{:?}", seen.focus_problem());
+    quiet("a delete statement alone must not send the commit");
+}
+
+#[test]
+fn waiting_controls_saved_secret_delete_confirmation() {
+    use crate::test_support::waiting::observe;
+
+    for lost in [false, true] {
+        let mut rt = local_window();
+        press(&mut rt, "secrets-1-disclose-desktop-key");
+        press(&mut rt, "secrets-delete");
+        reply(&mut rt, "secret.delete", DELETE_PREVIEW);
+        let key = draw::CONFIRM;
+        wait(&mut rt, "Delete asks first", |rt| {
+            has_words(rt, "Delete desktop-key?")
+        });
+        rt.update(|_, tx| crate::ui::focus(tx, key));
+        settle(&mut rt, 3);
+        let seen = observe(
+            &mut rt,
+            key,
+            |_| {
+                REQUESTS.with_borrow(|calls| {
+                    calls.len() == 1 && calls[0].1["method"] == "secret.delete"
+                })
+            },
+            |rt| {
+                if lost {
+                    unanswered::unanswered(rt, "secret.delete");
+                } else {
+                    let sent = reply(rt, "secret.delete", DELETED);
+                    assert!(sent["params"]["envelope_b64url"].is_string());
+                }
+                reply(rt, "secret.list", LIST);
+            },
+            |rt| {
+                has_words(
+                    rt,
+                    if lost {
+                        "Couldn’t tell whether desktop-key was deleted. Look at the list before trying again."
+                    } else {
+                        "Deleted desktop-key."
+                    },
+                )
+            },
+        );
+        let moved = seen.while_waiting();
+        assert!(moved.is_empty(), "lost={lost}: {moved:?}");
+        assert!(
+            seen.waits_with_focus(),
+            "lost={lost}: {:?}",
+            seen.focus_problem()
+        );
+        quiet("Delete can’t be replayed automatically");
+    }
 }
 
 #[test]

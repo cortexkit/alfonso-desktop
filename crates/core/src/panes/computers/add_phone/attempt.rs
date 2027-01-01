@@ -8,7 +8,7 @@
 
 use super::{Over, Reason, Unconfirmed};
 use crate::wire::computers::Inventory;
-use crate::wire::phone_code::{Notice, Purpose, Refusal, Reply, Write};
+use crate::wire::phone_code::{Notice, OpenRefusal, Purpose, Refusal, Reply, Write};
 
 /// How long the person has to type the words once a phone used the code.
 /// Connected Devices counts them from the scan, on this same computer.
@@ -37,12 +37,15 @@ pub enum Stage {
     Checking {
         name: Option<String>,
         until_ms: i64,
+        note: Option<String>,
+        already_paired: bool,
     },
     Added {
         name: Option<String>,
         unconfirmed: Option<Unconfirmed>,
     },
     Over(Over),
+    CannotOpen(OpenRefusal),
     /// The words were right, but Connected Devices didn't pair the phone and
     /// said `reason` for it. Its window is over: this code takes no more
     /// words.
@@ -56,7 +59,7 @@ impl Stage {
     fn ended(&self) -> bool {
         matches!(
             self,
-            Self::Added { .. } | Self::Over(_) | Self::NotPaired { .. }
+            Self::Added { .. } | Self::Over(_) | Self::CannotOpen(_) | Self::NotPaired { .. }
         )
     }
 
@@ -101,6 +104,8 @@ enum Sent {
 struct Session {
     purpose: Purpose,
     stage: Stage,
+    /// The page that sent a new open, kept in place while it waits.
+    making_from: Option<Stage>,
     window: Option<u64>,
     /// The fingerprint of the phone that used the code.
     phone: Option<String>,
@@ -126,10 +131,16 @@ impl Attempt {
     /// Starts an attempt in place of any before it, whose code stops working
     /// when the new one is made. Gives its number, which its answers carry.
     pub fn begin(&mut self, purpose: Purpose) -> u64 {
+        self.begin_from(purpose, false)
+    }
+
+    pub fn begin_from(&mut self, purpose: Purpose, keep_page: bool) -> u64 {
+        let making_from = self.session.take().filter(|_| keep_page).map(|s| s.stage);
         self.number += 1;
         self.session = Some(Session {
             purpose,
             stage: Stage::Making,
+            making_from,
             window: None,
             phone: None,
             already_paired: false,
@@ -161,6 +172,14 @@ impl Attempt {
 
     pub fn stage(&self) -> Option<&Stage> {
         self.session.as_ref().map(|session| &session.stage)
+    }
+
+    pub fn making_from(&self) -> Option<&Stage> {
+        self.session
+            .as_ref()
+            .filter(|s| matches!(s.stage, Stage::Making))?
+            .making_from
+            .as_ref()
     }
 
     /// Whether the words can be sent now.
@@ -201,6 +220,12 @@ impl Attempt {
     pub fn no_code(&mut self, number: u64) {
         if let Some(session) = self.current(number) {
             session.stage = Stage::Over(Over::NoCode);
+        }
+    }
+
+    pub fn open_refused(&mut self, number: u64, why: OpenRefusal) {
+        if let Some(session) = self.current(number) {
+            session.stage = Stage::CannotOpen(why);
         }
     }
 
@@ -272,11 +297,18 @@ impl Attempt {
     /// The words went.
     pub fn sent(&mut self) {
         if let Some(session) = &mut self.session
-            && let Stage::Words { name, until_ms, .. } = &mut session.stage
+            && let Stage::Words {
+                name,
+                until_ms,
+                note,
+                already_paired,
+            } = &mut session.stage
         {
             session.stage = Stage::Checking {
                 name: name.take(),
                 until_ms: *until_ms,
+                note: note.take(),
+                already_paired: *already_paired,
             };
             session.sent = Sent::Waiting;
         }
@@ -336,7 +368,7 @@ impl Attempt {
             // The window is over, or may be: the watch says how.
             return None;
         };
-        if let Stage::Checking { name, until_ms } = &mut session.stage {
+        if let Stage::Checking { name, until_ms, .. } = &mut session.stage {
             session.stage = Stage::Words {
                 name: name.take(),
                 until_ms: *until_ms,

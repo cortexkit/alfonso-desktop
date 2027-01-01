@@ -64,7 +64,7 @@ pub(crate) use paired::{
     changes_configuration, not_shared, plugin_place, plugins_at,
 };
 pub(crate) use signed::{HeldSave, SignedSave, grant_signed, prepare};
-pub(crate) use unconfirmed::{check_again, note_ended, read_waiting_again};
+pub(crate) use unconfirmed::{check_again, checking_withdrawal, note_ended, read_waiting_again};
 
 /// Why a read failed whose answer names no revision, or an older one than
 /// is already known: nothing can be saved over it. The same words as for an
@@ -1517,7 +1517,9 @@ fn read(s: &mut App, agent: String, serial: u64) {
     #[cfg(test)]
     if let Some(calls) = &mut s.data.agent_dialogs.calls {
         let result = wire::agent_configuration_reply(calls(request.op(), request.params().clone()));
-        apply(&mut s.data, &agent, serial, result);
+        configuration_answer_for_test(&mut s.data, request.op(), move |data| {
+            apply(data, &agent, serial, result)
+        });
         return;
     }
     let sent = read_bound(
@@ -1631,7 +1633,9 @@ fn read_abilities(s: &mut App, agent: String, at: AccessAt) {
                 let result =
                     abilities_wire::listing_reply(calls(request.op(), request.params().clone()));
                 let from = (AccessAt::Here, number);
-                apply_abilities(&mut s.data, &agent, from, result, checks);
+                configuration_answer_for_test(&mut s.data, request.op(), move |data| {
+                    apply_abilities(data, &agent, from, result, checks)
+                });
                 return;
             }
             read_bound(
@@ -2027,7 +2031,11 @@ pub(crate) fn save(
             answers.push(call.answer(sent, request.op()));
         }
         if let Some((serial, request, result)) = batch {
-            configure_answer(&mut s.data, &opening, agent, serial, request, result);
+            let agent = agent.to_owned();
+            let opening = opening.clone();
+            configuration_answer_for_test(&mut s.data, request.op(), move |data| {
+                configure_answer(data, &opening, &agent, serial, request, result)
+            });
         }
         for answer in answers {
             unconfirmed::answered(&mut s.data, agent, &opening, answer);
@@ -2114,6 +2122,21 @@ async fn send_here(
         ));
     }
     request.call(consumer).await
+}
+
+#[cfg(test)]
+fn configuration_answer_for_test(
+    data: &mut Data,
+    op: alfonso_core::wire::Op,
+    apply: impl FnOnce(&mut Data) + 'static,
+) {
+    if let Some((held, answers)) = &mut data.agent_dialogs.held_configuration_replies
+        && *held == op
+    {
+        answers.push(Box::new(apply));
+    } else {
+        apply(data);
+    }
 }
 
 /// Save for `agent`, which lives on another computer, still bound to what

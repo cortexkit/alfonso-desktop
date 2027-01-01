@@ -104,10 +104,68 @@ fn mail_producer_picker_rows_keep_separate_account_ids_and_fleet_ownership() {
         rows.rows[0].picker(MIRA, "Mira", "Birch").end.as_deref(),
         Some("Cedar")
     );
+    // Who has which address couldn't be read: the readable ones can be picked
+    // all the same, and the list doesn't say that it lacks any.
+    let rows = addresses(
+        decode(&apple("picker")).unwrap(),
+        None,
+        &NamesRead.computer(HERE),
+        &NamesRead,
+    );
+    assert!(rows.rows[0].selectable(MIRA) && !rows.rows[1].selectable(MIRA));
+    assert_eq!(rows.rows[0].owner, None);
+    assert_eq!(rows.incomplete_words(), None);
     let unavailable = decode::<wire::Addresses>(&apple("picker-incomplete"));
     assert!(
         matches!(unavailable, Err(wire::Error::Refused(error)) if error.code == wire::RefusalCode::SourceUnavailable)
     );
+}
+
+/// While Gmail gives no address to a Fonso, a Google account in Apple Mail
+/// doesn't send the person there.
+#[test]
+fn a_google_account_in_apple_mail_waits_while_gmail_does() {
+    let page = |value| {
+        let names = NamesRead;
+        let read = addresses(value, owners(json!([])), &names.computer(HERE), &names);
+        Read::Known(SourceRead {
+            addresses: read,
+            checks: vec![],
+        })
+    };
+    let gmail = |not_yet: bool| {
+        let row = json!({"address_id": "b".repeat(64), "address": "billing@example.com",
+            "account_name": "Mira", "can_assign": !not_yet,
+            "reason": not_yet.then_some("not_yet")});
+        decode(&json!({"result": {"source": "gmail", "addresses": [row]}})).unwrap()
+    };
+    let ends = |not_yet: bool| -> Vec<Option<String>> {
+        let sources = Sources {
+            gmail: page(gmail(not_yet)),
+            apple: page(decode(&apple("picker")).unwrap()),
+        };
+        let shown = sources.addresses();
+        let later = shown
+            .rows
+            .iter()
+            .filter(|row| row.availability == Availability::NotYet);
+        assert!(later.clone().all(|row| !row.selectable(MIRA)));
+        shown
+            .rows
+            .iter()
+            .map(|row| row.picker(MIRA, "Mira", "Birch").end)
+            .collect()
+    };
+    let has = |ends: &[Option<String>], text: &str| {
+        ends.iter()
+            .filter(|end| end.as_deref() == Some(text))
+            .count()
+    };
+    let (now, later) = (ends(false), ends(true));
+    assert_eq!(has(&now, "Use Gmail instead"), 1);
+    assert_eq!(has(&later, "Use Gmail instead"), 0);
+    assert_eq!(has(&later, "Comes with a later version"), 2);
+    assert_eq!(has(&later, "Birch"), has(&now, "Birch"));
 }
 
 /// Apple Mail can hold an account whose name and address it can't read. It
@@ -570,7 +628,7 @@ fn mail_registry_refusals_and_uncertain_commit_outcomes_use_page_words() {
         ("prepare-address-taken.json", "Cedar has this address now."),
         (
             "prepare-too-old.json",
-            "Update CortexKit on Birch to make this change.",
+            "Update CortexKit on Birch to make this change. If you no longer have it, remove it under Computers.",
         ),
         (
             "prepare-refused-direct.json",
@@ -594,7 +652,7 @@ fn mail_registry_refusals_and_uncertain_commit_outcomes_use_page_words() {
     }
     for (code, want) in [
         ("review_ended", "This review ended. Check the change again."),
-        ("not_verified", "You weren’t verified. Nothing changed."),
+        ("not_verified", "The change couldn’t be made."),
         ("too_many", "At most 32 addresses."),
         (
             "not_an_address",
@@ -628,6 +686,56 @@ fn mail_registry_refusals_and_uncertain_commit_outcomes_use_page_words() {
     assert_eq!(
         outcome(MIRA, Err(wire::Error::Unreadable), &NamesRead),
         Outcome::Unknown
+    );
+}
+
+#[test]
+fn mail_only_blames_verification_when_the_reply_names_a_decline_or_failed_check() {
+    for (cause, reason, expected) in [
+        (None, None, Refusal::Other),
+        (Some("operator_summary_invalid"), None, Refusal::Other),
+        (
+            Some("operator_presence_unavailable"),
+            Some("queue_wait"),
+            Refusal::Other,
+        ),
+        (
+            Some("operator_presence_unavailable"),
+            Some("timeout"),
+            Refusal::NotVerified,
+        ),
+        (
+            Some("operator_declined"),
+            Some("caller_cancelled"),
+            Refusal::Other,
+        ),
+        (
+            Some("operator_declined"),
+            Some("person"),
+            Refusal::NotVerified,
+        ),
+        (
+            Some("operator_confirmation_declined"),
+            None,
+            Refusal::NotVerified,
+        ),
+        (Some("a_new_cause"), None, Refusal::Other),
+    ] {
+        for reply in [
+            json!({"result":{"status":"not_done", "code":"not_verified", "cause":cause, "detail":{"reason":reason}}}),
+            json!({"error":{"code":"not_verified", "message":"Do not show this", "cause":cause, "detail":{"reason":reason}}}),
+        ] {
+            assert_eq!(
+                outcome(MIRA, decode(&reply), &NamesRead),
+                Outcome::NotDone(Some(expected.clone())),
+                "{reply}"
+            );
+        }
+    }
+    let reply = json!({"error":{"code":"operator_summary_invalid", "message":"Do not show this"}});
+    assert_eq!(
+        outcome(MIRA, decode(&reply), &NamesRead),
+        Outcome::NotDone(Some(Refusal::Other))
     );
 }
 

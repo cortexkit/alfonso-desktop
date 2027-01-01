@@ -68,8 +68,8 @@ pub fn recovery_move(s: &mut App) {
     );
 }
 
-/// Reads the overview once, after the move answered.
-pub(super) fn read_overview(s: &mut App) {
+/// Reads the overview once, after a move or a failed recovery-key check.
+pub fn read_overview(s: &mut App) {
     call(s, backup::overview(), |result| {
         Event::Reread(backup::answer(result, "overview"))
     });
@@ -110,9 +110,14 @@ pub(super) fn moved(
 /// declined, so the press's own word on that is put away; words for any
 /// other refusal stay until the next press.
 pub(super) fn reread(held: &mut Held, result: Result<Overview, Failure>) -> bool {
-    // A failed read is in the log; the card keeps what it showed.
-    let Ok(overview) = result else {
-        return false;
+    let overview = match result {
+        Ok(overview) => overview,
+        Err(failure) => {
+            return replace(
+                &mut held.overview_failure,
+                jobs::read_failure("how backups stand", &failure),
+            );
+        }
     };
     let mut changed = held.setup.notice(setup::shown(overview.setup.clone()));
     changed |= replace(&mut held.overview, overview);

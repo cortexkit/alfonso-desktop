@@ -103,7 +103,6 @@ fn scores_window_shows_recorded_table_at_rest_and_effort_key_reads_split() {
     assert!(top_of(&rt, "70").is_some());
     assert!(top_of(&rt, "—").is_some());
     assert!(top_of(&rt, "100").is_some());
-    assert!(top_of(&rt, spend::DRILL_HINT).is_none());
     settle(&mut rt, 48);
     assert!(
         !rt.frame(1. / 60.),

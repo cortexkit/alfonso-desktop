@@ -161,7 +161,7 @@ fn ended_words(card: &Card, answer: &Answer) -> String {
             "It is no longer waiting, so your answer most likely reached your account.".into()
         }
         (_, Answer::Unconfirmed) => UNCONFIRMED.into(),
-        (_, Answer::Sending | Answer::Refused(_) | Answer::RefusedSetup(_)) => String::new(),
+        (_, Answer::Sending { .. } | Answer::Refused(_) | Answer::RefusedSetup(_)) => String::new(),
     }
 }
 
@@ -251,7 +251,7 @@ pub fn answerable(card: &Card, held: &DeviceApprovals) -> bool {
         held.answers.get(&card.id),
         Some((
             _,
-            Answer::Sending | Answer::Unknown(_) | Answer::Unconfirmed
+            Answer::Sending { .. } | Answer::Unknown(_) | Answer::Unconfirmed
         ))
     )
 }
@@ -342,8 +342,8 @@ pub struct CardView {
 
 /// The controls or status at the foot of a pending request.
 pub enum Actions {
-    /// The answer is on its way; no button is shown.
-    Sending(&'static str),
+    /// The answer is on its way; show the same buttons without their presses.
+    Sending(Vec<Control>),
     /// The answer may already have landed, so offer a fresh read instead.
     CheckAgain {
         /// Explains why the card needs another read before answering.
@@ -470,8 +470,21 @@ fn card_view(card: &Card, shown: Shown, answer: Option<&Answer>, now: i64, zone:
         Kind::Join => ("Cancel request", "Approve"),
         Kind::Removal => ("Cancel removal", "Remove now"),
     };
+    let controls = || {
+        let mut controls = vec![Control {
+            label: cancel,
+            decision: Decision::Cancel,
+        }];
+        if !again {
+            controls.push(Control {
+                label: approve,
+                decision: Decision::Approve,
+            });
+        }
+        controls
+    };
     let actions = match answer {
-        Some(Answer::Sending) => Actions::Sending("Sending…"),
+        Some(Answer::Sending { .. }) => Actions::Sending(controls()),
         Some(Answer::Unknown(reason)) => Actions::CheckAgain {
             reason: reason.clone(),
             label: "Check again",
@@ -480,21 +493,15 @@ fn card_view(card: &Card, shown: Shown, answer: Option<&Answer>, now: i64, zone:
             reason: UNCONFIRMED.into(),
             label: "Check again",
         },
-        _ => {
-            let cancel = Control {
-                label: cancel,
-                decision: Decision::Cancel,
-            };
-            let approve = Control {
-                label: approve,
-                decision: Decision::Approve,
-            };
-            Actions::Decide(if again {
-                vec![cancel]
-            } else {
-                vec![cancel, approve]
-            })
-        }
+        _ => Actions::Decide(controls()),
+    };
+    let (refusal, refusal_setup_required) = match answer {
+        Some(Answer::Refused(reason)) => (Some(reason.clone()), false),
+        Some(Answer::RefusedSetup(reason)) => (Some(reason.clone()), true),
+        Some(Answer::Sending {
+            refusal: Some((reason, setup)),
+        }) => (Some(reason.clone()), *setup),
+        _ => (None, false),
     };
     CardView {
         index,
@@ -520,11 +527,8 @@ fn card_view(card: &Card, shown: Shown, answer: Option<&Answer>, now: i64, zone:
         reach: card
             .computer_pair
             .then_some("Approving lets it use your account and connect to your other devices."),
-        refusal: match answer {
-            Some(Answer::Refused(reason) | Answer::RefusedSetup(reason)) => Some(reason.clone()),
-            _ => None,
-        },
-        refusal_setup_required: matches!(answer, Some(Answer::RefusedSetup(_))),
+        refusal,
+        refusal_setup_required,
         own,
         actions,
     }

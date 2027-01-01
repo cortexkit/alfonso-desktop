@@ -9,6 +9,7 @@ pub const HINT: &str = "If the folder moved or its name changed, choose its new 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Step {
     Review,
+    GitFolder,
     Confirm(Reason),
     Waiting,
     Unconfirmed,
@@ -22,6 +23,7 @@ pub enum Next {
     Confirm,
     Retry,
     Check,
+    Updates,
 }
 
 impl Next {
@@ -31,12 +33,37 @@ impl Next {
             Self::Confirm => "Use this folder",
             Self::Retry => "Try again",
             Self::Check => "Check again",
+            Self::Updates => "Go to Updates",
         }
     }
 }
 
 impl Step {
-    pub fn next(&self) -> Option<Next> {
+    fn version_block(&self) -> Option<(Option<&str>, Option<&'static str>)> {
+        use crate::module_names::{PREFRONTAL, plain};
+        match self {
+            Self::Blocked(Block::Chats(ChatBlock::UpdateCoordination)) => {
+                Some((Some("prefrontal"), Some(PREFRONTAL)))
+            }
+            Self::Blocked(Block::Chats(ChatBlock::UpdateProgram(id))) => {
+                Some((id.as_deref(), id.as_deref().and_then(plain)))
+            }
+            _ => None,
+        }
+    }
+
+    pub fn update_module(&self) -> Option<&str> {
+        self.version_block().and_then(|(id, _)| id)
+    }
+
+    pub fn next(&self, has_update: bool) -> Option<Next> {
+        if self.version_block().is_some() {
+            return Some(if has_update {
+                Next::Updates
+            } else {
+                Next::Check
+            });
+        }
         match self {
             Self::Review => Some(Next::Approve),
             Self::Confirm(_) => Some(Next::Confirm),
@@ -66,10 +93,37 @@ impl Step {
         }
     }
 
-    pub fn explanation(&self, project: &str) -> Option<(String, String)> {
+    pub fn explanation(
+        &self,
+        project: &str,
+        from: &str,
+        has_update: bool,
+    ) -> Option<(String, String)> {
         let project = folder(project);
+        if let Some((_, name)) = self.version_block() {
+            return Some(if has_update {
+                let part = name.unwrap_or("the chat program");
+                (
+                    format!("Update {part} first"),
+                    format!("{project} still points to the previous folder."),
+                )
+            } else {
+                let subject = name.unwrap_or("The chat program");
+                (
+                    format!("{subject} can’t take its chats to another folder yet."),
+                    format!(
+                        "Move the folder back to {} and press Check again.",
+                        folder(from)
+                    ),
+                )
+            });
+        }
         let (heading, words) = match self {
             Self::Review | Self::Updated => return None,
+            Self::GitFolder => (
+                "This is Git’s own folder.",
+                "Choose the folder that it is in.",
+            ),
             Self::Waiting => (
                 "Waiting for confirmation",
                 "Check the folder details before you confirm on this computer.",
@@ -99,15 +153,11 @@ impl Step {
                 match block {
                     Block::Chats(why) => {
                         let heading = match why {
-                            ChatBlock::UpdateCoordination => {
-                                "Update Agent Coordination first".into()
+                            ChatBlock::UpdateCoordination | ChatBlock::UpdateProgram(_) => {
+                                unreachable!("version blocks have their own explanation")
                             }
                             ChatBlock::WaitingForCoordination => {
                                 "Wait for Agent Coordination to start".into()
-                            }
-                            ChatBlock::UpdateProgram(Some(name)) => format!("Update {name} first"),
-                            ChatBlock::UpdateProgram(None) => {
-                                "Update the chat programs first".into()
                             }
                             ChatBlock::Work => "Wait for the project’s work to finish".into(),
                             ChatBlock::Turn => "Wait for the current reply to finish".into(),
@@ -224,5 +274,25 @@ impl Step {
             }
         };
         Some((heading.into(), words.into()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_version_refusal_has_a_way_forward_without_repeating_the_write() {
+        let step = Step::Blocked(Block::Chats(ChatBlock::UpdateCoordination));
+        assert_eq!(step.update_module(), Some("prefrontal"));
+        assert_eq!(step.next(false), Some(Next::Check));
+        assert_eq!(step.next(true), Some(Next::Updates));
+        assert_eq!(
+            step.explanation("Orchard", "/old/orchard", false),
+            Some((
+                "Agent Coordination can’t take its chats to another folder yet.".into(),
+                "Move the folder back to /old/orchard and press Check again.".into()
+            )),
+        );
     }
 }

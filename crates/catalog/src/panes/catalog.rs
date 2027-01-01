@@ -54,10 +54,12 @@ macro_rules! unreviewed_asks {
         "Tools that the server marks as read-only run without asking. Your settings decide whether the others ask you first."
     };
 }
-pub const MORE_NOTE: &str = concat!(
-    "Services CortexKit hasn\u{2019}t reviewed. ",
-    unreviewed_asks!()
-);
+pub const MORE_NOTE: &str =
+    "CortexKit hasn’t reviewed these. Some of their tools run without asking.";
+pub const MORE_DETAILS: [&str; 2] = [
+    "The server itself marks tools as read-only, and those run without asking.",
+    "For the others, your settings decide whether you’re asked first.",
+];
 pub const DIRECTORY: &str = "Open directory";
 pub const DIRECTORY_OFFLINE: &str = "The open directory can\u{2019}t be reached right now.";
 /// On each row of the directory. The note above the list ([`MORE_NOTE`]) and

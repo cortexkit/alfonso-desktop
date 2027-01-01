@@ -29,6 +29,7 @@ use crate::dialog::{FootAction, Weight, foot_action_with_icon};
 use crate::icons;
 use crate::palette::Palette;
 use crate::state::{App, InWindow};
+use crate::ui::action;
 use crate::ui::scale::{
     CONVERSATION_FADE, META, RADIUS_CARD, RADIUS_CHIP, RADIUS_CONTROL, S2, S4, S6, S8, S10, S12,
     S16,
@@ -87,9 +88,11 @@ pub(super) fn form_field(index: usize) -> String {
 }
 
 /// The agent's words, `text`, as selectable Markdown at `size` points in
-/// `colour`. A link in them opens where the same link opens in a chat.
+/// `colour`. A link in them opens where the same link opens in a chat, and
+/// each line ends where its writer ended it.
 pub(super) fn prose(s: &App, text: &str, size: f32, colour: Color) -> El {
     let style = prose_style(s, size, colour);
+    let text = &*alfonso_core::own_lines::kept(text);
     with_tables(
         s,
         text,
@@ -105,6 +108,7 @@ const EDGE: f32 = 1.;
 
 pub(super) fn explanation(s: &App, text: &str, key: &str, width: f32) -> El {
     let style = prose_style(s, 13.5, s.palette.ink_2);
+    let text = &*alfonso_core::own_lines::kept(text);
     with_tables(
         s,
         text,
@@ -147,8 +151,7 @@ const QUOTE_STRIP: f32 = 3.;
 /// A thread entry's words. A quote in them has a strip in the accent colour
 /// of the agent that asked ([`super::question_box::strip`]) and its words in
 /// the secondary text colour. Its text starts 0.9 of the text size after the strip.
-/// The person's own entry (`mine`) keeps the line breaks they typed.
-fn thread_words(s: &InWindow, words: &str, mine: bool, at: usize, room: f32) -> El {
+fn thread_words(s: &InWindow, words: &str, at: usize, room: f32) -> El {
     const SIZE: f32 = 13.5;
     let style = prose_style(s, SIZE, s.palette.ink).quote(
         super::question_box::strip(s, s.id()),
@@ -156,11 +159,7 @@ fn thread_words(s: &InWindow, words: &str, mine: bool, at: usize, room: f32) -> 
         SIZE * 0.9,
         s.palette.ink_2,
     );
-    let words = if mine {
-        alfonso_core::own_lines::kept(words)
-    } else {
-        words.into()
-    };
+    let words = alfonso_core::own_lines::kept(words);
     // The bubble is as wide as its words, so it has to be measured anew once there
     // is room for more.
     let id = || format!("ask-reply-{at}-{room}");
@@ -890,18 +889,41 @@ impl Which {
     }
 }
 
-/// The round send button after a message box: in the accent once there is
-/// something to send (`ready`), quiet before; quiet and pressing nothing,
-/// named `busy`, while what it sent is on its way, and disabled while it is
-/// `off`. `drawn` is what it sends as drawn, the words of `fields` included
-/// ([`Drawn`]), or with `to_chat` what it sends to the Fonso's chat instead.
+#[derive(Clone, Copy)]
+pub(super) enum ComposerWait {
+    Ready,
+    Other(&'static str),
+    Here(action::Waiting),
+}
+
+impl ComposerWait {
+    pub(super) fn other(label: Option<&'static str>) -> Self {
+        label.map_or(Self::Ready, Self::Other)
+    }
+
+    fn words(self, rest: &str) -> &str {
+        match self {
+            Self::Ready => rest,
+            Self::Other(label) => label,
+            Self::Here(wait) => wait.words(rest, "Sending…"),
+        }
+    }
+
+    fn here(self) -> bool {
+        matches!(self, Self::Here(_))
+    }
+}
+
+/// A pending answer keeps its icon; its name and help can change without
+/// making a short icon control wider. The press remains bound to the draft
+/// shown when the button was drawn.
 #[allow(clippy::too_many_arguments)]
 fn send_button(
     which: Which,
     send: (&str, &str),
     ready: bool,
     off: bool,
-    busy: Option<&str>,
+    busy: ComposerWait,
     (drawn, fields): (Option<Drawn>, Vec<String>),
     to_chat: Option<Rc<ToChat>>,
     p: &Palette,
@@ -911,29 +933,33 @@ fn send_button(
         Some(chat) => chat.parent(&key),
         None => Drawn::parent(drawn.as_ref(), &key),
     });
+    let active_ink = (ready || busy.here()) && !matches!(busy, ComposerWait::Other(_));
+    let title = busy.words(send.0);
     let button = row()
         .key(key.clone())
         .role("button")
-        .label(busy.unwrap_or(send.0).to_string())
-        .help(send.1)
+        .preserve_focus_on_press(matches!(which, Which::Answer))
+        .label(title.to_owned())
+        .help(if busy.here() && title != send.0 {
+            title
+        } else {
+            send.1
+        })
         .size(CONTROL, CONTROL)
         .center()
         .radius(CONTROL / 2.)
-        .fill(if ready && busy.is_none() {
-            p.main_fill
-        } else {
-            p.sheet_3
-        })
+        .fill(if active_ink { p.main_fill } else { p.sheet_3 })
         .child(icon(
             &icons::ARROW_UP,
             16.,
-            if ready && busy.is_none() {
-                p.sheet
-            } else {
-                p.ink_4
-            },
+            if active_ink { p.sheet } else { p.ink_4 },
         ));
-    if busy.is_some() {
+    if busy.here() {
+        return parent.child(action::dim_waiting(
+            button.focusable(true).keyboard_focus_only(),
+        ));
+    }
+    if matches!(busy, ComposerWait::Other(_)) {
         return parent.child(button);
     }
     if off {
@@ -941,6 +967,8 @@ fn send_button(
     }
     parent.child(
         button
+            .focusable(true)
+            .keyboard_focus_only()
             .cursor(Cursor::Pointer)
             .on_press(move |s: &mut App, tx: &mut rune::Tx| {
                 if let Some(chat) = &to_chat {
@@ -992,7 +1020,7 @@ pub(super) fn composer(
     takes_photos: bool,
     stacked_height: Option<f32>,
     send: (&str, &str),
-    busy: Option<&str>,
+    busy: ComposerWait,
     after: Option<&super::Opened>,
     p: &Palette,
 ) -> El {
@@ -1036,10 +1064,12 @@ pub(super) fn composer(
         let retry =
             move |s: &mut App, tx: &mut rune::Tx| send::own_words(s, &format!("retry-{field}"), tx);
         let (pressed, unchanged) = (drawn.clone(), fields.clone());
+        let label = answer::retry_label(field);
         let block = col()
             .key(format!("retry-{field}"))
             .role("button")
-            .label(answer::retry_label(field))
+            .preserve_focus_on_press(true)
+            .label(busy.words(&label).to_owned())
             .focusable(true)
             .keyboard_focus_only()
             .w_full()
@@ -1077,15 +1107,7 @@ pub(super) fn composer(
                     .w_full()
                     .gap(S6)
                     .center_y()
-                    .child(
-                        text(answer::RETRY_DRAFT)
-                            .font(TextStyle::new(12., REGULAR))
-                            .color(p.ink_3)
-                            .wrap()
-                            .grow(1.)
-                            .shrink()
-                            .min_w(0.),
-                    )
+                    .child(retry_line(busy, p))
                     .child(send_button(
                         which,
                         send,
@@ -1097,7 +1119,16 @@ pub(super) fn composer(
                         p,
                     )),
             )
-            .child(row().child(edit_instead(field, p)));
+            .child(row().child(if busy.here() {
+                action::dim_waiting(edit_instead(field, p))
+            } else {
+                edit_instead(field, p)
+            }));
+        let block = if busy.here() {
+            action::dim_waiting(block)
+        } else {
+            block
+        };
         // Around the block, a key that changes with what it sends: see
         // [`Drawn::parent`].
         let parent = Drawn::parent(drawn.as_ref(), &format!("retry-{field}"));
@@ -1261,6 +1292,28 @@ pub(super) fn composer(
             true
         });
     photos::drop_target(body, ask, target)
+}
+
+fn retry_line(busy: ComposerWait, p: &Palette) -> El {
+    let words = |value| {
+        text(value)
+            .font(TextStyle::new(12., REGULAR))
+            .color(p.ink_3)
+            .wrap()
+            .min_w(0.)
+    };
+    let rest = answer::RETRY_DRAFT;
+    let shown = if busy.here() { busy.words(rest) } else { rest };
+    let line = if shown == rest {
+        words(rest)
+    } else {
+        // The explanation can wrap on a narrow sheet. Its space still belongs
+        // to the retry while the shorter waiting label is shown.
+        col()
+            .child(words(rest).opacity(0.).a11y_hidden())
+            .child(words(shown).absolute(0., 0.))
+    };
+    line.min_w(0.).grow(1.).shrink()
 }
 
 /// A form option as a card of its own, as the phone draws it: white with a
@@ -1769,7 +1822,7 @@ pub(super) fn bubble(
         // Pictures sent alone have no words between who and when.
         .children(
             (photos.is_none() || !line.text.trim().is_empty())
-                .then(|| thread_words(s, &line.text, line.mine, at, max_width - 2. * (S12 + EDGE))),
+                .then(|| thread_words(s, &line.text, at, max_width - 2. * (S12 + EDGE))),
         )
         .child(written(at, line, p))
         .on_middle_press({
@@ -2270,7 +2323,7 @@ pub(super) fn outcome(
 /// its words ask for the second. It is turned off, and takes no press, while
 /// `withheld`: the computer that lists the question can't check its
 /// revision, and the foot says so.
-pub(super) fn dismiss(s: &InWindow, armed: bool, withheld: bool) -> FootAction {
+pub(super) fn dismiss(s: &InWindow, armed: bool, withheld: bool, waiting: bool) -> FootAction {
     if withheld {
         use crate::ui::action::{self, Size};
         let label = rules::dismiss_label(false);
@@ -2310,10 +2363,14 @@ pub(super) fn dismiss(s: &InWindow, armed: bool, withheld: bool) -> FootAction {
         Some(&icons::CIRCLE_X),
     )
     .bind(|button| {
-        button
+        let button = button
             .help(rules::DISMISS_TIP)
             .focusable(true)
-            .keyboard_focus_only()
+            .keyboard_focus_only();
+        if waiting {
+            return action::dim_waiting(button);
+        }
+        button
             .cursor(Cursor::Pointer)
             .on_press(move |s: &mut App, tx: &mut rune::Tx| {
                 let here = tx.window_key();

@@ -55,12 +55,18 @@ pub struct Bot {
     /// The creation under way, or how it ended. It is the app's, not the
     /// sheet's: closing the sheet leaves it, and every window shows it.
     pub run: Option<Run>,
-    /// A process still owns this Fonso's setup, including a retry of its notices.
-    pub active: bool,
+    /// What the process that still owns this Fonso's setup is doing.
+    pub work: Option<Work>,
     /// The process has a browser page that the window may open again.
     pub page_open: bool,
     /// The exact slug this run is working on, once the helper has named it.
     pub run_slug: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Work {
+    Setup,
+    Notices,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -182,6 +188,19 @@ pub struct Row {
     /// The bot can't work until the person does something.
     pub needs: bool,
     pub button: Option<RowButton>,
+}
+
+impl Row {
+    /// The app's process is still setting up the bot, even if the service
+    /// has not seen it yet.
+    pub fn setting_up() -> Self {
+        Self {
+            words: "Its bot is being set up".into(),
+            quiet: None,
+            needs: true,
+            button: Some(RowButton::Continue),
+        }
+    }
 }
 
 /// The row for a Fonso that stands so on GitHub, or none while that isn't
@@ -506,6 +525,7 @@ pub struct Run {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct End {
     pub code: String,
+    message: Option<String>,
     /// The computer the Fonso lives on, for an end that names it.
     pub computer: Option<String>,
     /// The exact slug of the saved bot this end allows the person to continue.
@@ -516,9 +536,17 @@ impl End {
     pub fn new(code: &str) -> Self {
         Self {
             code: code.into(),
+            message: None,
             computer: None,
             slug: None,
         }
+    }
+
+    pub fn with_message(mut self, message: &str) -> Self {
+        self.message = plain_message(message)
+            .filter(|message| *message != self.code)
+            .map(str::to_owned);
+        self
     }
 }
 
@@ -577,10 +605,8 @@ pub struct StepLine {
     pub mark: Mark,
     /// The step, or in its place the sentence that says why it ended there.
     pub words: String,
-    /// What to do now, under a step under way.
+    /// What to do now or more about why the run ended.
     pub line: Option<String>,
-    /// What the app has no sentence for, in the words it came in.
-    pub code: Option<String>,
     /// The last is the one Return presses.
     pub buttons: Vec<RunButton>,
 }
@@ -593,8 +619,7 @@ impl StepLine {
             Mark::Failed => "failed",
             Mark::Later => "not done",
         };
-        let line = self.line.as_deref().or(self.code.as_deref());
-        match line {
+        match self.line.as_deref() {
             Some(line) => format!("{}, {mark}: {line}", self.words),
             None => format!("{}, {mark}", self.words),
         }
@@ -673,7 +698,6 @@ impl Run {
                     mark,
                     words: step.words().into(),
                     line: None,
-                    code: None,
                     buttons: Vec::new(),
                 };
                 if step < self.at {
@@ -683,10 +707,10 @@ impl Run {
                     return plain(Mark::Later);
                 }
                 if self.end.is_some() {
-                    let (words, code, buttons) = self.ending(name, login);
+                    let (words, line, buttons) = self.ending(name, login);
                     return StepLine {
                         words,
-                        code,
+                        line,
                         buttons,
                         ..plain(Mark::Failed)
                     };
@@ -695,7 +719,7 @@ impl Run {
                     Step::Create => (
                         Mark::Now,
                         "GitHub’s page is filled in. Press Create there.".into(),
-                        &[RunButton::OpenPageAgain],
+                        &[RunButton::StartAgain, RunButton::OpenPageAgain],
                     ),
                     Step::Repositories => (
                         Mark::Now,
@@ -726,7 +750,7 @@ impl Run {
             .collect()
     }
 
-    /// The sentence of an end, the code under it where the app has no
+    /// The sentence of an end, the program's words under it where the app has no
     /// sentence of its own for it, and its buttons.
     fn ending(&self, name: &str, login: Option<&str>) -> (String, Option<String>, Vec<RunButton>) {
         use RunButton as B;
@@ -763,6 +787,10 @@ impl Run {
                     "It isn’t known whether GitHub made the bot. If {} stands on GitHub’s page of your apps, delete it there first.",
                     login.map_or_else(|| "it".into(), |login| format!("“{login}”"))
                 ),
+                &[B::OpenThatPage, B::StartAgain],
+            ),
+            "create_not_finished" => (
+                "GitHub didn’t send back an answer that CortexKit can use. The bot may exist on GitHub all the same. Look there before you start again.".into(),
                 &[B::OpenThatPage, B::StartAgain],
             ),
             "github_app_unsaved" => (
@@ -820,10 +848,10 @@ impl Run {
                 "Its bot can’t write anywhere yet.".into(),
                 &[B::Close],
             ),
-            code => {
+            _ => {
                 return (
                     format!("{name}’s bot couldn’t be finished."),
-                    plain_code(code).map(str::to_owned),
+                    end.message.clone(),
                     vec![B::TryAgain],
                 );
             }
@@ -838,9 +866,31 @@ impl Run {
     }
 }
 
-/// An unrecognised code can describe a failure, but never carry a URL or raw output.
-fn plain_code(code: &str) -> Option<&str> {
-    (code.len() <= 64 && code.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')).then_some(code)
+/// A helper can supply plain words, but not another line or a link.
+fn plain_message(message: &str) -> Option<&str> {
+    if message.chars().take(301).count() > 300
+        || message.chars().any(|c| {
+            c.is_control()
+                || matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        })
+    {
+        return None;
+    }
+    let message = message.trim();
+    // Reject schemes, email addresses and bare hosts, not just clickable URLs.
+    (!message.is_empty()
+        && !message.split_whitespace().any(|word| {
+            word.contains("//")
+                || word.contains('@')
+                || word
+                    .split_once(':')
+                    .is_some_and(|(_, rest)| !rest.is_empty())
+                || word.match_indices(['.', '。', '．', '｡']).any(|(at, dot)| {
+                    word[..at].ends_with(char::is_alphanumeric)
+                        && word[at + dot.len()..].starts_with(char::is_alphanumeric)
+                })
+        }))
+    .then_some(message)
 }
 
 impl Default for Run {

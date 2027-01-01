@@ -16,6 +16,7 @@ use alfonso_core::panes::details_dialog::remote_actions::Offer;
 use alfonso_core::panes::projects::paired::Purpose;
 #[cfg(test)]
 use alfonso_core::panes::projects::paired::browse_title;
+use alfonso_core::panes::projects::project_folder::check_listed;
 use alfonso_core::wire::Op;
 use rune::{KeyEvent, Tx};
 
@@ -392,6 +393,19 @@ fn choose(s: &mut App, tx: &mut Tx) {
     let Some(listed) = opened.browser.complete() else {
         return;
     };
+    if check_listed(&listed.path).is_err() {
+        let parent = listed
+            .parents
+            .iter()
+            .rposition(|folder| check_listed(&folder.path).is_ok());
+        if let Some(opened) = opened_mut(s, which)
+            && opened.browser.open_crumb(parent)
+        {
+            s.wake_for_poll();
+            tx.instant();
+        }
+        return;
+    }
     let path = listed.path.clone();
     let name = listed.name.clone();
     let field = opened.field.clone();
@@ -471,6 +485,10 @@ pub(crate) fn draw(s: &InWindow, opened: &Opened) -> Frame {
         computer: &opened.computer,
         purpose: opened.purpose.clone(),
         current: stands(s, s.id(), opened),
+        refusal: opened
+            .browser
+            .complete()
+            .and_then(|folder| check_listed(&folder.path).err()),
     };
     let buttons = Buttons {
         cancel: (CANCEL, cancel),

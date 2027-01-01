@@ -301,7 +301,7 @@ fn the_step_under_way_says_what_to_do_and_the_others_only_their_names() {
         (
             "Create the bot on GitHub".into(),
             line("GitHub’s page is filled in. Press Create there."),
-            again.clone()
+            vec!["Start again", "Open the page again"]
         )
     );
     run = Run::at(Step::Repositories);
@@ -376,6 +376,11 @@ fn every_end_has_its_sentence_in_the_place_of_its_step_and_its_buttons() {
             vec!["Open that page", "Start again"],
         ),
         (
+            "create_not_finished",
+            "GitHub didn’t send back an answer that CortexKit can use. The bot may exist on GitHub all the same. Look there before you start again.",
+            vec!["Open that page", "Start again"],
+        ),
+        (
             "github_app_unsaved",
             "GitHub made the bot, but it couldn’t be saved here. Delete it on GitHub, then start again.",
             vec!["Open that page", "Start again"],
@@ -400,13 +405,41 @@ fn every_end_has_its_sentence_in_the_place_of_its_step_and_its_buttons() {
             "The Credential Vault doesn’t answer right now.",
             vec!["Try again"],
         ),
+        (
+            "github_identity_conflict",
+            "Mira has another GitHub account, set by hand. Remove that one first, then try again.",
+            vec!["Try again"],
+        ),
+        (
+            "gone",
+            "Mira isn’t here any more, so it can’t get a bot.",
+            vec!["Close"],
+        ),
+        (
+            "relay_slot_limit",
+            "Your account has no room for the GitHub notices of another bot. Remove a bot that isn’t used any more, then try again.",
+            vec!["Try again"],
+        ),
+        (
+            "fleet_unnamed",
+            "This computer has no shared list of Fonsos and projects yet. To try again, run this in a terminal first: ck projects log enable",
+            vec!["Try again"],
+        ),
+        (
+            "machine_id_missing",
+            "This computer has no ID from CortexKit yet. To try again, run this in a terminal first: ck module restart claustrum",
+            vec!["Try again"],
+        ),
+        (
+            "not_found",
+            "The Credential Vault doesn’t have this bot any more. Look on GitHub’s page of your apps first.",
+            vec!["Open that page", "Start again"],
+        ),
     ] {
+        let mut end = End::new(code).with_message("The helper’s sentence.");
+        end.computer = Some("studio".into());
         let run = Run {
-            end: Some(End {
-                code: code.into(),
-                computer: Some("studio".into()),
-                slug: None,
-            }),
+            end: Some(end),
             ..Run::at(Step::Repositories)
         };
         assert_eq!(now(&run), (sentence.into(), None, buttons), "{code}");
@@ -415,7 +448,6 @@ fn every_end_has_its_sentence_in_the_place_of_its_step_and_its_buttons() {
             [Mark::Done, Mark::Failed, Mark::Later, Mark::Later],
             "{code}"
         );
-        assert_eq!(run.steps(NAME, Some(BOT))[1].code, None, "{code}");
         assert_eq!(run.goes_on(NAME), None, "{code}");
     }
 }
@@ -432,15 +464,136 @@ fn a_declined_request_can_be_shown_again_while_there_is_one() {
 }
 
 #[test]
-fn a_code_without_a_sentence_stands_small_under_the_general_one() {
-    let run = Run {
-        end: Some(End::new("something_new")),
-        ..Run::new()
+fn a_refusal_without_our_own_sentence_shows_the_helpers_message() {
+    // The remaining codes documented by the helper, plus a future code.
+    for (code, message) in [
+        ("agent_invalid", "The Fonso’s ID isn’t valid."),
+        (
+            "agent_residence_unknown",
+            "It isn’t known yet where this Fonso lives.",
+        ),
+        (
+            "approval_stale",
+            "The check that it’s you no longer counts.",
+        ),
+        (
+            "approval_unavailable",
+            "The check that it’s you couldn’t be made.",
+        ),
+        (
+            "audit_write_failed",
+            "The vault couldn’t record the change.",
+        ),
+        (
+            "bot_user_unavailable",
+            "GitHub didn’t confirm the bot’s account.",
+        ),
+        (
+            "caller_forbidden",
+            "Agents and Projects refused the vault’s request.",
+        ),
+        ("github_app_failed", "The bot couldn’t be finished."),
+        (
+            "github_app_inactive",
+            "The bot is switched off in the vault.",
+        ),
+        (
+            "github_app_install_mismatch",
+            "GitHub reported a different bot.",
+        ),
+        (
+            "identity_replace_unsupported",
+            "Agents and Projects on this computer can’t replace a bot yet.",
+        ),
+        (
+            "identity_unavailable",
+            "Agents and Projects couldn’t look up or update this Fonso.",
+        ),
+        ("invalid_params", "The request isn’t valid."),
+        ("invalid_state", "The Fonso is moving to another computer."),
+        (
+            "policy_unavailable",
+            "The vault couldn’t read its rules for bots.",
+        ),
+        (
+            "relay_app_mismatch",
+            "The place for this bot’s notices belongs to another bot.",
+        ),
+        (
+            "relay_registration_failed",
+            "GitHub’s notices don’t reach this bot.",
+        ),
+        (
+            "relay_reply_invalid",
+            "The service for GitHub’s notices gave no usable answer.",
+        ),
+        (
+            "relay_request_refused",
+            "The service for GitHub’s notices refused the request.",
+        ),
+        (
+            "relay_slot_expired",
+            "The place for this bot’s notices ran out.",
+        ),
+        (
+            "relay_unavailable",
+            "A service that the vault needs didn’t answer.",
+        ),
+        (
+            "relay_unavailable_for_account",
+            "This account can’t use the service for GitHub’s notices.",
+        ),
+        ("something_new", "The helper says what happened."),
+    ] {
+        let run = Run {
+            end: Some(End::new(code).with_message(message)),
+            ..Run::new()
+        };
+        let step = &run.steps(NAME, Some(BOT))[0];
+        assert_eq!(step.words, "Mira’s bot couldn’t be finished.", "{code}");
+        assert_eq!(step.line.as_deref(), Some(message), "{code}");
+        assert_eq!(step.buttons, [RunButton::TryAgain], "{code}");
+        assert_eq!(
+            step.spoken(),
+            format!("Mira’s bot couldn’t be finished., failed: {message}")
+        );
+    }
+}
+
+#[test]
+fn only_a_short_plain_single_line_can_accompany_the_general_sentence() {
+    let line = |end| {
+        Run {
+            end: Some(end),
+            ..Run::new()
+        }
+        .steps(NAME, None)[0]
+            .line
+            .clone()
     };
-    let step = &run.steps(NAME, Some(BOT))[0];
-    assert_eq!(step.words, "Mira’s bot couldn’t be finished.");
-    assert_eq!(step.code.as_deref(), Some("something_new"));
-    assert_eq!(step.buttons, [RunButton::TryAgain]);
+    let code = "something_new";
+    assert_eq!(line(End::new(code)), None);
+    let longest = "é".repeat(300);
+    assert_eq!(line(End::new(code).with_message(&longest)), Some(longest));
+    for message in [
+        "",
+        code,
+        "Message with a newline.\n",
+        "Message with a tab\there.",
+        "Message with a line separator.\u{2028}",
+        "Press Esc.\u{1b}",
+        "See https://example.test/.",
+        "See example.test.",
+        "See //localhost/path.",
+        "See mailto:help@example.test.",
+        &"é".repeat(301),
+    ] {
+        assert_eq!(
+            line(End::new(code).with_message(message)),
+            None,
+            "{message:?}"
+        );
+    }
 }
 
 #[test]

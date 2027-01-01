@@ -74,6 +74,7 @@ fn the_row_is_as_high_with_a_button_as_without() {
     let with = height("own-bot-row-key");
     for name in [
         "own-bot-row-no-key",
+        "own-bot-row-setting-up",
         "own-bot-row-unfinished",
         "own-bot-row-waiting",
         "own-bot-row-ready",
@@ -230,6 +231,7 @@ fn the_steps_and_the_ends_stand_in_the_same_places_at_the_same_height() {
         "own-bot-end-too-long",
         "own-bot-end-no-repositories",
         "own-bot-end-not-known",
+        "own-bot-end-create-not-finished",
         "own-bot-end-elsewhere",
         "own-bot-end-exists",
         "own-bot-end-unsaved",

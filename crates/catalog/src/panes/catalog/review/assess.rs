@@ -25,6 +25,7 @@ use std::collections::{HashMap, HashSet};
 
 use super::picks;
 mod growth;
+pub(super) use growth::TEMPLATE_CHANGED;
 mod together;
 use super::plugin::{self, PluginAccess, PluginCard};
 use super::{
@@ -454,7 +455,7 @@ pub fn assess(opening: &Opening, answered: &Answered, review: &Review) -> Assess
         package: &opening.package,
         version: &opening.version,
     };
-    judge(opening.operation, &[chosen], review, blockers)
+    judge(opening.operation, &[chosen], review, blockers, false)
 }
 
 /// `review`, checked as one of `operation` on every package of `chosen`,
@@ -465,6 +466,7 @@ fn judge(
     chosen: &[Chosen<'_>],
     review: &Review,
     mut blockers: Vec<Blocker>,
+    together: bool,
 ) -> Assessment {
     if review.requested_by.is_some() {
         push(&mut blockers, Blocker::Proposal);
@@ -479,7 +481,14 @@ fn judge(
     }
     let owned = owned(review, &mut blockers);
     let mut connections = picks::connections(review, &packages, &mut blockers);
-    let mut parts = parts(review, &packages, &owned, &connections, &mut blockers);
+    let mut parts = parts(
+        review,
+        &packages,
+        &owned,
+        &connections,
+        &mut blockers,
+        together,
+    );
     // The Connect button is independent of Install. A conflicting sign-in
     // cannot be offered even when approval itself is already blocked.
     connections.retain(|need| {
@@ -860,6 +869,7 @@ fn parts(
     owned: &HashMap<SourceRef, Declared>,
     needs: &[Need],
     blockers: &mut Vec<Blocker>,
+    together: bool,
 ) -> Vec<Part> {
     let listed: HashMap<(&str, &str), &Line> = lines
         .iter()
@@ -916,7 +926,7 @@ fn parts(
                             if line.is_some_and(|line| line.kind != FLOW) {
                                 push(blockers, Blocker::Ambiguous(fact.package.clone()));
                             }
-                            cards.push(card(fact, flow, line, owned, blockers));
+                            cards.push(card(fact, flow, line, owned, blockers, together));
                         }
                         FactBody::Connector(connector) => {
                             // The same holds for a plugin.
@@ -982,6 +992,7 @@ fn card(
     line: Option<&Line>,
     owned: &HashMap<SourceRef, Declared>,
     blockers: &mut Vec<Blocker>,
+    together: bool,
 ) -> FlowCard {
     let change = line.and_then(|line| line.change.clone());
     let updated = matches!(change, Some(FleetChange::Updated { .. }));
@@ -1027,7 +1038,7 @@ fn card(
                 details.push(super::present::Fact {label:"Saved data", words:"This automation will erase its saved data the first time it runs after the update.".into()});
             }
             if proof.wider {
-                let (lines, all) = growth::describe(update);
+                let (lines, all) = growth::describe(update, together);
                 if !all {
                     push(blockers, Blocker::WiderAccess(fact.package.clone()));
                 }

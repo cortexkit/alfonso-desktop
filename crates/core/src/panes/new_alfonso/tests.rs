@@ -1,13 +1,11 @@
 use std::cell::RefCell;
 
-use cortexkit_agent_identity::{AgentFleetIdentityReply, Presence};
 use serde_json::{Value, json};
 use subc_client_rs::CallError;
 
 use super::*;
 use crate::wire::projects::{Listing, Pending};
 
-const LIST: &str = include_str!("../../../../../fixtures/projects-place-v1/list.json");
 const WRITES: &str = include_str!("../../../../../fixtures/projects-place-v1/project-writes.json");
 const CREATE: &str =
     include_str!("../../../../../fixtures/projects-place-v1/create-workspace.json");
@@ -39,23 +37,6 @@ fn wizard_personas_are_due_early_and_retry_once_only_in_hire() {
     assert!(!personas.due(true), "Hire uses a completed early read");
 }
 
-/// The fleet of the pinned Projects sample: Mira heads Atlas, Neri works
-/// under her, and Morgan heads the Studio workspace.
-fn fleet() -> Fleet {
-    let records: Vec<Value> = serde_json::from_str(LIST).unwrap();
-    let body = serde_json::to_vec(&records[1]["reply"]).unwrap();
-    let identities: AgentFleetIdentityReply = crate::wire::decode(&body).unwrap();
-    let Presence::Present(agents) = identities.agents else {
-        panic!("the sample has a full fleet")
-    };
-    let mut fleet = Fleet::default();
-    fleet.replace(agents);
-    fleet
-}
-
-/// Studio, whose folder is set and approved, with Atlas (headed by Mira)
-/// and Sketches (no head yet); Beehives, with no folder, with beehives-web; and
-/// Field Notes in no workspace.
 fn listing() -> Listing {
     serde_json::from_value(json!({
         "workspaces": [
@@ -83,224 +64,6 @@ fn studio() -> Space {
     }
 }
 
-fn words(sections: &[Section<Row<Pick>>]) -> Vec<(Option<&str>, String, Option<String>)> {
-    sections
-        .iter()
-        .flat_map(|section| {
-            section
-                .entries
-                .iter()
-                .map(|row| (section.title, row.label.clone(), row.detail.clone()))
-        })
-        .collect()
-}
-
-fn workspace_rows(fleet: &Fleet, typed: &str) -> Vec<Section<Row<Pick>>> {
-    let choices = Choices::Workspaces(workspaces(&listing(), fleet));
-    rows(&Step::Workspace, &choices, typed)
-}
-
-#[test]
-fn the_workspace_step_lists_each_workspace_with_its_counts_then_new_workspace() {
-    assert_eq!(
-        words(&workspace_rows(&fleet(), "")),
-        [
-            (
-                None,
-                "Beehives".into(),
-                Some("1 project \u{b7} 0 Fonsos".into())
-            ),
-            (
-                None,
-                "Studio".into(),
-                Some("2 projects \u{b7} 2 Fonsos".into())
-            ),
-            (
-                None,
-                "No workspace".into(),
-                Some("1 project · 0 Fonsos".into())
-            ),
-            (None, NEW_WORKSPACE.into(), Some(TYPE_ITS_NAME.into())),
-        ],
-        "Studio's Fonsos are Mira and Neri in its projects"
-    );
-    // Before the fleet is read, how many Alfonsos is unknown, not none.
-    let unread = workspace_rows(&Fleet::default(), "");
-    assert_eq!(unread[0].entries[0].detail.as_deref(), Some("1 project"));
-    // A workspace the registry lists picks that workspace.
-    assert_eq!(unread[0].entries[1].action, Pick::Space(studio()));
-}
-
-#[test]
-fn a_name_no_workspace_has_gives_one_row_that_makes_it() {
-    let typed = workspace_rows(&fleet(), "Research");
-    assert_eq!(
-        words(&typed),
-        [(
-            None,
-            "Create workspace \u{201c}Research\u{201d}".into(),
-            Some(FIRST_PROJECT.into())
-        )]
-    );
-    assert_eq!(
-        typed[0].entries[0].action,
-        Pick::Space(Space::New {
-            name: "Research".into()
-        })
-    );
-    // A part of a name shows the workspaces it matches, then the new one.
-    let part: Vec<_> = words(&workspace_rows(&fleet(), "stu"))
-        .into_iter()
-        .map(|(_, label, _)| label)
-        .collect();
-    assert_eq!(part, ["Studio", "Create workspace \u{201c}stu\u{201d}"]);
-    // A workspace's own name, in any case, offers no second one of it.
-    let same: Vec<_> = words(&workspace_rows(&fleet(), " studio "))
-        .into_iter()
-        .map(|(_, label, _)| label)
-        .collect();
-    assert_eq!(same, ["Studio"]);
-}
-
-#[test]
-fn unassigned_projects_are_searchable_without_any_create_or_head_actions() {
-    let fleet = fleet();
-    let mut list = listing();
-    let mut project = list.projects.as_ref().unwrap().last().unwrap().clone();
-    project.workspace_id = Some(String::new());
-    project.name = "Loose project".into();
-    list.projects.as_mut().unwrap().push(project);
-    let spaces = Choices::Workspaces(workspaces(&list, &fleet));
-    let matched = rows(&Step::Workspace, &spaces, "no workspace");
-    assert_eq!(matched[0].entries[0].action, Pick::Space(Space::Unassigned));
-    assert_eq!(
-        matched[0].entries[0].detail.as_deref(),
-        Some("2 projects · 0 Fonsos")
-    );
-
-    let step = Step::Project(Space::Unassigned);
-    let choices = projects(&list, &fleet, &Space::Unassigned);
-    let labels: Vec<_> = words(&rows(&step, &choices, ""))
-        .into_iter()
-        .map(|(_, label, _)| label)
-        .collect();
-    assert_eq!(labels, ["Field Notes", "Loose project"]);
-    assert!(rows(&step, &choices, "Brand new project").is_empty());
-
-    list.projects.as_mut().unwrap().retain(|project| {
-        project
-            .workspace_id
-            .as_deref()
-            .is_some_and(|id| !id.is_empty())
-    });
-    let spaces = Choices::Workspaces(workspaces(&list, &fleet));
-    assert!(
-        !rows(&Step::Workspace, &spaces, "")
-            .iter()
-            .flat_map(|section| &section.entries)
-            .any(|row| row.action == Pick::Space(Space::Unassigned))
-    );
-}
-
-#[test]
-fn each_project_says_what_the_new_alfonso_becomes_there() {
-    let step = Step::Project(studio());
-    let choices = projects(&listing(), &fleet(), &studio());
-    assert_eq!(
-        words(&rows(&step, &choices, "")),
-        [
-            (
-                Some(PROJECTS),
-                "Atlas".into(),
-                Some("Has a head: the new Fonso joins under Mira".into())
-            ),
-            (
-                Some(PROJECTS),
-                "Sketches".into(),
-                Some("No head yet: the new Fonso becomes its head".into())
-            ),
-            (
-                Some(PROJECTS),
-                FROM_FOLDER.into(),
-                Some(OPENS_PICKER.into())
-            ),
-            (Some(PROJECTS), NO_FOLDER.into(), Some(TYPE_ITS_NAME.into())),
-            (
-                Some(WORKSPACE),
-                "Head of Studio".into(),
-                Some("Leads every project in Studio, reports to you".into())
-            ),
-        ]
-    );
-    // Before the fleet is read, nobody can say whether a project has a
-    // head, so no project says what the new Alfonso becomes there.
-    let unread = projects(&listing(), &Fleet::default(), &studio());
-    let unread = rows(&step, &unread, "");
-    assert!(
-        unread[0].entries[..2]
-            .iter()
-            .all(|row| row.detail.is_none())
-    );
-    // Typing narrows the rows, and a name no project has can make one.
-    let typed: Vec<_> = words(&rows(&step, &choices, "sket"))
-        .into_iter()
-        .map(|(_, label, _)| label)
-        .collect();
-    assert_eq!(typed, ["Sketches", "Create project \u{201c}sket\u{201d}"]);
-}
-
-#[test]
-fn a_name_no_project_has_gives_one_row_that_makes_it_with_no_folder() {
-    let step = Step::Project(studio());
-    let choices = projects(&listing(), &fleet(), &studio());
-    let typed = rows(&step, &choices, " Hiring plan ");
-    assert_eq!(
-        words(&typed),
-        [(
-            Some(PROJECTS),
-            "Create project \u{201c}Hiring plan\u{201d}".into(),
-            Some(NO_FOLDER_DETAIL.into())
-        )]
-    );
-    assert_eq!(
-        typed[0].entries[0].action,
-        Pick::WithoutFolder {
-            name: "Hiring plan".into()
-        }
-    );
-    // A project's own name, in any case, offers no second one of it.
-    let same: Vec<_> = words(&rows(&step, &choices, "atlas"))
-        .into_iter()
-        .map(|(_, label, _)| label)
-        .collect();
-    assert_eq!(same, ["Atlas"]);
-    // A new workspace's project step offers both ways to make its first
-    // project, and with a name typed, the one without a folder.
-    let new = Step::Project(garden());
-    let none = projects(&listing(), &fleet(), &garden());
-    assert_eq!(
-        words(&rows(&new, &none, "")),
-        [
-            (
-                Some(PROJECTS),
-                FROM_FOLDER.into(),
-                Some(OPENS_PICKER.into())
-            ),
-            (Some(PROJECTS), NO_FOLDER.into(), Some(TYPE_ITS_NAME.into())),
-        ]
-    );
-    assert_eq!(
-        words(&rows(&new, &none, "Personal")),
-        [(
-            Some(PROJECTS),
-            "Create project \u{201c}Personal\u{201d}".into(),
-            Some(NO_FOLDER_DETAIL.into())
-        )]
-    );
-}
-
-/// A project with no folder is registered with no roots, by the id the
-/// hire names, and then its new workspace is made as for any project.
 #[test]
 fn a_new_project_with_no_folder_is_registered_with_no_roots() {
     let spot = Spot::NewProject {
@@ -324,52 +87,6 @@ fn a_new_project_with_no_folder_is_registered_with_no_roots() {
     let register: serde_json::Value = serde_json::from_str(&listed).unwrap();
     assert_eq!(register["params"]["roots"], serde_json::json!([]));
     assert_eq!(register["params"]["workspaceId"], "wk-studio");
-}
-
-#[test]
-fn head_of_shows_only_for_a_workspace_whose_folder_is_set_and_approved() {
-    let titles = |space: &Space, list: &Listing, fleet: &Fleet| -> Vec<Option<&'static str>> {
-        let choices = projects(list, fleet, space);
-        rows(&Step::Project(space.clone()), &choices, "")
-            .iter()
-            .map(|section| section.title)
-            .collect()
-    };
-    assert_eq!(
-        titles(&studio(), &listing(), &fleet()),
-        [Some(PROJECTS), Some(WORKSPACE)]
-    );
-    // Beehives has no folder.
-    let beehives = Space::Listed {
-        id: "wk-beehives".into(),
-        name: "Beehives".into(),
-    };
-    assert_eq!(titles(&beehives, &listing(), &fleet()), [Some(PROJECTS)]);
-    // Studio's folder, set but not approved.
-    let mut unapproved = listing();
-    unapproved.workspaces.as_mut().unwrap()[0]
-        .approval
-        .as_mut()
-        .unwrap()
-        .state = ApprovalState::Unapproved;
-    assert_eq!(titles(&studio(), &unapproved, &fleet()), [Some(PROJECTS)]);
-    // A workspace still to be made has no folder and no project yet: only
-    // the two ways to make its first project.
-    let new = Space::New {
-        name: "Research".into(),
-    };
-    let choices = projects(&listing(), &fleet(), &new);
-    assert_eq!(
-        words(&rows(&Step::Project(new.clone()), &choices, "")),
-        [
-            (
-                Some(PROJECTS),
-                FROM_FOLDER.into(),
-                Some(OPENS_PICKER.into())
-            ),
-            (Some(PROJECTS), NO_FOLDER.into(), Some(TYPE_ITS_NAME.into())),
-        ]
-    );
 }
 
 #[test]
@@ -434,7 +151,6 @@ fn each_change_of_step_is_counted_for_its_entrance() {
 fn the_crumbs_mark_what_the_press_on_hire_makes() {
     let mut flow = Flow::new("");
     assert_eq!(flow.crumbs(), [CRUMB]);
-    assert_eq!(flow.placeholder(), PICK_WORKSPACE);
     flow.enter_project(
         Space::New {
             name: "Research".into(),
@@ -442,7 +158,6 @@ fn the_crumbs_mark_what_the_press_on_hire_makes() {
         "Research",
     );
     assert_eq!(flow.crumbs(), [CRUMB, "Research (new)"]);
-    assert_eq!(flow.placeholder(), PICK_PROJECT);
     flow.enter_hire(
         Spot::NewProject {
             name: "phrasebook".into(),
@@ -703,39 +418,6 @@ fn a_hire_asks_for_a_workspace_only_for_a_listed_project_in_none() {
 }
 
 #[test]
-fn the_question_lists_the_workspaces_without_no_workspace_and_makes_the_one_typed() {
-    let flow = asking();
-    assert_eq!(
-        flow.question().as_deref(),
-        Some("Which workspace should Field Notes go into?")
-    );
-    assert_eq!(flow.placeholder(), PICK_WORKSPACE);
-    assert_eq!(flow.crumbs(), [CRUMB, "Field Notes"]);
-    let choices = Choices::Workspaces(workspaces(&listing(), &fleet()));
-    let shown = rows(flow.step(), &choices, "");
-    let labels: Vec<_> = words(&shown)
-        .into_iter()
-        .map(|(_, label, _)| label)
-        .collect();
-    assert_eq!(labels, ["Beehives", "Studio", NEW_WORKSPACE]);
-    assert_eq!(shown[0].entries[1].action, Pick::Space(studio()));
-
-    let typed = rows(flow.step(), &choices, "Garden");
-    assert_eq!(
-        words(&typed),
-        [(
-            None,
-            "Create workspace \u{201c}Garden\u{201d}".into(),
-            Some("Its first project is Field Notes".into())
-        )]
-    );
-    assert_eq!(typed[0].entries[0].action, Pick::Space(garden()));
-    // Neither a workspace's own name nor the words for having none makes one.
-    assert_eq!(rows(flow.step(), &choices, "studio")[0].entries.len(), 1);
-    assert!(rows(flow.step(), &choices, "no workspace").is_empty());
-}
-
-#[test]
 fn a_project_in_no_workspace_goes_through_the_question_to_the_form_and_back() {
     let mut flow = Flow::new("new");
     flow.enter_project(Space::Unassigned, "no");
@@ -862,49 +544,5 @@ fn a_failed_move_says_so_and_that_nobody_was_hired() {
         said(&garden(), &Failure::Unanswered),
         "No answer came about making workspace Garden. The change may not have been made. Check \
          the list. No Fonso was hired."
-    );
-}
-fn rows(step: &Step, choices: &Choices, typed: &str) -> Vec<Section<Row<Pick>>> {
-    super::rows(step, choices, typed, &[])
-}
-
-#[test]
-fn another_computer_matches_each_name_without_interrupting_project_matches() {
-    let step = Step::Project(Space::Listed {
-        id: "studio".into(),
-        name: "Studio".into(),
-    });
-    let choices = Choices::Projects {
-        projects: ["Harbor", "Harbor notes"]
-            .into_iter()
-            .map(|name| ListedProject {
-                id: name.into(),
-                name: name.into(),
-                head: None,
-            })
-            .collect(),
-        head_of: false,
-    };
-    let computers = ["Harbor".into(), "Shed".into()];
-    for query in ["harbor", "SHED", "computer", "server"] {
-        let rows: Vec<_> = super::rows(&step, &choices, query, &computers)
-            .into_iter()
-            .flat_map(|section| section.entries)
-            .collect();
-        assert_eq!(rows.last().unwrap().action, Pick::AnotherComputer);
-        if query == "harbor" {
-            assert_eq!(rows.len(), 3);
-            assert!(
-                rows[..2]
-                    .iter()
-                    .all(|row| matches!(row.action, Pick::Project { .. }))
-            );
-        }
-    }
-    assert!(
-        super::rows(&step, &choices, "unrelated", &computers)
-            .iter()
-            .flat_map(|section| &section.entries)
-            .all(|row| row.action != Pick::AnotherComputer)
     );
 }

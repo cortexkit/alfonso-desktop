@@ -322,6 +322,43 @@ fn quick_outbox_retry_sends_the_original_id_once() {
 }
 
 #[test]
+fn quick_outbox_cost_declined_needs_a_press_and_a_new_id() {
+    let (mut rig, recorder, chat) = session(None, false);
+    seed(&mut rig, &chat, SendState::Sending, Vec::new());
+    rig.rt.update(|s, _| {
+        let outbox = &mut s.data.quick_sessions.chats.sent;
+        let sent = outbox.get(ID).unwrap();
+        let mut reply = subc_protocol::ErrorBody::new("runner_refused", "refused");
+        reply.detail = Some(json!({
+            "class": "transient", "runnerCode": "spend_limit_reached",
+            "limit": {"reason": "declined"},
+        }));
+        let delivery = sent.recorded_delivery(Err(subc_client_rs::CallError::Module(reply)));
+        outbox.apply_delivery(ID, delivery);
+    });
+    rig.until("the cost refusal and its choices", |rig| {
+        top_of(
+            &rig.rt,
+            "You didn’t allow what this message costs, so it wasn’t sent.",
+        )
+        .is_some()
+            && ["retry", "edit", "delete"]
+                .into_iter()
+                .all(|choice| rect_of(&rig.rt, &format!("sent-{choice}-{ID}")).is_some())
+    });
+    assert!(!recorder.received_change(SEND));
+    recorder.script.queue_made(SEND, json!({"ok": true}));
+    click_status(&mut rig, &format!("sent-retry-{ID}"));
+    rig.until("a new send after the press", |_| {
+        recorder.received_change(SEND)
+    });
+    let sent = changes(&recorder, SEND);
+    assert_eq!(sent.len(), 1);
+    assert_ne!(sent[0]["clientMessageId"].as_str().unwrap(), ID);
+    assert_eq!(sent[0]["session"], chat.session());
+}
+
+#[test]
 fn quick_outbox_is_read_from_the_saved_file_without_a_send() {
     let folder = crate::approvals_under_way::folder::Folder::new("quick-outbox-restart");
     let (mut rig, _, chat) = session(Some(folder.path()), false);

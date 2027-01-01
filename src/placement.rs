@@ -32,6 +32,7 @@ use crate::snapshot_writer::AT_QUIT;
 use crate::state::App;
 use crate::state::window::{MAIN, shared_key};
 
+pub(crate) mod foreground;
 pub(crate) mod last_step;
 
 type PhysicalRect = ((i32, i32), (u32, u32));
@@ -1221,7 +1222,8 @@ pub(crate) fn quit(s: &mut App, tx: &mut rune::Tx) {
     s.drafts
         .flush_pending(s.windows.get(open).gate.looks_only());
     s.flush_chat_moves(open);
-    let left = if reopen::leaving(s) || crate::source::app_update::leaving(s) {
+    let opens_again = reopen::leaving(s) || crate::source::app_update::leaving(s);
+    let left = if opens_again {
         crate::typing::left(s)
     } else {
         Vec::new()
@@ -1236,6 +1238,9 @@ pub(crate) fn quit(s: &mut App, tx: &mut rune::Tx) {
     if crate::module_health::recovery::restarted::leaves_by_itself(s) {
         let minimized = Shown::peek(&s.window_place).minimized_now(measure);
         crate::source::app_update::note_windows(s, minimized);
+    }
+    if opens_again && (s.windows.iter()).any(|window| *Shown::peek(&window.window_active)) {
+        foreground::hand_on();
     }
     // The other files are written by threads of their own, which end with
     // the process.

@@ -343,6 +343,13 @@ impl Held {
         self.reads
     }
 
+    /// A refresh the person asked for may still be queued or waiting on the computer.
+    pub(crate) fn refreshing(&self, machine: &str) -> bool {
+        self.listings
+            .get(machine)
+            .is_some_and(|listed| listed.due || listed.out.is_some())
+    }
+
     /// The paired computers whose offers the pages need, by fingerprint.
     pub(crate) fn offers(&self) -> impl Iterator<Item = &String> {
         self.offers.iter()

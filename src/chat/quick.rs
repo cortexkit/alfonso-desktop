@@ -41,6 +41,7 @@ use crate::ui::{SEMIBOLD, icon, label};
 /// The keys of what the quick session adds to the pane.
 pub(crate) const IDENTITY: &str = "quick-chat-identity";
 pub(crate) const MORE: &str = "quick-chat-more";
+pub(crate) const NAME_BUTTON: &str = "quick-chat-name";
 pub(crate) const ALERT: &str = "quick-chat-alert";
 pub(crate) const CHECK_AGAIN: &str = "quick-chat-check-again";
 pub(crate) const NOTE: &str = "quick-chat-note";
@@ -231,6 +232,32 @@ fn identity(s: &InWindow, visit: &Visit) -> El {
     let computer = known.computer(s);
     let whole = spoken(known, &crate::ui::computer_spoken(s, &computer), proved);
     let on_pane = visit.rooted() == Some(visit.named_in()) && !*s.window().pointer_led;
+    let name_style = rune::TextStyle::new(CAPTION.size, SEMIBOLD);
+    let field = crate::rail::session_name::field(s, &visit.shown.row, false, name_style);
+    let title = field.unwrap_or_else(|| {
+        use crate::source::quick_sessions::rename;
+        let title = match rename::look(s, &visit.shown.row) {
+            Some(crate::source::quick_sessions::rename::Look::Saving(name)) => {
+                part(name.clone()).opacity(0.65)
+            }
+            _ => part(known.title.clone()),
+        }
+        .truncate();
+        if proved && rename::offers(s, &visit.shown.row) && !rename::saving(s, &visit.shown.row) {
+            let asked = asked(visit);
+            title
+                .key(NAME_BUTTON)
+                .role("button")
+                .label(format!("Rename {}", known.title))
+                .focusable(true)
+                .press_on_return()
+                .on_press(move |s: &mut App, tx: &mut rune::Tx| {
+                    crate::rail::session_name::start(s, &asked, tx)
+                })
+        } else {
+            title.a11y_hidden()
+        }
+    });
     row()
         .key(IDENTITY)
         .min_w(0.)
@@ -245,14 +272,8 @@ fn identity(s: &InWindow, visit: &Visit) -> El {
                 .min_w(0.)
                 .shrink_by(FIRST)
                 .clip_rounded(0.)
-                .a11y_hidden()
-                .child(
-                    part(known.title.clone())
-                        .shrink_by(FIRST)
-                        .min_w(0.)
-                        .truncate(),
-                )
-                .child(part(" \u{b7} ".to_owned())),
+                .child(title.shrink_by(FIRST).min_w(0.))
+                .child(part(" \u{b7} ".to_owned()).a11y_hidden()),
         )
         .child(
             crate::ui::computer_name(
@@ -589,10 +610,7 @@ fn open_picker(s: &mut App, asked: &Asked, tx: &mut Tx) {
 
 /// The session a window shows, and the visit a control in it was drawn in.
 fn asked(visit: &Visit) -> Asked {
-    Asked {
-        shown: visit.shown.clone(),
-        at: visit.at(),
-    }
+    Asked::visit(visit.shown.clone(), visit.at())
 }
 
 /// Whether the model of the session window `which` shows can be changed from

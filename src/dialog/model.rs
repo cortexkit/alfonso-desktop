@@ -202,6 +202,10 @@ struct ChangeButton {
 }
 
 pub(crate) fn open(s: &mut App, agent: &str, tx: &mut Tx) {
+    if let Some(target) = super::import049::chat_action(s, agent).map(|(row, _)| row.clone()) {
+        super::import049::open_chat_row(s, agent, &target, tx);
+        return;
+    }
     // The model is chosen by the computer the Alfonso runs on.
     if s.data.out_of_hand(agent) {
         return;

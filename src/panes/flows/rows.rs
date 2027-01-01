@@ -69,7 +69,11 @@ pub(super) fn draw(
                 .justify_between()
                 .child(caption(&format!("Removed · {count}"), p))
                 .child(line(action, 12., REGULAR, p.ink_2))
-                .on_press(move |s: &mut App| toggle_removed(s, &scope))
+                .on_press(move |s: &mut App, tx: &mut rune::Tx| {
+                    if !super::flow_scope_blocks(s, tx.window_key(), pane) {
+                        toggle_removed(s, &scope);
+                    }
+                })
         }
     }
 }
@@ -258,14 +262,17 @@ fn disclosure(pane: u64, item: &ListItem, group: &Group, p: &Palette) -> El {
                 })),
         );
     if group.can_toggle {
-        row.focusable(true)
-            .cursor(Cursor::Pointer)
-            .on_press(move |s: &mut App| {
+        row.focusable(true).cursor(Cursor::Pointer).on_press(
+            move |s: &mut App, tx: &mut rune::Tx| {
+                if super::flow_scope_blocks(s, tx.window_key(), pane) {
+                    return;
+                }
                 let opened = &mut s.data.flows.opened;
                 if !opened.remove(&key) {
                     opened.insert(key.clone());
                 }
-            })
+            },
+        )
     } else {
         row
     }
@@ -345,6 +352,9 @@ fn card(s: &App, pane: u64, card: &Card, groups: bool) -> El {
                         ),
                 )
                 .on_press(move |s: &mut App, tx: &mut rune::Tx| {
+                    if super::flow_scope_blocks(s, tx.window_key(), pane) {
+                        return;
+                    }
                     if computer.is_none() {
                         crate::panes::sign_ins::flow_row_selected(s, &id, tx);
                     }

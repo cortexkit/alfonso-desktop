@@ -107,12 +107,12 @@ impl Guide {
             // the folder window opens with all of Library chosen.
             Self::MailFolders => &[
                 "Press +, drag the app above into the window that opens, then press Add. If the app is in the list already, press the small i beside it.",
-                "Press + again. In the second column, scroll down to Mail and choose it. Don’t leave Library chosen.",
+                "Press + again. In the second column, scroll down to Mail and choose it. Don’t leave Library chosen. If Mail is in the list already, only switch it on.",
                 "Press Continue, then Allow, and enter your Mac’s password. The app can then read, change and delete files in this folder.",
             ],
             Self::MessageFolders => &[
                 "Press +, drag the app above into the window that opens, then press Add. If the app is in the list already, press the small i beside it.",
-                "Press + again. In the second column, scroll down to Messages and choose it. Don’t leave Library chosen.",
+                "Press + again. In the second column, scroll down to Messages and choose it. Don’t leave Library chosen. If Messages is in the list already, only switch it on.",
                 "Press Continue, then Allow, and enter your Mac’s password. The app can then read, change and delete files in this folder.",
             ],
             Self::Monitoring => &[

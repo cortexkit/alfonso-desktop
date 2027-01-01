@@ -4,11 +4,11 @@ use alfonso_core::analytics::runs::transfer;
 use alfonso_core::analytics::{Shortcut, Tab, spend};
 use rune::{Align, Cursor, El, Tx, col, el, row, text};
 
-use super::{immediate_help, line, overview, read_notice};
-use crate::state::InWindow;
-use crate::ui::scale::{
-    BODY, CONTROL_REGULAR, LABEL, META, RADIUS_CONTROL, S4, S6, S8, S12, TITLE,
+use super::{
+    computer_note, figure_note, figure_notes, immediate_help, line, overview, read_notice,
 };
+use crate::state::InWindow;
+use crate::ui::scale::{BODY, CONTROL_REGULAR, LABEL, META, RADIUS_CONTROL, S4, S6, S8, S12};
 use crate::{
     icons::{ARROW_RIGHT_LEFT, CHEVRON_DOWN, CHEVRON_RIGHT},
     menu::{Item, Opened},
@@ -22,8 +22,7 @@ const FIGURE: f32 = 11.5;
 /// The room above and below a figure in its cell.
 const CELL_ROOM: f32 = 5.;
 
-/// Keeps the controls above either the answered table or its read notice.
-pub(super) fn body(s: &InWindow, pane: u64, model: spend::Explore<'_>) -> El {
+pub(super) fn controls(s: &InWindow, pane: u64, model: spend::ExploreControls, summary: El) -> El {
     let p = &s.palette;
     let caption = |words| line(words, 12., REGULAR, p.ink_3);
     let pair = |label, control| {
@@ -33,9 +32,9 @@ pub(super) fn body(s: &InWindow, pane: u64, model: spend::Explore<'_>) -> El {
             .child(caption(label))
             .child(control)
     };
-    let controls = row()
-        .w_full()
+    let choices = row()
         .min_w(0.)
+        .shrink()
         .flex_wrap()
         .center_y()
         .gap(S8)
@@ -63,36 +62,61 @@ pub(super) fn body(s: &InWindow, pane: u64, model: spend::Explore<'_>) -> El {
             model.values_heading,
             overview::stepper(pane, "values", model.metric, Shortcut::Metric, p),
         ));
-    let body = col()
+    row()
         .w_full()
         .min_w(0.)
-        .gap(S12)
-        .child(controls)
-        .children(model.computers.map(|line| overview::computers(line, p)));
+        .flex_wrap()
+        .center_y()
+        .gaps(S12, S8)
+        .child(choices)
+        .child(summary)
+}
+
+/// Keeps the table separate from the controls, whose choices are already current.
+pub(super) fn body(s: &InWindow, pane: u64, model: spend::Explore<'_>) -> El {
+    let p = &s.palette;
+    let body = col().w_full().min_w(0.).gap(S12);
     match model.table {
-        Ok(mut table) => body
-            .children(table.credit.as_ref().map(|words| {
-                line(words, 11.5, REGULAR, p.ink_3)
-                    .wrap()
-                    .role("label")
-                    .label(words)
-            }))
-            .children(table.coverage.as_ref().map(|words| {
-                line(words, 11.5, REGULAR, p.ink_3)
-                    .wrap()
-                    .role("label")
-                    .label(words)
-            }))
-            .child(path(s, pane, &table.path))
-            .children(
-                table
-                    .shared_credit
-                    .take()
-                    .map(|line| overview::computers(line, p)),
-            )
-            .child(pivot(s, pane, table, super::ring(s, pane), p)),
+        Ok(mut table) => {
+            let notes = figure_notes(
+                model
+                    .computers
+                    .iter()
+                    .cloned()
+                    .chain(table.shared_credit.take())
+                    .map(|note| computer_note(note, p))
+                    .chain(
+                        table
+                            .credit
+                            .take()
+                            .into_iter()
+                            .chain(table.coverage.take())
+                            .map(|words| figure_note(words, p.ink_3)),
+                    ),
+            );
+            body.children(model.stale.map(|words| figure_note(words, p.page_warning)))
+                .child(pivot(
+                    s,
+                    pane,
+                    table,
+                    super::ring(s, pane),
+                    bound_help(model.computers.as_ref()),
+                    p,
+                ))
+                .children(notes.map(|notes| notes.pl(S6 + S8 + 1.)))
+        }
         Err(reason) => body.child(read_notice(s, pane, &reason)),
     }
+}
+
+fn bound_help(note: Option<&alfonso_core::analytics::coverage::Line>) -> Option<&str> {
+    note.filter(|note| note.warning)
+        .map(|note| note.words.as_str())
+}
+
+pub(super) fn summary(s: &InWindow, pane: u64, model: &spend::Explore<'_>) -> El {
+    let Ok(table) = &model.table else { return el() };
+    path(s, pane, &table.path, bound_help(model.computers.as_ref()))
 }
 
 /// The key of Show runs in `pane`.
@@ -102,7 +126,7 @@ pub(crate) fn show_runs_key(pane: u64) -> String {
 
 /// The selected figure, or the table's total, and Show runs,
 /// which opens the Runs tab on that figure's work.
-fn path(s: &InWindow, pane: u64, path: &spend::ExplorePath) -> El {
+fn path(s: &InWindow, pane: u64, path: &spend::ExplorePath, bound: Option<&str>) -> El {
     let p = &s.palette;
     let window = s.id();
     let figure = super::runs_entry::Figure::of(s, path.steps.clone());
@@ -116,6 +140,7 @@ fn path(s: &InWindow, pane: u64, path: &spend::ExplorePath) -> El {
         path.detail_agent.as_deref(),
         format!("analytics-{pane}-explore-path-detail-avatar"),
     );
+    let words_key = format!("analytics-{pane}-explore-summary");
     let words = row()
         .min_w(0.)
         .shrink()
@@ -125,9 +150,7 @@ fn path(s: &InWindow, pane: u64, path: &spend::ExplorePath) -> El {
         .label(path.label.clone())
         .children(face)
         .child(
-            text(path.name.clone())
-                .font(TITLE)
-                .color(p.ink)
+            line(&path.name, FIGURE, SEMIBOLD, p.ink)
                 .truncate()
                 .min_w(0.)
                 .shrink()
@@ -140,20 +163,15 @@ fn path(s: &InWindow, pane: u64, path: &spend::ExplorePath) -> El {
         )
         .children(detail_face)
         .children(path.detail.clone().map(|detail| {
-            text(detail)
-                .font(BODY)
-                .color(p.ink_2)
+            line(detail, FIGURE, REGULAR, p.ink_2)
                 .truncate()
                 .min_w(0.)
                 .shrink()
                 .a11y_hidden()
         }))
-        .child(
-            text(path.figure.clone())
-                .font(TITLE)
-                .color(p.ink)
-                .a11y_hidden(),
-        );
+        .child(line(&path.figure, FIGURE, SEMIBOLD, p.ink).a11y_hidden());
+    let bound = bound.filter(|_| path.figure.starts_with('≥'));
+    let words = explained(words, s, words_key, bound);
     let show = row()
         .key(show_runs_key(pane))
         .role("button")
@@ -168,6 +186,7 @@ fn path(s: &InWindow, pane: u64, path: &spend::ExplorePath) -> El {
         .radius(RADIUS_CONTROL)
         .border(1., p.rule)
         .border_layout()
+        .fill(p.sheet)
         .hover_fill(p.sheet_2)
         .child(
             text(transfer::SHOW_RUNS)
@@ -179,22 +198,28 @@ fn path(s: &InWindow, pane: u64, path: &spend::ExplorePath) -> El {
         .on_press(move |s: &mut App, tx: &mut Tx| {
             super::runs_entry::show_runs(s, window, pane, &figure, tx);
         });
-    overview::surface(p)
-        .w_full()
+    // Reserve room for a selection even when the summary only says Total.
+    // Wrapping depends on that reservation, not the length of the picked names.
+    row()
+        .w(240.)
+        .h(26.)
         .min_w(0.)
-        .px(S12)
-        .py(S8)
-        .child(
-            row()
-                .w_full()
-                .min_w(0.)
-                .center_y()
-                .gap(S12)
-                .child(words)
-                .child(el().grow(1.).min_w(0.))
-                // Runs can include outside usage, but cannot select it alone.
-                .children((!s.data.analytics.unmanaged()).then_some(show)),
-        )
+        .grow(1.)
+        .shrink()
+        .center_y()
+        .justify_end()
+        .gap(S12)
+        .child(words)
+        // Runs can include outside usage, but cannot select it alone.
+        .children(figure_is_managed(s).then_some(show))
+}
+
+fn figure_is_managed(s: &App) -> bool {
+    use alfonso_core::wire::analytics::first_recorded::Origin;
+    crate::shown::Shown::peek(&s.data.analytics)
+        .drawn_selection()
+        .origin
+        == Origin::CortexKit
 }
 
 pub(super) fn swap_key(pane: u64) -> String {
@@ -277,20 +302,29 @@ fn dimension_menu(
 
 /// Shows the same menu as a press, over the Explore scene's recorded report.
 pub(super) fn scene_menu(s: &mut App, pane: u64, rows: bool) {
-    let names = spend::Names::of(&s.data.fleet);
-    let model = spend::explore(&s.data.analytics, &names, &s.data.machines(), s.sample());
+    let model = spend::explore_controls(&s.data.analytics);
     let picker = if rows { model.rows } else { model.columns };
     *s.windows.get_mut(s.windows.first_id()).menu =
         Some(dimension_menu(pane, rows, picker.heading, &picker.choices));
 }
 
 /// Draws the figures (including totals) in report order, with a shared column grid.
-fn pivot(s: &App, pane: u64, model: spend::ExploreTable, ring: bool, p: &Palette) -> El {
+fn pivot(
+    s: &App,
+    pane: u64,
+    model: spend::ExploreTable,
+    ring: bool,
+    bound: Option<&str>,
+    p: &Palette,
+) -> El {
     let total = model.total_heading;
     // Each total and its heading select the same target. They need distinct
     // element keys so keyboard navigation still lands on the heading.
     let subtotal = |heading: &spend::ExploreHeading, value: spend::ExploreFigure| {
         let label = format!("{}, {total}: {}", heading.name, value.spoken());
+        let help = value
+            .help
+            .or_else(|| bound.filter(|_| value.words.starts_with('≥')));
         let item = column().child(figure(value.words, true, None, p));
         let (item, key) = match &heading.pick {
             Some(pick) => (
@@ -302,7 +336,7 @@ fn pivot(s: &App, pane: u64, model: spend::ExploreTable, ring: bool, p: &Palette
                 format!("analytics-{pane}-subtotal-{}", heading.name),
             ),
         };
-        explained(item, s, key, value.help)
+        explained(item, s, key, help)
     };
     let totals: Vec<_> = model
         .columns
@@ -358,7 +392,10 @@ fn pivot(s: &App, pane: u64, model: spend::ExploreTable, ring: bool, p: &Palette
                     Some(pick) => super::target_key(pane, &pick.target),
                     None => format!("{rest}-{at}"),
                 };
-                let help = cell.value.help;
+                let help = cell
+                    .value
+                    .help
+                    .or_else(|| bound.filter(|_| cell.value.words.starts_with('≥')));
                 let item = column().child(figure(cell.value.words, false, cell.weight, p));
                 let item = overview::pickable(item, pane, cell.label, cell.pick, ring, p);
                 explained(item, s, key, help)
@@ -366,28 +403,34 @@ fn pivot(s: &App, pane: u64, model: spend::ExploreTable, ring: bool, p: &Palette
             .child(row_total);
         [entry, rule(p)]
     });
+    let total_help = bound.filter(|_| model.total.starts_with('≥'));
+    let grand = column()
+        .role("button")
+        .label(format!("{total}: {}", model.total))
+        .description("Clear the selection")
+        .focusable(false)
+        .cursor(Cursor::Pointer)
+        .hover_fill(p.sheet_3)
+        .child(grand_total(model.total, p))
+        .on_press(move |s: &mut App, tx: &mut Tx| {
+            if s.data.analytics.tab == Tab::Explore && s.data.analytics.can_act_on_content() {
+                s.data.analytics.picked = None;
+                crate::ui::focus(tx, crate::holder::pane_key(pane));
+            }
+        });
     let footer = row()
         .w_full()
         .min_w(0.)
         .child(name(total.into(), true, None, p))
         .children(totals)
-        .child(
-            column()
-                .key(format!("analytics-{pane}-grand-total"))
-                .role("button")
-                .label(format!("{total}: {}", model.total))
-                .focusable(false)
-                .cursor(Cursor::Pointer)
-                .hover_fill(p.sheet_3)
-                .child(grand_total(model.total, p))
-                .on_press(move |s: &mut App, tx: &mut Tx| {
-                    if s.data.analytics.tab == Tab::Explore {
-                        s.data.analytics.picked = None;
-                        crate::ui::focus(tx, crate::holder::pane_key(pane));
-                    }
-                }),
-        );
+        .child(explained(
+            grand,
+            s,
+            format!("analytics-{pane}-grand-total"),
+            total_help,
+        ));
     overview::surface(p)
+        .key(format!("analytics-{pane}-explore-grid"))
         .w_full()
         .min_w(0.)
         .padding(S6)
@@ -442,7 +485,7 @@ fn column_heading(words: String, face: Option<El>, p: &Palette) -> El {
 
 /// Gives a column's figure its key, and what its dash stands for when the
 /// pointer rests on it.
-fn explained(item: El, s: &App, key: String, help: Option<&'static str>) -> El {
+fn explained(item: El, s: &App, key: String, help: Option<&str>) -> El {
     match help {
         Some(words) => immediate_help(item, s, key, words.into()),
         None => item.key(key),

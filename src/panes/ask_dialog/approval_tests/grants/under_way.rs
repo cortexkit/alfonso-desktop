@@ -76,7 +76,11 @@ fn a_vault_card_goes_on_after_a_start_with_one_press_of_one_button() {
         );
         if !granted {
             assert_eq!(log.borrow().sent, sent, "the same bytes");
-            assert_eq!(button(&rt), None, "one question at a time");
+            // The pressed button keeps its place, and takes no second press.
+            assert_eq!(button(&rt).as_deref(), Some(words));
+            hit(&mut rt, VAULT_RETRY, 0.);
+            assert!(crate::gate::take_authorized().is_empty());
+            assert_eq!(log.borrow().sent, sent, "one question at a time");
             let request = first_request(&rt);
             vault_reply(&mut rt, &log, grant_reply(&request));
         }

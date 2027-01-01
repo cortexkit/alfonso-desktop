@@ -1037,7 +1037,9 @@ fn one_press_hands_over_all_the_files_and_another_while_sending_does_nothing() {
         rt.state.chat_send_operations[0].choice,
         "Read these\n[one.txt]\n[two.txt]"
     );
-    assert!(top_of(&rt, "Sending…").is_some());
+    // While its files are on their way, nothing under the message says so, so
+    // that nothing moves when they have arrived.
+    assert!(top_of(&rt, "Sending…").is_none());
     assert!(names(&rt.state, &agent).is_empty());
     focus(&mut rt, &agent);
     physical_return(&mut rt);
@@ -1385,6 +1387,54 @@ fn chat_removal_undo_keeps_the_preview_until_sending_forgets_the_removal() {
     settle(&mut rt, 2);
     assert!(bytes.upgrade().is_none());
     assert!(rt.state.chat_files.picture(image).is_none());
+}
+
+#[test]
+fn a_photo_upload_has_no_waiting_line_and_keeps_its_messages_room() {
+    let (mut rt, agent) = chat();
+    focus(&mut rt, &agent);
+    press_text(&mut rt, "Look at this picture");
+    rt.paste_content(ClipboardContent::new("").with_image(image()));
+    after_read(&mut rt, |s| names(s, &agent).len() == 1);
+    rt.update(|s, _| s.chat_sends = Some(Vec::new()));
+    physical_return(&mut rt);
+    let id = rt.state.chat_sends.as_ref().unwrap()[0].id.clone();
+    let status = format!("sent-state-{id}");
+    let photo_row = |rt: &Runtime<App>| {
+        let elements = rt.elements();
+        let photo = elements
+            .iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some("message-file-0"))
+            .unwrap();
+        std::iter::successors(Some(photo), |el| el.parent.map(|at| &elements[at]))
+            .find(|el| {
+                el.parent.is_some_and(|at| {
+                    elements[at]
+                        .key
+                        .as_deref()
+                        .is_some_and(|key| key.starts_with("rows-"))
+                })
+            })
+            .expect("the photo is in a chat row")
+            .rect
+    };
+    let before = photo_row(&rt);
+    assert!(rect_of(&rt, &status).is_none());
+
+    rt.update(|s, _| {
+        let sent = &s.chat_sends.as_ref().unwrap()[0];
+        let delivery =
+            sent.recorded_delivery(Ok(br#"{"result":{"ok":true,"held":true}}"#.to_vec()));
+        s.data.outbox.apply_delivery(&id, delivery);
+    });
+    for _ in 0..60 {
+        if rect_of(&rt, &status).is_some() {
+            break;
+        }
+        settle(&mut rt, 1);
+    }
+    assert!(rect_of(&rt, &status).is_some());
+    assert_eq!(photo_row(&rt), before);
 }
 
 #[test]

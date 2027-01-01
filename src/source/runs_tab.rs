@@ -452,7 +452,19 @@ impl Live {
                 out.runs_arrival(Arrival::detail(window, sent, ticket, reply));
             });
         }
-        (changed, held.live.read_wait(clock))
+        let due = held.live.read_wait(clock);
+        let mut display_changed = false;
+        let mut display_due = None;
+        ShownBy::apply(&mut data.runs_tab, |held| {
+            let (keys, next) = held.live.advance_display(clock);
+            display_changed = !keys.is_empty();
+            display_due = next;
+            Change::Keys(keys)
+        });
+        (
+            changed || display_changed,
+            due.into_iter().chain(display_due).min(),
+        )
     }
 }
 

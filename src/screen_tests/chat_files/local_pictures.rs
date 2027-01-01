@@ -174,14 +174,12 @@ fn the_first_frame_of_a_send_draws_pictures_whose_tiles_were_drawn() {
         );
     }
     let (id, _) = pending(&rt);
-    let status = rt
-        .elements()
-        .into_iter()
-        .find(|el| el.key.as_deref() == Some(&format!("sent-state-{id}")))
-        .expect("last row's status");
-    assert_eq!(
-        status.visible, status.rect,
-        "the footer was clipped in the last row"
+    let status = format!("sent-state-{id}");
+    assert!(
+        !rt.elements()
+            .iter()
+            .any(|el| el.key.as_deref() == Some(&status)),
+        "a message whose files are on their way needs no line under it"
     );
 }
 

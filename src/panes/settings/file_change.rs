@@ -24,7 +24,7 @@ use crate::panes::ask_dialog::approval_view::spoken;
 use crate::shown::Shown;
 use crate::source::settings_waiting;
 use crate::state::{App, InWindow, Which};
-use crate::ui::scale::{self, RADIUS_CARD, S2, S4, S6, S8, S10, S12, S16};
+use crate::ui::scale::{self, BORDER_LINE, PLAN_INSET, RADIUS_CARD, S2, S4, S6, S8, S10, S12, S16};
 use crate::ui::{MEDIUM, REGULAR, SEMIBOLD, icon};
 
 mod programs;
@@ -264,7 +264,7 @@ fn words(value: impl Into<String>, size: f32, ink: Color) -> El {
         .wrap_anywhere()
 }
 
-pub(crate) fn draw(s: &InWindow) -> Frame {
+pub(crate) fn draw(s: &InWindow, width_for: impl FnOnce(f32) -> f32) -> Frame {
     let p = &s.palette;
     let view = view(s);
     let title = view
@@ -294,6 +294,7 @@ pub(crate) fn draw(s: &InWindow) -> Frame {
         foot.fill = Some(p.raised);
         return frame(p, &title, head, el(), foot);
     };
+    let group_width = width_for(WIDTH) - 2. * GUTTER;
     let body = col()
         .key("settings-change-body")
         .w_full()
@@ -332,7 +333,11 @@ pub(crate) fn draw(s: &InWindow) -> Frame {
                 .map(|notes| writers::draw(s, notes).0),
         )
         .children((!view.program_blocks.is_empty()).then(|| programs::blocks(s, &view)))
-        .children(view.groups.iter().map(|group| group_card(s, group)))
+        .children(
+            view.groups
+                .iter()
+                .map(|group| group_card(s, group, group_width)),
+        )
         .children((!view.waiting_parts.is_empty()).then(|| {
             // Parts whose settings wait because they don't run stand below
             // the approvable cards, outside them, so they never read as
@@ -461,21 +466,21 @@ fn failure(why: &str, p: &Palette) -> El {
 
 /// One module's changes: its mark, name and file over a card of rows. An
 /// approval card's settings plan draws its changes the same way.
-pub(crate) fn group_card(s: &App, group: &Group) -> El {
-    changes_card(s, group, !group.file_lines.is_empty(), None)
+pub(crate) fn group_card(s: &App, group: &Group, width: f32) -> El {
+    changes_card(s, group, !group.file_lines.is_empty(), None, width)
 }
 
 /// [`group_card`] on a card the person approves right there: every path
 /// shows whole, however long.
-pub(crate) fn plan_card(s: &App, group: &Group) -> El {
-    changes_card(s, group, true, None)
+pub(crate) fn plan_card(s: &App, group: &Group, width: f32) -> El {
+    changes_card(s, group, true, None, width)
 }
 
 /// [`plan_card`] on a card that may say its changes in words: such a row
 /// shows the words, and `behind` them, once pressed, what the settings file
 /// holds, which is what the person approves.
-pub(crate) fn worded_card(s: &App, group: &Group, behind: Behind<'_>) -> El {
-    changes_card(s, group, true, Some(behind))
+pub(crate) fn worded_card(s: &App, group: &Group, behind: Behind<'_>, width: f32) -> El {
+    changes_card(s, group, true, Some(behind), width)
 }
 
 /// What a row in words shows when it is pressed.
@@ -495,44 +500,97 @@ pub(crate) fn exact_key(at: usize) -> String {
 
 /// A change's value before and after, `code` where one keeps the file's own
 /// spelling.
-fn old_and_new(p: &Palette, old: &str, new: &str, code: [bool; 2]) -> El {
-    // The values wrap rather than cut: the person approves exactly what the
-    // file holds, so all of it shows.
-    row()
+fn old_and_new(p: &Palette, old: &str, new: &str, code: [bool; 2], width: f32) -> El {
+    let old_style = if code[0] { scale::CODE } else { scale::BODY };
+    let new_style = if code[1] {
+        scale::SETTING_CHANGE_CODE_AFTER
+    } else {
+        scale::ANSWER
+    };
+    let box_width = (width - scale::TOOL_MARK - 2. * S8) / 2.;
+    let value_width = box_width - 2. * (S12 + BORDER_LINE);
+    // Measure the same wrap and line height the value uses to draw. The
+    // dialog supplies the width up front, so no frame has to guess from
+    // the height of the last layout.
+    let needs_more = |value, style: TextStyle| {
+        rune::text::measure_with(
+            value,
+            &[],
+            style,
+            Some(value_width),
+            rune::text::RichLayoutOptions::new().wrap_anywhere(),
+        )
+        .1 > 2.5 * style.line_height
+    };
+    let stacked = box_width < scale::SETTING_CHANGE_MIN_BOX
+        || needs_more(old, old_style)
+        || needs_more(new, new_style);
+    let arrow = icon(&icons::ARROW_RIGHT, scale::TOOL_MARK, p.ink_3).a11y_hidden();
+    let (boxes, arrow) = if stacked {
+        (
+            col().gap(S4),
+            arrow.self_center().rotate(std::f32::consts::FRAC_PI_2),
+        )
+    } else {
+        (row().gap(S8).items_stretch(), arrow.self_center())
+    };
+    let value_box = |after, value: &str, style| {
+        let (key, label, fill, label_ink, ink) = if after {
+            (
+                "settings-change-after",
+                rules::AFTER,
+                p.ask_wash_quiet,
+                p.ask_ink,
+                p.ink,
+            )
+        } else {
+            (
+                "settings-change-before",
+                rules::BEFORE,
+                p.sheet_2,
+                p.page_note,
+                p.ink_2,
+            )
+        };
+        let card = col().key(key).min_w(0.).radius(RADIUS_CARD).fill(fill);
+        let card = if stacked {
+            card.w_full()
+        } else {
+            card.w(box_width)
+        };
+        // Keep both text edges aligned. The quiet box uses padding where
+        // the attention box has its border.
+        let card = if after {
+            card.px(S12)
+                .py(S8)
+                .border(BORDER_LINE, p.ask_rule)
+                .border_layout()
+        } else {
+            card.px(S12 + BORDER_LINE).py(S8 + BORDER_LINE)
+        };
+        card.child(
+            text(label)
+                .font(scale::FILE_OPEN_LABEL)
+                .color(label_ink)
+                .min_w(0.)
+                .wrap_anywhere()
+                .a11y_hidden(),
+        )
+        .child(
+            text(value.to_owned())
+                .key("settings-change-value")
+                .font(style)
+                .color(ink)
+                .min_w(0.)
+                .wrap_anywhere(),
+        )
+    };
+    boxes
         .w_full()
         .min_w(0.)
-        .gap(S8)
-        .items_start()
-        .child(
-            text(old.to_owned())
-                .font(if code[0] {
-                    scale::CODE
-                } else {
-                    TextStyle::new(12.5, REGULAR).lh(18.)
-                })
-                .color(p.ink_3)
-                .strike(0, old.len(), None)
-                .min_w(0.)
-                .shrink()
-                .wrap_anywhere(),
-        )
-        .child(
-            row()
-                .pt(S2)
-                .child(icon(&icons::ARROW_RIGHT, 13., p.ink_4).a11y_hidden()),
-        )
-        .child(
-            text(new.to_owned())
-                .font(if code[1] {
-                    scale::CODE
-                } else {
-                    TextStyle::new(12.5, MEDIUM).lh(18.)
-                })
-                .color(p.ink)
-                .min_w(0.)
-                .shrink()
-                .wrap_anywhere(),
-        )
+        .child(value_box(false, old, old_style))
+        .child(arrow)
+        .child(value_box(true, new, new_style))
 }
 
 /// A setting's place in the settings file.
@@ -586,8 +644,9 @@ fn worded_title(s: &App, title: &str, open: bool, at: usize, behind: Behind<'_>)
     crate::ui::pressable(face, move |s: &mut App, tx: &mut Tx| toggle(s, at, tx))
 }
 
-fn changes_card(s: &App, group: &Group, whole: bool, behind: Option<Behind<'_>>) -> El {
+fn changes_card(s: &App, group: &Group, whole: bool, behind: Option<Behind<'_>>, width: f32) -> El {
     let p = &s.palette;
+    let value_room = width - 2. * (BORDER_LINE + PLAN_INSET);
     // Changes in words are what the person came to read, so the module's name
     // over them steps back.
     let quiet = group.rows.iter().any(|change| change.worded.is_some());
@@ -602,20 +661,20 @@ fn changes_card(s: &App, group: &Group, whole: bool, behind: Option<Behind<'_>>)
             spoken.push_str(words);
         }
         let worded = change.worded.as_ref().zip(behind);
-        let held = old_and_new(p, &change.old, &change.new, change.code);
+        let held = || old_and_new(p, &change.old, &change.new, change.code, value_room);
         let (values, exact) = match worded {
             Some((words, behind)) => (
-                old_and_new(p, &words.from, &words.to, [false; 2]),
+                old_and_new(p, &words.from, &words.to, [false; 2], value_room),
                 behind.open.contains(&words.at).then(|| {
                     col()
                         .w_full()
                         .min_w(0.)
                         .pt(S4)
                         .child(path_line(&change.path, p.ink_3).wrap_anywhere())
-                        .child(held)
+                        .child(held())
                 }),
             ),
-            None => (held, None),
+            None => (held(), None),
         };
         // One setting can change for several projects, so the path alone
         // doesn't name a row.
@@ -628,14 +687,14 @@ fn changes_card(s: &App, group: &Group, whole: bool, behind: Option<Behind<'_>>)
             .label(spoken)
             .w_full()
             .min_w(0.)
-            .px(14.)
+            .px(PLAN_INSET)
             .py(S10)
             .gap(S4)
             .child(match worded {
                 Some((words, behind)) => {
                     spoken::line(&change.label);
-                    spoken::fact("Before", &words.from);
-                    spoken::fact("After", &words.to);
+                    spoken::fact(rules::BEFORE, &words.from);
+                    spoken::fact(rules::AFTER, &words.to);
                     let open = behind.open.contains(&words.at);
                     worded_title(s, &change.label, open, words.at, behind)
                 }
@@ -683,8 +742,8 @@ fn changes_card(s: &App, group: &Group, whole: bool, behind: Option<Behind<'_>>)
             })
             .child({
                 if worded.is_none() {
-                    spoken::fact("Before", &change.old);
-                    spoken::fact("After", &change.new);
+                    spoken::fact(rules::BEFORE, &change.old);
+                    spoken::fact(rules::AFTER, &change.new);
                 }
                 values
             })
@@ -738,8 +797,8 @@ fn changes_card(s: &App, group: &Group, whole: bool, behind: Option<Behind<'_>>)
             })
             .children(exact.inspect(|_| {
                 spoken::line(&change.path);
-                spoken::fact("Before", &change.old);
-                spoken::fact("After", &change.new);
+                spoken::fact(rules::BEFORE, &change.old);
+                spoken::fact(rules::AFTER, &change.new);
             }))
             .children(authors.map(|(lines, words)| {
                 spoken::line(&words);
@@ -811,7 +870,7 @@ fn changes_card(s: &App, group: &Group, whole: bool, behind: Option<Behind<'_>>)
                     .min_w(0.)
                     .fill(p.raised)
                     .radius(10.)
-                    .border(1., p.rule)
+                    .border(BORDER_LINE, p.rule)
                     .border_layout()
                     .children(rows)
             }),

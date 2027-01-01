@@ -25,6 +25,7 @@ pub(crate) mod quick_form;
 pub(crate) mod quick_personas;
 pub(crate) mod quick_replace;
 pub(crate) mod quick_scenes;
+pub(crate) mod session_name;
 pub(crate) mod sessions;
 pub(crate) mod sight;
 pub(crate) mod split;

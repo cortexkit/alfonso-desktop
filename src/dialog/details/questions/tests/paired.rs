@@ -220,6 +220,78 @@ fn on_workshop(offered: &[Op], server: Server) -> Paired {
 }
 
 #[test]
+fn waiting_controls_questions_save() {
+    use crate::dialog::details::tests::bring_into_sight;
+    use crate::test_support::waiting::{hold_reply, observe};
+
+    for lost in [false, true] {
+        let mut w = on_workshop(DETAILS_OFFERS, Server::holding(3, None));
+        let agent = w.agent.clone();
+        w.until("the box takes typing", |rt| {
+            writable(&rt.state, &agent).is_some() && rect_of(rt, FIELD).is_some()
+        });
+        focus(&mut w.rt, FIELD);
+        w.until("the editor", |rt| questions(rt).editor.is_some());
+        pick(&mut w.rt, 1);
+        bring_into_sight(&mut w.rt, SAVE);
+        focus(&mut w.rt, SAVE);
+        w.workshop
+            .replace_reply_when("agent.configure", json!({}), b"{}");
+        if !lost {
+            tap(&mut w.rt, Key::Enter);
+            w.until("why the first answer could not be read", |rt| {
+                rect_of(rt, NOTICE).is_some()
+            });
+            w.workshop.replace_reply_when(
+                "agent.configure",
+                json!({}),
+                br#"{"result":{"revision":4}}"#,
+            );
+            bring_into_sight(&mut w.rt, SAVE);
+            focus(&mut w.rt, SAVE);
+        }
+        let prior = w.sent_there().len();
+        let resume = hold_reply(&w.workshop, "agent.configure");
+        let workshop = w.workshop.clone();
+        let seen = observe(
+            &mut w.rt,
+            SAVE,
+            |_| {
+                workshop
+                    .asked()
+                    .iter()
+                    .filter(|ask| ask.method == "agent.configure")
+                    .count()
+                    == prior + 1
+            },
+            |rt| {
+                assert!(text(rt, "Saving…"), "the long wait was not named");
+                if !lost {
+                    assert!(
+                        element(rt, |e| e.key.as_deref() == Some(NOTICE) && e.opacity < 1.)
+                            .is_some()
+                    );
+                }
+                resume();
+            },
+            |rt| {
+                if lost {
+                    rect_of(rt, NOTICE).is_some()
+                } else {
+                    rect_of(rt, SAVE).is_none()
+                }
+            },
+        );
+        let moved = seen.while_waiting();
+        assert!(moved.is_empty(), "lost={lost}: {moved:?}");
+        assert!(seen.waits_with_focus(), "{:?}", seen.focus_problem());
+        assert!(!text(&w.rt, "Saving…"), "the face outlasted the answer");
+        assert_eq!(w.sent_there().len(), prior + 1);
+        assert!(configures(&w.calls).is_empty());
+    }
+}
+
+#[test]
 fn a_paired_holder_takes_the_change_through_its_offers_and_nothing_goes_here() {
     let mut w = on_workshop(DETAILS_OFFERS, Server::holding(3, None));
     let agent = w.agent.clone();

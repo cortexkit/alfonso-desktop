@@ -145,7 +145,7 @@ impl Window {
             Some(Open {
                 kind: Kind::Actions(asked),
                 ..
-            }) => Some(asked.at),
+            }) => asked.visit_at(),
             _ => None,
         }
     }
@@ -263,11 +263,13 @@ pub(crate) fn toggle_actions(s: &mut App, asked: &Asked, tx: &mut Tx) {
         close(s, tx);
         return;
     }
-    if area::visit(s, which).is_none_or(|visit| visit.at() != asked.at) {
+    if area::visit(s, which).is_none_or(|visit| Some(visit.at()) != asked.visit_at()) {
         return;
     }
-    if show(s, Kind::Actions(Box::new(asked.clone())), MORE, tx) {
-        crate::ui::focus_when_shown(tx, FIRST_LINE);
+    if show(s, Kind::Actions(Box::new(asked.clone())), MORE, tx)
+        && let Some(first) = line_keys(s, which).into_iter().next()
+    {
+        crate::ui::focus_when_shown(tx, first);
     }
 }
 
@@ -368,9 +370,20 @@ fn line_keys(s: &App, which: impl Which) -> Vec<String> {
             kind: Kind::Sort, ..
         }) => SORT_LINES,
         Some(Open {
-            kind: Kind::Actions(_),
+            kind: Kind::Actions(asked),
             ..
-        }) => ACTIONS_LINES,
+        }) => {
+            let rename = can_pick_rename(s, asked);
+            return rename
+                .then(|| RENAME_LINE.to_owned())
+                .into_iter()
+                .chain(
+                    crate::source::quick_sessions::rename::review_reset(s, which, asked)
+                        .map(|draft| draft.reset_key()),
+                )
+                .chain([FIRST_LINE.to_owned()])
+                .collect();
+        }
         _ => 0,
     };
     (0..count).map(line_key).collect()
@@ -381,8 +394,10 @@ fn line_keys(s: &App, which: impl Which) -> Vec<String> {
 const NEW_LINES: usize = 3;
 const LISTS_LINES: usize = 2;
 const SORT_LINES: usize = 2;
-/// How many lines a quick session's actions hold.
-const ACTIONS_LINES: usize = 1;
+/// A separate key keeps a press on Rename from becoming Delete if the
+/// computer stops offering Rename while the pointer is down.
+const RENAME_LINE: &str = "rail-menu-rename-session";
+const RESET_NAME_LINE: &str = "rail-menu-reset-session-name";
 /// The start of a menu line's key; its place among the lines its menu
 /// always holds follows.
 const LINE_KEY: &str = "rail-menu-";
@@ -677,10 +692,24 @@ fn sort_menu(s: &InWindow) -> El {
 /// once the sheet closes.
 fn actions_menu(s: &InWindow, asked: &Asked) -> El {
     use super::quick_delete::{DELETE_WORDS, delete_icon, open};
+    use super::session_name::{AUTOMATIC, WORDS, start};
+    use crate::source::quick_sessions::rename;
     let p = &s.palette;
-    let words = rune::text::measure(DELETE_WORDS, &[], RAIL_MENU_TEXT, None)
-        .0
-        .ceil();
+    let renaming = rename::offers(s, &asked.shown.row);
+    let reset = renaming && rename::personally_named(s, &asked.shown.row);
+    let words = [
+        Some(DELETE_WORDS),
+        renaming.then_some(WORDS),
+        reset.then_some(AUTOMATIC),
+    ]
+    .into_iter()
+    .flatten()
+    .map(|words| {
+        rune::text::measure(words, &[], RAIL_MENU_TEXT, None)
+            .0
+            .ceil()
+    })
+    .fold(0., f32::max);
     let room = 2. * (ACTIONS_PADDING + ACTIONS_LINE_X) + RAIL_MENU_ICON + ACTIONS_GAP;
     let visual = row()
         .w_full()
@@ -699,6 +728,62 @@ fn actions_menu(s: &InWindow, asked: &Asked) -> El {
                 .nowrap()
                 .a11y_hidden(),
         );
+    let reviewed = rename::review_reset(s, s.id(), asked);
+    let name_item = |key: String, words: &'static str, glyph, is_reset: bool| {
+        let asked = asked.clone();
+        let review = reviewed.clone();
+        let enabled = if is_reset {
+            review.is_some()
+        } else {
+            can_pick_rename(s, &asked)
+        };
+        let visual = row()
+            .w_full()
+            .h(ACTIONS_LINE)
+            .px(ACTIONS_LINE_X)
+            .gap(ACTIONS_GAP)
+            .center_y()
+            .radius(RADIUS_CONTROL)
+            .hover_fill(p.sheet_2)
+            .focus_highlight(p.sheet_2)
+            .child(icon(glyph, RAIL_MENU_ICON, p.ink_2).a11y_hidden())
+            .child(
+                text(words)
+                    .font(RAIL_MENU_TEXT)
+                    .color(p.ink)
+                    .nowrap()
+                    .a11y_hidden(),
+            );
+        let item = rune_kit::headless::MenuItem::new(&key, words)
+            .visual(visual)
+            .build_menu_item(key, !enabled)
+            .preserve_focus_on_press(true);
+        if enabled {
+            item.on_press(move |s: &mut App, tx: &mut Tx| {
+                pick(s, tx, |s, tx| {
+                    crate::ui::focus(tx, MORE);
+                    if is_reset {
+                        if let Some(review) = &review {
+                            rename::reset(s, review, tx);
+                        }
+                    } else {
+                        start(s, &asked, tx);
+                    }
+                });
+            })
+        } else {
+            item.opacity(0.55)
+                .help("This session’s name can’t be changed right now.")
+        }
+    };
+    let rename_line =
+        renaming.then(|| name_item(RENAME_LINE.to_owned(), WORDS, &icons::PENCIL, false));
+    let auto_line = reset.then(|| {
+        let key = reviewed
+            .as_ref()
+            .map_or_else(|| RESET_NAME_LINE.to_owned(), |draft| draft.reset_key());
+        name_item(key, AUTOMATIC, &icons::UNDO_2, true)
+    });
     let asked = asked.clone();
     col()
         .role("menu")
@@ -706,6 +791,8 @@ fn actions_menu(s: &InWindow, asked: &Asked) -> El {
         .w(ACTIONS_WIDTH.max(words + room))
         .padding(ACTIONS_PADDING)
         .focus_group()
+        .children(rename_line)
+        .children(auto_line)
         .child(
             rune_kit::headless::MenuItem::new(FIRST_LINE, DELETE_WORDS)
                 .visual(visual)
@@ -719,6 +806,12 @@ fn actions_menu(s: &InWindow, asked: &Asked) -> El {
                 })
                 .cursor(rune::Cursor::Default),
         )
+}
+
+fn can_pick_rename(s: &App, asked: &Asked) -> bool {
+    crate::source::quick_sessions::rename::offers(s, &asked.shown.row)
+        && !crate::source::quick_sessions::rename::saving(s, &asked.shown.row)
+        && crate::source::quick_sessions::deletes::blocked(s, &asked.shown.row).is_none()
 }
 
 /// The measures of a quick session's actions: the menu's width, which its words

@@ -88,22 +88,22 @@ fn a_runner_hold_does_not_replace_the_original_send_deadline() {
 fn the_pool_date_and_the_runner_retry_are_independent() {
     for (sample, expected, retry_delay) in [
         (
-            fixture!("chat-list-pool-reset-v1/first_known_reset.json"),
+            fixture!("chat-list-pool-reset-v2/first_known_reset.json"),
             Some(RESET),
             Some(30_000),
         ),
         (
-            fixture!("chat-list-pool-reset-v1/multiple_accounts_no_time.json"),
+            fixture!("chat-list-pool-reset-v2/multiple_accounts_no_time.json"),
             None,
             None,
         ),
         (
-            fixture!("chat-list-pool-reset-v1/one_account_no_time.json"),
+            fixture!("chat-list-pool-reset-v2/one_account_no_time.json"),
             None,
             None,
         ),
         (
-            fixture!("chat-list-pool-reset-v1/no_snapshot.json"),
+            fixture!("chat-list-pool-reset-v2/no_snapshot.json"),
             None,
             None,
         ),
@@ -151,9 +151,9 @@ fn the_pool_date_and_the_runner_retry_are_independent() {
 #[test]
 fn a_new_list_snapshot_clears_the_old_reset_without_reapplying_the_refusal() {
     let dated: Value =
-        serde_json::from_str(fixture!("chat-list-pool-reset-v1/first_known_reset.json")).unwrap();
+        serde_json::from_str(fixture!("chat-list-pool-reset-v2/first_known_reset.json")).unwrap();
     let undated: Value = serde_json::from_str(fixture!(
-        "chat-list-pool-reset-v1/multiple_accounts_no_time.json"
+        "chat-list-pool-reset-v2/multiple_accounts_no_time.json"
     ))
     .unwrap();
     let mut pending = outbox(SendState::Taken);

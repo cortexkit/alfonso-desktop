@@ -273,6 +273,7 @@ impl Sessions {
         {
             pages.offered = Some(now);
             self.settle_models(ticket.watch.owner());
+            self.settle_renames(ticket.watch.owner());
             return Some(report);
         }
         let key = ticket.watch.owner();
@@ -293,6 +294,7 @@ impl Sessions {
                 scope.finish(ticket.watch.epoch(), clean, now);
                 self.retire(key, absent, RetirementCause::ConfirmedAbsence);
                 self.settle_models(key);
+                self.settle_renames(key);
             }
             ListPurpose::CheckAgain(draft) => {
                 let check = owner.checks.remove(&draft)?;

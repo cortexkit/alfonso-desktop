@@ -27,10 +27,13 @@ mod glyphs;
 pub(crate) mod restore;
 mod rows;
 pub(crate) mod scenes;
+mod scope;
 pub(super) mod templates;
 #[cfg(test)]
 mod tests;
 pub(crate) mod there_scenes;
+
+pub(crate) use scope::{ScopeWait, chosen_scope, pending_scope, poll_scope};
 
 const FADE: f32 = 18.;
 const ROW_ESTIMATE: f32 = 78.;
@@ -236,6 +239,7 @@ pub(crate) fn show(
     flow: &alfonso_core::wire::flows::Flow,
     tx: &mut Tx,
 ) {
+    scope::cancel(s);
     s.data.disarm_flows();
     rules::show_flow_on(&mut s.data.flows, computer, flow);
     let own = &mut s.windows.get_mut(tx.window_key()).panes.flows;
@@ -292,6 +296,11 @@ pub fn pane(s: &InWindow, pane: u64, agent: Option<&Agent>) -> Option<Drawn> {
         .filter_map(|source| source.held.overview_damage.get(&scope))
         .collect();
     let templates = group.is_none() && held.tab == Tab::Templates;
+    let waiting = s
+        .panes
+        .flow_scope
+        .as_ref()
+        .filter(|_| group.is_none() && !templates);
     let has_values = if templates {
         held.templates.as_ref().is_some_and(Result::is_ok)
     } else {
@@ -410,8 +419,16 @@ pub fn pane(s: &InWindow, pane: u64, agent: Option<&Agent>) -> Option<Drawn> {
                         .children(notices())
                         .child(rows)
                 };
-                let body = viewport(pane, list_key(pane)).child(content);
-                (watch_end(s, pane, &scope, body, end), count)
+                let mut body = viewport(pane, list_key(pane)).child(content);
+                if let Some(waiting) = waiting {
+                    body = body
+                        .role("group")
+                        .label("Automations, busy")
+                        .opacity(waiting.opacity());
+                } else {
+                    body = watch_end(s, pane, &scope, body, end);
+                }
+                (body, count)
             }
         }
     };
@@ -567,6 +584,7 @@ pub fn key(s: &mut App, pane: u64, agent: Option<&str>, ev: &KeyEvent, tx: &mut 
             controls::pick_tab(s, pane, tab, tx);
         }
         Key::Text(key) if key == "a" && place && flows_tab => controls::open_scope(s, pane, tx),
+        _ if place && flow_scope_blocks(s, tx.window_key(), pane) => return false,
         Key::Text(key)
             if key == "e"
                 && flows_tab
@@ -623,6 +641,10 @@ pub fn key(s: &mut App, pane: u64, agent: Option<&str>, ev: &KeyEvent, tx: &mut 
         }
     }
     true
+}
+
+fn flow_scope_blocks(s: &App, which: impl Which, pane: u64) -> bool {
+    s.panes.flow_scope.is_some() && group_of(s, which, pane).is_none()
 }
 
 fn step_index(len: usize, current: Option<usize>, by: isize) -> Option<usize> {

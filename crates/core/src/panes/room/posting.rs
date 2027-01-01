@@ -355,6 +355,7 @@ pub fn sending_status(state: &SendState) -> Sending {
         | SendState::TooLong(_)
         | SendState::RunnerUnavailable
         | SendState::CheckFailed
+        | SendState::CostDeclined
         | SendState::NeedsProgram(_)
         | SendState::ModelGone(_)
         | SendState::Released(_) => ("Not sent".to_string(), Tone::Danger, false),

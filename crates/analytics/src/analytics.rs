@@ -7,6 +7,7 @@
 
 pub mod coverage;
 pub mod credit;
+mod display;
 pub mod plans;
 pub mod range;
 pub mod runs;
@@ -14,10 +15,12 @@ pub mod scores;
 pub mod spend;
 
 pub use crate::provider_names::provider_name;
+pub use display::{Selection, Waiting};
 pub use range::Span;
 
 use std::{
     collections::HashSet,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -402,19 +405,13 @@ pub fn plan_table<'a>(
     unlinked: bool,
     names: &crate::wire::model_names::Names,
 ) -> Result<PlanTable, Notice<'a>> {
-    let newest = analytics.plan_range.newest;
-    if analytics
-        .plan_range
-        .refused
-        .contains(&(analytics.span, newest))
+    let drawn = analytics.drawn_plans();
+    let state = drawn.map_or_else(|| analytics.plan_read(), |body| &body.plans);
+    if drawn.map_or_else(|| analytics.plan_refused(), |body| body.refused)
+        && !state.result.as_ref().is_some_and(Result::is_ok)
     {
         return Err(Notice::Failed(PLAN_TOO_LARGE));
     }
-    let state = if newest {
-        &analytics.plan_range.short
-    } else {
-        &analytics.plans
-    };
     let read = read_or_notice(
         state.result.as_ref(),
         unlinked,
@@ -498,7 +495,7 @@ pub fn plan_table<'a>(
     }
     Ok(PlanTable {
         title: "What each plan’s fee bought",
-        scope_note: (analytics.computers() == Computers::This)
+        scope_note: (analytics.drawn_selection().computers == Computers::This)
             .then_some("Plan multiples use calls from all computers."),
         period: "last 7 days",
         columns: [
@@ -570,9 +567,12 @@ pub fn quota_card_width(inner: f32) -> f32 {
 
 /// Even an empty history can be missing a computer's readings.
 pub fn quota_computers(analytics: &Analytics, computers: &Machines<'_>) -> Option<coverage::Line> {
-    let read = analytics.quota.result.as_ref()?.as_ref().ok()?;
+    let quota = analytics
+        .drawn_plans()
+        .map_or(&analytics.quota, |body| &body.quota);
+    let read = quota.result.as_ref()?.as_ref().ok()?;
     let history = read.scoped_history()?;
-    if history.computers() != analytics.computers() {
+    if history.computers() != analytics.drawn_selection().computers {
         return Some(coverage::only_this());
     }
     coverage::line(history.coverage()?, computers)
@@ -586,8 +586,11 @@ pub fn quota_plots<'a>(
     computers: &Machines<'_>,
     zone: Zone,
 ) -> Result<QuotaPlots, Notice<'a>> {
+    let quota = analytics
+        .drawn_plans()
+        .map_or(&analytics.quota, |body| &body.quota);
     let read = read_or_notice(
-        analytics.quota.result.as_ref(),
+        quota.result.as_ref(),
         unlinked,
         "Quota history appears once the app reaches CortexKit.",
         "Reading quota history…",
@@ -674,8 +677,7 @@ pub fn quota_plots<'a>(
         .collect();
     Ok(QuotaPlots {
         title: "Quota used over time",
-        stale: analytics
-            .quota
+        stale: quota
             .failed
             .as_ref()
             .map(|reason| format!("Showing the last reading. The latest read failed: {reason}")),
@@ -699,7 +701,7 @@ pub struct QuotaRead {
     pub from_ms: i64,
     pub to_ms: i64,
     pub grain: Grain,
-    history: QuotaHistory,
+    history: Arc<QuotaHistory>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -715,20 +717,20 @@ impl QuotaRead {
             from_ms: ask.from_ms,
             to_ms: ask.to_ms,
             grain: ask.grain,
-            history,
+            history: Arc::new(history),
         }
     }
 
     /// The live windows and their coverage, with an owner on each All window.
     pub fn scoped_history(&self) -> Option<&ScopedHistory> {
-        match &self.history {
+        match self.history.as_ref() {
             QuotaHistory::Scoped(history) => Some(history),
             QuotaHistory::Sample(_) => None,
         }
     }
 
     fn earliest_sample_ms(&self) -> Option<i64> {
-        match &self.history {
+        match self.history.as_ref() {
             QuotaHistory::Scoped(history) => history.earliest_sample_ms(),
             QuotaHistory::Sample(history) => history.earliest_sample_ms,
         }
@@ -740,7 +742,7 @@ impl QuotaRead {
         computers: &Machines<'_>,
     ) -> Vec<QuotaChart> {
         let name = |window: &Window| account_label(window, names);
-        match &self.history {
+        match self.history.as_ref() {
             QuotaHistory::Scoped(history) => {
                 let owners = history
                     .coverage()
@@ -766,7 +768,7 @@ impl QuotaRead {
 #[derive(Clone, Debug, PartialEq)]
 pub struct PlansRead {
     pub span: Span,
-    pub report: crate::wire::analytics::multiplier::Table,
+    pub report: Arc<crate::wire::analytics::multiplier::Table>,
 }
 
 /// A read of the span shown going out.
@@ -845,6 +847,7 @@ struct QuotaLive {
 
 /// One of the place's reads that follows the span shown: its last answer,
 /// why the latest failed, and when it went out.
+#[derive(Clone)]
 pub struct SpanRead<T> {
     /// The last answer, or why none could be read. A failed read after a
     /// good one keeps the good one and says why in `failed`.
@@ -897,8 +900,8 @@ impl<T> SpanRead<T> {
         true
     }
 
-    /// Applies an answer. A read for a span no longer shown still replaces
-    /// what is drawn, being the newest there is; the span shown is read next.
+    /// Stores the answer. The tab waits for the rest of the reads it needs
+    /// before publishing what it draws.
     fn apply(&mut self, what: &str, result: Result<T, String>) {
         self.reading = false;
         self.damage = None;
@@ -1150,6 +1153,7 @@ pub struct PlanRange {
     context: Option<(NaiveDate, Option<u64>, String)>,
     newest: bool,
     short: SpanRead<PlansRead>,
+    issued: [Option<SpanAsk>; 2],
 }
 
 pub const PLAN_TOO_LARGE: &str =
@@ -1193,6 +1197,7 @@ pub struct Analytics {
         crate::wire::analytics::report::Grouping,
     )>,
     pub reports: spend::Reports,
+    display: display::Display,
     /// The steps down into the work, oldest first: each holds a dimension
     /// to one value, and every report the Overview and Explore read keeps
     /// to all of them. They last until the app quits.
@@ -1229,6 +1234,7 @@ impl Default for Analytics {
             compare: false,
             explore: None,
             reports: spend::Reports::default(),
+            display: display::Display::default(),
             drills: Vec::new(),
             picked: None,
             reveal: false,
@@ -1277,6 +1283,54 @@ pub enum Place {
 pub struct Target {
     pub place: Place,
     pub steps: Vec<(crate::wire::analytics::report::Grouping, spend::Key)>,
+}
+
+fn page_of(drills: &[Drill]) -> Page {
+    let held = |grouping| {
+        drills
+            .iter()
+            .find(|drill| drill.grouping == grouping)
+            .map(|drill| drill.value.clone())
+    };
+    if let Some(alfonso) = held(Grouping::Alfonso) {
+        Page::Alfonso(alfonso)
+    } else if let Some(model) = held(Grouping::Model) {
+        Page::Model(model)
+    } else {
+        Page::Fleet
+    }
+}
+
+fn lists_of(drills: &[Drill]) -> Vec<Grouping> {
+    let lists: &[Grouping] = match page_of(drills) {
+        Page::Fleet => &spend::LISTS,
+        Page::Alfonso(_) => &[
+            Grouping::Workload,
+            Grouping::Model,
+            Grouping::Provider,
+            Grouping::ProjectId,
+        ],
+        Page::Model(_) => &[
+            Grouping::Alfonso,
+            Grouping::Workload,
+            Grouping::ProjectId,
+            Grouping::Harness,
+        ],
+    };
+    lists
+        .iter()
+        .copied()
+        .filter(|grouping| !drills.iter().any(|drill| drill.grouping == *grouping))
+        .collect()
+}
+
+fn explore_metric(metric: spend::Metric, unmanaged: bool) -> spend::Metric {
+    use spend::Metric;
+    match metric {
+        Metric::Calls | Metric::Tokens => metric,
+        _ if unmanaged => Metric::ListValue,
+        _ => metric,
+    }
 }
 
 impl Analytics {
@@ -1377,12 +1431,14 @@ impl Analytics {
     }
 
     pub fn score_view<Tz: TimeZone>(&self, now: DateTime<Tz>) -> scores::View<'_> {
-        self.scores.view(
-            self.span,
-            self.split_score_effort,
-            self.score_difficulty,
-            now,
-        )
+        self.drawn_scores().unwrap_or_else(|| {
+            self.scores.view(
+                self.span,
+                self.split_score_effort,
+                self.score_difficulty,
+                now,
+            )
+        })
     }
 
     /// Whether a step down holds `grouping` to one value.
@@ -1401,46 +1457,13 @@ impl Analytics {
     /// The page the steps down show: an Alfonso's once one is held, else a
     /// model's once one is, else the whole fleet's.
     pub fn page(&self) -> Page {
-        use crate::wire::analytics::report::Grouping;
-        let held = |grouping| {
-            self.drills
-                .iter()
-                .find(|drill| drill.grouping == grouping)
-                .map(|drill| drill.value.clone())
-        };
-        if let Some(alfonso) = held(Grouping::Alfonso) {
-            Page::Alfonso(alfonso)
-        } else if let Some(model) = held(Grouping::Model) {
-            Page::Model(model)
-        } else {
-            Page::Fleet
-        }
+        page_of(&self.drills)
     }
 
     /// The Overview's ranked lists for the page shown, leaving out the
     /// dimensions a step down already holds to one value.
     pub fn lists(&self) -> Vec<crate::wire::analytics::report::Grouping> {
-        use crate::wire::analytics::report::Grouping;
-        let lists: &[Grouping] = match self.page() {
-            Page::Fleet => &spend::LISTS,
-            Page::Alfonso(_) => &[
-                Grouping::Workload,
-                Grouping::Model,
-                Grouping::Provider,
-                Grouping::ProjectId,
-            ],
-            Page::Model(_) => &[
-                Grouping::Alfonso,
-                Grouping::Workload,
-                Grouping::ProjectId,
-                Grouping::Harness,
-            ],
-        };
-        lists
-            .iter()
-            .copied()
-            .filter(|grouping| !self.drilled(*grouping))
-            .collect()
+        lists_of(&self.drills)
     }
 
     /// The first of `choices` no step down holds yet, else the model.
@@ -1695,12 +1718,7 @@ impl Analytics {
     }
 
     fn explore_metric(&self) -> spend::Metric {
-        use spend::Metric;
-        match self.metric {
-            Metric::Calls | Metric::Tokens => self.metric,
-            _ if self.unmanaged() => Metric::ListValue,
-            _ => self.metric,
-        }
+        explore_metric(self.metric, self.unmanaged())
     }
 
     fn explore_key(&self) -> spend::ReportKey {
@@ -1767,28 +1785,7 @@ impl Analytics {
 
     /// The biggest changes by the split, once both periods are read.
     pub fn changes<Tz: TimeZone>(&self, at: DateTime<Tz>) -> Option<spend::Moves> {
-        let split = self.split();
-        let current_key = self.key(vec![split], false, spend::RowUse::Buckets);
-        let past_key = self.key(vec![split], true, spend::RowUse::Buckets);
-        let now = self.reports.get(&current_key)?.as_ref().ok()?;
-        let before = self.reports.get(&past_key)?.as_ref().ok()?;
-        if !self
-            .reports
-            .comparable(self.computers, &current_key, &past_key)
-        {
-            return None;
-        }
-        let currency = spend::currency(now);
-        Some(spend::changes_with_grain(
-            self.span,
-            now,
-            before,
-            split,
-            self.metric,
-            &currency,
-            at,
-            self.reports.by_day(&current_key).is_some() || self.reports.by_day(&past_key).is_some(),
-        ))
+        self.spend_view().changes(at)
     }
 
     /// The rows and cells the arrow keys step through on the tab shown, in
@@ -2384,6 +2381,7 @@ impl Analytics {
     pub fn hide_reads(&mut self) {
         self.reports.hide();
         self.scores.hide();
+        self.pause_neighbours();
     }
 
     fn plan_reads<Tz: TimeZone>(
@@ -2410,6 +2408,7 @@ impl Analytics {
         let (first_recorded, first_recorded_cleared) =
             self.begin_first_recorded(zone, epoch, picker_open);
         if self.tab == Tab::Scores {
+            self.scores.on_epoch(epoch);
             return Reads {
                 scores: self.scores.begin(
                     self.span,
@@ -2685,15 +2684,18 @@ impl Analytics {
 
     /// Either read of this tab can fail independently of the other.
     pub fn plans_damage(&self) -> Option<(&crate::wire::DamagedRead, bool)> {
-        let plans = self.plan_read();
-        let damage = plans
-            .damage
-            .as_ref()
-            .or_else(|| self.quota_latest_error()?.damage())?;
+        let drawn = self.drawn_plans();
+        let plans = drawn.map_or_else(|| self.plan_read(), |body| &body.plans);
+        let quota = drawn.map_or(&self.quota, |body| &body.quota);
+        let error = drawn.map_or_else(
+            || self.quota_latest_error(),
+            |body| body.quota_error.as_ref(),
+        );
+        let damage = plans.damage.as_ref().or_else(|| error?.damage())?;
         Some((
             damage,
             plans.result.as_ref().is_some_and(Result::is_ok)
-                || self.quota.result.as_ref().is_some_and(Result::is_ok),
+                || quota.result.as_ref().is_some_and(Result::is_ok),
         ))
     }
 
@@ -2703,6 +2705,23 @@ impl Analytics {
         } else {
             &self.plans
         }
+    }
+
+    fn plan_refused(&self) -> bool {
+        self.plan_range
+            .refused
+            .contains(&(self.span, self.plan_range.newest))
+    }
+
+    pub fn plan_refresh_failure(&self) -> Option<String> {
+        let plans = self
+            .drawn_plans()
+            .map_or_else(|| self.plan_read(), |body| &body.plans);
+        plans
+            .failed
+            .as_ref()
+            .filter(|_| plans.damage.is_none())
+            .map(|reason| format!("Showing the last read. The latest failed: {reason}"))
     }
 
     /// Applies a live quota answer only to its own issue and retained query.
@@ -2779,6 +2798,16 @@ impl Analytics {
 
     fn refresh_plan_range(&mut self, today: NaiveDate, epoch: Option<u64>, zone: &str) {
         let range = &mut self.plan_range;
+        if range
+            .context
+            .as_ref()
+            .is_some_and(|(_, link, _)| *link != epoch)
+        {
+            for read in [&mut self.plans, &mut range.short] {
+                read.reading = false;
+                read.asked = None;
+            }
+        }
         // Let either outstanding reply arrive before clearing the refusals.
         // Otherwise an old reply could block the new date range as it arrives.
         if self.plans.reading
@@ -2823,19 +2852,35 @@ impl Analytics {
         now: DateTime<Tz>,
         clock: Instant,
     ) -> Option<SpanAsk> {
+        let newest = self.plan_range.newest;
+        let index = usize::from(newest);
+        let dates = self.span.dates(now.date_naive());
+        let range = if newest {
+            dates.newest(30).span()
+        } else {
+            self.span
+        };
+        let (from_ms, to_ms) = range.bounds(now.clone());
+        if self.plan_range.issued[index]
+            .is_some_and(|old| old.span != self.span || old.from_ms != from_ms)
+        {
+            if newest {
+                self.plan_range.short = SpanRead::default();
+            } else {
+                self.plans = SpanRead::default();
+            }
+        }
         if self.plan_wait(clock) != Some(Duration::ZERO) {
             return None;
         }
-        if self.plan_range.newest {
-            let dates = self.span.dates(now.date_naive()).newest(30);
-            let mut ask =
-                Self::begin_span(self.span, &mut self.plan_range.short, now.clone(), clock)?;
-            (ask.from_ms, ask.to_ms) = dates.span().bounds(now);
-            ask.newest = true;
-            Some(ask)
+        let mut ask = if newest {
+            Self::begin_span(self.span, &mut self.plan_range.short, now, clock)?
         } else {
-            Self::begin_span(self.span, &mut self.plans, now, clock)
-        }
+            Self::begin_span(self.span, &mut self.plans, now, clock)?
+        };
+        (ask.from_ms, ask.to_ms, ask.newest) = (from_ms, to_ms, newest);
+        self.plan_range.issued[index] = Some(ask);
+        Some(ask)
     }
 
     pub fn apply_plan_response(
@@ -2843,6 +2888,9 @@ impl Analytics {
         ask: SpanAsk,
         result: Result<crate::wire::analytics::multiplier::Table, Failure>,
     ) {
+        if self.plan_range.issued[usize::from(ask.newest)].is_some_and(|issued| issued != ask) {
+            return;
+        }
         if matches!(&result, Err(failure) if crate::wire::analytics::report::reply_too_large(failure).is_some())
         {
             self.plan_range.refused.insert((ask.span, ask.newest));
@@ -2854,7 +2902,7 @@ impl Analytics {
                 "plans",
                 result.map(|report| PlansRead {
                     span: ask.span,
-                    report,
+                    report: Arc::new(report),
                 }),
             );
             self.plan_range.short.damage = damage;
@@ -2876,7 +2924,7 @@ impl Analytics {
     ) {
         let result = result.map(|report| PlansRead {
             span: ask.span,
-            report,
+            report: Arc::new(report),
         });
         self.plans.apply("plan multiples", result);
     }

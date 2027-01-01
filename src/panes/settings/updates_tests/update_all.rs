@@ -18,10 +18,11 @@ use super::*;
 use crate::dialog::Dialog;
 use crate::dialog::one_holder::Held;
 use crate::panes::catalog::review::update_all::{
-    ACT, CANCEL, Opened, UPDATE, opened, review_key, tick_key,
+    ACT, BODY_KEY, CANCEL, Opened, READ_ON, UPDATE, details_key, opened, review_key, tick_key,
 };
 use crate::panes::settings::scenes::update_all::{
-    Package, answer, everything, installed, installed_after, listed, mixed,
+    Package, answer, everything, installed, installed_after, listed, mixed, mock_packages,
+    scrolling_packages,
 };
 use crate::panes::settings::updates_page::all_key;
 use crate::source::catalog_reads::stand_in_offers;
@@ -147,7 +148,7 @@ fn reviewed(size: (f32, f32), service: &Service) -> Runtime<App> {
 /// Scrolls the dialog until its part `key` is in sight.
 fn bring(rt: &mut Runtime<App>, key: String) {
     // The dialog's frame scrolls its body.
-    rt.update(move |_, tx| tx.scroll_into_view_in("dialog-content", key));
+    rt.update(move |_, tx| tx.scroll_into_view_in(BODY_KEY, key));
     settle(rt, 3);
 }
 
@@ -185,7 +186,8 @@ fn recorded_package_review_opening() {
             .join(format!("fixtures/catalog-review-v2/{file}.json"));
         let rows: Vec<Value> = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
         let row = rows.iter().find(|r| r["case"] == case).unwrap();
-        let request: Value = serde_json::from_str(row["request_bytes"].as_str().unwrap()).unwrap();
+        let mut request: Value =
+            serde_json::from_str(row["request_bytes"].as_str().unwrap()).unwrap();
         let reply = row["reply_bytes"].as_str().unwrap().as_bytes().to_vec();
         let result: Value = serde_json::from_slice(&reply).unwrap();
         let mut inventory = Vec::new();
@@ -265,6 +267,9 @@ fn recorded_package_review_opening() {
         }
         wait_for(&mut rt, |rt| enabled(rt, ready));
         let elapsed = before.elapsed();
+        if count > 1 {
+            request["params"]["accepts"] = json!(["flow.template_text", "package.changelog"]);
+        }
         assert_eq!(*calls.lock().unwrap(), [request["params"].clone()]);
         if count > 1 {
             assert!(has(&rt, "Update 4 packages?"));
@@ -308,12 +313,11 @@ fn one_press_updates_every_package_once() {
         rt.state
             .window_holds(&Held::CatalogUpdates, rt.state.windows.first_id())
     );
-    assert!(has(&rt, "Update 9 packages?") && has(&rt, "Update 9"));
+    assert!(has(&rt, "Update 9 packages?") && has(&rt, "Update all 9"));
     let prepares = service.sent(Op::CatalogReviewPrepare);
     assert_eq!(prepares.len(), 1);
     assert_eq!(names(&prepares[0]).len(), 9);
     let at = rect_of(&rt, UPDATE).unwrap();
-    click(&mut rt, at);
     click(&mut rt, at);
     settle(&mut rt, 3);
     let passed = crate::gate::take_authorized();
@@ -389,20 +393,31 @@ fn a_press_that_is_not_the_persons_sends_nothing() {
     }
 }
 
-/// Return approves only with the keyboard on the button: on the dialog
-/// itself, which has it at first, it sends nothing. Tab reaches the box,
-/// each Review update…, Cancel and Update; Esc closes.
+/// Open the dialog, untick a package, read details and approve using only
+/// the keyboard. Return on the dialog itself never approves.
 #[test]
 fn the_keyboard_reaches_every_control_and_return_updates_only_from_its_button() {
     let service = Service::new(mixed());
-    let mut rt = reviewed((980., 640.), &service);
+    let mut rt = on_page((980., 640.), &service);
+    let all = all_key(pane_id(&rt.state));
+    tab_to(&mut rt, &all);
+    push(&mut rt, Key::Enter);
+    wait_for(&mut rt, |rt| enabled(rt, UPDATE));
     push(&mut rt, Key::Enter);
     settle(&mut rt, 3);
     assert_eq!(service.applies(), 0);
-    let tick = tick_key("@cortexkit/plugin-issue-tracker");
-    let reviews = ["@cortexkit/flow-ci-watch", "@cortexkit/flow-morning-mail"].map(review_key);
+    let plugin = "@cortexkit/plugin-issue-tracker";
+    let tick = tick_key(plugin);
+    let details = details_key(plugin);
     tab_to(&mut rt, &tick);
-    for key in [&*reviews[0], &*reviews[1], CANCEL, UPDATE] {
+    push(&mut rt, Key::Text(" ".into()));
+    wait_for(&mut rt, |rt| enabled(rt, UPDATE) && has(rt, "Update 6"));
+    tab_to(&mut rt, &details);
+    push(&mut rt, Key::Enter);
+    wait_for(&mut rt, |rt| captioned(rt, "Changes to plugin actions"));
+    push(&mut rt, Key::Text(" ".into()));
+    wait_for(&mut rt, |rt| !captioned(rt, "Changes to plugin actions"));
+    for key in [&*review_key("@cortexkit/flow-morning-mail"), CANCEL, UPDATE] {
         tab_to(&mut rt, key);
         settle(&mut rt, 3);
         let at = rect_of(&rt, key).unwrap();
@@ -414,6 +429,8 @@ fn the_keyboard_reaches_every_control_and_return_updates_only_from_its_button() 
     push(&mut rt, Key::Enter);
     settle(&mut rt, 3);
     assert_eq!(service.applies(), 1);
+    let last = service.sent(Op::CatalogReviewPrepare).pop().unwrap();
+    assert!(!names(&last).contains(&plugin));
 
     let service = Service::new(mixed());
     let mut rt = reviewed((980., 640.), &service);
@@ -424,26 +441,28 @@ fn the_keyboard_reaches_every_control_and_return_updates_only_from_its_button() 
     assert_eq!(shown_page(&rt), Page::Updates);
 }
 
-/// The plugin that asks for more is in the approved set only once its box
-/// is ticked, and what is left out never is.
+/// A pointer can disclose the details without touching the tick. Removing the
+/// tick prepares a new review, but doesn't approve anything or move the row.
 #[test]
 fn a_tick_reviews_the_new_set_before_it_can_be_approved() {
     const PLUGIN: &str = "@cortexkit/plugin-issue-tracker";
     let service = Service::new(mixed());
     let mut rt = reviewed((1280., 800.), &service);
-    assert!(has(&rt, "Update 5"));
-    bring(&mut rt, tick_key(PLUGIN));
-    assert!(captioned(&rt, rules::ASK_FOR_MORE));
-    bring(&mut rt, review_key("@cortexkit/flow-ci-watch"));
+    assert!(has(&rt, "Update all 7"));
+    hit(&mut rt, &details_key(PLUGIN));
+    wait_for(&mut rt, |rt| captioned(rt, "Changes to plugin actions"));
+    hit(&mut rt, &details_key(PLUGIN));
+    wait_for(&mut rt, |rt| !captioned(rt, "Changes to plugin actions"));
+    bring(&mut rt, review_key("@cortexkit/flow-morning-mail"));
     assert!(captioned(&rt, rules::LEFT_OUT));
     bring(&mut rt, tick_key(PLUGIN));
     let last = service.sent(Op::CatalogReviewPrepare).pop().unwrap();
-    assert!(!names(&last).contains(&PLUGIN));
+    assert!(names(&last).contains(&PLUGIN));
     hit(&mut rt, &tick_key(PLUGIN));
     wait_for(&mut rt, |rt| has(rt, "Update 6") && enabled(rt, UPDATE));
     let last = service.sent(Op::CatalogReviewPrepare).pop().unwrap();
     assert_eq!(names(&last).len(), 6);
-    assert!(names(&last).contains(&PLUGIN));
+    assert!(!names(&last).contains(&PLUGIN));
     assert_eq!(service.applies(), 0, "a tick approves nothing");
     let ticked = rt
         .elements()
@@ -453,8 +472,57 @@ fn a_tick_reviews_the_new_set_before_it_can_be_approved() {
     assert_eq!(ticked.role, "checkbox");
     assert_eq!(
         ticked.label.as_deref(),
-        Some("Issue tracker, 1.6.0 \u{2192} 1.7.0")
+        Some("Include Issue tracker, 1.6.0 → 1.7.0")
     );
+}
+
+#[test]
+fn a_marked_row_out_of_view_keeps_update_off_even_after_jumping_to_the_end() {
+    let service = Service::new(scrolling_packages());
+    let mut rt = on_page((980., 570.), &service);
+    let all = all_key(pane_id(&rt.state));
+    hit(&mut rt, &all);
+    wait_for(&mut rt, |rt| rect_of(rt, READ_ON).is_some());
+    assert!(!enabled(&rt, UPDATE));
+    let update = rect_of(&rt, UPDATE).unwrap();
+    click(&mut rt, update);
+    assert_eq!(service.applies(), 0);
+
+    rt.update(|_, tx| tx.scroll_to_bottom_instant(BODY_KEY));
+    settle(&mut rt, 3);
+    assert!(!enabled(&rt, UPDATE), "the jump skipped some marked rows");
+    assert!(rt.accessibility_action(READ_ON, rune::accesskit::Action::Focus, None));
+    wait_for(&mut rt, |rt| focused(rt, READ_ON));
+    for _ in 0..8 {
+        if enabled(&rt, UPDATE) {
+            break;
+        }
+        push(&mut rt, Key::Enter);
+    }
+    wait_for(&mut rt, |rt| enabled(rt, UPDATE));
+    assert_eq!(service.applies(), 0);
+    assert!(has(
+        &rt,
+        "With Update all, you allow what’s marked “Can do more”."
+    ));
+}
+
+#[test]
+fn the_six_package_review_shows_template_notes_and_simple_publisher_previews() {
+    let service = Service::new(mock_packages());
+    let mut rt = reviewed((1280., 860.), &service);
+    let package = "@cortexkit/flow-github-ci-failures";
+    assert!(has(&rt, "Update all 6"));
+    assert!(has(&rt, "Finished items leave the board after a day."));
+    assert!(has(
+        &rt,
+        "Can do more  You can now watch for failed GitHub checks without setting an end date. Existing watches keep their end dates."
+    ));
+    assert!(!has(&rt, "The automation template changed."));
+    hit(&mut rt, &details_key(package));
+    wait_for(&mut rt, |rt| has(rt, "The automation template changed."));
+    assert!(has(&rt, "What’s new"));
+    assert_eq!(service.sent(Op::CatalogReviewPrepare).len(), 1);
 }
 
 #[test]
@@ -473,9 +541,6 @@ fn update_all_setup_offer_keeps_the_ticked_package_without_resending() {
         ));
         let mut rt = reviewed((1280., 800.), &service);
         rt.update(|s, _| setup::service_setup_required(s));
-        bring(&mut rt, tick_key(PLUGIN));
-        hit(&mut rt, &tick_key(PLUGIN));
-        wait_for(&mut rt, |rt| has(rt, "Update 6") && enabled(rt, UPDATE));
         hit(&mut rt, UPDATE);
         wait_for(&mut rt, |_| service.applies() == 1);
         if reason == "timeout" {
@@ -486,7 +551,7 @@ fn update_all_setup_offer_keeps_the_ticked_package_without_resending() {
             setup::visit_sheet(&mut rt, OFFER);
             rt.update(|s, _| setup::service_ready(s));
             wait_for(&mut rt, |rt| {
-                rect_of(rt, OFFER).is_none() && has(rt, "Update 6") && enabled(rt, UPDATE)
+                rect_of(rt, OFFER).is_none() && has(rt, "Update all 7") && enabled(rt, UPDATE)
             });
             let last = service.sent(Op::CatalogReviewPrepare).pop().unwrap();
             assert!(names(&last).contains(&PLUGIN));
@@ -499,7 +564,7 @@ fn update_all_setup_offer_keeps_the_ticked_package_without_resending() {
 /// that package's own review.
 #[test]
 fn a_package_left_out_opens_its_own_review() {
-    const FLOW: &str = "@cortexkit/flow-ci-watch";
+    const FLOW: &str = "@cortexkit/flow-morning-mail";
     let service = Service::new(mixed());
     let mut rt = reviewed((1280., 800.), &service);
     bring(&mut rt, review_key(FLOW));

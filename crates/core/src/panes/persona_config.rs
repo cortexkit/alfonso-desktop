@@ -206,6 +206,7 @@ pub fn moved(tabs: &[Tab], at: Tab, step: Move) -> Tab {
 pub struct About {
     pub words: String,
     pub strong: Vec<Range<usize>>,
+    pub details: Vec<String>,
 }
 
 impl About {
@@ -213,37 +214,24 @@ impl About {
         Self {
             words: words.into(),
             strong: Vec::new(),
+            details: Vec::new(),
         }
-    }
-
-    fn push(&mut self, words: &str) {
-        self.words.push_str(words);
-    }
-
-    fn push_strong(&mut self, words: &str) {
-        let start = self.words.len();
-        self.words.push_str(words);
-        self.strong.push(start..self.words.len());
     }
 }
 
-/// The line under the persona's tools for the Alfonso named `name`: what
-/// Direct, Pinned and Search each do, those three words set stronger.
+/// How the persona named `name` finds tools, with the longer explanation.
 pub fn tools_about(name: &str) -> About {
-    let [direct, pinned, search] = DELIVERIES.map(|delivery| delivery_words(&delivery).to_owned());
-    let mut about = About::default();
-    about.push_strong(&direct);
-    about.push(" lists the tools in the prompt. ");
-    about.push_strong(&pinned);
-    about.push(&format!(
-        " adds a short note so {name} can call them from code. "
-    ));
-    about.push_strong(&search);
-    about.push(&format!(
-        " lets {name} find them when needed. These choices don\u{2019}t grant permission or \
-         change what workers can use."
-    ));
-    about
+    About {
+        words: format!("How {name} finds each tool. This gives no permission."),
+        strong: Vec::new(),
+        details: vec![
+            "Direct lists a tool in the prompt.".into(),
+            format!("Pinned adds a short note, so {name} can call it from code."),
+            format!(
+                "Search lets {name} find it when it’s needed. What workers can use doesn’t change."
+            ),
+        ],
+    }
 }
 
 /// The line under the flows set up for the Alfonso named `name`.

@@ -607,6 +607,17 @@ fn sign(package: &str) -> &'static Icon {
 fn draw_row(s: &InWindow, page: &Opened, row_of: &Row, at: &AccessAt) -> El {
     let p = &s.palette;
     let id = row_of.id();
+    let held = page
+        .plugin_retry_face
+        .as_ref()
+        .filter(|held| id.0 == Kind::Service && id.1 == held.row.package && *at == held.at);
+    let old;
+    let row_of = if let Some(held) = held {
+        old = Row::Service(held.row.clone());
+        &old
+    } else {
+        row_of
+    };
     let key = |part: &str| key_of(at, &id, part);
     let limit = super::mail_limit::for_row(s, page, &id.1);
     let (check, checkable) = limit
@@ -632,7 +643,7 @@ fn draw_row(s: &InWindow, page: &Opened, row_of: &Row, at: &AccessAt) -> El {
             s,
             title_of_row,
             check == Check::On,
-            checkable,
+            checkable && held.is_none(),
             move |s, tx| {
                 if mail {
                     super::mail_limit::open(s, &id.1, &back, tx);
@@ -651,6 +662,7 @@ fn draw_row(s: &InWindow, page: &Opened, row_of: &Row, at: &AccessAt) -> El {
         .key(key("check"))
         .tab_index(BODY_TAB)
         .keyboard_focus_only()
+        .focus_on_press()
         .press_on_return()
     };
     let under = limit.as_ref().map_or_else(
@@ -796,7 +808,12 @@ fn draw_row(s: &InWindow, page: &Opened, row_of: &Row, at: &AccessAt) -> El {
             .pb(S16)
             .gap(S4)
             .children(match row_of {
-                Row::Service(service) => about_service(s, service, at),
+                Row::Service(service) => about_service(
+                    s,
+                    service,
+                    at,
+                    held.map(|held| held.wait).unwrap_or_default(),
+                ),
                 Row::Own(own) if limit.is_none() => about_own(s, page, own, at, repeats_access),
                 Row::Own(_) => vec![],
             })
@@ -830,7 +847,12 @@ fn rest(service: &PluginRow) -> Option<&str> {
 
 /// What an open service says: the rest of what the Catalog says of it, what
 /// Save asks for it, why its last call was refused, and the way to it there.
-fn about_service(s: &InWindow, service: &PluginRow, at: &AccessAt) -> Vec<El> {
+fn about_service(
+    s: &InWindow,
+    service: &PluginRow,
+    at: &AccessAt,
+    wait: action::Waiting,
+) -> Vec<El> {
     let p = &s.palette;
     let package = service.package.clone();
     let way = service.opens.then(|| {
@@ -843,7 +865,7 @@ fn about_service(s: &InWindow, service: &PluginRow, at: &AccessAt) -> Vec<El> {
         )
     });
     // The way to send what was signed once more stands before the way out.
-    let again = (service.again).then(|| again_button(s, service, at).tab_index(BODY_TAB));
+    let again = (service.again).then(|| again_button(s, service, at, wait).tab_index(BODY_TAB));
     let ways = (way.is_some() || again.is_some())
         .then(|| row().pt(S4).gap(S8).children(again).children(way));
     let rest = rest(service);
@@ -853,6 +875,7 @@ fn about_service(s: &InWindow, service: &PluginRow, at: &AccessAt) -> Vec<El> {
         .chain(service.confirm.as_deref().map(|line| note(line, p.ink_2)))
         .chain((service.refused.as_deref()).map(|why| {
             ability_draw::refusal(s, plugin_key_at(at, &service.package, "refused"), why)
+                .opacity(if wait.busy() { 0.55 } else { 1. })
         }))
         .chain((nothing && ways.is_none()).then(|| note(words_of::NOTHING_MORE, p.ink_3)))
         .chain(ways)
@@ -861,15 +884,62 @@ fn about_service(s: &InWindow, service: &PluginRow, at: &AccessAt) -> Vec<El> {
 
 /// Try again under why a signed permission wasn't taken, which sends the same
 /// one.
-fn again_button(s: &App, service: &PluginRow, at: &AccessAt) -> El {
+fn again_button(s: &App, service: &PluginRow, at: &AccessAt, wait: action::Waiting) -> El {
     let (package, drawn) = (service.package.clone(), at.clone());
-    crate::ui::pressable(
-        action::button(&s.palette, TRY_AGAIN, Weight::Plain, Size::Compact, true)
-            .key(plugin_key_at(at, &service.package, plugin_sign::AGAIN))
-            .label(format!("{TRY_AGAIN}, {}", service.title))
-            .press_on_return(),
-        move |s, tx| plugin_sign::try_again(s, &package, &drawn, tx),
-    )
+    let next = "Sending…";
+    let words = wait.words(TRY_AGAIN, next);
+    let reserve = action::longer_label(TRY_AGAIN, next, Weight::Plain, Size::Compact);
+    let button = if wait.busy() {
+        action::waiting_face(
+            &s.palette,
+            reserve,
+            words,
+            Weight::Plain,
+            Size::Compact,
+            240.,
+        )
+        .0
+    } else {
+        action::reserved_face(
+            &s.palette,
+            words,
+            reserve,
+            Weight::Plain,
+            Size::Compact,
+            240.,
+            true,
+        )
+        .0
+        .focusable(true)
+        .keyboard_focus_only()
+    };
+    let button = button
+        .key(plugin_key_at(at, &service.package, plugin_sign::AGAIN))
+        .label(format!("{words}, {}", service.title))
+        .focus_on_press()
+        .press_on_return();
+    if wait.busy() {
+        return button;
+    }
+    crate::ui::pressable(button, move |s, tx| {
+        plugin_sign::try_again(s, &package, &drawn, tx)
+    })
+}
+
+pub(super) fn retry_face(
+    s: &App,
+    page: &Opened,
+    package: &str,
+    at: &AccessAt,
+) -> Option<PluginRow> {
+    groups(s, page)
+        .into_iter()
+        .filter(|group| &group.at == at)
+        .flat_map(|group| group.rows)
+        .find_map(|row| match row {
+            Row::Service(row) if row.package == package && row.again => Some(row),
+            _ => None,
+        })
 }
 
 /// What an open ability says. Switched off, it

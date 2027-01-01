@@ -67,6 +67,19 @@ fn a_source_read_always_asks_for_the_full_length() {
 }
 
 #[test]
+fn template_text_joins_the_other_accepted_facts_only_on_review_reads() {
+    let (review, _, digest) = handles();
+    let accepted = accepting_growth_text(get(&review));
+    let accepted = accepting_template_text(accepting_template_text(accepted));
+    assert_eq!(
+        accepted.params()["accepts"],
+        serde_json::json!(["flow.growth_text", "flow.template_text"])
+    );
+    let apply = apply(&review, &digest, "key", None);
+    assert_eq!(accepting_template_text(apply.clone()).body(), apply.body());
+}
+
+#[test]
 fn only_the_apply_is_a_write_and_only_it_waits_for_the_computers_check() {
     let reviews = [
         Op::CatalogReviewPrepare,

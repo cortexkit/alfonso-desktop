@@ -1775,17 +1775,30 @@ fn draw_one(
     // keeps the window's width, so it chooses its usual width, which the
     // host then narrows.
     let window = [full[0], (full[1] - 2. * inset).max(0.)];
+    let [wide, high] = full;
+    let fit = |width: f32| width.min((wide - 2. * MARGIN).max(0.));
+    // The width the dialog stands at: its usual one, less the inset on
+    // both sides.
+    let narrow = |width: f32| (fit(width) - 2. * inset).max(0.);
     let mut inner_layers = Vec::new();
     let drawing: Drawing = match dialog {
         Dialog::UsageAccount(opened) => usage_account::draw(s, opened).into(),
-        Dialog::Ask(opened) => ask_dialog::draw(s, opened, window),
+        Dialog::Ask(opened) => ask_dialog::draw(
+            s,
+            opened,
+            window,
+            narrow,
+            opened.exact_approval_room(full, MARGIN + inset),
+        ),
         Dialog::Document(opened) => crate::panes::document::frame(s, opened, window).into(),
         Dialog::Commands(opened) => commands::draw(s, opened, window[1], cx).into(),
         Dialog::CommandSheet(opened) => command_sheet::draw(s, opened, &mut inner_layers).into(),
         Dialog::ConnectionRules(opened) => connection_rules::draw(s, opened).into(),
-        Dialog::SettingsChange => crate::panes::settings::file_change::draw(s).into(),
+        Dialog::SettingsChange => crate::panes::settings::file_change::draw(s, narrow).into(),
         Dialog::SettingsProtection(_) => crate::panes::settings::protection::draw(s).into(),
-        Dialog::SettingsApproval(_) => crate::panes::settings::approval_review::draw(s).into(),
+        Dialog::SettingsApproval(_) => {
+            crate::panes::settings::approval_review::draw(s, narrow).into()
+        }
         Dialog::SettingsReview(opened) => settings_review::draw(s, opened).into(),
         Dialog::SettingsAdd(opened) => crate::panes::settings::sheet::draw(s, opened).into(),
         Dialog::SettingsModel(opened) => {
@@ -1907,11 +1920,6 @@ fn draw_one(
     } else {
         sheet
     });
-    let [wide, high] = full;
-    let fit = |width: f32| width.min((wide - 2. * MARGIN).max(0.));
-    // The width the dialog stands at: its usual one, less the inset on
-    // both sides.
-    let narrow = |width: f32| (fit(width) - 2. * inset).max(0.);
     // The most height the window leaves the surface.
     let tallest = (high - 2. * (MARGIN + inset)).max(0.);
     let (surface, description, head, foot, last_close) = match drawing {
@@ -2354,6 +2362,7 @@ pub fn close_now(s: &mut App, tx: &mut Tx) {
         Some(Dialog::QuickPersonas(sheet)) => {
             Some(crate::source::quick_sessions::saves::return_focus(s, sheet))
         }
+        Some(Dialog::QuickDelete(sheet)) => sheet.return_focus(),
         Some(Dialog::HarnessProgram(opened)) => opened.return_focus(),
         Some(Dialog::SpeechModel(opened)) => opened.return_focus(),
         Some(Dialog::Of(dialog)) => dialog.return_focus(s),
@@ -2914,7 +2923,8 @@ pub(crate) fn poll_agent_dialogs(s: &mut App, tx: &mut Tx) -> bool {
     changed |= crate::panes::settings::check_poll(s, tx);
     // The Fonso browser setting's line: each window's visit to Browser and
     // Computer Use's page, and the answers to the reads it waits for.
-    changed |= crate::panes::settings::browser_poll(s);
+    changed |= crate::panes::settings::browser_poll(s, tx);
+    changed |= settings_review::poll_feedback(s, tx);
     // Settings' Licenses page: its file, read the first time a window
     // shows it.
     changed |= crate::panes::settings::licenses_poll(s);

@@ -157,9 +157,14 @@ impl Page {
     }
 
     fn press(&mut self, key: &str) {
-        // A person presses again after a while, not as a double click.
-        self.rt
-            .update(|s, _| s.windows.first_mut().presses = Default::default());
+        // A person presses again after a while, not as a double click, and
+        // not while the button still shows that it took the last press.
+        self.rt.update(|s, _| {
+            s.windows.first_mut().presses = Default::default();
+            crate::test_support::gate_later(s, 0.5);
+        });
+        // Half a second of frames, since the button is woken by theirs.
+        settle(&mut self.rt, 30);
         press(&mut self.rt, key);
         settle(&mut self.rt, 4);
     }
@@ -490,6 +495,55 @@ fn a_permission_that_changed_is_shown_again_and_signed_only_after_a_new_press() 
     page.press(CANCEL);
     assert_eq!(page.counts(), [1, 1, 1]);
     assert_eq!(page.on(DRIVE), (true, true));
+}
+
+#[test]
+fn waiting_controls_ability_plugin_retry() {
+    use crate::test_support::waiting::observe;
+
+    let mut page = Page::open(CheckOutcome::Approved);
+    page.service.borrow_mut().grants.insert(
+        DRIVE.into(),
+        vec![refusal("signer-unknown"), refusal("signer-unknown")],
+    );
+    page.saves(&[DRIVE]);
+    page.confirm();
+    assert!(page.row_says(DRIVE, &Refusal::NotYet));
+    let key = plugin_key(DRIVE, super::super::plugin_sign::AGAIN);
+    reveal(&mut page.rt, &key);
+    let release = hold_configuration(&mut page.rt, Op::PluginAccessGrant);
+    page.rt.update(|s, tx| {
+        s.gate_clock += 1.;
+        crate::ui::focus(tx, &key);
+    });
+    settle(&mut page.rt, 3);
+    let seen = observe(
+        &mut page.rt,
+        &key,
+        |rt| {
+            rt.state
+                .data
+                .agent_dialogs
+                .held_configuration_replies
+                .as_ref()
+                .is_some_and(|(_, answers)| !answers.is_empty())
+        },
+        release,
+        |rt| {
+            element(rt, |e| {
+                e.key.as_deref() == Some(key.as_str()) && !e.disabled
+            })
+            .is_some()
+        },
+    );
+    let refused = plugin_key(DRIVE, "refused");
+    let moved = seen.while_waiting_at(&[&key, &refused]);
+    assert!(moved.is_empty(), "{moved:?}");
+    assert!(seen.waits_with_focus(), "{:?}", seen.focus_problem());
+    let grants = page.grants();
+    assert_eq!(grants.len(), 2);
+    assert_eq!(grants[0], grants[1]);
+    assert_eq!((page.counts(), page.prepares()), ([1, 1, 2], 1));
 }
 
 #[test]

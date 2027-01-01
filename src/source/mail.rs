@@ -3,15 +3,18 @@
 //! This module never makes its own service connection.
 
 mod live;
+mod result;
 pub(super) use live::catalog;
 pub(crate) use live::poll;
+pub(crate) use result::check_again;
 
 use std::collections::{BTreeMap, HashMap};
+use std::time::Instant;
 
 use alfonso_core::panes::details_dialog::{
     mail::{
         Addresses, Answer, Assignment, Assignments, Commit, Facts, GapSeen, Outcome, Overview,
-        Read, Refusal, Request, Revision, Source, SourceRead, Sources,
+        Read, Refusal, Request, ResultCheck, Revision, Source, SourceRead, Sources,
     },
     shown_source::ShownSource,
 };
@@ -47,14 +50,39 @@ pub enum SignInAnswer {
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) enum Sent {
     Sending(Commit),
-    Checking(Commit),
+    Checking(Commit, ResultCheck),
+    Uncertain(Commit),
     Refreshing(Commit),
 }
 
 impl Sent {
     fn commit(&self) -> &Commit {
         match self {
-            Self::Sending(commit) | Self::Checking(commit) | Self::Refreshing(commit) => commit,
+            Self::Sending(commit)
+            | Self::Checking(commit, _)
+            | Self::Uncertain(commit)
+            | Self::Refreshing(commit) => commit,
+        }
+    }
+
+    pub(crate) fn for_request(&self, id: &str) -> bool {
+        self.commit().request_id == id
+    }
+
+    pub(crate) fn result_words(&self) -> Option<&'static str> {
+        use alfonso_core::panes::details_dialog::mail::{RESULT_UNKNOWN, UNCERTAIN};
+        match self {
+            Self::Checking(..) => Some(UNCERTAIN),
+            Self::Uncertain(_) => Some(RESULT_UNKNOWN),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn check_action(&self) -> Option<(&str, bool)> {
+        match self {
+            Self::Uncertain(commit) => Some((&commit.request_id, true)),
+            Self::Checking(commit, check) if check.is_manual() => Some((&commit.request_id, false)),
+            _ => None,
         }
     }
 }
@@ -148,6 +176,7 @@ pub struct Data {
     serial: u64,
     queued: Vec<Call>,
     flight: BTreeMap<u64, (Call, Option<WindowId>)>,
+    result_visits: HashMap<WindowId, String>,
     sign_in: Option<SignInIntent>,
     sign_in_windows: HashMap<WindowId, SignInIntent>,
     transport: live::Transport,
@@ -211,6 +240,7 @@ impl Data {
 
     pub(crate) fn retain_sign_in_windows(&mut self, exists: impl Fn(WindowId) -> bool) {
         self.sign_in_windows.retain(|window, _| exists(*window));
+        self.result_visits.retain(|window, _| exists(*window));
     }
 
     pub(crate) fn ask_sign_in(&mut self, intent: SignInIntent) {
@@ -509,6 +539,16 @@ impl Data {
             if retry {
                 inbox.facts.overview += 1;
             }
+            // A successful source read supersedes the last instruction from
+            // the permission request, even with no picker currently open.
+            let picker_cleared = source == Source::AppleMail
+                && !inbox.picker_automation.is_empty()
+                && (permission.as_ref().is_some_and(|(_, answer)| *answer == PermissionAnswer::Granted)
+                    || (permission.is_none()
+                        && answer.as_ref().is_ok_and(|read| read.addresses.incomplete.is_empty())));
+            if picker_cleared {
+                inbox.picker_automation.clear();
+            }
             let permission_changed = source == Source::AppleMail
                 && inbox.apple_permission.as_ref().map(|one| (&one.computer, one.answer))
                     != permission.as_ref().map(|(computer, answer)| (computer, *answer));
@@ -555,12 +595,12 @@ impl Data {
                 }
                 true
             } else {
-                retry
+                retry || picker_cleared
             }
         });
     }
 
-    fn outcome(&mut self, agent: &str, request_id: &str, outcome: Outcome, dispatch: bool) {
+    fn outcome(&mut self, agent: &str, request_id: &str, outcome: Outcome, now: Instant) {
         let Some(sent) = self
             .inbox(agent)
             .and_then(|inbox| inbox.sent.as_ref())
@@ -574,7 +614,14 @@ impl Data {
         let commit = sent.commit().clone();
         self.revise(agent, |inbox| {
             let next = match outcome {
-                Outcome::Unknown => Some(Sent::Checking(commit)),
+                Outcome::Unknown => Some(match sent {
+                    Sent::Sending(_) => Sent::Checking(commit, ResultCheck::automatic(now)),
+                    Sent::Checking(_, check) => match check.unanswered(now) {
+                        Some(check) => Sent::Checking(commit, check),
+                        None => Sent::Uncertain(commit),
+                    },
+                    Sent::Uncertain(_) | Sent::Refreshing(_) => return false,
+                }),
                 Outcome::Done => Some(Sent::Refreshing(commit)),
                 Outcome::NotDone(_) => None,
             };
@@ -584,15 +631,8 @@ impl Data {
             inbox.result = result;
             changed
         });
-        match outcome {
-            Outcome::Unknown if dispatch => self.read(
-                agent,
-                Request::Result {
-                    request_id: request_id.into(),
-                },
-            ),
-            Outcome::Unknown => {}
-            Outcome::Done | Outcome::NotDone(_) => self.replace_reads(agent),
+        if outcome != Outcome::Unknown {
+            self.replace_reads(agent);
         }
     }
 }
@@ -625,19 +665,9 @@ pub(crate) fn open_apple_mail(s: &App, follow: Option<(&str, u64)>) {
     }
 }
 
-/// A notice says only to read again. It cannot confirm a commit. A lookup
-/// is retried on such a notice, but a commit never is.
+/// A notice says only to read the current assignments and sources again.
 pub fn refresh(s: &mut App, agent: &str) {
     if s.data.mail.available() && held_here(s, agent) {
-        if let Some(Sent::Checking(commit)) = s
-            .data
-            .mail
-            .inbox(agent)
-            .and_then(|inbox| inbox.sent.as_ref())
-        {
-            let request_id = commit.request_id.clone();
-            s.data.mail.read(agent, Request::Result { request_id });
-        }
         s.data.mail.overview(agent);
         s.data.mail.addresses(agent);
     }
@@ -648,6 +678,7 @@ pub fn reply(s: &mut App, ticket: u64, answer: Answer, tx: &mut Tx) {
         return;
     };
     let agent = &call.agent;
+    let now = crate::gate::now(s);
     match (call.request, answer) {
         (Request::Overview { .. }, Answer::Overview(answer)) => {
             s.data.mail.assignment_answer(agent, answer)
@@ -688,12 +719,10 @@ pub fn reply(s: &mut App, ticket: u64, answer: Answer, tx: &mut Tx) {
             } else {
                 Outcome::Unknown
             };
-            s.data
-                .mail
-                .outcome(agent, &commit.request_id, outcome, true);
+            s.data.mail.outcome(agent, &commit.request_id, outcome, now);
         }
         (Request::Result { request_id }, Answer::Result(outcome)) => {
-            s.data.mail.outcome(agent, &request_id, outcome, false)
+            s.data.mail.outcome(agent, &request_id, outcome, now)
         }
         (Request::AskAutomation { .. }, Answer::Automation(answer)) => {
             s.data.mail.finish_automation(agent, ticket, Some(answer));

@@ -21,16 +21,16 @@ use alfonso_core::wire::agent_configuration::{Autonomy, Refused, configure_auton
 use alfonso_core::wire::agent_details::Request;
 use alfonso_core::wire::outbox;
 use alfonso_core::wire::settings::DraftKey;
-use rune::{El, Key, Mods, TextEdit, Tx, text_input};
+use rune::{El, Key, Mods, TextEdit, Tx, WakeKey, text_input};
 
-use super::draw::{button, line, wrap};
+use super::draw::{button, feedback_action, line, wrap};
 use super::{Opened, opened, opened_mut};
 use crate::dialog::{Dialog, Weight};
 use crate::source::agent_dialogs::details::questions::{self as source, Place, Saved};
 use crate::source::agent_dialogs::persona_config::{self as configurations, ReadStamp};
 use crate::source::settings_reads::Driver;
 use crate::state::{App, InWindow, WindowId};
-use crate::ui::action::Painted;
+use crate::ui::action::{Painted, Waiting};
 use crate::ui::level::{self, Edit};
 use crate::ui::scale::{BODY, S8, TEXT};
 
@@ -50,8 +50,12 @@ mod card;
 pub(super) use card::card_of;
 
 const LABEL: &str = "If you don\u{2019}t answer";
-const DESCRIPTION: &str = "At 0, the Fonso always waits. Higher values let it use the default sooner for decisions that are easy to undo. Actions marked as potentially damaging always wait for your answer.";
+pub(crate) const DESCRIPTION: &str =
+    "0 means: always wait. Potentially damaging actions always wait for you.";
+pub(crate) const DETAILS: &str =
+    "Higher values let the Fonso use the default sooner, for decisions that are easy to undo.";
 const INVALID: &str = "Use a number from 0 to 1.";
+const WAKE: WakeKey = WakeKey::new(0x4445_5451_5545_5354);
 
 /// The card's state in one opening of the details.
 #[derive(Default)]
@@ -61,11 +65,29 @@ pub(crate) struct Questions {
     /// one acts on a later one.
     openings: u64,
     attempts: Attempts,
+    save_face: Option<SaveFace>,
     /// The Save button last drawn and the revision of its binding.
     button: RefCell<(Weak<Painted<Option<Drawn>>>, u64)>,
 }
 
+struct SaveFace {
+    editor: u64,
+    revision: u64,
+    notice: Option<String>,
+    feedback: Waiting,
+}
+
 impl Questions {
+    fn waiting_face(&self) -> Option<&SaveFace> {
+        self.save_face.as_ref().filter(|face| {
+            self.attempts.sending.is_some()
+                && self
+                    .editor
+                    .as_ref()
+                    .is_some_and(|editor| editor.holds() && editor.number == face.editor)
+        })
+    }
+
     /// Whether the editor holds a change, or a pointer holds the knob.
     pub(super) fn editing(&self) -> bool {
         self.editor.as_ref().is_some_and(Editor::holds)
@@ -580,6 +602,11 @@ fn press_save(s: &mut App, painted: &Painted<Option<Drawn>>, tx: &mut Tx) {
         operation.target = format!("{:?}", (&operation.target, at.link, at.offers));
     }
     let (opening, phase) = (opened.opening.clone(), opened.phase);
+    let notice = opened
+        .questions
+        .attempts
+        .failure(Some(drawn.change), held_revision(s, &agent))
+        .map(|refusal| alfonso_core::panes::persona_config::refusal_words(refusal).into_owned());
     if !s.allows_press(window, SAVE, &operation, press) {
         return;
     }
@@ -598,13 +625,56 @@ fn press_save(s: &mut App, painted: &Painted<Option<Drawn>>, tx: &mut Tx) {
         );
         return;
     };
+    let now = crate::gate::now(s);
     if let Some(opened) = opened_mut(s, window) {
         opened.questions.attempts.start(&drawn, request, attempt);
+        let feedback = Waiting::start(now);
+        feedback.wake(now, WAKE, tx);
+        // Disabled Save keeps the same keyed location because it cannot send.
+        // A new review needs its own binding even if the change is identical.
+        opened.questions.button.get_mut().0 = Weak::new();
+        opened.questions.save_face = Some(SaveFace {
+            editor: drawn.editor,
+            revision: painted.revision,
+            notice,
+            feedback,
+        });
     }
     if !s.data.agent_dialogs.replies.is_empty() {
         tx.wake_after(std::time::Duration::ZERO);
     }
     tx.instant();
+}
+
+pub(super) fn poll_feedback(s: &mut App, window: WindowId, tx: &mut Tx) -> bool {
+    let Some(opened) = opened(s, window) else {
+        tx.cancel_wake(WAKE);
+        return false;
+    };
+    let Some(face) = opened.questions.save_face.as_ref() else {
+        return false;
+    };
+    let now = crate::gate::now(s);
+    let pending = opened.shows_about_rows() && opened.questions.waiting_face().is_some();
+    let next = if pending {
+        face.feedback.advance(now)
+    } else {
+        Waiting::Ready
+    };
+    next.wake(now, WAKE, tx);
+    if next == face.feedback {
+        return false;
+    }
+    let face = &mut opened_mut(s, window)
+        .expect("About is open")
+        .questions
+        .save_face;
+    if next.busy() {
+        face.as_mut().expect("a waiting face").feedback = next;
+    } else {
+        *face = None;
+    }
+    true
 }
 
 /// The answer to one attempt. A success closes the editor it was sent
@@ -778,22 +848,37 @@ fn parts(s: &InWindow, opened: &Opened, editor: &Editor, painted: Bound, tab: i3
     let questions = &opened.questions;
     let change = editor.draft().change();
     let ready = painted.action.is_some() || (change.is_some() && configurations::pictured(s));
-    let notice = questions
-        .attempts
-        .failure(change, held_revision(s, opened.agent()))
-        .map(alfonso_core::panes::persona_config::refusal_words);
+    let waiting = questions.waiting_face();
+    let notice = if let Some(face) = waiting {
+        face.notice.as_deref().map(std::borrow::Cow::Borrowed)
+    } else {
+        questions
+            .attempts
+            .failure(change, held_revision(s, opened.agent()))
+            .map(alfonso_core::panes::persona_config::refusal_words)
+    };
     let save_rect = painted.rect.clone();
-    let save_revision = painted.revision;
-    let save = button(
+    let save_revision = waiting.map_or(painted.revision, |face| face.revision);
+    let save = feedback_action(
         s,
         SAVE,
-        alfonso_core::panes::hire::SAVE,
+        (
+            alfonso_core::panes::hire::SAVE,
+            alfonso_core::panes::persona_config::SAVING,
+        ),
         Weight::Primary,
         ready,
+        waiting.map_or(Waiting::Ready, |face| face.feedback),
         move |s, tx| press_save(s, &painted, tx),
     )
     .bind(|el| el.drawn_rect_into(&save_rect).tab_index(tab))
-    .for_review(number, save_revision, None, None, ready)
+    .for_review(
+        number,
+        save_revision,
+        None,
+        None,
+        ready || waiting.is_some(),
+    )
     .control;
     Parts {
         notice: notice.map(|words| {
@@ -801,6 +886,7 @@ fn parts(s: &InWindow, opened: &Opened, editor: &Editor, painted: Bound, tab: i3
                 .key(NOTICE)
                 .role("status")
                 .label(words.into_owned())
+                .opacity(if waiting.is_some() { 0.55 } else { 1. })
         }),
         cancel: button(
             s,

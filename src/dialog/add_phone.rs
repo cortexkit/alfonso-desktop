@@ -3,8 +3,10 @@
 //! check, and what came of it. The words are in
 //! `alfonso_core::panes::computers::add_phone`.
 
-use alfonso_core::panes::computers::add_phone::{self as rules, attempt::Stage};
-use alfonso_core::wire::phone_code::{Purpose, Write};
+use std::sync::Arc;
+
+use alfonso_core::panes::computers::add_phone::{self as rules, Remedy, attempt::Stage};
+use alfonso_core::wire::phone_code::{OpenRefusal, Purpose, Write};
 use rune::{Align, El, Key, Mods, TextEdit, Tx, col, row, text, text_input};
 
 use super::one_holder::{By, Handed, Held as Holds};
@@ -16,7 +18,8 @@ use crate::state::{App, InWindow};
 use crate::ui::action::{self, Size, Weight};
 use crate::ui::qr::Code;
 use crate::ui::scale::{
-    BODY, BRING_TEXT, CONTROL_FIELD, QUESTION, RADIUS_CONTROL, RADIUS_PANEL, S4, S8, S10, S12, S16,
+    ACTION_MAX_WIDTH, BODY, BRING_TEXT, CONTROL_FIELD, QUESTION, RADIUS_CONTROL, RADIUS_PANEL, S4,
+    S8, S10, S12, S16,
 };
 
 pub(crate) mod scenes;
@@ -39,6 +42,10 @@ const ACT: &str = "add-phone-act";
 pub struct Opened {
     /// The four words as they are typed.
     words: TextEdit,
+    /// Dropping the dialog withdraws permission for a retry that hasn't left.
+    stands: Arc<()>,
+    /// Only keep a pending button in the tab order if it held the keyboard.
+    checking_by_button: bool,
 }
 
 impl Opened {
@@ -49,7 +56,7 @@ impl Opened {
     }
 }
 
-/// Whether Computers shows Add a phone….
+/// Whether the service has the operations the dialog needs.
 pub(crate) fn offered(s: &App) -> bool {
     *s.data.adds_phones
 }
@@ -67,24 +74,27 @@ pub(crate) fn open(s: &mut App, purpose: Purpose, tx: &mut Tx) {
         }
         Handed::There(_) => return,
     };
-    if !ask(s, "add-phone", purpose, tx) {
+    let stands = Arc::new(());
+    if !ask(s, "add-phone", purpose, &stands, tx) {
         return;
     }
     s.place_dialog(
         here,
         Dialog::AddPhone(Box::new(Opened {
             words: TextEdit::new(""),
+            stands,
+            checking_by_button: false,
         })),
     );
     tx.instant();
 }
 
 /// Asks for a code for `purpose`, once the gate allows it for this press.
-fn ask(s: &mut App, control: &str, purpose: Purpose, tx: &Tx) -> bool {
+fn ask(s: &mut App, control: &str, purpose: Purpose, stands: &Arc<()>, tx: &Tx) -> bool {
     let operation = rules::operation(&Write::Open(purpose.clone()), &purpose);
     let allowed = s.allows(control, &operation, tx);
     if allowed {
-        phone_code::open(s, purpose);
+        phone_code::open(s, purpose, stands, control == ACT);
     }
     allowed
 }
@@ -94,6 +104,7 @@ fn ask(s: &mut App, control: &str, purpose: Purpose, tx: &Tx) -> bool {
 fn act(s: &mut App, tx: &mut Tx) {
     enum Press {
         Close,
+        SignIn,
         Open(Purpose),
         Words,
     }
@@ -103,13 +114,19 @@ fn act(s: &mut App, tx: &mut Tx) {
             return;
         };
         match stage {
-            Stage::Over(_) => Press::Open(purpose),
+            Stage::Over(why) if why.new_code() => Press::Open(purpose),
+            Stage::CannotOpen(why) => match rules::cannot_open(why).2 {
+                Some(Remedy::Retry) => Press::Open(purpose),
+                Some(Remedy::SignIn) => Press::SignIn,
+                None => return,
+            },
             Stage::NotPaired { reason, .. } => match reason.again() {
                 rules::Again::OnlyClose => Press::Close,
                 rules::Again::PairAgain => Press::Open(Purpose::Add),
                 rules::Again::NewCode => Press::Open(purpose),
             },
-            _ => Press::Words,
+            Stage::Words { .. } => Press::Words,
+            _ => return,
         }
     };
     match press {
@@ -117,8 +134,16 @@ fn act(s: &mut App, tx: &mut Tx) {
             super::close_pressed(s, tx);
             return;
         }
+        Press::SignIn => {
+            super::close_pressed(s, tx);
+            crate::panes::computers::open_account(s, tx);
+            return;
+        }
         Press::Open(purpose) => {
-            ask(s, ACT, purpose, tx);
+            if let Some(Dialog::AddPhone(opened)) = &*s.windows.get(tx.window_key()).dialog {
+                let stands = opened.stands.clone();
+                ask(s, ACT, purpose, &stands, tx);
+            }
             return;
         }
         Press::Words => {}
@@ -135,7 +160,14 @@ fn act(s: &mut App, tx: &mut Tx) {
         return;
     };
     if s.allows(ACT, &rules::operation(&write, &purpose), tx) {
+        let by_button = tx.focused() == Some(ACT);
+        if let Some(Dialog::AddPhone(opened)) = &mut *s.windows.get_mut(tx.window_key()).dialog {
+            opened.checking_by_button = by_button;
+        }
         phone_code::confirm(s, write);
+        if !by_button {
+            crate::ui::focus_when_shown(tx, SURFACE.to_owned());
+        }
     }
 }
 
@@ -149,6 +181,16 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
     match Held::take_focus(&mut s.data.phone_code) {
         Some(Focus::Words) => crate::ui::focus_when_shown(tx, FIELD.to_owned()),
         Some(Focus::Page) => crate::ui::focus_when_shown(tx, SURFACE.to_owned()),
+        Some(Focus::Footer) if tx.focused() == Some(ACT) => {
+            let stage = Shown::peek(&s.data.phone_code).attempt().stage();
+            let key = if stage.is_some_and(has_action) {
+                ACT
+            } else {
+                LEAVE
+            };
+            crate::ui::focus_when_shown(tx, key.to_owned());
+        }
+        Some(Focus::Footer) => {}
         None => {}
     }
     let typing = matches!(
@@ -256,7 +298,11 @@ pub(super) fn draw(s: &InWindow, opened: &Opened) -> Frame {
     let now = held.clock().unwrap_or_else(|| s.fleet_model().now);
     let four = rules::typed(&opened.words.text).is_some();
     let body = col().w_full().min_w(0.).padding(S16).gap(S12);
-    let (title, body, leave, act) = match attempt.stage().unwrap_or(&Stage::Making) {
+    let previous = attempt.making_from();
+    let stage = previous
+        .or_else(|| attempt.stage())
+        .unwrap_or(&Stage::Making);
+    let (title, body, leave, act) = match stage {
         Stage::Making => (
             rules::title(purpose).to_owned(),
             body.child(paragraph(p, rules::SCAN))
@@ -314,11 +360,21 @@ pub(super) fn draw(s: &InWindow, opened: &Opened) -> Frame {
             rules::CANCEL,
             Some((rules::confirm(purpose), four && attempt.takes_words())),
         ),
-        Stage::Checking { name, .. } => (
+        Stage::Checking {
+            name,
+            note,
+            already_paired,
+            ..
+        } => (
             rules::words_title(purpose, name.as_deref()),
             body.child(paragraph(p, rules::type_words(name.as_deref())))
+                .children(already_paired.then(|| quiet(p, rules::already_paired(name.as_deref()))))
                 .child(field(s, &opened.words, false))
-                .child(quiet(p, rules::CHECKING)),
+                .child(quiet(p, rules::CHECKING))
+                .children(
+                    note.as_ref()
+                        .map(|note| quiet(p, note.clone()).color(p.danger)),
+                ),
             rules::CANCEL,
             Some((rules::confirm(purpose), false)),
         ),
@@ -346,8 +402,30 @@ pub(super) fn draw(s: &InWindow, opened: &Opened) -> Frame {
             why.title(purpose).to_owned(),
             body.child(paragraph(p, why.words(purpose))),
             rules::CLOSE,
-            Some((rules::NEW_CODE, true)),
+            why.new_code().then_some((rules::NEW_CODE, true)),
         ),
+        Stage::CannotOpen(why) => {
+            let (title, words, remedy) = rules::cannot_open(why);
+            let sentence = match why {
+                OpenRefusal::Failed(Some(sentence)) => Some(sentence),
+                _ => None,
+            };
+            (
+                title.to_owned(),
+                body.child(paragraph(p, words))
+                    .children(sentence.map(|sentence| paragraph(p, sentence))),
+                rules::CLOSE,
+                remedy.map(|remedy| {
+                    (
+                        match remedy {
+                            Remedy::SignIn => rules::SIGN_IN,
+                            Remedy::Retry => rules::TRY_AGAIN,
+                        },
+                        true,
+                    )
+                }),
+            )
+        }
         Stage::NotPaired { reason, name } => (
             rules::Over::Mismatch.title(purpose).to_owned(),
             body.child(paragraph(p, reason.words(name.as_deref()))),
@@ -360,8 +438,8 @@ pub(super) fn draw(s: &InWindow, opened: &Opened) -> Frame {
         ),
     };
     let only_close = matches!(
-        attempt.stage(),
-        Some(Stage::NotPaired { reason, .. }) if reason.again() == rules::Again::OnlyClose
+        stage,
+        Stage::NotPaired { reason, .. } if reason.again() == rules::Again::OnlyClose
     );
     let mut foot = Foot::new([]);
     foot.escape_action(leave);
@@ -372,10 +450,20 @@ pub(super) fn draw(s: &InWindow, opened: &Opened) -> Frame {
         foot.actions
             .push(button(s, LEAVE, leave, Weight::Plain, true));
         if let Some((label, on)) = act {
-            foot.actions
-                .push(button(s, ACT, label, Weight::Primary, on));
+            foot.actions.push(
+                if previous.is_some() || matches!(stage, Stage::Checking { .. }) {
+                    pending(s, label, previous.is_some() || opened.checking_by_button)
+                } else {
+                    button(s, ACT, label, Weight::Primary, on)
+                },
+            );
         }
     }
+    let title = if previous.is_some() {
+        rules::MAKING.to_owned()
+    } else {
+        title
+    };
     Frame {
         width: 400.,
         label: title.clone(),
@@ -388,6 +476,30 @@ pub(super) fn draw(s: &InWindow, opened: &Opened) -> Frame {
     }
 }
 
+fn has_action(stage: &Stage) -> bool {
+    match stage {
+        Stage::CannotOpen(why) => rules::cannot_open(why).2.is_some(),
+        Stage::Over(why) => why.new_code(),
+        Stage::NotPaired { .. } | Stage::Words { .. } | Stage::Checking { .. } => true,
+        _ => false,
+    }
+}
+
+fn pending(s: &App, label: &'static str, keeps_focus: bool) -> FootAction {
+    let (face, width) = action::waiting_face(
+        &s.palette,
+        label,
+        label,
+        Weight::Primary,
+        Size::Form,
+        ACTION_MAX_WIDTH,
+    );
+    FootAction::fixed(
+        face.focusable(keeps_focus).key(ACT).tab_index(BODY_TAB),
+        width,
+    )
+}
+
 fn button(
     s: &App,
     key: &'static str,
@@ -395,7 +507,14 @@ fn button(
     weight: Weight,
     enabled: bool,
 ) -> FootAction {
-    let (_, width) = action::draw(&s.palette, label, weight, Size::Form, None, 240.);
+    let (_, width) = action::draw(
+        &s.palette,
+        label,
+        weight,
+        Size::Form,
+        None,
+        ACTION_MAX_WIDTH,
+    );
     let control = action::button(&s.palette, label, weight, Size::Form, enabled)
         .key(key)
         .tab_index(BODY_TAB);

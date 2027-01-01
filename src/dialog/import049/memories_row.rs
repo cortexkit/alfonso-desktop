@@ -4,119 +4,56 @@
 
 use alfonso_core::panes::import049::counts;
 use alfonso_core::panes::import049::memories::{self, Tick};
-use rune::{Cursor, El, Tx, col, row};
+use rune::{Cursor, El, Tx, row, text};
 
-use super::draw::{LINE, check};
+use super::draw::check;
 use super::{chat_key, toggle_memories};
 use crate::dialog::{BODY_TAB, words};
-use crate::icons;
 use crate::state::App;
-use crate::ui::scale::{RADIUS_CARD, RADIUS_CHIP, S8, S12};
-use crate::ui::{REGULAR, icon};
+use crate::ui::REGULAR;
+use crate::ui::scale::{META, S6, S8, S12};
 
-/// The sizes of a chat's row: its box, the check in it, its title and the
-/// line under that.
-const BOX: f32 = 16.;
-const CHECK: f32 = 12.;
-const NAME: f32 = 13.;
-const UNDER: f32 = 12.;
+const UNDER: f32 = crate::ui::scale::META.size;
 
-/// A box that is ticked and that nothing here can change.
-fn kept(s: &App) -> El {
+/// The heading's tick keeps its place for the keyboard even when a chat
+/// brings the memories along and nothing about them can be changed here.
+pub(super) fn draw(s: &App, one: &memories::Row, at: usize, focused: bool) -> El {
     let p = &s.palette;
-    row()
-        .size(BOX, BOX)
-        .center()
-        .radius(RADIUS_CHIP)
-        .fill(p.sheet_3)
-        .border(1., p.rule)
-        .border_layout()
-        .child(icon(&icons::CHECK, CHECK, p.ink_2))
-}
-
-/// The row of a project's memories and notes, over its chats. It has nothing
-/// for their three columns, so its words have the whole width. `at` is its
-/// place among the rows the arrows move through; one that waits for the
-/// person's choice has none.
-pub(super) fn draw(s: &App, one: &memories::Row, at: Option<usize>) -> El {
-    let p = &s.palette;
-    let ink = if one.tick == Tick::Waits {
-        p.ink_3
-    } else {
-        p.ink
+    let tick = match one.tick {
+        Tick::WithChats => crate::ui::tick::tick_box(p, true, false),
+        Tick::On => check(s, true, true),
+        Tick::Off => check(s, false, true),
+        Tick::Waits => check(s, false, false),
     };
     let line = row()
-        .w_full()
         .min_w(0.)
-        .h(LINE)
-        .px(S12)
-        .gap(S12)
+        .shrink()
+        .gap(S6)
         .center_y()
-        .radius(RADIUS_CARD)
         .role("checkbox")
         .label(one.spoken.clone())
-        .child(
-            match one.tick {
-                Tick::WithChats => kept(s),
-                Tick::On => check(s, true, true),
-                Tick::Off => check(s, false, true),
-                Tick::Waits => check(s, false, false),
-            }
-            .a11y_hidden(),
-        )
-        .child(
-            col()
-                .grow(1.)
-                .w(0.)
-                .min_w(0.)
-                .shrink()
-                .a11y_hidden()
-                .child(words(memories::TITLE, NAME, REGULAR, ink).nowrap())
-                .child(
-                    words(one.sub.clone(), UNDER, REGULAR, p.ink_3)
-                        .nowrap()
-                        .min_w(0.)
-                        .shrink()
-                        .truncate(),
-                ),
-        );
-    let Some(at) = at else {
-        return line.disabled(true);
-    };
-    let line = line
+        .help(one.sub.clone())
         .key(chat_key(at))
         .focusable(true)
+        .focus_selected(focused)
         .keyboard_focus_only()
-        .tab_index(BODY_TAB);
-    if one.tick == Tick::WithChats {
-        // It keeps its place for the keyboard, which may stand on it as a
-        // chat of the project is picked.
-        return line.aria_disabled(true);
-    }
-    let key = one.key.clone();
-    line.hover(p.sheet_2)
-        .cursor(Cursor::Pointer)
-        .on_press(move |s: &mut App, tx: &mut Tx| toggle_memories(s, &key, tx))
-}
-
-/// Where such a row would stand, for a project whose memories stand under
-/// another of its folders: its words begin where a row's do, after the box.
-pub(super) fn elsewhere(s: &App, says: &str) -> El {
-    row()
-        .w_full()
-        .min_w(0.)
-        .h(LINE)
-        .px(S12)
-        .gap(S12)
-        .center_y()
-        .child(row().w(BOX).a11y_hidden())
+        .tab_index(BODY_TAB)
+        .child(tick.a11y_hidden())
         .child(
-            words(says.to_owned(), UNDER, REGULAR, s.palette.ink_3)
+            text(memories::TITLE)
+                .font(META)
+                .color(p.ink_3)
                 .nowrap()
                 .min_w(0.)
                 .shrink()
                 .truncate(),
-        )
+        );
+    if matches!(one.tick, Tick::WithChats | Tick::Waits) {
+        return line.aria_disabled(true);
+    }
+    let key = one.key.clone();
+    line.cursor(Cursor::Pointer)
+        .on_press(move |s: &mut App, tx: &mut Tx| toggle_memories(s, &key, tx))
 }
 
 /// Under the list: what isn't in it, and why.

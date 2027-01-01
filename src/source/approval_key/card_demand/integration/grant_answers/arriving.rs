@@ -8,7 +8,7 @@
 use alfonso_core::wire::conn::{PairedError, PairedFailure};
 use tokio::sync::oneshot;
 
-use super::assisted::{answer, checking, confirmed, recorder};
+use super::assisted::{checking, recorder};
 use super::*;
 
 /// A window whose review takes only Decline, with its gate settled as
@@ -97,9 +97,10 @@ fn a_pointer_press_on_decline_answers_once_when_allow_arrives_in_its_frame() {
 }
 
 #[test]
-fn a_screen_readers_press_on_decline_answers_once_when_allow_arrives_in_its_frame() {
+fn a_screen_readers_decline_answers_once_without_a_check_when_allow_arrives_in_its_frame() {
     let (mut w, a, release) = declining_alone();
     checking(&mut w, None);
+    let _ = crate::gate::take_authorized();
     a.reply_when(ANSWER, json!({}), declined_here());
     allow_in_the_mailbox(&mut w, release);
     assert!(
@@ -108,17 +109,7 @@ fn a_screen_readers_press_on_decline_answers_once_when_allow_arrives_in_its_fram
     );
     w.rt.frame(0.);
     allow_arrived(&w);
-    let asks: Vec<_> = recorder(&w)
-        .asks
-        .iter()
-        .map(|ask| ask.summary.clone())
-        .collect();
-    assert_eq!(asks, ["Decline 1 permission"], "one computer check asked");
-    assert!(answers(&a).is_empty(), "nothing sent before confirmation");
-    assert!(
-        answer(&mut w, 0, confirmed()),
-        "the window waited for the check"
-    );
+    assert!(recorder(&w).asks.is_empty(), "no computer check asked");
     w.until("the accepted answer closes the review", |s| {
         opened_serial(s) == 0
     });

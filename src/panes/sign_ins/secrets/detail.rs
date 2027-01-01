@@ -1,7 +1,8 @@
+use alfonso_core::panes::permissions::display;
 use alfonso_core::sign_ins::secrets as rules;
 use alfonso_core::wire;
 use alfonso_core::wire::secrets::{Entry, FlowGrant, Grant, SecretState};
-use rune::{El, GrowthSpec, Tx, col, el, row};
+use rune::{El, GrowthSpec, Tx, col, row};
 
 use super::{
     Question,
@@ -9,9 +10,10 @@ use super::{
     driver::{self, Call, Purpose},
 };
 use crate::panes::flows::line;
+use crate::panes::permissions::cards;
 use crate::panes::sign_ins::{list::command, note};
 use crate::ui::action::{Size, Weight};
-use crate::ui::scale::{S6, S8, S12};
+use crate::ui::scale::{S4, S6, S8, S12, S16};
 use crate::{
     state::App,
     ui::{REGULAR, SEMIBOLD, avatar},
@@ -40,17 +42,39 @@ pub(super) fn draw(
         }) if chosen.name == *name => Some(statement),
         _ => None,
     };
-    if page.preview == Some(super::scenes::Preview::Delete) || asked.is_some() {
+    let wait = page.delete_face.as_ref().filter(|face| face.name == *name);
+    let held = wait.and_then(|face| {
+        face.confirmation
+            .as_ref()
+            .map(|question| (question, face.wait))
+    });
+    if page.preview == Some(super::scenes::Preview::Delete) || asked.is_some() || held.is_some() {
         let computer = draw::computer(s);
         let button = alfonso_core::panes::computer_check::verify_to("Delete");
-        let (title, words) = rules::delete_question(name, computer, asked);
-        return details.child(draw::confirm_panel(
+        let ((title, words), feedback) = held.map_or_else(
+            || {
+                (
+                    rules::delete_question(name, computer, asked),
+                    Default::default(),
+                )
+            },
+            |(question, feedback)| (question.clone(), feedback),
+        );
+        let control = super::super::list::waiting_command(
+            s,
+            (&button, "Deleting…"),
+            (Weight::Danger, Size::Form),
+            true,
+            feedback,
+            commit,
+        )
+        .key(CONFIRM);
+        return details.child(draw::question_feedback(
             s,
             &title,
-            Some(words.as_str()),
-            &button,
-            true,
-            commit,
+            Some(&words),
+            control,
+            feedback,
         ));
     }
     if page.book.fleet().is_some() && entry.state != SecretState::Corrupt {
@@ -63,7 +87,7 @@ pub(super) fn draw(
             col()
                 .w_full()
                 .min_w(0.)
-                .gap(3.)
+                .gap(S4)
                 .growth(GrowthSpec::default())
                 .virtual_rows(
                     entry.grants.len() + entry.flow_grants.len(),
@@ -74,12 +98,12 @@ pub(super) fn draw(
                             return rune::el();
                         };
                         if let Some(grant) = entry.grants.get(i) {
-                            ordinary(s, entry, grant, now)
+                            ordinary(s, pane, entry, grant, now)
                         } else {
                             entry
                                 .flow_grants
                                 .get(i.saturating_sub(entry.grants.len()))
-                                .map_or_else(rune::el, |grant| flow(s, entry, grant, now))
+                                .map_or_else(rune::el, |grant| flow(s, pane, entry, grant, now))
                         }
                     },
                 )
@@ -117,16 +141,12 @@ pub(super) fn draw(
         let entry = entry.clone();
         details.child(
             row().min_w(0.).gap(S8).children(keep).child(
-                command(
+                super::super::list::waiting_command(
                     s,
-                    &if page.busy {
-                        "Deleting…".into()
-                    } else {
-                        format!("Delete {name}…")
-                    },
-                    Weight::Plain,
-                    Size::Compact,
+                    (&format!("Delete {name}…"), "Checking…"),
+                    (Weight::Plain, Size::Compact),
                     !(page.busy || page.waits() || page.fills_in()),
+                    wait.map(|face| face.wait).unwrap_or_default(),
                     move |s: &mut App, tx: &mut Tx| preview(s, &entry, tx),
                 )
                 .key(DELETE),
@@ -253,7 +273,7 @@ pub(super) fn revoke_name(secret: &str, who: &str, timing: &str, state: Option<&
     spoken
 }
 
-fn ordinary(s: &App, entry: &Entry, grant: &Grant, now: i64) -> El {
+fn ordinary(s: &App, pane: u64, entry: &Entry, grant: &Grant, now: i64) -> El {
     let page = &s.panes.sign_ins.secrets;
     let who = holder(s, grant);
     let timing = rules::timing(grant, now);
@@ -271,56 +291,89 @@ fn ordinary(s: &App, entry: &Entry, grant: &Grant, now: i64) -> El {
         .as_deref()
         .and_then(|id| s.agent(id))
         .map(|agent| {
-            avatar(s, agent, 16.)
+            avatar(s, agent, S16)
                 .key(format!("secret-grant-avatar-{}", grant.grant_id))
                 .a11y_hidden()
         });
-    row()
-        .w_full()
-        .min_w(0.)
-        .gap(S8)
-        .center_y()
-        .justify_between()
-        .child(
-            grant_words(s, &who, &timing, face)
-                .children(coverage.as_deref().map(|words| note(s, words))),
+    let key = format!("secret-grant-{}", grant.grant_id);
+    let mark =
+        face.unwrap_or_else(|| crate::ui::icon(&crate::icons::KEY_ROUND, S16, s.palette.ink_3));
+    let control = eligible.then(|| {
+        let control = id.clone();
+        command(
+            s,
+            display::REVOKE_REVIEW,
+            Weight::Plain,
+            Size::Compact,
+            !(page.busy || page.waits() || page.fills_in() || page.question.is_some()),
+            move |s: &mut App, tx: &mut Tx| ask_revoke(s, &control, &entry, &grant, tx),
         )
-        .children(eligible.then(|| {
-            let control = id.clone();
-            command(
-                s,
-                "Revoke",
-                Weight::Plain,
-                Size::Compact,
-                !(page.busy || page.waits() || page.fills_in() || page.question.is_some()),
-                move |s: &mut App, tx: &mut Tx| ask_revoke(s, &control, &entry, &grant, tx),
-            )
-            .key(id)
-            .label(spoken)
-        }))
+        .key(id)
+        .label(spoken)
+    });
+    listed(s, pane, key, mark, (&who, &timing), coverage, control)
 }
 
-fn flow(s: &App, entry: &Entry, grant: &FlowGrant, now: i64) -> El {
+fn flow(s: &App, pane: u64, entry: &Entry, grant: &FlowGrant, now: i64) -> El {
     let coverage = grant
         .covers
         .as_ref()
         .and_then(|covers| rules::edit::coverage(covers, Some(entry)));
-    row()
-        .w_full()
-        .min_w(0.)
-        .gap(S8)
-        .center_y()
-        .justify_between()
-        .child(
-            grant_words(
-                s,
-                &rules::flow_holder(grant),
-                &rules::flow_timing(grant, now),
-                None,
-            )
-            .children(coverage.as_deref().map(|words| note(s, words))),
-        )
-        .child(open_flow(s, &grant.flow))
+    listed(
+        s,
+        pane,
+        format!("secret-flow-grant-{}", grant.flow.flow_id),
+        crate::ui::icon(&crate::icons::WORKFLOW, S16, s.palette.ink_3),
+        (
+            &format!("The automation {}", grant.flow.flow_id),
+            &rules::flow_timing(grant, now),
+        ),
+        coverage,
+        Some(open_flow(s, &grant.flow)),
+    )
+}
+
+/// A permission's row, as every list of permissions draws it: who may use the
+/// secret, and for how long.
+fn listed(
+    s: &App,
+    pane: u64,
+    key: String,
+    mark: El,
+    (who, timing): (&str, &str),
+    coverage: Option<String>,
+    control: Option<El>,
+) -> El {
+    let copy = [Some(who), Some(timing), coverage.as_deref()]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join("\n");
+    cards::listed(
+        &s.palette,
+        mark,
+        super::fleet::listed_width(s, pane),
+        cards::Part {
+            key,
+            line: display::Line {
+                title: Some(who),
+                scope: rules::listed_timing(timing),
+                date: None,
+                notes: coverage
+                    .into_iter()
+                    .map(|words| display::Note {
+                        words,
+                        warning: false,
+                    })
+                    .collect(),
+            },
+            control,
+            help: None,
+            copy,
+            reached: false,
+            focusable: true,
+        },
+    )
 }
 
 /// The button that opens the flow holding a grant in the Flows place.
@@ -361,32 +414,6 @@ pub(super) fn heading(s: &App, words: &str) -> El {
         .pt(5.)
 }
 
-pub(super) fn grant_words(s: &App, who: &str, timing: &str, face: Option<El>) -> El {
-    /// The name's first-line box, which centres its avatar.
-    const NAME_LINE: f32 = 13. * crate::panes::LINE_HEIGHT;
-
-    col()
-        .min_w(0.)
-        .grow(1.)
-        .shrink()
-        .gap(1.)
-        .child(
-            row()
-                .w_full()
-                .min_w(0.)
-                .items_start()
-                .gap(S6)
-                .children(face.map(|face| el().h(NAME_LINE).center_y().child(face)))
-                .child(
-                    line(who, 13., REGULAR, s.palette.ink)
-                        .min_w(0.)
-                        .shrink()
-                        .wrap_anywhere(),
-                ),
-        )
-        .child(note(s, timing))
-}
-
 fn ask_revoke(s: &mut App, control: &str, entry: &Entry, grant: &Grant, tx: &mut Tx) {
     let ready = driver::control(s, control, tx, |page, input| {
         if !page.book.writable() || input.gate.check_press(input.press, input.now).is_err() {
@@ -421,6 +448,56 @@ fn revoke(s: &mut App, tx: &mut Tx) {
 /// The open secret's Delete button.
 pub(super) const DELETE: &str = "secrets-delete";
 
+const DELETE_WAKE: rune::WakeKey = rune::WakeKey::new(0x5345_4352_4554_444c);
+
+pub(super) struct DeleteFace {
+    name: String,
+    pub(super) previous_note: Option<String>,
+    pub(super) confirmation: Option<(String, String)>,
+    wait: crate::ui::action::Waiting,
+}
+
+impl DeleteFace {
+    fn begin(s: &mut App, name: String, confirmation: Option<(String, String)>, tx: &mut Tx) {
+        let now = crate::gate::now(s);
+        let wait = crate::ui::action::Waiting::start(now);
+        let page = &mut s.panes.sign_ins.secrets;
+        page.delete_face = Some(Self {
+            name,
+            previous_note: page.notice.clone(),
+            confirmation,
+            wait,
+        });
+        wait.wake(now, DELETE_WAKE, tx);
+    }
+}
+
+pub(super) fn poll_feedback(s: &mut App, shown: bool, tx: &mut Tx) -> bool {
+    use crate::ui::action::Waiting;
+    let page = &s.panes.sign_ins.secrets;
+    let Some(face) = &page.delete_face else {
+        tx.cancel_wake(DELETE_WAKE);
+        return false;
+    };
+    let now = crate::gate::now(s);
+    let next = if shown && page.busy && page.opened.as_deref() == Some(face.name.as_str()) {
+        face.wait.advance(now)
+    } else {
+        Waiting::Ready
+    };
+    next.wake(now, DELETE_WAKE, tx);
+    if next == face.wait {
+        return false;
+    }
+    let page = &mut s.panes.sign_ins.secrets;
+    if next.busy() {
+        page.delete_face.as_mut().unwrap().wait = next;
+    } else {
+        page.delete_face = None;
+    }
+    true
+}
+
 fn preview(s: &mut App, entry: &Entry, tx: &mut Tx) {
     let request = driver::control(s, DELETE, tx, |page, input| {
         page.book.delete_preview(entry, input)
@@ -428,6 +505,7 @@ fn preview(s: &mut App, entry: &Entry, tx: &mut Tx) {
     .flatten();
     if let Some(request) = request {
         let window = s.windows.id_of(tx.window_key());
+        DeleteFace::begin(s, entry.name.clone(), None, tx);
         driver::send(
             s,
             Call::Plain(request),
@@ -459,6 +537,15 @@ fn commit(s: &mut App, tx: &mut Tx) {
     });
     match request {
         Some(Ok(Some((entry, approval)))) => {
+            let confirmation = match &s.panes.sign_ins.secrets.question {
+                Some(Question::Delete { statement, .. }) => {
+                    let (title, words) =
+                        rules::delete_question(&entry.name, draw::computer(s), Some(statement));
+                    Some((title, words))
+                }
+                _ => None,
+            };
+            DeleteFace::begin(s, entry.name.clone(), confirmation, tx);
             s.panes.sign_ins.secrets.question = None;
             let request = wire::request(approval.op, &approval.params);
             let window = s.windows.id_of(tx.window_key());

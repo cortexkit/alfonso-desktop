@@ -189,6 +189,8 @@ pub(crate) use input::INPUT_SCENES;
 pub(crate) use licenses::LICENSES_SCENES;
 pub(crate) use model_kinds::MODEL_KINDS_SCENES;
 pub(crate) use safety::SAFETY_SCENES;
+#[cfg(test)]
+pub(super) use safety::left_out_plans;
 pub(crate) use update_all::UPDATE_ALL_SCENES;
 pub(crate) use updates::UPDATES_SCENES;
 

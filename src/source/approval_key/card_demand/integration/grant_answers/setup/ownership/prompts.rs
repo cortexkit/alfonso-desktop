@@ -71,10 +71,9 @@ impl Offers {
     }
 }
 
-/// Opens the computer check for Decline as a screen reader does. The review
-/// waits for it.
+/// The review waits for a check on a shortcut with no physical key press.
 fn check_decline(w: &mut Window) {
-    assisted::assisted(w, DECLINE);
+    assisted::unproved_decline_key(w);
     w.until("the review waits for the check", |s| {
         drawn(s).is_some_and(|d| d.status == Some(Status::Waiting))
     });

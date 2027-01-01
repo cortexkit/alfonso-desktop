@@ -100,7 +100,7 @@ pub(super) fn draw(
         .or(guidance);
     foot = foot.children(line.map(|line| super::words(s, line, SMALL, p.ink_2).role("status")));
     let mut painted = None;
-    let mut silence = None;
+    let silence = words::silence(card);
     if (live || picture.is_some()) && card.state == "pending" && settled.is_none() {
         if matches!(ready, Readiness::Ready(_)) || picture == Some(Picture::Ready) {
             let unread = opened.sight.waits();
@@ -136,9 +136,7 @@ pub(super) fn draw(
                 None,
             ));
         }
-        let text = words::silence(card);
-        foot = foot.child(sections::silence_line(s, &text));
-        silence = Some(text);
+        foot = foot.child(sections::silence_line(s, &silence));
     }
     if *opened.recovery_transfer_drawn.borrow() != painted {
         *opened.recovery_transfer_drawn.borrow_mut() = painted;
@@ -207,10 +205,18 @@ pub(super) fn draw(
         None
     };
     let head = header(s, &asker, deadline.as_ref(), None, &icons::SHIELD_CHECK);
-    if let Some(line) = line {
-        spoken::line(line);
-    }
-    let description = recording.finish(s, opened, deadline.as_ref(), silence.as_deref());
+    recording.keep_expiry(s, opened, held.round, held.expires_at, deadline.as_ref());
+    // The request’s default does not stop being a fact when its buttons go away.
+    let default = card
+        .options
+        .iter()
+        .any(|option| option.id == transfer::DECLINE);
+    let description = recording.finish(
+        s,
+        opened,
+        deadline.as_ref(),
+        default.then_some(silence.as_str()),
+    );
     surface(
         s,
         opened,

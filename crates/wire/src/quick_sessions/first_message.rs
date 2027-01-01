@@ -9,6 +9,7 @@ mod delete;
 mod draft;
 mod model;
 mod open;
+mod rename;
 
 pub use delete::{DeleteBlock, DeleteOutcome, DeletePress, DeleteState, DeleteTicket};
 pub use draft::{
@@ -17,19 +18,22 @@ pub use draft::{
 };
 pub use model::{ModelBlock, ModelState, ModelTicket};
 pub use open::{CheckBlock, OpenBlock, OpenPress, OpenState, OpenTicket, VersionNotice};
+pub use rename::{Rename, RenameFailure, RenameState, RenameTicket};
 
 #[derive(Debug, Default)]
 pub(super) struct Writes {
     opens: open::Opens,
     deletes: delete::Deletes,
     models: model::Models,
+    renames: rename::Renames,
 }
 
 impl Writes {
-    pub(super) fn withdraw(&mut self, owner: &OwnerKey) {
+    pub(super) fn withdraw(&mut self, owner: &OwnerKey, now: u64) {
         self.opens.withdraw(owner);
         self.deletes.withdraw(owner);
         self.models.withdraw(owner);
+        self.renames.withdraw(owner, now);
     }
 
     pub(super) fn reads_ended(&mut self, owner: &OwnerKey) {
@@ -39,6 +43,7 @@ impl Writes {
     pub(super) fn retire(&mut self, key: &RowKey) {
         self.deletes.retire(key);
         self.models.retire(key);
+        self.renames.retire(key);
     }
 
     pub(super) fn settle(&mut self, draft: OpenDraftId, rows: Vec<Row>) {

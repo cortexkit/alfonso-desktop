@@ -377,6 +377,31 @@ pub enum Recovery {
     NewKey,
     /// The same dialog without leaving the pane that offered it.
     NewKeyHere,
+    /// The dialog for taking a specific key, without leaving the pane.
+    Import(alfonso_core::sign_ins::key_import::Target),
+}
+
+/// The shared vault answer, including a failure even if Sign-ins & keys can
+/// still show its last good answer.
+pub fn vault_recovery(
+    s: &App,
+) -> alfonso_core::panes::backup::recovery::Read<&alfonso_core::wire::recovery::Status> {
+    use alfonso_core::panes::backup::recovery::Read;
+    let known = &s.panes.sign_ins.recovery.known;
+    if known.failure.is_some() {
+        Read::Failed
+    } else {
+        known.status.as_ref().map_or(Read::Pending, Read::Answered)
+    }
+}
+
+pub fn reread_vault_recovery(s: &mut App, tx: &mut Tx) {
+    sign_ins::recovery::read(s, tx);
+}
+
+/// Puts a recorded vault answer into the app for an offline scene.
+pub fn sample_vault_recovery(s: &mut App, reply: &[u8]) {
+    sign_ins::recovery::known(s, alfonso_core::wire::recovery::decode_status(Ok(reply)));
 }
 
 /// What of Computers the person gets.
@@ -406,6 +431,9 @@ pub fn go(s: &mut App, to: Go, tx: &mut Tx) {
         Go::Recovery {
             on: Recovery::NewKeyHere,
         } => sign_ins::recovery::open_new_key_here(s, tx),
+        Go::Recovery {
+            on: Recovery::Import(target),
+        } => sign_ins::recovery::open_import(s, target, tx),
         Go::Computers {
             on: Computers::List,
         } => computers::open_list(s, tx),

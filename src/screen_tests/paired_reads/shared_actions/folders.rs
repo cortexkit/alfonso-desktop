@@ -315,6 +315,89 @@ fn a_failed_read_keeps_every_removal_off_until_check_again_reads_it() {
 }
 
 #[test]
+fn waiting_controls_folders_check_read() {
+    use crate::test_support::waiting::observe;
+
+    let (mut w, workshop) = folders_on_workshop(
+        DETAILS_OFFERS,
+        |workshop| {
+            workshop.replace_with_refusal(ProjectsEnumerate.name(), json!({}), &refusal("busy"));
+        },
+        |_, _| {},
+    );
+    w.until("the list’s failure", |rt| {
+        drawn(rt, "The folders can’t be read right now.")
+    });
+    workshop.replace_reply_when(
+        ProjectsEnumerate.name(),
+        json!({}),
+        &listing(Some(&[FIRST, SECOND])),
+    );
+    let key = "details-folder-again";
+    let resume = workshop.pause_reply(ProjectsEnumerate.name());
+    w.rt.update(|_, tx| crate::ui::focus(tx, key));
+    w.idle();
+    let seen = observe(
+        &mut w.rt,
+        key,
+        |_| asked_of(&workshop, ProjectsEnumerate).len() == 2,
+        |_| resume.send(()).unwrap(),
+        verified,
+    );
+    let moved = seen.while_waiting();
+    assert!(moved.is_empty(), "{moved:?}");
+    assert!(seen.waits_with_focus(), "{:?}", seen.focus_problem());
+    assert_eq!(writes(&workshop, ProjectRemoveRoot), 0);
+}
+
+#[test]
+fn waiting_controls_folders_remove() {
+    use crate::test_support::waiting::observe;
+
+    for lost in [false, true] {
+        let (mut w, workshop) = folders_on_workshop(DETAILS_OFFERS, |_| {}, |_, _| {});
+        w.until("Remove on the second folder", verified);
+        if lost {
+            workshop.replace_answer(
+                ProjectRemoveRoot.name(),
+                json!({"root": SECOND}),
+                Err(PairedError::Failed(PairedFailure::TimedOut)),
+            );
+        }
+        workshop.replace_reply_when(
+            ProjectsEnumerate.name(),
+            json!({}),
+            &listing(Some(if lost { &[FIRST, SECOND] } else { &[FIRST] })),
+        );
+        let resume = workshop.pause_reply(ProjectRemoveRoot.name());
+        let key = format!("details-folder-remove-{SECOND}");
+        w.rt.update(|_, tx| crate::ui::focus(tx, &key));
+        w.idle();
+        let seen = observe(
+            &mut w.rt,
+            &key,
+            |_| writes(&workshop, ProjectRemoveRoot) == 1,
+            |_| resume.send(()).unwrap(),
+            |rt| {
+                if lost {
+                    drawn(rt, "The change may not have been made.") && verified(rt)
+                } else {
+                    asked_of(&workshop, ProjectsEnumerate).len() == 2 && !drawn(rt, SECOND)
+                }
+            },
+        );
+        let moved = seen.while_waiting_at(&[&key, "details-folders-row", "details-folder-notice"]);
+        assert!(moved.is_empty(), "lost={lost}: {moved:?}");
+        assert!(
+            seen.waits_with_focus(),
+            "lost={lost}: {:?}",
+            seen.focus_problem()
+        );
+        assert_eq!(writes(&workshop, ProjectRemoveRoot), 1);
+    }
+}
+
+#[test]
 fn another_project_a_relative_start_or_an_untrusted_answer_removes_nothing() {
     type Case = (&'static str, Vec<u8>, Option<Vec<u8>>);
     let implicit = {

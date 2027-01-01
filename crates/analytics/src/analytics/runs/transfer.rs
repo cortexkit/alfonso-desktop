@@ -17,7 +17,7 @@ use crate::wire::analytics::report::Grouping;
 use crate::wire::runs::v2::{Filter, Range, RunnerChoice, RunnerKind, Totals, Work};
 use chrono::{DateTime, TimeZone};
 
-/// Said above the table when Runs' totals can't be shown to be the
+/// Said below the table when Runs' totals can't be shown to be the
 /// Explore figure they were opened from.
 pub const DIFFER_NOTE: &str = "Runs groups calls by execution. Totals can differ from Explore.";
 

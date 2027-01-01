@@ -42,9 +42,13 @@ codes!(Reason {
     UseGmail => "use_gmail",
     Twice => "twice",
     MailClosed => "mail_closed",
+    PermissionMissing => "permission_missing",
     NotReadable => "not_readable",
     Unreachable => "computer_unreachable",
     TooOld => "too_old",
+    NotYet => "not_yet",
+    Timeout => "timeout",
+    CallerCancelled => "caller_cancelled",
 });
 
 #[derive(Debug, Deserialize)]
@@ -54,11 +58,16 @@ pub struct Addresses {
     pub addresses: Vec<Address>,
     /// A row couldn't be read, so the list lacks at least one account.
     pub left_out: bool,
+    /// This version of the source gives no address to a Fonso yet, also where
+    /// it has none to list.
+    pub not_yet: bool,
 }
 
 #[derive(Deserialize)]
 struct RawAddresses {
     source: Provider,
+    #[serde(default)]
+    not_yet: bool,
     addresses: Vec<serde_json::Value>,
 }
 
@@ -74,6 +83,8 @@ impl From<RawAddresses> for Addresses {
         Self {
             source: raw.source,
             left_out: addresses.len() < listed,
+            not_yet: raw.not_yet
+                || (addresses.iter()).any(|row| row.reason == Some(Reason::NotYet)),
             addresses,
         }
     }

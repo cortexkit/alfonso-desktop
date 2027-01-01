@@ -63,6 +63,52 @@ fn safety_level_all_recordings_survive_the_typed_reader_and_the_result_envelope(
 }
 
 #[test]
+fn safety_level_all_keeps_refusals_in_the_typed_live_reply() {
+    let recordings: [(&[u8], usize); 2] = [
+        (
+            include_bytes!(
+                "../../../../../fixtures/config-level-refusals-pretag/plan-level-all-stamped-partial-refusal.json"
+            ),
+            2,
+        ),
+        (
+            include_bytes!(
+                "../../../../../fixtures/config-level-refusals-pretag/plan-level-all-stamped-only-refusals.json"
+            ),
+            1,
+        ),
+    ];
+    for (recording, count) in recordings {
+        let recording: Value = serde_json::from_slice(recording).unwrap();
+        let reply = &recording["reply"];
+        let bare = decode_level_plans(&serde_json::to_vec(reply).unwrap()).unwrap();
+        let wrapped = serde_json::json!({"result": reply});
+        assert_eq!(
+            decode_level_plans(&serde_json::to_vec(&wrapped).unwrap()).unwrap(),
+            bare
+        );
+
+        let typed = serde_json::from_value(reply["plans"].clone()).unwrap();
+        let live = level_plans_of(typed).unwrap();
+        assert_eq!(live.len(), count);
+        for (live, recorded) in live.iter().zip(&bare) {
+            assert_eq!(live.digest, recorded.digest);
+            assert_eq!(live.refusals, recorded.refusals);
+            assert_eq!(live.fields, recorded.fields);
+        }
+        let refused = live.iter().find(|plan| !plan.can_apply()).unwrap();
+        assert!(refused.fields.is_empty());
+        assert_eq!(refused.refusals.len(), 1);
+        assert_eq!(refused.refusals[0].module_id, "sample-reports");
+        assert_eq!(refused.refusals[0].message, "the module refused this field");
+        assert_eq!(
+            live.iter().filter(|plan| plan.can_apply()).count(),
+            count - 1
+        );
+    }
+}
+
+#[test]
 fn each_level_says_which_way_it_moves_a_setting() {
     let levels = decode_levels(&sample("safety-levels-directions.reply.json")).unwrap();
     assert_eq!(levels.matches, Some(SafetyLevel::Balanced));

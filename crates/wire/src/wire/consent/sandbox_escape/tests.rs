@@ -292,9 +292,11 @@ fn sandbox_escape_marks_the_text_and_only_offers_safe_answers() {
     );
     for choice in [Choice::RunOnce, Choice::Decline] {
         assert!(offers(&normal, choice, true, NOW));
-        assert!(!offers(&normal, choice, false, NOW));
         assert!(!offers(&normal, choice, true, NOW + 600_000));
+        assert!(!offers(&normal, choice, false, NOW + 600_000));
     }
+    assert!(!offers(&normal, Choice::RunOnce, false, NOW));
+    assert!(offers(&normal, Choice::Decline, false, NOW));
 
     let mut record = desktop();
     record["sandboxEscape"]["command"] = json!("printf 'exаmple\u{200b}'\n\n");

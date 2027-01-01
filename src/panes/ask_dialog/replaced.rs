@@ -95,7 +95,6 @@ impl Change {
 impl Opened {
     /// An answer to the open approval goes out.
     pub(super) fn answer_starts(&mut self) {
-        self.approval_check_refusal = None;
         self.settings_sent = None;
         self.exchange.start(true);
         self.change.answer = Answer::OnItsWay;

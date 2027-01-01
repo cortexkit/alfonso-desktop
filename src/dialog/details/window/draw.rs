@@ -554,7 +554,7 @@ fn page(
                 scrolled(part.words(), about::cards(s, opened, agent, tab, ends))
             }
             Part::Folders => scrolled(part.words(), folders::cards(s, opened, tab)),
-            Part::Permissions => permissions::content(s, opened, &agent.name, tab),
+            Part::Permissions => permissions::content(s, opened, &agent.name, width, tab),
             Part::Mail => mail::content(s, opened, tab),
             Part::GitHub => scrolled(part.words(), parts::github(s, opened, &agent.name, tab)),
             Part::Memory => scrolled(part.words(), parts::memory(s, opened)),

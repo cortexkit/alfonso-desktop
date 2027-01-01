@@ -27,8 +27,10 @@ pub(in crate::dialog::details) use scenes::SCENES;
 
 const ASSIGN: &str = "mail-assign-address";
 const FINAL: &str = "mail-final";
+const RETRY: &str = "mail-retry-review";
 const COUNTS: &str = "mail-what-counts";
 const COUNTS_SHEET: &str = "mail-what-counts-sheet";
+const COMMIT_WAKE: rune::WakeKey = rune::WakeKey::new(0x4d41_494c_434f_4d4d);
 
 #[derive(Default)]
 pub(super) struct Page {
@@ -45,6 +47,7 @@ struct Editor {
     refusal: Option<Refusal>,
     help: bool,
     sent: Option<String>,
+    feedback: crate::ui::action::Waiting,
 }
 
 impl Editor {
@@ -59,6 +62,7 @@ impl Editor {
             refusal: None,
             help: false,
             sent: None,
+            feedback: Default::default(),
         }
     }
 
@@ -90,6 +94,12 @@ fn shown(s: &App, which: impl Which) -> Option<&Opened> {
     (opened.window.part == Part::Mail && local(s, opened)).then_some(opened)
 }
 
+pub(crate) fn result_agent(s: &App, window: WindowId) -> Option<&str> {
+    shown(s, window)
+        .filter(|opened| opened.window.closing.is_none())
+        .map(Opened::agent)
+}
+
 pub(crate) fn list_shown(s: &App, window: WindowId, agent: &str, opening: &str) -> bool {
     s.windows.has(window)
         && !s.windows.get(window).gate.looks_only()
@@ -116,6 +126,7 @@ fn reading_only(s: &App, tx: &Tx) -> bool {
 pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
     let which = s.windows.id_of(tx.window_key());
     let Some(opened) = shown(s, which) else {
+        tx.cancel_wake(COMMIT_WAKE);
         return false;
     };
     if reading_only(s, tx) {
@@ -148,24 +159,45 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
         return true;
     }
     let Some(editor) = &opened.window.mail.editor else {
+        tx.cancel_wake(COMMIT_WAKE);
         return false;
     };
     if let Some(id) = &editor.sent {
+        let now = crate::gate::now(s);
+        let previous = editor.feedback;
         return match inbox.result.as_ref().filter(|(result, _)| id == result) {
             Some((_, Outcome::Done)) if inbox.sent.is_none() => {
+                tx.cancel_wake(COMMIT_WAKE);
                 return_to_list(s, tx);
                 true
             }
             Some((_, Outcome::NotDone(refusal))) => {
+                tx.cancel_wake(COMMIT_WAKE);
                 let refusal = refusal.clone().unwrap_or(Refusal::Other);
                 if let Some(editor) = editor_mut(s, which) {
                     editor.sent = None;
+                    editor.feedback = Default::default();
                     editor.invalidate();
                     editor.refusal = Some(refusal);
                 }
                 true
             }
-            _ => false,
+            _ => {
+                let feedback = if draw::commit_waits(inbox) {
+                    previous.advance(now)
+                } else {
+                    Default::default()
+                };
+                feedback.wake(now, COMMIT_WAKE, tx);
+                if feedback != previous
+                    && let Some(editor) = editor_mut(s, which)
+                {
+                    editor.feedback = feedback;
+                    true
+                } else {
+                    false
+                }
+            }
         };
     }
     let changed = editor.change.target.changed(overview, &inbox.addresses);
@@ -183,16 +215,20 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
         }
         return true;
     }
-    let request = (changed.is_none()
-        && inbox.sent.is_none()
-        && inbox.assignments.known()
-        && editor.refusal.is_none())
-    .then(|| editor.change.prepare(&agent, overview.limits))
-    .flatten();
+    let request = (changed.is_none() && inbox.sent.is_none() && inbox.assignments.known())
+        .then(|| editor.change.prepare(&agent, overview.limits))
+        .flatten();
     let previous = editor
         .attempt
         .as_ref()
         .map(|(_, held, request)| (*held, request));
+    // A retry is one read for this draft. If the facts change while it is
+    // pending, let the person ask again instead of sending a replacement.
+    let current = request.as_ref().map(|request| (facts, request));
+    if editor.refusal == Some(Refusal::Other) && previous.is_some() && previous == current {
+        return false;
+    }
+    let request = request.filter(|_| editor.refusal.is_none());
     if previous == request.as_ref().map(|request| (facts, request)) {
         return false;
     }
@@ -211,6 +247,52 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
         editor.review = None;
     }
     true
+}
+
+fn retry_review(s: &mut App, tx: &mut Tx) {
+    let window = s.windows.id_of(tx.window_key());
+    let Some(opened) = shown(s, window) else {
+        return;
+    };
+    if reading_only(s, tx) || opened.window.closing.is_some() {
+        return;
+    }
+    let agent = opened.agent().to_owned();
+    let Some(editor) = &opened.window.mail.editor else {
+        return;
+    };
+    let Some(inbox) = s.data.mail.inbox(&agent) else {
+        return;
+    };
+    let Some(overview) = inbox.overview.as_ref() else {
+        return;
+    };
+    if editor.refusal != Some(Refusal::Other)
+        || editor.attempt.is_some()
+        || editor.sent.is_some()
+        || editor.help
+        || inbox.sent.is_some()
+        || !inbox.assignments.known()
+        || editor
+            .change
+            .target
+            .changed(overview, &inbox.addresses)
+            .is_some()
+    {
+        return;
+    }
+    let Some(request) = editor.change.prepare(&agent, overview.limits) else {
+        return;
+    };
+    let facts = inbox.facts;
+    let ticket = s
+        .data
+        .mail
+        .send(&agent, Request::Prepare(request.clone()), Some(window));
+    if let Some(editor) = editor_mut(s, window) {
+        editor.attempt = Some((ticket, facts, request));
+    }
+    tx.instant();
 }
 
 pub(crate) fn prepared(
@@ -245,8 +327,14 @@ pub(crate) fn prepared(
     let refresh = matches!(answer, Err(Refusal::Changed | Refusal::AddressTaken { .. }));
     if let Some(editor) = editor_mut(s, window) {
         match answer {
-            Ok(review) => editor.review = Some(review),
-            Err(refusal) => editor.refusal = Some(refusal),
+            Ok(review) => {
+                editor.refusal = None;
+                editor.review = Some(review);
+            }
+            Err(refusal) => {
+                editor.invalidate();
+                editor.refusal = Some(refusal);
+            }
         }
     }
     if refresh {
@@ -325,8 +413,11 @@ fn review_press(s: &mut App, drawn: &Review, drawn_name: &str, tx: &mut Tx) {
     if !s.allows(FINAL, &operation, tx) {
         return;
     }
+    let now = crate::gate::now(s);
     if let Some(editor) = editor_mut(s, which) {
         editor.sent = Some(commit.request_id.clone());
+        editor.feedback = crate::ui::action::Waiting::start(now);
+        editor.feedback.wake(now, COMMIT_WAKE, tx);
     }
     s.data.mail.commit(&agent, commit);
     tx.instant();

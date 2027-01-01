@@ -3,8 +3,10 @@
 //! A press through the accessibility interface may come from a screen reader
 //! or from another program that steers the screen, so the gate has the
 //! computer ask the person before it lets one through ([`super::Gate`]).
-//! These tables hold the exceptions, each with its reason. Every kind of
-//! operation that is in none of them is asked about. Two presses don't come
+//! These tables hold the exceptions based on the operation alone. A refusal
+//! that does no more than expiry needs proof from the approval reader
+//! ([`super::Gate::press_decline_once`]), not a match on its kind or words.
+//! Two presses don't come
 //! to that question at all, because they decide nothing: Check again on a
 //! permission review whose answer was cut off, and Cancel of this app's own
 //! pairing with a computer.

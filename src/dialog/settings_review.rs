@@ -33,6 +33,7 @@ use crate::icons;
 use crate::panes::settings::review as foot;
 use crate::source::settings_reads::Driver;
 use crate::state::{App, InWindow, Which, WindowId};
+use crate::ui::action::{Size, Waiting, waiting_face};
 use crate::ui::icon;
 use crate::ui::scale::{
     CAPTION, CODE_SMALL, HEADING, LABEL, META, RADIUS_CARD, S2, S4, S8, S12, S16,
@@ -58,6 +59,7 @@ pub(crate) const CARD: &str = "settings-review-card";
 /// The line that says what the dialog waits for, which holds the keyboard
 /// while the plan is made.
 pub(crate) const STATUS: &str = "settings-review-status";
+const APPLY_WAKE: rune::WakeKey = rune::WakeKey::new(0x5345_5452_4150_504c);
 
 /// What a review dialog was opened for: the review its window began, or
 /// the comparison its window opened after the saved settings changed. Each
@@ -102,6 +104,7 @@ pub struct Opened {
     pane: u64,
     /// Whether each change's exact path in the module's settings shows.
     exact: bool,
+    apply_feedback: Waiting,
 }
 
 /// Shows the exact setting paths in the scene's open Settings review.
@@ -146,6 +149,7 @@ pub(crate) fn open(s: &mut App, which: impl Which, pane: u64, key: &DraftKey) ->
             shows: shows.clone(),
             pane,
             exact: false,
+            apply_feedback: Waiting::Ready,
         })),
     );
     if !holds(s, window, &shows) {
@@ -187,6 +191,43 @@ fn on_top(s: &App, which: impl Which, shows: &Shows) -> bool {
         &*s.windows.get(which).dialog,
         Some(Dialog::SettingsReview(opened)) if opened.shows == *shows
     )
+}
+
+fn begin_feedback(s: &mut App, shows: &Shows, tx: &mut Tx) {
+    if !Driver::level_review(&s.data).locked(shows.key()) {
+        return;
+    }
+    let now = crate::gate::now(s);
+    if let Some(Dialog::SettingsReview(opened)) = &mut *s.windows.get_mut(tx.window_key()).dialog
+        && opened.shows == *shows
+    {
+        opened.apply_feedback = Waiting::start(now);
+        opened.apply_feedback.wake(now, APPLY_WAKE, tx);
+    }
+}
+
+pub(super) fn poll_feedback(s: &mut App, tx: &mut Tx) -> bool {
+    let now = crate::gate::now(s);
+    let dialog = &s.windows.get(tx.window_key()).dialog;
+    let mut changed = false;
+    let mut feedback = Waiting::Ready;
+    if let Some(Dialog::SettingsReview(opened)) = &**dialog {
+        let current = opened.apply_feedback;
+        if Driver::level_review(&s.data).locked(opened.shows.key())
+            && compared(s, &opened.shows).is_none()
+        {
+            feedback = current.advance(now);
+        }
+        if feedback != current
+            && let Some(Dialog::SettingsReview(opened)) =
+                &mut *s.windows.get_mut(tx.window_key()).dialog
+        {
+            opened.apply_feedback = feedback;
+            changed = true;
+        }
+    }
+    feedback.wake(now, APPLY_WAKE, tx);
+    changed
 }
 
 /// Gives back what each review dialog showed once it is gone from the
@@ -321,6 +362,7 @@ enum Primary {
     Apply {
         label: String,
         approve: Option<(PlanId, Operation)>,
+        sent: bool,
     },
     /// Revise draft…, with the read it adopts once that read is in.
     Revise(Option<Revision>),
@@ -337,12 +379,9 @@ fn review_view(s: &App, plan: &PlanId, count: usize) -> View {
         .card(state, reads, key, plan.owner)
         .filter(|card| card.id == *plan);
     let apply = |approve: Option<(PlanId, Operation)>, sent: bool| Primary::Apply {
-        label: if sent {
-            words::APPLYING.into()
-        } else {
-            words::apply_changes(count)
-        },
+        label: words::apply_changes(count),
         approve,
+        sent,
     };
     let Some(card) = card else {
         // Nothing to show yet: the plan is being made, or the approval's
@@ -575,8 +614,14 @@ pub(super) fn draw(s: &InWindow, opened: &Opened) -> Frame {
             }
         },
     ));
-    foot.actions
-        .push(primary(s, shows, key, view.primary, &target));
+    foot.actions.push(primary(
+        s,
+        shows,
+        key,
+        view.primary,
+        &target,
+        opened.apply_feedback,
+    ));
     Frame {
         width: SETTINGS_DIALOG_WIDTH,
         label: format!("{}, {target}", view.title),
@@ -591,12 +636,20 @@ pub(super) fn draw(s: &InWindow, opened: &Opened) -> Frame {
 
 /// The foot's main button for `primary`, pressable only while what it acts
 /// on is there.
-fn primary(s: &App, shows: &Shows, key: &DraftKey, primary: Primary, target: &str) -> FootAction {
+fn primary(
+    s: &App,
+    shows: &Shows,
+    key: &DraftKey,
+    primary: Primary,
+    target: &str,
+    feedback: Waiting,
+) -> FootAction {
     let shows = shows.clone();
     match primary {
         Primary::Apply {
             label,
             approve: Some((plan, operation)),
+            ..
         } => action(
             s,
             APPLY,
@@ -607,13 +660,29 @@ fn primary(s: &App, shows: &Shows, key: &DraftKey, primary: Primary, target: &st
             move |s: &mut App, tx: &mut Tx| {
                 if on_top(s, tx.window_key(), &shows) {
                     Driver::approve_level(s, &plan, APPLY, operation.clone(), tx);
+                    begin_feedback(s, &shows, tx);
                 }
             },
         ),
         Primary::Apply {
             label,
             approve: None,
-        } => waiting(s, APPLY_WAITING, &label, target),
+            sent,
+        } => {
+            if sent {
+                let shown = feedback.words(&label, words::APPLYING);
+                let (face, width) =
+                    waiting_face(&s.palette, &label, shown, Weight::Primary, Size::Form, 240.);
+                FootAction::fixed(
+                    face.key(APPLY)
+                        .label(format!("{shown}, {target}"))
+                        .tab_index(BODY_TAB),
+                    width,
+                )
+            } else {
+                waiting(s, APPLY_WAITING, &label, target)
+            }
+        }
         Primary::Revise(Some(revision)) => action(
             s,
             REVISE,

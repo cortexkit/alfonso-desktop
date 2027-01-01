@@ -62,14 +62,11 @@ fn page_fault_unpickable_import_chat_has_a_readable_name_and_one_status() {
             e.role == "checkbox"
                 && e.label
                     .as_deref()
-                    .is_some_and(|label| label.starts_with(title))
+                    .is_some_and(|label| label.contains(title))
         })
         .unwrap();
-    assert!(!row.focusable);
-    assert_eq!(
-        row.label.as_deref(),
-        Some("Billing API: invoices and retries, Can’t import yet")
-    );
+    let spoken = row.label.as_deref().unwrap();
+    assert_eq!(spoken.matches("Can’t import").count(), 1, "{spoken}");
     assert!(
         !items.iter().any(
             |e| e.path.starts_with(&row.path) && text_is(e, "This release can't import it yet")

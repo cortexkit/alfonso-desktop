@@ -39,15 +39,17 @@ fn every_permission_has_an_icon_and_its_lines_start_after_it() {
             let mut cards = 0;
             for (mark, card) in marks {
                 cards += 1;
-                assert_eq!(mark[2], MARK, "{card} in {name}");
+                assert_eq!(mark[2], PERMISSION_TILE, "{card} in {name}");
                 let card = elements
                     .iter()
                     .find(|e| e.key.as_deref() == Some(card.as_str()))
-                    .unwrap()
-                    .rect;
+                    .unwrap();
+                let path = format!("{}/", card.path);
                 let words: Vec<_> = elements
                     .iter()
-                    .filter(|e| e.text.is_some() && inside(card, e.rect))
+                    .filter(|e| {
+                        e.text.is_some() && e.path.starts_with(&path) && inside(card.rect, e.rect)
+                    })
                     .collect();
                 let edge = mark[0] + MARKED;
                 for line in &words {

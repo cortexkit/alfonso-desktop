@@ -476,6 +476,28 @@ const PINS: &[Pin] = &[
         )],
     },
     Pin {
+        dir: "ck-machine-v1",
+        manifests: &[(
+            "SHA256SUMS",
+            "ee3931738ef60946f1543829d746c93ed4a90e3a5322d6f720360fdf5e7be3bd",
+        )],
+        archived: &[(
+            "README.md",
+            "db7cf756865f5d07811fcdbe072276ae6a61e7183965b330e5dd3275f90046e5",
+        )],
+    },
+    Pin {
+        dir: "machine-copy-v1",
+        manifests: &[(
+            "SHA256SUMS",
+            "196941c8b809825ab388464d0f5830d5d73ffa00f7c83009e83ea91601a49f67",
+        )],
+        archived: &[(
+            "README.md",
+            "86408164a85f5e3b30c55431a70b544d794a43304af30209dfff62b3f578354c",
+        )],
+    },
+    Pin {
         // What `ck stack` prints: how CortexKit stands, a start, and what a setup
         // left undone.
         dir: "ck-stack-v1",
@@ -674,6 +696,16 @@ const PINS: &[Pin] = &[
         manifests: &[(
             "SHA256SUMS",
             "dabedd01861a924da1957f779d0d05797f1ae681d7f6d2db38594fcc37e47db7",
+        )],
+        archived: &[],
+    },
+    Pin {
+        // From Automations (basal), 31 December 2026, not tagged yet: what an
+        // update changes in an automation's template, in its own words.
+        dir: "catalog-flow-template-text-v1-pretag2",
+        manifests: &[(
+            "SHA256SUMS",
+            "91ba554dfa88759655acb4b155f4a741214ddb6aa25cc68e87575eb410ef15ae",
         )],
         archived: &[],
     },
@@ -1142,10 +1174,10 @@ const PINS: &[Pin] = &[
         archived: &[],
     },
     Pin {
-        dir: "computer-pairing-ops-v17-pretag",
+        dir: "computer-pairing-ops-v17",
         manifests: &[(
             "SHA256SUMS",
-            "4ef889865d158ecce00c9a712e84e82b9424e184e66ce493df5669a6725a0682",
+            "c34d36288ac10ab5abd4cfb8e890b11f9a06063a64096a0b016d70a16bed3721",
         )],
         archived: &[],
     },
@@ -1741,7 +1773,7 @@ const PINS: &[Pin] = &[
         dir: "import-run-app-v1",
         manifests: &[(
             "SHA256SUMS",
-            "454ee315d21900cda87f347c8958bf22d8193cb328719dd1b85747cace0c6c23",
+            "717058dd7c1f0bce857a72356a74e353eedb49ecf80c1a6d880529ac5f902b30",
         )],
         archived: &[],
     },
@@ -2649,6 +2681,14 @@ const PINS: &[Pin] = &[
             "README.md",
             "6b2f9f4f8eef63cba1dfdda61a97ebe96896d229ba2fa4e2ff87e352350d4c7c",
         )],
+    },
+    Pin {
+        dir: "quick-session-rename-v1",
+        manifests: &[(
+            "SHA256SUMS",
+            "8d8fa0b1f64900449c81d1a618ea2a106183a178a21a23ff8e445fdfb7eea8a7",
+        )],
+        archived: &[],
     },
     Pin {
         dir: "quick-sessions-v1.4",
@@ -4360,6 +4400,15 @@ const PINS: &[Pin] = &[
         archived: &[],
     },
     Pin {
+        // Connected Devices recorded its open refusals before tagging them.
+        dir: "pairing-qr-open-refusals-v1-pretag",
+        manifests: &[(
+            "SHA256SUMS",
+            "467aecadf4f19c979e31e0247ab3d50c0656a6534e933d969513074a34086c1c",
+        )],
+        archived: &[],
+    },
+    Pin {
         // Connected Devices' pairing watch and confirm samples, handed over on
         // 24 December 2026 before its tag, which comes with today's version.
         dir: "pairing-qr-watch-v3",
@@ -4664,6 +4713,12 @@ fn desktop_mail_pins_match_the_producer_manifests() {
             "048b6fea50b28709ee8c6060a5eee026cff6b378527997c9ecd65036829104c1",
             ["management.jsonl"].as_slice(),
             1,
+        ),
+        (
+            "apple-mail-source-v1-pretag",
+            "63e69c27fc17486f834467e1814beb7496871a85c1dfb22b44bd0b5262a67593",
+            [""].as_slice(),
+            6,
         ),
         (
             "apple-mail-picker-pair-v1-pretag",

@@ -139,7 +139,6 @@ impl Live {
 pub(crate) fn override_persona(s: &mut App, request: Override) {
     #[cfg(test)]
     if let Some(call) = s.place_write_calls.as_mut() {
-        use alfonso_core::wire::{Op, persona_flows};
         use std::{
             future::Future,
             task::{Context, Poll, Waker},
@@ -159,18 +158,12 @@ pub(crate) fn override_persona(s: &mut App, request: Override) {
                 Poll::Pending => return,
             }
         };
-        let Some(read) = land_switch(&mut s.data, &request, sent, result.is_err(), configured)
-        else {
-            return;
-        };
-        if let Some(result) = call(
-            Op::CorePersonaFlowsList,
-            persona_flows::list_params(&request.agent),
-        ) {
-            let result = result
-                .map_err(|_| Failure::Unanswered)
-                .and_then(|bytes| persona_flows::list_reply(&bytes));
-            land_list(&mut s.data, request.agent, read, result);
+        let answer =
+            move |s: &mut App| land_switch_for_test(s, request, sent, result.is_err(), configured);
+        if let Some(held) = &mut s.held_persona_override {
+            *held = Some(Box::new(answer));
+        } else {
+            answer(s);
         }
         return;
     }
@@ -179,4 +172,32 @@ pub(crate) fn override_persona(s: &mut App, request: Override) {
         return;
     };
     live.switch_persona_flow(&mut s.data, request, call);
+}
+
+/// A switch answer a test delivers after drawing the waiting frames.
+#[cfg(test)]
+pub(crate) type HeldOverride = Option<Box<dyn FnOnce(&mut App)>>;
+
+#[cfg(test)]
+fn land_switch_for_test(
+    s: &mut App,
+    request: Override,
+    sent: u64,
+    refused: bool,
+    configured: bool,
+) {
+    use alfonso_core::wire::{Op, persona_flows};
+
+    let Some(read) = land_switch(&mut s.data, &request, sent, refused, configured) else {
+        return;
+    };
+    if let Some(result) = s.place_write_calls.as_mut().unwrap()(
+        Op::CorePersonaFlowsList,
+        persona_flows::list_params(&request.agent),
+    ) {
+        let result = result
+            .map_err(|_| Failure::Unanswered)
+            .and_then(|bytes| persona_flows::list_reply(&bytes));
+        land_list(&mut s.data, request.agent, read, result);
+    }
 }

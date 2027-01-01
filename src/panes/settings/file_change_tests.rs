@@ -547,10 +547,11 @@ fn settings_file_change_late_author_updates_the_open_review_without_reusing_a_pr
             })
         });
         assert_eq!(operation(&rt, act), before);
-        // The button is still under the pointer. The new review alone
-        // invalidates the press, not a miss when the row grew taller.
+        // The button went down when the row grew taller, and the pointer goes
+        // with it. So the new review alone invalidates the press, not a miss.
         let [bx, by, bw, bh] = rect_of(&rt, key).unwrap();
-        assert!((bx..bx + bw).contains(&x) && (by..by + bh).contains(&y));
+        let (x, y) = (bx + bw / 2., by + bh / 2.);
+        rt.pointer_move(x, y);
         rt.pointer_up(x, y);
         settle(&mut rt, 3);
         assert!(writes(&rt).is_empty());

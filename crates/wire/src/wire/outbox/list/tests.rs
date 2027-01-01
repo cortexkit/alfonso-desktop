@@ -285,6 +285,21 @@ fn rule_2_waits_and_reasons_keep_their_meaning() {
     assert_eq!(state(&outbox), SendState::Unconfirmed);
 }
 
+#[test]
+fn cost_declined_list_entry_stops_an_unanswered_send_and_uses_the_same_words() {
+    let mut outbox = outbox(lost());
+    let held = whole(vec![person(
+        "c-1",
+        1,
+        "refused",
+        json!({"reason": "error", "runnerCode": "spend_limit_reached",
+            "detail": {"limit": {"reason": "declined"}}}),
+    )]);
+    let settled = settle(&mut outbox, &held);
+    assert!(settled.changed && settled.wait.is_none() && settled.arrived.is_empty());
+    super::super::cost_declined_tests::assert_stopped(&outbox.sent[0]);
+}
+
 /// The entry proves that the host took the message, so nothing sends it again,
 /// whatever this app was about to do.
 #[test]

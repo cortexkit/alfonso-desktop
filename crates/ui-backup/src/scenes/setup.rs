@@ -394,7 +394,7 @@ pub(crate) fn show(s: &mut App, scene: &str) {
         }
         if let Some(overview) = held.overview.as_mut() {
             if setup.state.before_the_first() {
-                held.points = Some(Vec::new());
+                super::outside_a_backup(held);
             }
             overview.setup = Some(setup);
         }

@@ -490,6 +490,7 @@ pub enum Op {
     CoreSessionWatch,
     /// Delete a session from the owning computer.
     CoreSessionDelete,
+    CoreSessionRename,
     /// Change the model a session's next message uses, on the owning
     /// computer.
     CoreSessionSetModel,
@@ -1173,6 +1174,7 @@ impl Op {
             | Self::CoreSessionList
             | Self::CoreSessionWatch
             | Self::CoreSessionDelete
+            | Self::CoreSessionRename
             | Self::CoreSessionSetModel
             | Self::CoreSessionModelChangeCosts
             | Self::CoreSessionPersonas
@@ -1829,6 +1831,7 @@ impl Op {
             | Self::CoreSessionList
             | Self::CoreSessionWatch
             | Self::CoreSessionDelete
+            | Self::CoreSessionRename
             | Self::CoreSessionSetModel
             | Self::CoreSessionModelChangeCosts
             | Self::CoreSessionPersonas
@@ -2348,6 +2351,7 @@ impl Op {
             | Op::CoreSessionList
             | Op::CoreSessionWatch
             | Op::CoreSessionDelete
+            | Op::CoreSessionRename
             | Op::CoreSessionSetModel
             | Op::CoreSessionModelChangeCosts
             | Op::CoreSessionPersonas
@@ -2783,6 +2787,7 @@ impl Op {
             | Op::CoreSessionList
             | Op::CoreSessionWatch
             | Op::CoreSessionDelete
+            | Op::CoreSessionRename
             | Op::CoreSessionSetModel
             | Op::CoreSessionModelChangeCosts
             | Op::CoreSessionPersonas
@@ -3000,6 +3005,7 @@ impl Op {
             Op::CoreSessionList => "session.list",
             Op::CoreSessionWatch => "session.watch",
             Op::CoreSessionDelete => "session.delete",
+            Op::CoreSessionRename => "session.rename",
             Op::CoreSessionSetModel => "session.set_model",
             Op::CoreSessionModelChangeCosts => "session.model_change_costs",
             Op::CoreSessionPersonas => "session.personas",

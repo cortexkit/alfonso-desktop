@@ -287,7 +287,7 @@ fn password_field(s: &InWindow, opened: &Opened, ready: bool) -> El {
     )
 }
 
-pub(super) fn masked_field(
+pub(crate) fn masked_field(
     s: &App,
     key: &'static str,
     label: &'static str,

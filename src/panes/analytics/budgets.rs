@@ -621,7 +621,7 @@ impl Lines {
         zone: Zone,
         blocked: Option<String>,
     ) -> Self {
-        let mut lines = vec![Line::Intro];
+        let mut lines = Vec::new();
         match &page {
             // No row is shown before the Spending Tracker has answered: an
             // amount then would be a guess.
@@ -644,6 +644,7 @@ impl Lines {
                 }
             }
         }
+        lines.push(Line::Intro);
         Self {
             page,
             media,
@@ -735,7 +736,7 @@ impl Lines {
         let p = &s.palette;
         let key = format!("{}-{}", list_key(pane), self.key(index));
         match &self.lines[index] {
-            Line::Intro => caption(rules::BUDGETS_INTRO, p),
+            Line::Intro => super::figure_note(rules::BUDGETS_INTRO, p.ink_3).pt(S12),
             Line::WaitingTotals => caption(rules::WAITING_TOTALS, p),
             Line::Uncounted => match &self.uncounted {
                 Some(shown) => super::budget_uncounted::build(s, pane, shown, lay),

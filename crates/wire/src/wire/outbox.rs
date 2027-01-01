@@ -21,6 +21,7 @@ use std::time::Duration;
 
 use serde::Deserialize;
 use serde_json::Value;
+use service_answers::cost_was_declined;
 use subc_client_rs::CallError;
 
 use super::conn::{Conn, Write};
@@ -46,6 +47,8 @@ pub mod size;
 pub use refusal::Refusal;
 mod moving;
 pub use moving::{MoveDestination, MoveReaders, MovingSends};
+#[cfg(test)]
+mod cost_declined_tests;
 #[cfg(test)]
 mod folder_gone_tests;
 #[cfg(test)]
@@ -240,6 +243,7 @@ impl Sent {
                     SendState::RunnerUnavailable
                         | SendState::NeedsProgram(_)
                         | SendState::ModelGone(_)
+                        | SendState::CostDeclined
                 ))
     }
 
@@ -487,6 +491,9 @@ pub enum SendState {
     ModelGone(ModelGone),
     /// The host refused it, or it never left this computer, and why.
     NotSent(String),
+    /// The person declined the cost of this request. A new press makes a new
+    /// message, so accepting its cost requires a new answer.
+    CostDeclined,
     /// The runner or Occipital refused the message for a reason that can
     /// pass on its own, or it never left because Occipital couldn't be
     /// reached for now. Unless the send is over for good under its id, the
@@ -636,6 +643,7 @@ impl Outbox {
             && matches!(
                 sent.state,
                 SendState::NotSent(_)
+                    | SendState::CostDeclined
                     | SendState::TryLater(_)
                     | SendState::Unknown(_)
                     | SendState::Moving
@@ -955,6 +963,16 @@ fn end_queued(sent: &mut Sent, entry: &QueuedSend, now: i64) -> Option<Duration>
     sent.replacement = None;
     sent.evidence = refusal::Evidence::queued(entry, sent);
     let id = &sent.id;
+    if entry.unsent()
+        && cost_was_declined(
+            [entry.reason.as_deref(), entry.runner_code.as_deref()],
+            entry.detail.as_ref(),
+        )
+    {
+        sent.state = SendState::CostDeclined;
+        sent.not_before = None;
+        return None;
+    }
     if [entry.runner_code.as_deref(), entry.reason.as_deref()].contains(&Some(CHECK_UNAVAILABLE)) {
         // A refused list entry can also come from a turn that started.
         sent.state = SendState::Unconfirmed;
@@ -1232,6 +1250,8 @@ struct Receipt {
     /// and `withdrawn` are named. Only some refusals carry one.
     #[serde(default)]
     reason: Option<String>,
+    /// Facts about why a repeated request ended, such as a declined cost.
+    detail: Option<Value>,
     /// The same id can never succeed, so a retry must be a new message.
     /// Absent on every other receipt, which means it may.
     #[serde(default)]
@@ -1268,6 +1288,15 @@ fn send_outcome(
                 ..
             }) => SendState::Held,
             Ok(Receipt { ok: true, .. }) => SendState::Taken,
+            Ok(receipt)
+                if receipt.code.as_deref() == Some("not_delivered")
+                    && cost_was_declined(
+                        [receipt.reason.as_deref(), receipt.runner_code.as_deref()],
+                        receipt.detail.as_ref(),
+                    ) =>
+            {
+                SendState::CostDeclined
+            }
             // A turn that failed after it started can also be reported as
             // not_delivered. Terminal ends the id, not the uncertainty.
             Ok(receipt)
@@ -1527,6 +1556,11 @@ fn message_refusal(
             ));
         }
         "runner_refused" => {
+            // A temporary refusal would normally allow an automatic retry.
+            // Saying no to the cost ends this request regardless of its class.
+            if cost_was_declined([runner_code(refusal)], detail) {
+                return SendState::CostDeclined;
+            }
             // The chat was replaced. This ends the attempt without saying
             // whether the runner already acted, even with no row in the chat.
             if runner_code(refusal) == Some("outcome_unknown") {
@@ -2249,11 +2283,11 @@ fn delivered(
     }
     Delivery {
         for_now: for_now.filter(|_| matches!(state, SendState::TryLater(_))),
+        wait: wait.filter(|_| state != SendState::CostDeclined),
         state,
         refusal,
         uploads,
         id,
-        wait,
         renew: renew && !cached,
         holder_changed,
         unreachable,

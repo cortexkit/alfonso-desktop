@@ -187,6 +187,70 @@ fn start_row(rt: &mut Runtime<App>, id: &str, action: &str) -> WriteId {
 }
 
 #[test]
+fn waiting_controls_sign_in_remove() {
+    use crate::test_support::waiting::observe_after_hold;
+
+    let mut rt = window();
+    rt.window_focus(true);
+    rt.frame(0.);
+    let row = row_key(1, Section::AiModels, "test-account");
+    let hold = sign_ins::detail::hold_key(
+        1,
+        &alfonso_core::sign_ins::uses::Listing::new(Section::AiModels, "test-account"),
+        None,
+    );
+    press(&mut rt, &format!("{row}-disclose"));
+    press(&mut rt, &format!("{row}-remove"));
+    wait(&mut rt, "the remove hold took focus", |rt| {
+        focused(rt).as_deref() == Some(&hold)
+    });
+    let seen = observe_after_hold(
+        &mut rt,
+        &hold,
+        |rt| {
+            key(rt, Key::Enter);
+            for _ in 0..100 {
+                if !writes().is_empty() {
+                    break;
+                }
+                rt.frame(0.05);
+            }
+            rt.key_up(KeyEvent::from(Key::Enter));
+        },
+        |_| writes() == [WriteKind::Remove],
+        |rt| {
+            let id = ROUTE.with_borrow(|route| route.writes[0].0);
+            let reads = ROUTE.with_borrow(|route| route.reads.len());
+            rt.update(move |s, tx| {
+                route::apply(
+                    s,
+                    Arrival::Write(
+                        id,
+                        WriteKind::Remove,
+                        Err(CallError::OutcomeUnknown(
+                            "request timed out after 60 s".into(),
+                        )),
+                    ),
+                    tx,
+                );
+            });
+            let read = ROUTE.with_borrow(|route| route.reads[reads].clone());
+            answer_list(rt, read, json!({"rows": place_rows()}));
+        },
+        |rt| {
+            drawn(
+                rt,
+                "No answer from Verify it’s you yet. Look at the list before trying again.",
+            )
+        },
+    );
+    let moved = seen.while_waiting();
+    assert!(moved.is_empty(), "{moved:?}");
+    assert!(seen.waits_with_focus(), "{:?}", seen.focus_problem());
+    assert_eq!(writes(), [WriteKind::Remove]);
+}
+
+#[test]
 fn sign_in_window_removal_keeps_the_row_after_decline_or_no_answer() {
     let mut rt = window();
     rt.window_focus(true);
@@ -443,6 +507,149 @@ fn sign_in_window_copies_the_device_code_once_per_press() {
         ["CODE", "CODE"],
         "each copy press must produce exactly one clipboard write"
     );
+}
+
+#[test]
+fn waiting_controls_sign_in_again() {
+    use crate::test_support::waiting::observe;
+
+    let mut rt = window();
+    let control = format!(
+        "{}-sign-in-again",
+        row_key(1, Section::AiModels, "test-account")
+    );
+    wait(&mut rt, &control, |rt| rect_of(rt, &control).is_some());
+    rt.update(|_, tx| crate::ui::focus(tx, &control));
+    rt.frame(0.);
+    let seen = observe(
+        &mut rt,
+        &control,
+        |_| writes() == [WriteKind::Start],
+        |rt| {
+            reply(
+                rt,
+                last_start(),
+                json!({"session":"device","mode":"device","url":"https://device.example/","user_code":"CODE"}),
+            )
+        },
+        |rt| rect_of(rt, session::COPY).is_some(),
+    );
+    let moved = seen.while_waiting();
+    assert!(moved.is_empty(), "{moved:?}");
+    assert!(seen.waits_with_focus(), "{:?}", seen.focus_problem());
+    assert_eq!(writes(), [WriteKind::Start]);
+}
+
+#[test]
+fn waiting_controls_sign_in_replacement_save() {
+    use crate::test_support::waiting::observe;
+
+    for lost in [false, true] {
+        let mut rt = window();
+        let id = start_row(&mut rt, "test-key", "replace-key");
+        reply(&mut rt, id, json!({"session":"one","mode":"key"}));
+        wait(&mut rt, "the key field took focus", |rt| {
+            focused(rt).as_deref() == Some(session::SECRET)
+        });
+        rt.paste_content(ClipboardContent::new("test-secret-not-a-key"));
+        wait(&mut rt, "typing put text in the secure field", |rt| {
+            !rt.state.panes.sign_ins.secret.empty()
+        });
+        let control = session::SUBMIT;
+        rt.update(|_, tx| crate::ui::focus(tx, control));
+        rt.frame(0.);
+        let seen = observe(
+            &mut rt,
+            control,
+            |_| writes() == [WriteKind::Start, WriteKind::Complete],
+            |rt| {
+                if lost {
+                    let id = ROUTE.with_borrow(|route| route.writes[1].0);
+                    rt.update(move |s, tx| {
+                        route::apply(
+                            s,
+                            Arrival::Write(
+                                id,
+                                WriteKind::Complete,
+                                Err(CallError::OutcomeUnknown("the reply was lost".into())),
+                            ),
+                            tx,
+                        );
+                    });
+                } else {
+                    event(rt, json!({"event":"failed","reason":"key_rejected"}));
+                }
+            },
+            |rt| {
+                if lost {
+                    rt.state
+                        .panes
+                        .sign_ins
+                        .vault
+                        .panel()
+                        .is_some_and(|panel| panel.problem().is_some())
+                        && rt.state.panes.sign_ins.row_feedback.submit.is_none()
+                } else {
+                    rect_of(rt, session::RETRY).is_some()
+                }
+            },
+        );
+        let moved = seen.while_waiting();
+        assert!(moved.is_empty(), "lost={lost}: {moved:?}");
+        assert!(
+            seen.waits_with_focus(),
+            "lost={lost}: {:?}",
+            seen.focus_problem()
+        );
+        assert_eq!(writes(), [WriteKind::Start, WriteKind::Complete]);
+        assert!(rt.state.panes.sign_ins.secret.empty());
+    }
+}
+
+#[test]
+fn waiting_controls_sign_in_retry_and_replace_key() {
+    use crate::test_support::waiting::observe;
+
+    for retry in [false, true] {
+        let mut rt = window();
+        let control = if retry {
+            let first = start_row(&mut rt, "test-key", "replace-key");
+            reply(&mut rt, first, json!({"session":"one","mode":"key"}));
+            wait(&mut rt, "the key field took focus", |rt| {
+                focused(rt).as_deref() == Some(session::SECRET)
+            });
+            rt.paste_content(ClipboardContent::new("test-secret-not-a-key"));
+            wait(&mut rt, "typing put text in the secure field", |rt| {
+                !rt.state.panes.sign_ins.secret.empty()
+            });
+            key(&mut rt, Key::Enter);
+            event(&mut rt, json!({"event":"failed","reason":"key_rejected"}));
+            session::RETRY.to_owned()
+        } else {
+            format!("{}-replace-key", row_key(1, Section::AiModels, "test-key"))
+        };
+        wait(&mut rt, &control, |rt| rect_of(rt, &control).is_some());
+        rt.update(|_, tx| crate::ui::focus(tx, &control));
+        rt.frame(0.);
+        let prior = writes().len();
+        let seen = observe(
+            &mut rt,
+            &control,
+            |_| writes().len() == prior + 1,
+            |rt| reply(rt, last_start(), json!({"session":"two","mode":"key"})),
+            |rt| focused(rt).as_deref() == Some(session::SECRET),
+        );
+        let moved = seen.while_waiting();
+        assert!(moved.is_empty(), "{control}: {moved:?}");
+        assert!(
+            seen.waits_with_focus(),
+            "{control}: {:?}",
+            seen.focus_problem()
+        );
+        assert_eq!(writes().len(), prior + 1);
+        assert_eq!(writes()[prior], WriteKind::Start);
+        assert!(rt.state.panes.sign_ins.secret.empty());
+    }
 }
 
 #[test]

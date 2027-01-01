@@ -85,6 +85,7 @@ pub(super) use one_list::{add_button, escape};
 pub(crate) mod flow_scenes;
 mod flows;
 pub(super) use flows::retiring as retiring_flows;
+mod check_wait;
 mod grant_batch;
 #[cfg(test)]
 pub(crate) mod grant_samples;
@@ -93,6 +94,7 @@ pub(super) mod one_list_scenes;
 mod plugin_draw;
 mod plugin_scenes;
 pub(super) mod plugin_sign;
+mod save_wait;
 pub(crate) mod scenes;
 mod served_scenes;
 mod skill_scenes;
@@ -260,6 +262,7 @@ pub struct Opened {
     /// Where the list the ability changes were made over was read. They
     /// count only while the abilities are still there, as the switches do.
     abilities_at: AccessAt,
+    permission_switch: Option<mail_access::Switch>,
     /// What is typed in the search over each list of an ability that can
     /// be searched, by the ability and the list's key. Typing narrows the
     /// list only; it changes nothing that is picked. So it has a cell of its
@@ -301,6 +304,9 @@ pub struct Opened {
     /// The batch Save was last drawn for, and the number that names the
     /// drawing. A press on Save acts only on the batch its button showed.
     save_button: RefCell<SaveButton>,
+    save_wait: Option<save_wait::Shown>,
+    check_wait: check_wait::Faces,
+    plugin_retry_face: Option<plugin_sign::RetryFace>,
 }
 
 /// Save as last drawn: the batch its button showed, kept alive by the
@@ -330,6 +336,7 @@ impl Opened {
             switches_at: AccessAt::Here,
             abilities: Abilities::default(),
             abilities_at: AccessAt::Here,
+            permission_switch: None,
             searches: Shown::default(),
             typed: Shown::default(),
             grant: None,
@@ -342,6 +349,9 @@ impl Opened {
             skills_at: flows::Shared::default(),
             list: one_list::View::default(),
             save_button: RefCell::default(),
+            save_wait: None,
+            check_wait: check_wait::Faces::default(),
+            plugin_retry_face: None,
         }
     }
 
@@ -428,9 +438,15 @@ impl Opened {
 
     /// The details show a page of their own.
     pub(super) fn out_of_sight(&mut self) {
+        self.permission_switch = None;
         if let Stand::Details { shown, .. } = &mut self.stand {
             *shown = false;
         }
+    }
+
+    fn draft_changed(&mut self) {
+        self.permission_switch = None;
+        self.changed_since = true;
     }
 
     /// Whether closing the page now could lose a change of the person's.
@@ -453,6 +469,7 @@ impl Opened {
     fn follow(&mut self, now: rules::Route) {
         let sending = self.sending();
         if self.save.set_route(now) {
+            self.permission_switch = None;
             self.stays_open |= sending;
         }
     }
@@ -608,7 +625,7 @@ fn edit(s: &mut App, tx: &mut Tx, change: impl FnOnce(&mut Draft) -> bool) {
         return;
     };
     if change(draft) {
-        opened.changed_since = true;
+        opened.draft_changed();
         tx.instant();
     }
 }
@@ -633,6 +650,7 @@ pub(crate) fn pick_tab(s: &mut App, tab: Tab, tx: &mut Tx) {
     if shown.tab != tab {
         leaving(shown, tx);
         if let Some(opened) = opened_mut(s, tx.window_key()) {
+            opened.permission_switch = None;
             opened.tab = tab;
             tx.instant();
         }
@@ -660,6 +678,9 @@ pub(super) fn show_in_details(s: &mut App, which: impl Which, tab: Option<Tab>, 
     let Some(page) = opened_mut(s, which) else {
         return;
     };
+    if tab != Some(Tab::Abilities) {
+        page.permission_switch = None;
+    }
     if let Some(tab) = tab {
         page.tab = tab;
         if tab == Tab::Abilities {
@@ -691,13 +712,17 @@ pub(super) fn discard(s: &mut App, tx: &mut Tx) {
     page.switches.discard();
     page.abilities.discard();
     page.grant = None;
-    page.changed_since = true;
+    page.draft_changed();
     tx.instant();
 }
 
 /// What the details' bar says while something waits for Save.
 pub(super) fn waiting(s: &App, page: &Opened) -> Option<(String, bool)> {
     draw::note(s, page)
+}
+
+pub(super) fn note_dimmed(page: &Opened) -> bool {
+    page.check_wait.get(check_wait::For::Grant).busy()
 }
 
 /// Every change of the last Save landed and nothing was changed since. What
@@ -1168,7 +1193,7 @@ pub(crate) fn toggle_plugin(s: &mut App, package: &str, drawn: &AccessAt, tx: &m
         opened.switches_at = at;
     }
     if opened.switches.toggle(&list, package) {
-        opened.changed_since = true;
+        opened.draft_changed();
         tx.instant();
     }
 }
@@ -1411,16 +1436,17 @@ pub(crate) fn toggle_ability(s: &mut App, ability: &str, drawn: &AccessAt, tx: &
     if !opened.abilities.toggle(&list, ability) {
         return;
     }
-    opened.changed_since = true;
+    opened.draft_changed();
     opened.grant.take_if(|grant| grant.over());
     let ticked_on = list
         .iter()
         .find(|listed| listed.ability == ability)
-        .is_some_and(|listed| {
+        .filter(|listed| {
             listed.state == alfonso_core::wire::ability_access::State::None
                 && opened.abilities.on(listed) == Some(true)
         });
-    if ticked_on {
+    if let Some(listed) = ticked_on {
+        opened.permission_switch = mail_access::Switch::pressed(drawn, listed);
         source::read_choices(&mut s.data, &agent, ability);
     }
     let id = (one_list::Kind::Own, ability.to_owned());
@@ -1445,7 +1471,7 @@ pub(crate) fn toggle_changes(s: &mut App, ability: &str, drawn: &AccessAt, tx: &
     if !opened.abilities.toggle_changes(&list, ability) {
         return;
     }
-    opened.changed_since = true;
+    opened.draft_changed();
     opened.grant.take_if(|grant| grant.over());
     let refused = s
         .data
@@ -1472,6 +1498,7 @@ pub(crate) fn check_ability_again(s: &mut App, drawn: &AccessAt, tx: &mut Tx) {
     });
     if let Some(agent) = agent {
         source::check_again(&mut s.data, &agent);
+        check_wait::begin(s, check_wait::For::Withdrawal, tx);
         tx.wake_after(std::time::Duration::ZERO);
     }
 }
@@ -1503,7 +1530,7 @@ pub(crate) fn pick_ability(
     if let Some(opened) = opened_mut(s, tx.window_key())
         && opened.abilities.pick(&list, ability, &choices, key, option)
     {
-        opened.changed_since = true;
+        opened.draft_changed();
         opened.grant.take_if(|grant| grant.over());
         tx.instant();
     }
@@ -1730,6 +1757,7 @@ pub(crate) fn check_read_again(s: &mut App, tx: &mut Tx) {
         .and_then(|page| page.agent.clone());
     if let Some(agent) = agent {
         source::read_again(&mut s.data, &agent);
+        check_wait::begin(s, check_wait::For::Configuration, tx);
         tx.wake_after(std::time::Duration::ZERO);
         tx.instant();
     }
@@ -1836,7 +1864,8 @@ pub(crate) fn save(s: &mut App, tx: &mut Tx) {
         switches.pending(list),
         &now.pending,
     );
-    if !foot.can_save
+    if opened.save_wait.is_some()
+        || !foot.can_save
         || opened
             .grant
             .as_ref()
@@ -1926,6 +1955,7 @@ pub(crate) fn save(s: &mut App, tx: &mut Tx) {
             flows::templates(s, Some(&agent)),
         )
     });
+    let feedback = save_wait::Shown::before_press(s, here, opened, foot.label.into_owned());
     if !s.allows_press(tx.window_key(), SAVE, &operation, press) {
         return;
     }
@@ -1950,6 +1980,7 @@ pub(crate) fn save(s: &mut App, tx: &mut Tx) {
             withheld: held,
             again: false,
         };
+        save_wait::begin(s, here, feedback, tx);
         return plugin_sign::begin(s, here, save, enabled_on_demand, tx);
     }
     let sent = source::save(
@@ -1985,9 +2016,11 @@ pub(crate) fn save(s: &mut App, tx: &mut Tx) {
     opened.abilities.start(&ability_changes);
     opened.grant = grant.map(grant_batch::Progress::Sending);
     opened.stays_open = false;
+    opened.permission_switch = None;
     opened.changed_since = false;
     opened.start_save_feedback(enabled_on_demand);
     hold_back(opened, &held);
+    save_wait::begin(s, here, feedback, tx);
     details::window::saving(s, here);
     if !s.data.agent_dialogs.replies.is_empty() {
         tx.wake_after(std::time::Duration::ZERO);
@@ -2261,11 +2294,17 @@ pub(super) fn poll(s: &mut App, tx: &mut Tx) -> bool {
         | settle_confirmed(s, here)
         | forget_stale(s, here)
         | turn_back(s, here)
+        | mail_access::restore(s, here)
         | flows::settle_marks(s, here)
         | grant_batch::route_changed(s, here)
         | plugin_sign::poll(s, here)
         | one_list::poll(s, here)
         | lift;
+    let forgot = save_wait::poll(s, here, tx)
+        | check_wait::poll(s, here, tx)
+        | plugin_sign::poll_retry_face(s, here, tx)
+        | flows::poll_switch_faces(s, here, tx)
+        | forgot;
     leave_check(s, here, tx);
     let Some(page) = opened(s, here) else {
         return forgot;

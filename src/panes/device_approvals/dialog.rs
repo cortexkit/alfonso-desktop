@@ -2,25 +2,28 @@
 
 use alfonso_core::panes::device_approvals::{self, dialog as rules};
 use alfonso_core::wire::device_approvals::{Answer, Card, Decision};
-use rune::{Cursor, Key, KeyEvent, Mods, TextEdit, Tx, col};
+use rune::{Cursor, Key, KeyEvent, Mods, TextEdit, Tx, WakeKey, col};
 use tokio::sync::oneshot::{Receiver, error::TryRecvError};
 
 use super::code_entry::code_entry;
 use super::own_request;
 use crate::dialog::one_holder::By;
 use crate::dialog::{
-    CLOSE_BUTTON, Dialog, Foot, Frame, Ground, Head, Hint, SURFACE, Weight, foot_action,
+    CLOSE_BUTTON, Dialog, Foot, FootAction, Frame, Ground, Head, Hint, SURFACE, Weight, foot_action,
 };
 use crate::panes::room_list::words;
 use crate::state::{App, InWindow, Which, WindowId};
 use crate::ui::REGULAR;
+use crate::ui::action::{self, Size, Waiting};
 use crate::ui::scale::{S10, S16};
 
 const FIELD: &str = "device-answer-code";
 const SEND: &str = "device-answer-send";
+const SEND_WAKE: WakeKey = WakeKey::new(0x4445_5649_4345_534e);
 
 /// A refusal shown under the dialog's question, with whether it was
 /// `setup_required` on this computer.
+#[derive(PartialEq, Eq)]
 struct FailureLine {
     words: String,
     setup_required: bool,
@@ -32,6 +35,7 @@ pub struct Opened {
     decision: Decision,
     field: TextEdit,
     reply: Option<Receiver<Answer>>,
+    wait: Waiting,
     failure: Option<FailureLine>,
 }
 
@@ -46,6 +50,7 @@ pub(crate) fn open(s: &mut App, by: By<'_>, card: Card, decision: Decision) {
                 decision,
                 field: TextEdit::new(""),
                 reply: None,
+                wait: Waiting::Ready,
                 failure: None,
             })),
             by,
@@ -86,7 +91,7 @@ pub(crate) fn recorded_refusal(s: &mut App, typed: &str, answer: Answer) {
 fn send(s: &mut App, tx: &mut Tx) {
     let own = own_request(s);
     let Some(card) = opened_mut(s, tx.window_key())
-        .filter(|opened| opened.reply.is_none())
+        .filter(|opened| !opened.wait.busy())
         .map(|opened| opened.card.clone())
     else {
         return;
@@ -127,11 +132,17 @@ fn send(s: &mut App, tx: &mut Tx) {
     }
     tx.instant();
     let reply = s.answer_device(card, decision, code);
+    let now = crate::gate::now(s);
     if let Some(opened) = opened_mut(s, tx.window_key()) {
-        opened.failure = reply.is_none().then(|| FailureLine {
-            words: rules::NO_LINK.into(),
-            setup_required: false,
-        });
+        if reply.is_some() {
+            opened.wait = Waiting::start(now);
+            opened.wait.wake(now, SEND_WAKE, tx);
+        } else {
+            opened.failure = Some(FailureLine {
+                words: rules::NO_LINK.into(),
+                setup_required: false,
+            });
+        }
         opened.reply = reply;
     }
 }
@@ -165,12 +176,18 @@ fn landed(s: &mut App, window: WindowId, answer: Answer) {
     match rules::disposition(answer) {
         rules::Disposition::Close => s.close_dialog(window),
         rules::Disposition::Stay(reason) => {
+            let now = crate::gate::now(s);
             if let Some(opened) = opened_mut(s, window) {
                 opened.reply = None;
-                opened.failure = Some(FailureLine {
+                let failure = FailureLine {
                     words: reason,
                     setup_required,
-                });
+                };
+                opened.wait =
+                    opened
+                        .wait
+                        .answered(now, opened.failure.as_ref() == Some(&failure), true);
+                opened.failure = Some(failure);
             }
         }
     }
@@ -179,10 +196,23 @@ fn landed(s: &mut App, window: WindowId, answer: Answer) {
 /// Applies the reply belonging to each window's open dialog, if any has
 /// arrived. The reply waits in the dialog that sent it, so it lands in
 /// that window whichever window polls.
-pub(crate) fn poll(s: &mut App) -> bool {
+pub(super) fn poll(s: &mut App, tx: &mut Tx) -> bool {
     let mut landed_any = false;
     for window in s.windows.ids() {
         landed_any |= poll_in(s, window);
+    }
+    let now = crate::gate::now(s);
+    let old = match &*s.windows.get(tx.window_key()).dialog {
+        Some(Dialog::DeviceApproval(opened)) => opened.wait,
+        _ => Waiting::Ready,
+    };
+    let next = old.advance(now);
+    next.wake(now, SEND_WAKE, tx);
+    if next != old
+        && let Some(opened) = opened_mut(s, tx.window_key())
+    {
+        opened.wait = next;
+        landed_any = true;
     }
     landed_any
 }
@@ -217,7 +247,6 @@ pub(crate) fn draw(s: &InWindow, opened: &Opened) -> Frame {
     let own = own_request(s);
     let again = device_approvals::joins_again(&opened.card, &s.data.device_approvals);
     let prompt = rules::prompt(&opened.card, opened.decision, own.as_ref(), again);
-    let sending = opened.reply.is_some();
     // The answer can go once every digit it needs is there; Return in the
     // field still says what is missing.
     let ready = rules::code(
@@ -228,25 +257,30 @@ pub(crate) fn draw(s: &InWindow, opened: &Opened) -> Frame {
         again,
     )
     .is_ok();
-    let label = if sending {
-        rules::SENDING
-    } else {
-        prompt.button
-    };
     let weight = if ready {
         Weight::Primary
     } else {
         Weight::Preparing
     };
-    let button = foot_action(s, SEND, label, weight).bind(|button| {
-        if !ready {
-            button.disabled(true)
-        } else if !sending {
-            button.cursor(Cursor::Pointer).on_press(send)
-        } else {
-            button
-        }
-    });
+    let button = if opened.wait.busy() {
+        let label = opened.wait.words(prompt.button, rules::SENDING);
+        let (control, width) =
+            action::waiting_face(p, prompt.button, label, Weight::Primary, Size::Form, 240.);
+        FootAction::fixed(control.key(SEND).preserve_focus_on_press(true), width)
+    } else {
+        foot_action(s, SEND, prompt.button, weight).bind(|button| {
+            if ready {
+                button
+                    .focusable(true)
+                    .keyboard_focus_only()
+                    .preserve_focus_on_press(true)
+                    .cursor(Cursor::Pointer)
+                    .on_press(send)
+            } else {
+                button.disabled(true)
+            }
+        })
+    };
     let hints: [Hint; 1] = [(&["Return"], rules::SEND_HINT)];
     let mut foot = Foot::new(hints);
     foot.cancel = true;

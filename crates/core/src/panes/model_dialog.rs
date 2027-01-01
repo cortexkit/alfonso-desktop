@@ -1126,6 +1126,9 @@ enum For {
         /// Whether the form's request can name an effort and a level.
         options: bool,
     },
+    /// A stopped import may have no known model. Its picker must not suggest
+    /// that the first item is the one the import was using.
+    ImportRetry,
     /// A quick session that runs, whose computer takes the pick. Its request
     /// names an effort and a level as a form's does: only those chosen.
     Session,
@@ -1203,9 +1206,23 @@ impl Picker {
         offers: Offers<'_>,
         names: &Names,
     ) -> Self {
+        Self::for_selection(held, options, For::Form { options }, offers, names)
+    }
+
+    pub fn for_import_retry(held: Option<Selection>, offers: Offers<'_>, names: &Names) -> Self {
+        Self::for_selection(held, true, For::ImportRetry, offers, names)
+    }
+
+    fn for_selection(
+        held: Option<Selection>,
+        options: bool,
+        chooses: For,
+        offers: Offers<'_>,
+        names: &Names,
+    ) -> Self {
         let chosen = held.as_ref().filter(|_| options);
         let mut picker = Self {
-            chooses: For::Form { options },
+            chooses,
             variant: chosen.and_then(|held| held.variant.clone()),
             tier: chosen.and_then(|held| held.service_tier.clone()),
             current: held,
@@ -1544,7 +1561,10 @@ impl Picker {
     fn settle(&mut self) {
         self.refilter();
         // A search still picks its first find, which Return then takes.
-        if self.gone.is_some() && self.model.is_none() && !self.listing.searches() {
+        if (self.gone.is_some() || self.chooses == For::ImportRetry)
+            && self.model.is_none()
+            && !self.listing.searches()
+        {
             return;
         }
         if let Some(&first) = self.listing.rows().first()
@@ -1675,7 +1695,7 @@ impl Picker {
             return;
         }
         // An effort on the previous model wasn’t a choice for this one.
-        if matches!(self.chooses, For::Form { .. }) && self.model != Some(at) {
+        if matches!(self.chooses, For::Form { .. } | For::ImportRetry) && self.model != Some(at) {
             self.variant = None;
         }
         self.model = Some(at);
@@ -1793,7 +1813,7 @@ impl Picker {
     pub fn can_change(&self) -> bool {
         match self.chooses {
             For::Alfonso => !self.sending && self.differs(),
-            For::Form { .. } | For::Order => self.selection().is_some(),
+            For::Form { .. } | For::ImportRetry | For::Order => self.selection().is_some(),
             For::Session => !self.sending && self.selection().is_some(),
         }
     }
@@ -1808,7 +1828,7 @@ impl Picker {
     pub fn button(&self) -> Option<&'static str> {
         self.choices()?;
         Some(match self.chooses {
-            For::Form { .. } => USE,
+            For::Form { .. } | For::ImportRetry => USE,
             For::Order => ADD,
             For::Alfonso | For::Session if self.sending => CHANGING,
             For::Session => USE,

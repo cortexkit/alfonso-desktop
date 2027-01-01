@@ -475,16 +475,15 @@ const FLOORS: &[Floor] = &[
         nodes: 1_101,
         panes: &[(Asks, &[168, 78, 63, 33])],
     },
-    // A Room pane builds only what its viewport and its reach need, so this
-    // floor leaves it out by its own count (`FLOOR_LEAVES_OUT`); the page
-    // test checks instead that it shows the room's newest post. The page
-    // measured 2,238, the Room pane 257 of it. The busy list has one room more
-    // than it did when the rail still had a Runs row, to keep at least that
-    // much work on screen.
+    // A Room pane and the list of rooms build only what their viewport and its
+    // reach need, so this floor leaves them out by their own counts
+    // (`FLOOR_LEAVES_OUT`); the page test checks instead that the pane shows the
+    // room's newest post. The page measured 1,136, the Room pane 257 of it and
+    // the list 150.
     Floor {
         page: "Rooms",
-        nodes: 1_981,
-        panes: &[(RoomList, &[1_277]), (RoomMembers, &[17])],
+        nodes: 729,
+        panes: &[(RoomMembers, &[17])],
     },
     // The list builds only the cards near sight: it measured 127 of this
     // page's 1,058, and the page's floor is the rest.
@@ -524,7 +523,7 @@ const FLOORS: &[Floor] = &[
 
 // Panes a page's floor leaves out by their own count: the page's count less
 // theirs, as the test measures both, is compared with the floor.
-const FLOOR_LEAVES_OUT: &[(&str, Component)] = &[("Rooms", Room)];
+const FLOOR_LEAVES_OUT: &[(&str, Component)] = &[("Rooms", Room), ("Rooms", RoomList)];
 
 /// The Projects place with a workspace of as many projects as a real
 /// registry holds: its cards stand three to a row in a virtual list, which

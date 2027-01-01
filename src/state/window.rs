@@ -184,7 +184,8 @@ impl Windows {
     pub(crate) fn remove(&mut self, which: impl Which) {
         assert!(self.list.len() > 1, "the last window is never forgotten");
         let at = self.at(which);
-        let entry = self.list.remove(at);
+        let mut entry = self.list.remove(at);
+        entry.state.machine.closed();
         self.leaving.push(entry);
     }
 
@@ -384,8 +385,10 @@ impl Windows {
 // | WindowState::departures | Read only by the computer check's poll and press, which compare it with the count at the press; no view draws it. |
 // | WindowState::answered_focus | Written when an answered card's dialog closes and taken by the window's own next poll, which moves its keyboard; no view draws it. |
 // | WindowState::reopened | Read and written only by the window's own poll and by its key and pointer handlers, while the keyboard hasn't come back to where it was before Alfonso opened again; no view draws it. |
+// | WindowState::machine | The page for a copied computer: its `fields` are a cell, and the rest is read only by that page's own poll and keys; no view draws it. |
 // | WindowState::hovered_link | Read only by the press that opens a menu, which offers the commands of the link under it; no view draws it. |
 pub struct WindowState {
+    pub(crate) machine: crate::module_health::machine::Window,
     /// The view tabs' drag, which the kit's tab strip keeps here between
     /// frames.
     pub tab_drag: Shown<TabDragState>,
@@ -547,6 +550,8 @@ pub struct WindowState {
     pub(crate) rail_panel: Shown<crate::rail::panel::Window>,
     /// The searchable list of choices open under a button, if any.
     pub(crate) picker: Shown<crate::ui::picker::Window>,
+    /// The question mark whose explanation this window is showing, if any.
+    pub(crate) more_info: Shown<crate::ui::more_info::Window>,
     /// Software changes opened in this window, by part and target version.
     pub(crate) update_changes: Shown<std::collections::BTreeSet<(String, String)>>,
     /// The Runs tab's filter picker open in this window, with its draft.
@@ -642,6 +647,7 @@ pub struct WindowState {
     /// The session the window's quick-session area shows, in the panes it
     /// is drawn in, while it shows one (`source::quick_sessions::area`).
     pub(crate) quick_visit: Shown<Option<crate::source::quick_sessions::area::visit::Visit>>,
+    pub(crate) quick_title_edit: Shown<Option<crate::rail::session_name::Editing>>,
     /// What the window draws of that session outside its chat's rows, as
     /// the pass last worked it out (`source::quick_sessions::look`).
     pub(crate) quick_look: Shown<Option<crate::source::quick_sessions::look::QuickLook>>,
@@ -679,6 +685,7 @@ impl WindowState {
             gate.look_only();
         }
         Self {
+            machine: Default::default(),
             tab_drag: TabDragState::new().into(),
             page_toast: None.into(),
             pages: ShownPages::new(opening.view.id.clone()).into(),
@@ -737,6 +744,7 @@ impl WindowState {
             menu: None.into(),
             rail_panel: Default::default(),
             picker: Default::default(),
+            more_info: Default::default(),
             update_changes: Default::default(),
             runs_filter: Default::default(),
             pending_command: None.into(),
@@ -770,6 +778,7 @@ impl WindowState {
             hovered_link: None,
             quick_sessions: Default::default(),
             quick_visit: None.into(),
+            quick_title_edit: None.into(),
             quick_look: None.into(),
         }
     }
@@ -891,6 +900,7 @@ impl WindowState {
             menu,
             rail_panel,
             picker,
+            more_info,
             update_changes,
             runs_filter,
             pending_command,
@@ -905,6 +915,7 @@ impl WindowState {
             magic,
             quick_sessions,
             quick_visit,
+            quick_title_edit,
             quick_look,
         );
         own.into_iter()

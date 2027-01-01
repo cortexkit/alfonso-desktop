@@ -49,7 +49,7 @@ fn page(engram: &Engram, setup: Value) -> Runtime<App> {
         setup["state"].as_str(),
         Some("off" | "needs_recovery_key" | "needs_account" | "waiting_for_person")
     ) {
-        *engram.point_reply.lock().unwrap() = Some(json!({"result": {"items": []}}));
+        *engram.outside.lock().unwrap() = true;
     }
     engram.overview(overview(setup));
     let mut rt = window_of((1400., 900.));
@@ -612,6 +612,58 @@ fn backup_a_removed_computer_tries_the_next_one_after_a_disagreement() {
     assert_eq!(sent(&engram).len(), 2);
 }
 
+/// A new computer of an account that gets its invitation while the page is
+/// open. Every read of what a backup holds is refused until there is one; that
+/// refusal says as much as an empty list, and the card comes.
+#[test]
+fn backup_an_invited_computer_without_a_backup_is_offered_its_first() {
+    let recorded: Value = serde_json::from_str(include_str!(
+        "../../../../fixtures/engram-backup-invitation-v1-pretag/invitation.json"
+    ))
+    .unwrap();
+    let said = |name: &str| recorded["replies"][name]["reply"]["result"].clone();
+    let engram = Engram::default();
+    *engram.outside.lock().unwrap() = true;
+    engram.overview(said("not_invited"));
+    let mut rt = window_of((1400., 900.));
+    rt.update(|s, _| {
+        s.pin_sample_time(scenes::NOW);
+        engram.install(s);
+        s.show_view_keyed(alfonso_core::panes::backup::TITLE);
+    });
+    until(&mut rt, |rt| {
+        shows(rt, "Cloud backup is by invitation for now")
+    });
+    assert!(boxed(&rt, TURN_ON).is_none());
+    let invited = said("invited");
+    rt.update(move |s, _| notice(s, invited));
+    until(&mut rt, |rt| boxed(rt, TURN_ON).is_some());
+
+    // Once it is on, what was refused is read at once.
+    *engram.outside.lock().unwrap() = false;
+    let on = json!({"state": "behind", "setup": {"state": "on"}});
+    rt.update(move |s, _| notice(s, on));
+    until(&mut rt, |rt| shows(rt, "Today 08:00"));
+    assert!(boxed(&rt, TURN_ON).is_none());
+}
+
+/// Whether there is a backup isn't known while the restore points can't be
+/// read for another reason, so no first one is offered.
+#[test]
+fn backup_unreadable_restore_points_offer_no_first_backup() {
+    let engram = Engram::default();
+    engram.refuses.lock().unwrap().push(Op::BackupList);
+    engram.overview(overview(json!({"state": "off"})));
+    let mut rt = window_of((1400., 900.));
+    rt.update(|s, _| {
+        s.pin_sample_time(scenes::NOW);
+        engram.install(s);
+        s.show_view_keyed(alfonso_core::panes::backup::TITLE);
+    });
+    until(&mut rt, |rt| boxed(rt, "points").is_some());
+    assert!(boxed(&rt, TURN_ON).is_none());
+}
+
 #[test]
 fn backup_turning_on_ends_in_the_usual_page() {
     let engram = Engram::default();
@@ -638,7 +690,7 @@ fn backup_turning_on_ends_in_the_usual_page() {
 fn backup_turning_on_two_windows_show_one_attempt() {
     let (mut rt, b) = two_windows();
     let engram = Engram::default();
-    *engram.point_reply.lock().unwrap() = Some(json!({"result": {"items": []}}));
+    *engram.outside.lock().unwrap() = true;
     engram.overview(overview(json!({"state": "off"})));
     rt.update(|s, _| {
         engram.install(s);

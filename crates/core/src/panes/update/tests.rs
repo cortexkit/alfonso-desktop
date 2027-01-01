@@ -83,6 +83,25 @@ fn the_first_page_says_what_the_plan_does() {
     );
 }
 
+/// `ck upgrade --undo` leaves Alfonso as it is.
+#[test]
+fn an_update_of_alfonso_alone_promises_no_way_back() {
+    let alone = |possible: bool| {
+        preview(|answer| {
+            let parts = answer["plan"]["parts"].as_array_mut().unwrap();
+            parts.retain(|part| part["component"] == "alfonso-desktop");
+            assert_eq!(parts.len(), 1);
+            answer["plan"]["backup"]["bytes"] = 5_000.into();
+            answer["plan"]["backup"]["possible"] = possible.into();
+        })
+    };
+    assert_eq!(backup_line(&alone(true)), "Back up first (5 KB).");
+    assert_eq!(
+        backup_line(&alone(false)),
+        "A backup isn’t possible right now."
+    );
+}
+
 #[test]
 fn the_first_page_leaves_out_what_the_plan_doesnt_do() {
     let named = |count: usize| -> Value {

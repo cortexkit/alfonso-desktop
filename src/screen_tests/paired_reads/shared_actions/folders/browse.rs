@@ -1470,6 +1470,105 @@ fn a_lost_answer_reads_the_list_again_returns_the_keyboard_and_sends_nothing_mor
     assert_eq!(writes(&workshop, ProjectAddRoot), 1, "nothing sent again");
 }
 
+#[test]
+fn waiting_controls_folders_picker_retry() {
+    use crate::test_support::waiting::observe;
+
+    let (mut w, workshop) = picker_on_workshop_with(
+        DETAILS_OFFERS,
+        Some(ready()),
+        |workshop| {
+            workshop.reply_when(
+                CoreFolderBrowse.name(),
+                json!({"path": HOME}),
+                page("holder", HOME, &[], &[], Some("more")),
+            );
+        },
+        |_| {},
+    );
+    open_picker(&mut w);
+    typed(&mut w, "h");
+    press(&mut w, Key::Right);
+    w.until("the stopped read", |rt| {
+        drawn(rt, "Couldn’t load this folder from Workshop.")
+    });
+    let key = "details-browse-again";
+    workshop.replace_reply_when(
+        CoreFolderBrowse.name(),
+        json!({"path": HOME}),
+        &page("holder", HOME, &[], &folders(&["third"]), None),
+    );
+    let resume = workshop.pause_reply(CoreFolderBrowse.name());
+    w.rt.update(|_, tx| crate::ui::focus(tx, key));
+    w.idle();
+    let seen = observe(
+        &mut w.rt,
+        key,
+        |_| asked_of(&workshop, CoreFolderBrowse).len() == 3,
+        |_| resume.send(()).unwrap(),
+        |rt| drawn(rt, "third") && !drawn(rt, "Couldn’t load this folder from Workshop."),
+    );
+    let moved = seen.while_waiting();
+    assert!(moved.is_empty(), "{moved:?}");
+    assert!(seen.waits_with_focus(), "{:?}", seen.focus_problem());
+    assert_eq!(writes(&workshop, ProjectAddRoot), 0);
+}
+
+#[test]
+fn waiting_controls_folders_picker_add() {
+    use crate::test_support::waiting::observe;
+
+    for lost in [false, true] {
+        let (mut w, workshop) = picker_on_workshop(DETAILS_OFFERS, Some(ready()), |workshop| {
+            if lost {
+                workshop.replace_answer(
+                    ProjectAddRoot.name(),
+                    json!({"root": THIRD}),
+                    Err(PairedError::Failed(PairedFailure::TimedOut)),
+                );
+            }
+        });
+        open_picker(&mut w);
+        into_home(&mut w);
+        into_third(&mut w);
+        workshop.replace_reply_when(
+            ProjectsEnumerate.name(),
+            json!({}),
+            &registry(&[FIRST, SECOND, THIRD], false),
+        );
+        let resume = workshop.pause_reply(ProjectAddRoot.name());
+        let key = "details-browse-add";
+        w.rt.update(|_, tx| crate::ui::focus(tx, key));
+        w.idle();
+        let seen = observe(
+            &mut w.rt,
+            key,
+            |_| writes(&workshop, ProjectAddRoot) == 1,
+            |_| resume.send(()).unwrap(),
+            |rt| {
+                !picker_open(rt)
+                    && drawn(
+                        rt,
+                        if lost {
+                            "The change may not have been made."
+                        } else {
+                            THIRD
+                        },
+                    )
+            },
+        );
+        let moved =
+            seen.while_waiting_at(&[key, "details-browse-cancel", "details-browse-refused"]);
+        assert!(moved.is_empty(), "lost={lost}: {moved:?}");
+        assert!(
+            seen.waits_with_focus(),
+            "lost={lost}: {:?}",
+            seen.focus_problem()
+        );
+        assert_eq!(writes(&workshop, ProjectAddRoot), 1);
+    }
+}
+
 /// Runs `act` as a handler of the second window, keyed `b`.
 fn in_b(w: &mut Paired, act: impl FnOnce(&mut App, &mut rune::Tx)) {
     w.rt.set_window_key(Some("b"));

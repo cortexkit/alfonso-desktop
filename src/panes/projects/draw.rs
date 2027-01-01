@@ -19,8 +19,8 @@ use super::*;
 pub(super) mod location;
 use crate::state::{InWindow, Which};
 use crate::ui::scale::{
-    FOLDER_NOTE, GROUP_BELOW, META, PROJECT_SUBTITLE, PROJECT_TITLE, RADIUS_CARD, RADIUS_PANEL, S4,
-    S6, S8, S10, S12, S16, S24, TEXT,
+    CONTROL_SMALL, FOLDER_NOTE, GROUP_BELOW, META, PROJECT_SUBTITLE, PROJECT_TITLE, RADIUS_CARD,
+    RADIUS_PANEL, S4, S6, S8, S10, S12, S16, S24, TEXT,
 };
 
 const WARNING: &str = "No Fonso can start in this folder until you approve it. Approve a folder only if you trust what is in it: a Fonso there can read and change its files.";
@@ -29,6 +29,7 @@ const WARNING: &str = "No Fonso can start in this folder until you approve it. A
 /// computer it is on above its path, for a list long enough to build only
 /// the rows in sight.
 const FOLDER_ROW: f32 = 56.;
+const KIND_ROW: &str = "projects-fact:domain";
 
 pub(super) fn pane(s: &InWindow, pane: u64) -> Drawn {
     if let Some(waiting) =
@@ -691,50 +692,62 @@ fn project(s: &InWindow, pane: u64, row: ProjectRow<'_>, workspace: Option<&str>
     }
     if let Some(id) = id {
         body = body.children(github(s, pane, project));
-        let domain = facts.domains.get(id).map(|held| {
-            // The review of a kind change stands under the row in place of
-            // its button, as the pack question does under the pack row.
-            let review = super::kind::shown_in(s, window, pane, id);
-            let change = Action::DomainMenu {
-                project: id.into(),
-                present: held.clone(),
-            };
-            let choices = if review.is_some() {
-                Vec::new()
-            } else {
-                vec![
-                    button(
+        let domain = facts
+            .domains
+            .get(id)
+            .map(|held| {
+                // The review of a kind change stands under the row in place of
+                // its button, as the pack question does under the pack row.
+                let review = super::kind::shown_in(s, window, pane, id);
+                let change = Action::DomainMenu {
+                    project: id.into(),
+                    present: held.clone(),
+                };
+                let choices = if review.is_some() {
+                    Vec::new()
+                } else {
+                    vec![
+                        button(
+                            s,
+                            pane,
+                            "Change…",
+                            change,
+                            Tone::Plain,
+                            s.panes.projects.sending.is_none(),
+                        )
+                        .label("Change Kind"),
+                    ]
+                };
+                let value = held.as_deref().map_or_else(
+                    || "Not set".into(),
+                    |domain| rules::kind_title(domain, super::kinds(s)),
+                );
+                col()
+                    .w_full()
+                    .min_w(0.)
+                    .child(detail_line(
                         s,
-                        pane,
-                        "Change…",
-                        change,
-                        Tone::Plain,
-                        s.panes.projects.sending.is_none(),
-                    )
-                    .label("Change Kind"),
-                ]
-            };
-            let value = held.as_deref().map_or_else(
-                || "Not set".into(),
-                |domain| rules::kind_title(domain, super::kinds(s)),
-            );
-            col()
-                .w_full()
-                .min_w(0.)
-                .child(detail_line(
-                    s,
-                    "domain",
-                    "Kind",
-                    Some(line(value, 12., REGULAR, p.ink).min_w(0.).truncate()),
-                    choices,
-                ))
-                .children(review.map(|review| super::kind::card(s, pane, review)))
-                .children(feedback(s, pane, &Target::Domain(id.into())))
-        });
+                        "domain",
+                        "Kind",
+                        Some(line(value, 12., REGULAR, p.ink).min_w(0.).truncate()),
+                        choices,
+                    ))
+                    .children(review.map(|review| super::kind::card(s, pane, review)))
+                    .children(feedback(s, pane, &Target::Domain(id.into())))
+            })
+            .unwrap_or_else(|| {
+                // Every registered project has a Kind row once its Kind is known.
+                // Keep its place without giving an unknown Kind a value or a control.
+                col().w_full().min_w(0.).child(
+                    col()
+                        .key(KIND_ROW)
+                        .w_full()
+                        .h(CONTROL_SMALL + 2. * S6)
+                        .a11y_hidden(),
+                )
+            });
         let pack = pack(s, pane, id);
-        if domain.is_some() || pack.is_some() {
-            body = body.child(col().w_full().min_w(0.).children(domain).children(pack));
-        }
+        body = body.child(col().w_full().min_w(0.).child(domain).children(pack));
     }
     if let Some(tree) = members(s, project) {
         body = body.child(agents(s, pane, tree, id, &known));
@@ -1612,7 +1625,7 @@ pub(super) fn controls(s: &App, which: impl Which, pane: u64) -> Vec<(String, Op
         return keys;
     }
     if let Some(review) = locate::view(s, window, pane) {
-        keys.extend(review.controls().into_iter().map(entry));
+        keys.extend(review.controls(s).into_iter().map(entry));
         return keys;
     }
     // A Bring files review in place of the page offers only its own

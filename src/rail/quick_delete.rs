@@ -102,14 +102,15 @@ pub(crate) fn delete_icon() -> &'static rune::Icon {
     icons::module_icon(Some("trash-2"))
 }
 
-/// A delete sheet, over the chat of the session it asks about.
+/// A delete sheet opened from a session's chat or list row.
 pub struct Opened {
-    /// The session, and the visit the sheet belongs to.
+    /// The session and what keeps the sheet open.
     pub(crate) asked: Asked,
     /// The session's name, and the computer, folder and persona under it, as
     /// its row gave them when the sheet opened.
     title: String,
     about: String,
+    last_used: String,
     /// The computer as a sentence names it.
     owner: String,
     /// What becomes of the folder of a session without a project.
@@ -135,6 +136,12 @@ impl Opened {
             CANCEL_WORDS
         }
     }
+
+    pub(crate) fn return_focus(&self) -> Option<String> {
+        self.asked
+            .is_list_request()
+            .then(|| super::sessions::row_key(&self.asked.shown.row))
+    }
 }
 
 /// `dialog`'s delete sheet, if it is one.
@@ -145,14 +152,18 @@ pub(crate) fn opened(dialog: &Dialog) -> Option<&Opened> {
     }
 }
 
-/// Opens the sheet for the session `asked` names over the window `tx` runs
-/// in, where that window still shows the very visit and panes its actions
-/// were opened from, and may delete it. Nothing is sent.
+/// Opens the sheet only while its visit or listed row can still be deleted.
+/// Nothing is sent.
 pub(crate) fn open(s: &mut App, asked: &Asked, tx: &mut Tx) {
     let which = s.windows.id_of(tx.window_key());
     let shown = &asked.shown;
-    let same = area::visit(s, which).is_some_and(|visit| visit.at() == asked.at);
-    if !same || !deletes::offered(s, which, shown) {
+    if let Some(at) = asked.visit_at() {
+        if area::visit(s, which).is_none_or(|visit| visit.at() != at)
+            || !deletes::offered(s, which, shown)
+        {
+            return;
+        }
+    } else if !asked.stands(s, which) || deletes::blocked(s, &shown.row).is_some() {
         return;
     }
     let Some(head) = chats::head(s, shown) else {
@@ -161,6 +172,9 @@ pub(crate) fn open(s: &mut App, asked: &Asked, tx: &mut Tx) {
     let computer = head.computer(s);
     let owner = deletes::owner_name(s, &shown.row.owner, &computer);
     let here = s.data.project_computers.this_computer() == Some(shown.row.owner.as_str());
+    let Some(at) = deletes::last_used(s, &shown.row) else {
+        return;
+    };
     let (stage, review) = deletes::standing(s, shown);
     s.open_dialog(
         which,
@@ -172,6 +186,7 @@ pub(crate) fn open(s: &mut App, asked: &Asked, tx: &mut Tx) {
                 head.place_name(),
                 head.persona
             ),
+            last_used: format!("Last used {at}"),
             folder_words: if head.own_folder {
                 Some(FOLDER_TOO.to_owned())
             } else {
@@ -250,7 +265,8 @@ fn show_folder(s: &mut App, tx: &mut Tx) {
 /// The sheet over window `s`.
 pub(crate) fn draw(s: &InWindow, opened: &Opened) -> Surface {
     let p = &s.palette;
-    let away = s.window().quick_look.as_ref().is_some_and(|look| look.away);
+    let away = !opened.asked.is_list_request()
+        && s.window().quick_look.as_ref().is_some_and(|look| look.away);
     let head = row()
         .key(dialog::HEAD)
         .w_full()
@@ -308,6 +324,14 @@ pub(crate) fn draw(s: &InWindow, opened: &Opened) -> Surface {
                 .w_full()
                 .min_w(0.)
                 .truncate(),
+        )
+        .child(
+            text(opened.last_used.clone())
+                .font(ABOUT)
+                .color(p.ink_3)
+                .w_full()
+                .min_w(0.)
+                .wrap(),
         )
         .child(
             text(EXPLAINS)

@@ -16,6 +16,8 @@ use crate::dialog::Dialog;
 use crate::screen_tests::{rect_of, settle};
 use crate::state::{App, FIRST};
 
+const BOT: &str = "clio-alfonso in ada-example/bakery-orders";
+
 #[track_caller]
 fn part(rt: &Runtime<App>) -> Part {
     let opened = opened(&rt.state, FIRST).expect("the details are open");
@@ -41,7 +43,12 @@ fn permission_control(rt: &Runtime<App>, id: &str, action: &str) -> Option<Strin
 
 fn details_permissions_list(rt: &mut Runtime<App>, id: &str) -> serde_json::Value {
     let list = super::scenes::permission_sample(id);
-    rt.update(|s, _| super::scenes::permission_inventory(s, &list));
+    rt.update(|s, _| {
+        if s.sample() {
+            s.pin_sample_time(super::scenes::PERMISSION_SAMPLE_NOW);
+        }
+        super::scenes::permission_inventory(s, &list);
+    });
     show(rt, id);
     key(rt, Key::Text("5".into()));
     assert_eq!(part(rt), Part::Permissions);
@@ -69,20 +76,21 @@ fn details_permissions_lists_only_the_fonso_and_counts_linked_rows() {
             && e.label.as_deref() == Some("Permissions, 6"))
         .is_some()
     );
-    assert!(text(&rt, "Orchard GitHub bot"));
-    assert!(text(&rt, "Comment on pull requests"));
-    assert!(text(&rt, "On pull requests marked ready"));
+    assert!(text(&rt, BOT));
+    assert!(text(&rt, "Also allowed"));
+    assert!(text(&rt, "Set labels on other people’s issues"));
     assert_eq!(
         rt.elements()
             .iter()
-            .filter(|e| !e.exiting && e.text.as_deref() == Some("In the Orchard repository"))
+            .filter(|e| !e.exiting && e.text.as_deref() == Some(BOT))
             .count(),
         1
     );
-    let remove = permission_control(&rt, "delete-events", "-revoke").expect("block's Remove");
+    let remove = permission_control(&rt, "add-comments", "-revoke").expect("the extra's Revoke");
     assert!(
         element(&rt, |e| e.key.as_deref() == Some(remove.as_str())
-            && e.label.as_deref() == Some("Remove"))
+            && e.label.as_deref()
+                == Some("Revoke: Set labels on other people’s issues"))
         .is_some()
     );
     assert!(!text(&rt, "Read someone else’s mail"));
@@ -132,8 +140,13 @@ fn details_permissions_revoke_checks_one_exact_linked_row() {
         press(&mut rt, &revoke);
         assert!(rect_of(&rt, BACK).is_some());
         assert!(text(&rt, "This also ends:"));
-        assert!(text(&rt, "Open issues"));
-        assert!(text(&rt, "On pull requests marked ready"));
+        for action in [
+            "Delete harmful comments from strangers",
+            "Set labels on other people’s issues",
+            "Start test runs and releases",
+        ] {
+            assert!(text(&rt, action), "the review must name {action}");
+        }
         let confirm = element(&rt, |e| {
             e.key
                 .as_deref()
@@ -223,7 +236,7 @@ fn details_permissions_reads_from_the_paired_fonsos_computer() {
         super::show(s, Part::Permissions, &mut rune::Tx::default());
     });
     settle(&mut rt, 3);
-    assert!(text(&rt, "Orchard GitHub bot"));
+    assert!(text(&rt, BOT));
     assert!(
         element(&rt, |e| e
             .text
@@ -231,7 +244,96 @@ fn details_permissions_reads_from_the_paired_fonsos_computer() {
             .is_some_and(|text| text.contains("Studio isn’t connected")))
         .is_some()
     );
-    assert!(permission_control(&rt, "bot-orchard", "-revoke").is_none());
+    let disabled =
+        permission_control(&rt, "bot-orchard", "-revoke").expect("disabled button keeps its slot");
+    assert!(!focused(&rt, &disabled));
+}
+
+#[test]
+fn details_permissions_every_linked_revoke_keeps_its_original_wire_bytes() {
+    use crate::panes::device_approvals::calls::{Calls, requests};
+    for grant in ["bot-orchard", "open-issues", "add-comments", "start-runs"] {
+        let (mut rt, id, _) = window();
+        rt.update(|s, _| {
+            s.model.source = alfonso_core::model::Source::Live;
+            s.computer_calls = Some(Calls::default());
+        });
+        details_permissions_list(&mut rt, &id);
+        let revoke = permission_control(&rt, grant, "-revoke").expect("the displayed Revoke");
+        press(&mut rt, &revoke);
+        assert!(
+            requests(&rt)
+                .iter()
+                .all(|(op, _)| *op != Op::PermissionsRevoke)
+        );
+        let confirm = element(&rt, |e| {
+            e.key
+                .as_deref()
+                .is_some_and(|key| key.starts_with("permission-review-revoke-"))
+        })
+        .expect("the current review")
+        .key
+        .unwrap();
+        press(&mut rt, &confirm);
+        let wire: Vec<_> = requests(&rt)
+            .into_iter()
+            .filter(|(op, _)| *op == Op::PermissionsRevoke)
+            .map(|(_, json)| json.to_string())
+            .collect();
+        let before = format!(
+            r#"{{"method":"permissions.revoke","params":{{"id":"{grant}","module":"claustrum"}}}}"#
+        );
+        assert_eq!(wire, [before]);
+    }
+}
+
+#[test]
+fn details_permissions_search_finds_an_extra_and_keeps_the_whole_card() {
+    let (mut rt, id, _) = window();
+    let mut list = details_permissions_list(&mut rt, &id);
+    let read = list["modules"][1]["grants"][0].clone();
+    let grants = list["modules"][1]["grants"].as_array_mut().unwrap();
+    for at in 0..24 {
+        let mut grant = read.clone();
+        grant["id"] = format!("mail-{at}").into();
+        grants.push(grant);
+    }
+    rt.update(|s, _| super::scenes::permission_inventory(s, &list));
+    settle(&mut rt, 3);
+    press(&mut rt, "details-permissions-search");
+    rt.paste_content(rune::ClipboardContent::new("other people’s issues"));
+    settle(&mut rt, 3);
+    assert!(text(&rt, BOT));
+    assert!(text(&rt, "Delete harmful comments from strangers"));
+    assert!(text(&rt, "Set labels on other people’s issues"));
+    assert!(text(&rt, "Start test runs and releases"));
+    assert!(!text(&rt, "Read mail"));
+}
+
+#[test]
+fn details_permissions_narrow_places_the_date_below_words_without_stacking_the_button() {
+    let (_, scene) = super::scenes::SCENES
+        .iter()
+        .find(|(name, _)| *name == "details-window-permissions-narrow")
+        .unwrap();
+    let mut rt = crate::screen_tests::window_starting((1280., 800.), scene);
+    settle(&mut rt, 3);
+    let part = |words| {
+        element(&rt, |e| e.text.as_deref() == Some(words))
+            .expect(words)
+            .rect
+    };
+    let scope = part("Read, change, send, cancel and repeat test runs");
+    let date = part("since 25 December");
+    let revoke = permission_control(&rt, "bot-orchard", "-revoke").unwrap();
+    let button = rect_of(&rt, &revoke).unwrap();
+    assert!(date[1] > scope[1], "the date is underneath the scope");
+    assert!(
+        button[0] > date[0] && button[1] < date[1] + date[3],
+        "the button stays at the right"
+    );
+    assert!(!text(&rt, "Until revoked"));
+    assert!(!text(&rt, "Applied"));
 }
 
 #[test]

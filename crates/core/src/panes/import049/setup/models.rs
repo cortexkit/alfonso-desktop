@@ -11,7 +11,7 @@ use crate::panes::import049::{declares, runner_of};
 use crate::panes::model_dialog::{Offers, chosen_model_words};
 use crate::panes::paid_fold;
 use crate::wire::head_model::{Billing, Choices, EmptyReason, STANDARD, Selection};
-use crate::wire::import_run::MODEL_SERVICE_TIER;
+use crate::wire::import_run::{MODEL_SERVICE_TIER, RetryModel};
 use crate::wire::model_names::Names;
 
 /// In the Model field while the person has to choose ([`has_to_choose`]).
@@ -40,6 +40,20 @@ pub struct List {
 }
 
 impl List {
+    /// Retrying replaces only the model and effort. Keep routing’s list, but
+    /// don’t offer a speed that the retry request can’t carry.
+    pub fn retry_choices(&self) -> Choices {
+        let mut choices = self.choices.clone();
+        for choice in &mut choices.models {
+            choice.service_tiers.clear();
+        }
+        choices
+    }
+
+    pub fn offers_retry(&self, wanted: &RetryModel) -> bool {
+        place(self, &retry_selection(wanted)).is_some()
+    }
+
     pub fn is_empty(&self) -> bool {
         self.names.is_empty()
     }
@@ -103,6 +117,41 @@ impl Listing {
 
 /// Routing's model lists, by the harness an Alfonso runs on.
 pub type Models = BTreeMap<String, Listing>;
+
+pub fn retry_selection(model: &RetryModel) -> Selection {
+    Selection {
+        variant: model.variant.clone(),
+        ..Selection::plain(&model.provider, &model.model)
+    }
+}
+
+/// The failed effort may no longer be on the list, but the model’s label and
+/// billing still apply. If the model is gone too, the row can name only its id.
+pub fn retry_label(
+    models: &Models,
+    harness: &str,
+    model: &RetryModel,
+    names: &Names,
+    effort: bool,
+) -> Label {
+    let listing = models.get(harness);
+    let mut label = match listing {
+        Some(Listing::Read(list)) => list
+            .names
+            .iter()
+            .position(|one| one.model.provider == model.provider && one.model.model == model.model)
+            .and_then(|at| label(&list.names, at, names)),
+        _ => None,
+    }
+    .unwrap_or_else(|| Label {
+        name: model.model.clone(),
+        detail: None,
+    });
+    if effort {
+        label.name = chosen_model_words(label.name, &retry_selection(model));
+    }
+    label
+}
 
 /// A sign-in made away from the sheet can make a previously empty list
 /// usable. Reopen just those reads on return, never on every frame. Keep a

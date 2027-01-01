@@ -239,11 +239,46 @@ pub fn pane(s: &InWindow, pane: u64) -> Option<Drawn> {
     if held.tab == Tab::Budgets {
         return Some(budgets::pane(s, pane, frame));
     }
-    let waiting = super::first_picture::analytics_body(s, pane);
+    let waiting = held.waiting();
+    let opening = (!waiting.pending())
+        .then(|| super::first_picture::analytics_body(s, pane))
+        .flatten();
+    let show_controls = opening.is_none();
     let damage = page_damage(s);
     let trail = (frame.show_trail && damage.is_none_or(|(_, has_values)| has_values))
-        .then(|| trail(pane, held, &names, p));
-    let body = waiting.unwrap_or_else(|| {
+        .then(|| trail(pane, held, &names, p))
+        .flatten();
+    // Explore's summary and table use the same report. A change to the date or
+    // controls need not rebuild the table while its replacement is still reading.
+    let explore = std::cell::OnceCell::new();
+    let draw_explore = || {
+        spend::explore(
+            crate::shown::Shown::peek(&s.data.analytics),
+            &names,
+            &s.data.machines(),
+            s.sample(),
+        )
+    };
+    let explore_controls = (show_controls && held.tab == Tab::Explore).then(|| {
+        let draw = || {
+            explore::summary(s, pane, explore.get_or_init(draw_explore)).opacity(waiting.opacity())
+        };
+        let summary = if held.display_version() == 0 {
+            draw()
+        } else {
+            rune::memo(
+                format!("analytics-explore-summary-{pane}"),
+                (
+                    held.display_version(),
+                    waiting.opacity().to_bits(),
+                    s.panes.analytics.hovered_help.clone(),
+                ),
+                draw,
+            )
+        };
+        explore::controls(s, pane, spend::explore_controls(held), summary)
+    });
+    let body = opening.unwrap_or_else(|| {
         if let Some((damage, false)) = damage {
             return super::damaged_notice(s, pane, "Analytics", damage, false);
         }
@@ -255,28 +290,79 @@ pub fn pane(s: &InWindow, pane: u64) -> Option<Drawn> {
                     .hovered_bar
                     .filter(|(id, _)| *id == pane)
                     .map(|(_, index)| index);
-                col()
-                    .w_full()
-                    .min_w(0.)
-                    .gap(S12)
-                    .children(
-                        spend::page_heading(held, &names)
-                            .map(|heading| page_heading(pane, heading, p)),
+                let draw = || {
+                    let analytics = crate::shown::Shown::peek(&s.data.analytics);
+                    col()
+                        .w_full()
+                        .min_w(0.)
+                        .gap(S12)
+                        .children(
+                            spend::page_heading(analytics, &names)
+                                .map(|heading| page_heading(pane, heading, p)),
+                        )
+                        .child(
+                            match spend::overview(
+                                analytics,
+                                &names,
+                                &s.data.machines(),
+                                s.sample(),
+                                now,
+                            ) {
+                                Ok(model) => {
+                                    overview::body(s, pane, model, hovered, ring(s, pane), p)
+                                }
+                                Err(reason) => read_notice(s, pane, &reason),
+                            },
+                        )
+                };
+                if held.display_version() == 0 {
+                    draw()
+                } else {
+                    rune::memo(
+                        format!("analytics-overview-{pane}"),
+                        (
+                            held.display_version(),
+                            hovered,
+                            ring(s, pane),
+                            held.metric.label(),
+                            held.compare,
+                            held.split(),
+                        ),
+                        draw,
                     )
-                    .child(
-                        match spend::overview(held, &names, &s.data.machines(), s.sample(), now) {
-                            Ok(model) => overview::body(s, pane, model, hovered, ring(s, pane), p),
-                            Err(reason) => read_notice(s, pane, &reason),
-                        },
-                    )
+                }
             }
-            Tab::Explore => explore::body(
-                s,
-                pane,
-                spend::explore(held, &names, &s.data.machines(), s.sample()),
-            ),
+            Tab::Explore => {
+                let draw =
+                    || explore::body(s, pane, explore.into_inner().unwrap_or_else(draw_explore));
+                if held.display_version() == 0 {
+                    draw()
+                } else {
+                    // The date and loading label change independently of the table.
+                    rune::memo(
+                        format!("analytics-explore-table-{pane}"),
+                        (
+                            held.display_version(),
+                            ring(s, pane),
+                            s.panes.analytics.hovered_help.clone(),
+                        ),
+                        draw,
+                    )
+                }
+            }
             Tab::Plans => plans::body(s, pane),
-            Tab::Scores => scores::body(s, pane, now),
+            Tab::Scores => {
+                let draw = || scores::body(s, pane, now);
+                if held.display_version() == 0 {
+                    draw()
+                } else {
+                    rune::memo(
+                        format!("analytics-scores-{pane}"),
+                        held.display_version(),
+                        draw,
+                    )
+                }
+            }
             Tab::Runs | Tab::Budgets => unreachable!("drawn above"),
         };
         match damage {
@@ -301,7 +387,21 @@ pub fn pane(s: &InWindow, pane: u64) -> Option<Drawn> {
                 .child(tabs(s, pane, frame, None))
                 .children(trail),
         )
-        .child(body);
+        .child(
+            col()
+                .w_full()
+                .min_w(0.)
+                .gap(match held.tab {
+                    Tab::Explore => S12,
+                    Tab::Scores => scores::RESULTS_GAP,
+                    _ => 0.,
+                })
+                .children(explore_controls)
+                .children(
+                    (show_controls && held.tab == Tab::Scores).then(|| scores::controls(s, pane)),
+                )
+                .child(waiting_body(pane, waiting, body)),
+        );
     let at = s
         .panes
         .analytics
@@ -323,6 +423,20 @@ pub fn pane(s: &InWindow, pane: u64) -> Option<Drawn> {
         recessed: true,
         column: None,
     })
+}
+
+fn waiting_body(pane: u64, waiting: rules::Waiting, body: El) -> El {
+    let region = col()
+        .key(format!("analytics-{pane}-results"))
+        .w_full()
+        .min_w(0.)
+        .opacity(waiting.opacity());
+    let region = if waiting.pending() {
+        region.role("group").label("Analytics results, busy")
+    } else {
+        region
+    };
+    region.child(body)
 }
 
 pub(super) fn page_damage(s: &App) -> Option<(&alfonso_core::wire::DamagedRead, bool)> {
@@ -360,6 +474,40 @@ fn notice_words(s: &App, pane: u64, words: &str) -> El {
     el().mt(14.).mx(-GUTTER).child(body)
 }
 
+fn figure_note(words: impl Into<String>, ink: Color) -> El {
+    let words = words.into();
+    line(&words, 11.5, REGULAR, ink)
+        .min_w(0.)
+        .wrap()
+        .role("label")
+        .label(words)
+}
+
+fn computer_note(note: rules::coverage::Line, p: &Palette) -> El {
+    figure_note(
+        note.words,
+        if note.warning {
+            p.page_warning
+        } else {
+            p.ink_3
+        },
+    )
+}
+
+/// Adds no space when there is nothing to explain. Each note has its own row
+/// so another can arrive without shifting the figures above it.
+fn figure_notes(notes: impl IntoIterator<Item = El>) -> Option<El> {
+    let mut notes = notes.into_iter();
+    Some(
+        col()
+            .w_full()
+            .min_w(0.)
+            .gap(S4)
+            .child(notes.next()?)
+            .children(notes),
+    )
+}
+
 /// Draws the title and explanation of the work held to one Alfonso or model.
 fn page_heading(pane: u64, heading: spend::PageHeading, p: &Palette) -> El {
     col()
@@ -373,68 +521,67 @@ fn page_heading(pane: u64, heading: spend::PageHeading, p: &Palette) -> El {
 }
 
 /// Draws the fleet button, individual step removals and the Backspace prompt.
-fn trail(pane: u64, held: &Analytics, names: &spend::Names, p: &Palette) -> El {
+fn trail(pane: u64, held: &Analytics, names: &spend::Names, p: &Palette) -> Option<El> {
     let steps = spend::trail(held, names);
     if steps.is_empty() {
-        return line(spend::DRILL_HINT, 11.5, REGULAR, p.ink_3)
-            .wrap()
-            .min_w(0.)
-            .pb(S10);
+        return None;
     }
-    row()
-        .w_full()
-        .min_w(0.)
-        .center_y()
-        .flex_wrap()
-        .gap(S6)
-        .pb(S12)
-        .child(
-            trail_button(pane, "all", spend::ALL_WORK_LABEL, p)
-                .px(S6)
-                .py(S2)
-                .child(line(spend::ALL_WORK, 12., REGULAR, p.ink_2))
-                .on_press(move |s: &mut App, tx: &mut Tx| {
-                    s.data.analytics.clear();
-                    crate::ui::focus(tx, crate::holder::pane_key(pane));
-                }),
-        )
-        .children(steps.into_iter().enumerate().map(|(i, step)| {
-            row()
-                .center_y()
-                .gap(S6)
-                .child(line(spend::TRAIL_SEPARATOR, 12., REGULAR, p.faint_words()))
-                .child(
-                    row()
-                        .center_y()
-                        .gap(S4)
-                        .pl(S8)
-                        .pr(S2)
-                        .py(S2)
-                        .radius(6.)
-                        .border(1., p.rule_2)
-                        .border_layout()
-                        .fill(p.sheet)
-                        .child(line(step.name, 12., SEMIBOLD, p.ink))
-                        .child(
-                            trail_button(pane, &format!("drop-{i}"), &step.drop_label, p)
-                                .px(S4)
-                                .radius(4.)
-                                .child(line(spend::TRAIL_DROP, 12., REGULAR, p.ink_3))
-                                .on_press(move |s: &mut App, tx: &mut Tx| {
-                                    s.data.analytics.remove(i);
-                                    crate::ui::focus(tx, crate::holder::pane_key(pane));
-                                }),
-                        ),
-                )
-        }))
-        .child(el().grow(1.).min_w(0.))
-        .child(
-            row()
-                .center_y()
-                .gap(5.)
-                .child(overview::small_mark(spend::BACK_HINT, 4., 3., p))
-                .child(line(spend::BACK, 11., REGULAR, p.ink_3)),
-        )
+    Some(
+        row()
+            .w_full()
+            .min_w(0.)
+            .center_y()
+            .flex_wrap()
+            .gap(S6)
+            .pb(S12)
+            .child(
+                trail_button(pane, "all", spend::ALL_WORK_LABEL, p)
+                    .px(S6)
+                    .py(S2)
+                    .child(line(spend::ALL_WORK, 12., REGULAR, p.ink_2))
+                    .on_press(move |s: &mut App, tx: &mut Tx| {
+                        s.data.analytics.clear();
+                        crate::ui::focus(tx, crate::holder::pane_key(pane));
+                    }),
+            )
+            .children(steps.into_iter().enumerate().map(|(i, step)| {
+                row()
+                    .center_y()
+                    .gap(S6)
+                    .child(line(spend::TRAIL_SEPARATOR, 12., REGULAR, p.faint_words()))
+                    .child(
+                        row()
+                            .center_y()
+                            .gap(S4)
+                            .pl(S8)
+                            .pr(S2)
+                            .py(S2)
+                            .radius(6.)
+                            .border(1., p.rule_2)
+                            .border_layout()
+                            .fill(p.sheet)
+                            .child(line(step.name, 12., SEMIBOLD, p.ink))
+                            .child(
+                                trail_button(pane, &format!("drop-{i}"), &step.drop_label, p)
+                                    .px(S4)
+                                    .radius(4.)
+                                    .child(line(spend::TRAIL_DROP, 12., REGULAR, p.ink_3))
+                                    .on_press(move |s: &mut App, tx: &mut Tx| {
+                                        s.data.analytics.remove(i);
+                                        crate::ui::focus(tx, crate::holder::pane_key(pane));
+                                    }),
+                            ),
+                    )
+            }))
+            .child(el().grow(1.).min_w(0.))
+            .child(
+                row()
+                    .center_y()
+                    .gap(5.)
+                    .child(overview::small_mark(spend::BACK_HINT, 4., 3., p))
+                    .child(line(spend::BACK, 11., REGULAR, p.ink_3)),
+            ),
+    )
 }
 
 /// Gives a trail action the same hover and spoken role at either end of a chip.
@@ -562,6 +709,7 @@ fn tabs(s: &InWindow, pane: u64, model: Frame, trailing: Option<El>) -> El {
         .mb(14.)
         .child(
             row()
+                .key(tab_row_key(pane))
                 .w_full()
                 .min_w(0.)
                 .flex_wrap()
@@ -573,6 +721,7 @@ fn tabs(s: &InWindow, pane: u64, model: Frame, trailing: Option<El>) -> El {
                 // rather than push the last ones out of sight.
                 .child(
                     row()
+                        .key(tab_list_key(pane))
                         .min_w(0.)
                         .shrink()
                         .flex_wrap()
@@ -607,6 +756,14 @@ fn tabs(s: &InWindow, pane: u64, model: Frame, trailing: Option<El>) -> El {
                 .children(trailing),
         )
         .child(el().w_full().h(1.).fill(p.rule))
+}
+
+fn tab_row_key(pane: u64) -> String {
+    format!("analytics-{pane}-tab-row")
+}
+
+fn tab_list_key(pane: u64) -> String {
+    format!("analytics-{pane}-tab-list")
 }
 
 fn button(
@@ -773,7 +930,7 @@ pub fn key(s: &mut App, pane: u64, ev: &KeyEvent, tx: &mut Tx) -> bool {
                 }
             }
             let held = &mut s.data.analytics;
-            if held.picked.is_none() {
+            if held.picked.is_none() || !held.can_act_on_content() {
                 return false;
             }
             held.open_picked();
@@ -812,6 +969,9 @@ pub fn key(s: &mut App, pane: u64, ev: &KeyEvent, tx: &mut Tx) -> bool {
     };
     let now = at(s);
     let analytics = &mut s.data.analytics;
+    if !analytics.can_act_on_content() {
+        return false;
+    }
     analytics.step(now, by, vertical);
     if let Some(target) = analytics.picked.as_ref().filter(|_| analytics.reveal) {
         tx.instant();

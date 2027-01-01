@@ -6,9 +6,9 @@ use rune::{El, Key, Mods, TextEdit, Tx, col, el, row, text};
 
 use super::{Form, Review, editor_is_current};
 use crate::panes::sign_ins::{
-    list::command,
+    list::{command, waiting_command},
     note,
-    session::{DISMISSES, ENDS, action, input, input_row},
+    session::{DISMISSES, ENDS, action, action_with_hint, input, input_row},
 };
 use crate::state::{App, WindowId};
 use crate::ui::{
@@ -189,14 +189,18 @@ fn draw(s: &App, form: &Form, label: &str) -> El {
         .key("edit-secret-buttons")
         .min_w(0.)
         .gap(S8)
-        .child(action(
+        .child(action_with_hint(
             s,
-            part.save(),
-            SAVE,
-            ENDS,
+            waiting_command(
+                s,
+                (part.save(), "Saving…"),
+                ENDS,
+                review.is_some(),
+                form.feedback,
+                move |s: &mut App, tx: &mut Tx| super::save(s, review.as_deref(), opening, tx),
+            )
+            .key(SAVE),
             Some("Enter"),
-            review.is_none(),
-            move |s: &mut App, tx: &mut Tx| super::save(s, review.as_deref(), opening, tx),
         ))
         .child(action(
             s,
@@ -212,8 +216,10 @@ fn draw(s: &App, form: &Form, label: &str) -> El {
             .then(|| rules::replacement(shown, &form.fields[0].text).err())
             .flatten()
     });
-    let status = if form.in_flight {
-        note(s, alfonso_core::panes::computer_check::WAITING).role("status")
+    let status = if form.feedback.busy() {
+        form.previous_note
+            .as_deref()
+            .map_or_else(el, |words| problem_line(s, words).opacity(0.55))
     } else {
         problem.map_or_else(el, |words| problem_line(s, words))
     };

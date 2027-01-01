@@ -22,6 +22,7 @@ use crate::shown::Shown;
 use crate::state::{App, InWindow, Which};
 
 pub(crate) mod copy_refused;
+pub(crate) mod machine;
 pub(crate) mod no_link;
 pub(crate) mod recovery;
 pub(crate) mod scenes;
@@ -51,6 +52,8 @@ pub(crate) enum Page<'a> {
     /// This copy is about to open itself again and loses nothing by it
     /// ([`recovery::restarted`]).
     Reopening,
+    /// CortexKit recognizes the app but may not start its workspace here.
+    Machine,
     /// CortexKit isn't set up here ([`welcome`]).
     Welcome(Welcome),
     /// CortexKit refuses what this copy asks for ([`copy_refused`]).
@@ -66,6 +69,7 @@ pub(crate) fn page(s: &App) -> Option<Page<'_>> {
     recovery::shows(s)
         .map(Page::Unrecognised)
         .or_else(|| recovery::restarted::reopens(s).then_some(Page::Reopening))
+        .or_else(|| s.data.machine.shows().then_some(Page::Machine))
         .or_else(|| welcome::shows(s).map(Page::Welcome))
         .or_else(|| copy_refused::stands(s).map(Page::Refused))
         .or_else(|| no_link::stands(s).map(Page::NoLink))
@@ -125,6 +129,7 @@ fn draw(s: &InWindow, cx: &mut Cx<App>, page: Page<'_>, layer: &mut Vec<El>) -> 
     match page {
         Page::Unrecognised(state) => recovery::draw(s, state),
         Page::Reopening => recovery::restarted::draw(s),
+        Page::Machine => machine::draw(s),
         Page::Welcome(welcome) => welcome::draw(s, welcome),
         Page::Refused(refusal) => copy_refused::draw(s, refusal),
         Page::NoLink(page) => no_link::draw(s, page),
@@ -203,6 +208,7 @@ pub(crate) fn replacement(s: &InWindow) -> Option<El> {
 /// window has to draw something else.
 pub(crate) fn follow(s: &mut App, tx: &mut Tx) -> bool {
     let before = crate::shown::write_stamp();
+    machine::poll(s, tx);
     recovery::restarted::look(s);
     let now = crate::gate::now(s);
     let mut watch = Shown::peek(&s.outage).watch;

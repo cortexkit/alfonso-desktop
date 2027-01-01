@@ -53,7 +53,7 @@ pub(super) fn draw(
     let now = opened.card_now(s);
     let gone = gone && !opened.change.waits();
     let pending = !gone && opened.exchange.over.is_none() && record.state == "pending";
-    let may_answer = opened.sandbox_may_answer;
+    let may_allow = opened.sandbox_may_allow;
     let target = opened.paired_target.borrow();
     let stage = target.as_ref().map(|there| there.stage);
     let setup = target.as_ref().filter(|there| {
@@ -70,7 +70,7 @@ pub(super) fn draw(
     );
     let offers = |choice: Choice| {
         pending
-            && escape::offers(record, choice, may_answer, now)
+            && escape::offers(record, choice, may_allow, now)
             && (!choice.grants() || ready || (choice == Choice::RunOnce && setup.is_some()))
     };
     let run = offers(Choice::RunOnce);
@@ -296,8 +296,16 @@ pub(super) fn draw(
                             if unread {
                                 opened.sight.waits_at(row);
                             }
-                            let button =
-                                answer(s, row, choice, sending(choice), check, setup, unread);
+                            let button = answer(
+                                s,
+                                opened,
+                                row,
+                                choice,
+                                sending(choice),
+                                check,
+                                setup,
+                                unread,
+                            );
                             if choice == Choice::Always {
                                 always_answer(s, opened, details, row, button)
                             } else {
@@ -307,7 +315,7 @@ pub(super) fn draw(
                 ),
         )
         .children(check_notice.map(status))
-        .children((pending && !may_answer).then(|| {
+        .children((pending && !may_allow).then(|| {
             words(s, escape::NOT_HERE, SMALL, p.danger)
                 .key("sandbox-not-here")
                 .px(S4)
@@ -499,6 +507,7 @@ fn worktrees_box(s: &InWindow, row_at: usize, ticked: bool) -> El {
 )]
 fn answer(
     s: &InWindow,
+    opened: &Opened,
     index: usize,
     choice: Choice,
     sending: bool,
@@ -508,6 +517,10 @@ fn answer(
 ) -> El {
     let p = &s.palette;
     let grant = choice.grants();
+    let decline = (!grant)
+        .then(|| send::draw_decline(s, opened, choice.id()))
+        .flatten();
+    let decline_check = decline.is_none();
     let can_act = send::can_act(s, s.id());
     let enabled = !unread && can_act && setup.is_none_or(|t| t.stage != CardStage::SettingUp);
     let label = if let Some(button) = setup.and_then(|t| t.face.button.as_deref()) {
@@ -567,7 +580,14 @@ fn answer(
             super::sections::check_badge(check, p).key(format!("ask-option-{index}-check"))
         }))
         .children(enabled.then(|| number(key, p)))
-        .on_press(move |s: &mut App, tx: &mut rune::Tx| send::option_clicked(s, index, tx));
+        .on_press(move |s: &mut App, tx: &mut rune::Tx| {
+            send::option_clicked_as_drawn(s, index, decline.as_ref(), tx)
+        });
+    let button = if enabled && !sending && !grant && decline_check {
+        button.description(send::DECLINE_CHECK_SPOKEN)
+    } else {
+        button
+    };
     if enabled || sending {
         button
     } else if unread && can_act {

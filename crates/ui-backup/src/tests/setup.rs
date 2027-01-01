@@ -171,7 +171,7 @@ fn backup_setup_scenes_draw_the_right_controls_and_page() {
         if name.starts_with("copied") && name != "copied-dialog" && name != "copied-long-dialog" {
             assert!(!shows(
                 &rt,
-                "Everything is encrypted before it leaves this computer. Only your own computers and your recovery key can open it."
+                "Your Fonsos, chats, memories, settings and saved keys, all encrypted."
             ));
             assert_eq!(
                 boxed(&rt, "setup-verify-badge").is_some(),

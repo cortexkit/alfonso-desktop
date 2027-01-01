@@ -185,6 +185,10 @@ impl Bench {
         self.view().confirm.is_some_and(|confirm| confirm.enabled)
     }
 
+    fn see(&mut self, package: &str) {
+        self.dialog.saw(self.dialog.revision, package);
+    }
+
     /// A press on what is drawn now; with what the gate was asked for.
     fn press(&mut self) -> (Result<Sent, Held>, Vec<gate::Operation>) {
         let drawn = self.dialog.drawn(&self.attempts, &self.now());
@@ -258,6 +262,16 @@ fn left(view: &View) -> Vec<(&str, &str)> {
         .collect()
 }
 
+fn assert_recorded_prepare(asked: &Asked, recorded: &Value) {
+    let mut request: Value = serde_json::from_slice(&asked.request.body()).unwrap();
+    assert_eq!(
+        request["params"].as_object_mut().unwrap().remove("accepts"),
+        Some(json!(["flow.template_text", "package.changelog"]))
+    );
+    let recorded: Value = serde_json::from_str(recorded.as_str().unwrap()).unwrap();
+    assert_eq!(request, recorded);
+}
+
 const TIDY: &str = "@example/flow-board-tidy";
 const DAILY: &str = "@example/flow-daily";
 const MAIL: &str = "@example/flow-mail";
@@ -283,10 +297,7 @@ fn the_recorded_list_is_reviewed_and_approved_whole() {
             .collect(),
     );
     let asked = bench.asked.take().unwrap();
-    assert_eq!(
-        String::from_utf8(asked.request.body()).unwrap(),
-        row("prepare")["request_bytes"]
-    );
+    assert_recorded_prepare(&asked, &row("prepare")["request_bytes"]);
     let reply = serde_json::from_str(row("prepare")["reply_bytes"].as_str().unwrap()).unwrap();
     bench.answer_to(&asked, Ok(reply));
     assert!(bench.asked.is_none());
@@ -304,11 +315,10 @@ fn the_recorded_list_is_reviewed_and_approved_whole() {
 }
 
 /// The recorded review of two automations, of which one asks for a new web
-/// address. That one needs a page of its own, so it is left out with its
-/// reason, and nothing can be approved before the other's own review is
-/// there.
+/// address. Its access is described, so it opens ticked but waits until the
+/// additional access is in view.
 #[test]
-fn a_recorded_automation_that_asks_for_more_is_left_to_its_own_review() {
+fn a_recorded_automation_that_asks_for_more_waits_to_be_seen() {
     const KEEPS: &str = "@cortexkit/flow-board-tidy";
     const WIDER: &str = "@cortexkit/flow-remind-at";
     let rows: Vec<Value> =
@@ -316,27 +326,161 @@ fn a_recorded_automation_that_asks_for_more_is_left_to_its_own_review() {
     let row = |case: &str| rows.iter().find(|row| row["case"] == case).unwrap();
     let mut bench = Bench::open(vec![made(KEEPS, Said::Same), made(WIDER, Said::Wider)]);
     let asked = bench.asked.take().unwrap();
-    assert_eq!(
-        String::from_utf8(asked.request.body()).unwrap(),
-        row("prepare")["request_bytes"]
-    );
+    assert_recorded_prepare(&asked, &row("prepare")["request_bytes"]);
     let reply = serde_json::from_str(row("prepare")["reply_bytes"].as_str().unwrap()).unwrap();
     bench.answer_to(&asked, Ok(reply));
-    assert_eq!(bench.asked_for(), [KEEPS]);
+    assert!(bench.asked.is_none());
     assert!(!bench.enabled());
     assert_eq!(bench.press().0, Err(Held::NotShown));
     let view = bench.view();
-    assert!(view.asks.is_empty());
-    assert_eq!(
-        left(&view),
-        [(WIDER, crate::panes::catalog::review::MORE_ACCESS)]
-    );
-    bench.settle();
-    assert_eq!(names(&bench.view().rows), [KEEPS]);
+    assert!(view.left.is_empty());
+    assert_eq!(names(&view.rows), [WIDER, KEEPS]);
+    assert!(view.rows.iter().all(|row| row.ticked == Some(true)));
+    assert_eq!(view.permission.as_deref(), Some(SCROLL));
+    bench.see(WIDER);
     assert!(bench.enabled());
     let (sent, gate) = bench.press();
     sent.unwrap();
-    assert!(!gate[0].target.contains(WIDER));
+    assert!(gate[0].target.contains(WIDER));
+}
+
+fn flow_growth<'a>(review: &'a mut Value, package: &str) -> &'a mut Value {
+    let facts = review["result"]["sections"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|section| section["module_id"] == "basal")
+        .unwrap();
+    let fact = facts["facts"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|fact| fact["package"] == package)
+        .unwrap();
+    &mut fact["flow"]["update"]["access"]["growth"]
+}
+
+#[test]
+fn a_flow_with_partly_unspoken_growth_is_never_in_the_update() {
+    let mut bench = Bench::open(vec![made(TIDY, Said::Same), made(DAILY, Said::Wider)]);
+    let mut review = bench.review();
+    flow_growth(&mut review, DAILY)
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "kind": "unfamiliar_permission", "item": "text"
+        }));
+    bench.answer(Ok(review));
+    let (sent, gate) = bench.press();
+    assert_eq!(sent, Err(Held::NotShown));
+    assert!(gate.is_empty());
+    assert_eq!(bench.asked_for(), [TIDY]);
+    bench.settle();
+    assert_eq!(names(&bench.view().rows), [TIDY]);
+    assert_eq!(bench.view().left[0].row.package, DAILY);
+    assert!(!bench.press().1[0].target.contains(DAILY));
+}
+
+#[test]
+fn template_growth_uses_the_service_sentence_then_publisher_notes_then_generic_words() {
+    let fixture: Value = serde_json::from_str(fixture!(
+        "catalog-flow-update-access-v1.1/spend-events-templates.json"
+    ))
+    .unwrap();
+    let mut template =
+        fixture["card_facts"]["@example/shipment-reminder"]["update"]["growth"][2].clone();
+    template["item"] = json!("schedule");
+    for (text, has_notes, expected) in [
+        (
+            Some("New watches can run until you stop them"),
+            true,
+            vec!["New watches can run until you stop them."],
+        ),
+        (
+            None,
+            true,
+            vec![
+                "New watches can run for longer.",
+                "Old watches keep their end dates.",
+            ],
+        ),
+        (
+            Some("Invalid\u{200b}"),
+            true,
+            vec![
+                "New watches can run for longer.",
+                "Old watches keep their end dates.",
+            ],
+        ),
+        (None, false, vec!["The automation template changed."]),
+    ] {
+        let mut bench = Bench::open(vec![made(DAILY, Said::Wider)]);
+        let mut review = bench.review();
+        let mut growth = template.clone();
+        if let Some(text) = text {
+            growth["text"] = json!(text);
+        }
+        *flow_growth(&mut review, DAILY) = json!([growth]);
+        if has_notes {
+            review["result"]["packages"][0]["changelog"] = json!({
+                "source": "publisher", "earlier_missing": false, "entries": [
+                    {"version": "1.0.1", "changes": ["New watches can run for longer", "Old watches keep their end dates."]}
+                ]
+            });
+        }
+        bench.answer(Ok(review));
+        let view = bench.view();
+        assert!(view.left.is_empty(), "{:?}", view.left);
+        assert_eq!(view.rows[0].more.lines, expected);
+    }
+}
+
+#[test]
+fn different_flow_growth_cannot_use_an_approval_drawn_before_the_change() {
+    let mut bench = Bench::settled(vec![made(TIDY, Said::Same), made(DAILY, Said::Wider)]);
+    bench.see(DAILY);
+    let drawn = bench.dialog.drawn(&bench.attempts, &bench.now());
+    assert!(drawn.ready());
+    bench.asked = bench.dialog.begin();
+    let mut review = bench.review();
+    *flow_growth(&mut review, DAILY) = json!([{"kind": "template_changed", "item": "template"}]);
+    bench.answer(Ok(review));
+    assert_eq!(bench.asked_for(), [TIDY]);
+    let (sent, gate) = bench.press_drawn(&drawn);
+    assert_eq!(sent, Err(Held::Stale));
+    assert!(gate.is_empty());
+    let view = bench.view();
+    assert_eq!(
+        view.rows[0].more.lines,
+        ["The automation template changed."]
+    );
+    assert!(view.rows[0].changed && view.rows[0].needs_sight);
+    assert_eq!(view.rows[0].ticked, Some(false));
+    assert_eq!(view.rows[1].ticked, Some(true));
+}
+
+#[test]
+fn every_ticked_summary_needs_sight_but_the_empty_set_cannot_be_approved() {
+    let mut bench = Bench::settled(vec![made(TIDY, Said::Wider), made(DAILY, Said::Wider)]);
+    bench.see(DAILY);
+    assert!(
+        !bench.enabled(),
+        "seeing the last row doesn't count for the first"
+    );
+    bench.tick(TIDY);
+    bench.settle();
+    let view = bench.view();
+    assert!(view.confirm.as_ref().unwrap().enabled);
+    assert_eq!(
+        view.permission.as_deref(),
+        Some("With Update 1, you allow what’s marked “Can do more”.")
+    );
+    assert!(bench.dialog.toggle(DAILY).is_none());
+    let view = bench.view();
+    assert!(view.permission.is_none());
+    assert_eq!(view.confirm.unwrap().words, "Update 0");
+    assert!(!bench.enabled());
+    assert_eq!(bench.press().0, Err(Held::NotShown));
 }
 
 /// The first frame says how many are checked, in the page's order, at most
@@ -372,10 +516,6 @@ fn each_package_is_judged_as_its_own_review_judges_it() {
         (Said::PluginKept, None),
         (Said::Skill, None),
         (
-            Said::Wider,
-            Some(crate::panes::catalog::review::MORE_ACCESS),
-        ),
-        (
             Said::Erases,
             Some("Update is unavailable because an automation would erase saved data."),
         ),
@@ -389,7 +529,10 @@ fn each_package_is_judged_as_its_own_review_judges_it() {
     for (said, reason) in cases {
         let bench = Bench::settled(vec![made(TIDY, Said::Same), made(MAIL, said)]);
         let view = bench.view();
-        assert!(view.asks.is_empty(), "{said:?}");
+        assert!(
+            view.rows.iter().all(|row| row.more.lines.is_empty()),
+            "{said:?}"
+        );
         match reason {
             None => {
                 assert_eq!(names(&view.rows), [TIDY, MAIL], "{said:?}");
@@ -398,15 +541,15 @@ fn each_package_is_judged_as_its_own_review_judges_it() {
             Some(reason) => {
                 assert_eq!(left(&view), [(MAIL, reason)], "{said:?}");
                 assert_eq!(names(&view.rows), [TIDY], "{said:?}");
-                assert_eq!(view.confirm.unwrap().words, "Update 1");
+                assert_eq!(view.confirm.unwrap().words, "Update all 1");
             }
         }
         assert!(bench.enabled(), "{said:?}");
     }
 }
 
-/// A plugin whose access changes stands on top, unticked, and is in the
-/// approved review only once its box is ticked.
+/// Removing even an ordinary package keeps the row in place but excludes it
+/// from the reviewed set and the operation sent to the input gate.
 #[test]
 fn a_package_that_asks_for_more_is_approved_only_when_ticked() {
     let mut bench = Bench::settled(vec![
@@ -415,32 +558,33 @@ fn a_package_that_asks_for_more_is_approved_only_when_ticked() {
         made(DAILY, Said::Same),
     ]);
     let view = bench.view();
-    assert_eq!(view.asks.len(), 1);
-    assert_eq!(view.asks[0].row.package, LINEAR);
-    assert!(!view.asks[0].ticked);
-    let changes = present::access_changes(&view.asks[0].shown, LINEAR);
+    assert_eq!(names(&view.rows), [LINEAR, TIDY, DAILY]);
+    assert_eq!(view.rows[0].ticked, Some(true));
+    assert_eq!(
+        view.rows[0].more.lines,
+        ["New: Send mail.", "Changed: Send issue searches."]
+    );
+    assert!(view.rows[0].more.allow_again);
+    let changes = present::access_changes(view.rows[0].shown.as_deref().unwrap(), LINEAR);
     assert_eq!(changes[0].plugin.groups[0].rows.len(), 3);
-    assert_eq!(names(&view.rows), [TIDY, DAILY]);
-    assert_eq!(view.confirm.unwrap().words, "Update 2");
-    let drawn = bench.dialog.drawn(&bench.attempts, &bench.now());
-    let (_, moved) = drawn.approval.unwrap();
-    assert!(moved.iter().all(|one| one.package != LINEAR));
+    assert_eq!(view.confirm.unwrap().words, "Update all 3");
 
-    bench.tick(LINEAR);
-    assert_eq!(bench.asked_for(), [TIDY, LINEAR, DAILY]);
-    // The box is ticked at once; the button waits for the new review.
+    bench.tick(TIDY);
+    assert_eq!(bench.asked_for(), [LINEAR, DAILY]);
     let view = bench.view();
-    assert!(view.asks[0].ticked);
-    assert_eq!(view.busy.as_deref(), Some("Checking 3 updates\u{2026}"));
-    assert_eq!(view.confirm.unwrap().words, "Update 3");
+    assert_eq!(names(&view.rows), [LINEAR, TIDY, DAILY]);
+    assert_eq!(view.rows[1].ticked, Some(false));
+    assert_eq!(view.busy.as_deref(), Some("Checking 2 updates…"));
+    assert_eq!(view.confirm.unwrap().words, "Update 2");
     assert!(!bench.enabled());
     assert_eq!(bench.press().0, Err(Held::NotShown));
     bench.settle();
-    assert!(bench.view().asks[0].ticked);
+    bench.see(LINEAR);
     assert!(bench.enabled());
     let (sent, gate) = bench.press();
     sent.unwrap();
     assert!(gate[0].target.contains(LINEAR));
+    assert!(!gate[0].target.contains(TIDY));
 }
 
 /// The review of the new set says something else about the ticked package
@@ -451,7 +595,10 @@ fn a_tick_does_not_carry_over_to_other_changes() {
         made(TIDY, Said::Same),
         made(LINEAR, Said::PluginActions),
     ]);
-    bench.tick(LINEAR);
+    bench.see(LINEAR);
+    let drawn = bench.dialog.drawn(&bench.attempts, &bench.now());
+    assert!(drawn.ready());
+    bench.asked = bench.dialog.begin();
     let mut review = bench.review();
     let facts = review["result"]["sections"]
         .as_array_mut()
@@ -464,8 +611,11 @@ fn a_tick_does_not_carry_over_to_other_changes() {
     bench.answer(Ok(review));
     assert_eq!(bench.asked_for(), [TIDY]);
     let view = bench.view();
-    assert!(!view.asks[0].ticked);
-    let rows = &present::access_changes(&view.asks[0].shown, LINEAR)[0]
+    assert_eq!(view.rows[0].ticked, Some(false));
+    assert!(view.rows[0].changed);
+    assert_eq!(view.rows[1].ticked, Some(true));
+    assert!(bench.press_drawn(&drawn).1.is_empty());
+    let rows = &present::access_changes(view.rows[0].shown.as_deref().unwrap(), LINEAR)[0]
         .plugin
         .groups[0]
         .rows;
@@ -487,17 +637,17 @@ fn a_package_that_comes_to_ask_for_more_leaves_the_set() {
         made(LINEAR, Said::PluginKept),
         made(DAILY, Said::PluginActions),
     ]);
-    assert_eq!(names(&bench.view().rows), [TIDY, LINEAR]);
+    assert_eq!(names(&bench.view().rows), [DAILY, TIDY, LINEAR]);
     bench.all[1].said = Said::PluginActions;
     bench.tick(DAILY);
     let review = bench.review();
     bench.answer(Ok(review));
-    assert_eq!(bench.asked_for(), [TIDY, DAILY]);
+    assert_eq!(bench.asked_for(), [TIDY]);
     bench.settle();
     let (sent, gate) = bench.press();
     sent.unwrap();
     assert!(!gate[0].target.contains(LINEAR));
-    assert!(gate[0].target.contains(DAILY));
+    assert!(!gate[0].target.contains(DAILY));
 }
 
 /// The approved review holds exactly the packages shown: another set,
@@ -585,6 +735,7 @@ fn a_package_brought_in_is_shown_and_a_left_out_one_holds_its_parent() {
     ]);
     let review = bench.review();
     bench.answer(Ok(review));
+    bench.tick(LINEAR);
     assert_eq!(bench.asked_for(), [TIDY, DAILY]);
     let back = Made {
         parents: &[TIDY],
@@ -599,7 +750,7 @@ fn a_package_brought_in_is_shown_and_a_left_out_one_holds_its_parent() {
         left(&view),
         [(TIDY, crate::panes::catalog::review::NOT_CHECKED)]
     );
-    assert_eq!(names(&view.rows), [DAILY]);
+    assert_eq!(names(&view.rows), [LINEAR, DAILY]);
 }
 
 /// The answer to a review of an earlier set is dropped, whichever comes
@@ -610,7 +761,7 @@ fn an_answer_for_an_older_set_is_dropped() {
         made(TIDY, Said::Same),
         made(LINEAR, Said::PluginActions),
     ]);
-    bench.tick(LINEAR);
+    bench.asked = bench.dialog.begin();
     let with = bench.asked.clone().unwrap();
     let with_review = bench.review();
     bench.tick(LINEAR);
@@ -889,6 +1040,11 @@ fn a_package_that_moved_on_meanwhile_is_left_out() {
 
 fn sent(all: Vec<Made<'static>>) -> (Bench, String) {
     let mut bench = Bench::settled(all);
+    for row in bench.view().rows {
+        if row.needs_sight {
+            bench.see(&row.package);
+        }
+    }
     let key = bench.press().0.unwrap().key;
     (bench, key)
 }

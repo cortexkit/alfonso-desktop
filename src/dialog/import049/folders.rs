@@ -173,16 +173,26 @@ pub(super) fn pick_folder(
     if tx.key_repeat() || s.windows.get(which).gate.looks_only() {
         return;
     }
+    let Some(opened) = opened_mut(s, which) else {
+        return;
+    };
+    opened.folder_pick_problem = None;
+    let stage = opened.stage;
     tx.open_folder(
         FileDialogOptions {
             title: label.trim_end_matches('…').into(),
             ..Default::default()
         },
         move |s: &mut App, result, tx| {
-            if let Ok(Some(folder)) = crate::panes::projects::picked_path(result)
-                && s.windows.has(which)
-            {
-                take(s, which, folder, tx);
+            if !s.windows.has(which) {
+                return;
+            }
+            if let Some(opened) = opened_mut(s, which).filter(|opened| opened.stage == stage) {
+                match crate::panes::projects::picked_path(result) {
+                    Ok(Some(folder)) => take(s, which, folder, tx),
+                    Ok(None) => {}
+                    Err(words) => opened.folder_pick_problem = Some(words),
+                }
             }
         },
     );

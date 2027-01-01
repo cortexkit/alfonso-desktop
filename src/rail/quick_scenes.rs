@@ -51,6 +51,9 @@ pub(crate) const SCENES: &[Scene] = &[
     }),
     ("quick-form-computers", computers),
     ("quick-rail", rail),
+    ("quick-rail-menu", rail_menu),
+    ("quick-rail-delete", rail_delete),
+    ("quick-rail-rename", rail_rename),
     ("quick-rail-stopped", |s| {
         sample_sessions(s, None, true);
     }),
@@ -334,6 +337,42 @@ fn rail(s: &mut App) {
     sample(s);
 }
 
+fn second_row(s: &mut App) -> Option<alfonso_core::panes::quick_sessions::RowKey> {
+    if !sample(s) {
+        return None;
+    }
+    s.pick_theme(alfonso_core::appearance::Theme::Light);
+    super::sessions::rows_in_order(s, s.windows.first_id())
+        .into_iter()
+        .nth(1)
+}
+
+fn rail_menu(s: &mut App) {
+    if let Some(row) = second_row(s) {
+        super::sessions::menu::show(s, &row, [132., 199.], &mut Tx::default());
+    }
+}
+
+fn rail_delete(s: &mut App) {
+    if let Some(row) = second_row(s)
+        && let Some(asked) = Asked::listed(s, &row)
+    {
+        quick_delete::open(s, &asked, &mut Tx::default());
+    }
+}
+
+fn rail_rename(s: &mut App) {
+    let Some(row) = second_row(s) else {
+        return;
+    };
+    s.data
+        .quick_sessions
+        .show_rename_in_picture(row.owner.clone());
+    if let Some(asked) = Asked::listed(s, &row) {
+        super::session_name::start(s, &asked, &mut Tx::default());
+    }
+}
+
 /// The same grouped by folder, where those without a project stand under a
 /// heading of their own.
 fn rail_folders(s: &mut App) {
@@ -451,8 +490,5 @@ fn ask(s: &mut App, owner: &str, id: &str) {
 
 /// The session the picture's window shows, and its visit.
 fn asked(s: &App) -> Option<Asked> {
-    area::visit(s, s.windows.first_id()).map(|visit| Asked {
-        shown: visit.shown.clone(),
-        at: visit.at(),
-    })
+    area::visit(s, s.windows.first_id()).map(|visit| Asked::visit(visit.shown.clone(), visit.at()))
 }

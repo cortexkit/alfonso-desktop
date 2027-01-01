@@ -30,9 +30,108 @@ use crate::shown::{Shown, ShownBy};
 use crate::source::agent_dialogs::details::FolderAsk;
 use crate::source::agent_dialogs::details::change::{Change, Changed, Destination, Proof};
 use crate::state::{App, InWindow, WindowId};
+use crate::ui::action::Waiting;
 
 /// Check again under a list, or a starting folder, that couldn't be read.
 const AGAIN: &str = "details-folder-again";
+const CHECK_WAKE: rune::WakeKey = rune::WakeKey::new(0x4445_5446_4f4c_4443);
+const REMOVE_WAKE: rune::WakeKey = rune::WakeKey::new(0x4445_5446_4f4c_4452);
+
+#[derive(Default)]
+pub(in crate::dialog::details) struct Feedback {
+    check: Option<CheckFace>,
+    removal: Option<RemoveFace>,
+}
+
+struct CheckFace {
+    subject: Again,
+    known: Result<(String, Vec<String>, StartCheck), (&'static str, bool)>,
+    wait: Waiting,
+}
+
+#[derive(Clone)]
+struct RemoveFace {
+    root: String,
+    notice: Option<(String, bool)>,
+    wait: Waiting,
+}
+
+pub(in crate::dialog::details) fn poll_feedback(s: &mut App, here: WindowId, tx: &mut Tx) -> bool {
+    let Some(opened) = opened(s, here) else {
+        tx.cancel_wake(CHECK_WAKE);
+        tx.cancel_wake(REMOVE_WAKE);
+        return false;
+    };
+    let visible = opened.shows_folders() && shown(s, opened);
+    let now = crate::gate::now(s);
+    let (check_was, check_now) =
+        opened
+            .folder_feedback
+            .check
+            .as_ref()
+            .map_or((Waiting::Ready, Waiting::Ready), |face| {
+                let pending = visible
+                    && match &face.subject {
+                        Again::List => {
+                            matches!(opened.folders.listing, Reading::Queued | Reading::InFlight)
+                        }
+                        Again::Refresh(_) => {
+                            opened.folders.refresh().is_some()
+                                && opened.folders.refresh_unread().is_none()
+                        }
+                        Again::Start => {
+                            check(s, opened).is_some_and(|(_, check)| check == StartCheck::Pending)
+                        }
+                    };
+                (
+                    face.wait,
+                    if pending {
+                        face.wait.advance(now)
+                    } else {
+                        Waiting::Ready
+                    },
+                )
+            });
+    let (remove_was, remove_now) =
+        opened
+            .folder_feedback
+            .removal
+            .as_ref()
+            .map_or((Waiting::Ready, Waiting::Ready), |face| {
+                let pending = visible
+                    && opened
+                        .folders
+                        .removing()
+                        .is_some_and(|removal| removal.root == face.root);
+                (
+                    face.wait,
+                    if pending {
+                        face.wait.advance(now)
+                    } else {
+                        Waiting::Ready
+                    },
+                )
+            });
+    check_now.wake(now, CHECK_WAKE, tx);
+    remove_now.wake(now, REMOVE_WAKE, tx);
+    if check_now == check_was && remove_now == remove_was {
+        return false;
+    }
+    let feedback = &mut opened_mut(s, here).unwrap().folder_feedback;
+    if let Some(face) = &mut feedback.check {
+        face.wait = check_now;
+    }
+    if !check_now.busy() {
+        feedback.check = None;
+    }
+    if let Some(face) = &mut feedback.removal {
+        face.wait = remove_now;
+    }
+    if !remove_now.busy() {
+        feedback.removal = None;
+    }
+    true
+}
 
 /// Whether the Folders row shows the holder's folders: for an Alfonso a
 /// paired computer holds, unless that computer leaves folder changes out,
@@ -182,21 +281,39 @@ fn check_again(s: &mut App, tx: &mut Tx) {
     }) else {
         return;
     };
+    let before = known(s, opened(s, which).unwrap())
+        .map(|known| (known.name.to_owned(), known.roots.to_vec(), known.check));
+    let now = crate::gate::now(s);
     let Some(opened) = opened_mut(s, which) else {
         return;
     };
     let agent = opened.agent().to_owned();
-    let again = match again {
+    let started = match &again {
         Again::List => opened.folders.read_again(),
         Again::Refresh(_) => opened.folders.refresh_again(),
         Again::Start => {
             // The starting path and its resolution are both read again.
             opened.folders.resolve_again();
-            ShownBy::quiet(&mut s.data.details).forget(&agent);
             true
         }
     };
-    if again {
+    if started {
+        let wait = Waiting::start(now);
+        wait.wake(now, CHECK_WAKE, tx);
+        opened.folder_feedback.check = Some(CheckFace {
+            subject: again,
+            known: before,
+            wait,
+        });
+        if matches!(
+            &opened.folder_feedback.check,
+            Some(CheckFace {
+                subject: Again::Start,
+                ..
+            })
+        ) {
+            ShownBy::quiet(&mut s.data.details).forget(&agent);
+        }
         tx.instant();
     }
 }
@@ -470,9 +587,20 @@ fn remove(s: &mut App, tx: &mut Tx, root: &str, drawn: &Review<WindowId>) {
         pair,
         generation: pressed.catalog.binding_number(),
     };
+    let now = crate::gate::now(s);
     let Some(opened) = opened_mut(s, which) else {
         return;
     };
+    let wait = Waiting::start(now);
+    wait.wake(now, REMOVE_WAKE, tx);
+    opened.folder_feedback.removal = Some(RemoveFace {
+        root: root.to_owned(),
+        notice: opened
+            .folders
+            .notice()
+            .map(|note| (note.into_owned(), opened.folders.refused())),
+        wait,
+    });
     opened.folders.start_removal(Removal {
         root: root.to_owned(),
         at,
@@ -515,6 +643,17 @@ struct Known<'a> {
 /// What stands in for the folders while they aren't known, and whether that
 /// comes with Check again.
 fn known<'a>(s: &App, opened: &'a Opened) -> Result<Known<'a>, (&'static str, bool)> {
+    if let Some(face) = &opened.folder_feedback.check {
+        return face
+            .known
+            .as_ref()
+            .map(|(name, roots, check)| Known {
+                name,
+                roots,
+                check: check.clone(),
+            })
+            .map_err(|why| *why);
+    }
     let Some(project) = project(s, opened) else {
         let notice = if opened.original.project_id.is_none() {
             rules::NO_PROJECT
@@ -548,14 +687,28 @@ pub(in crate::dialog::details) fn count(s: &App, opened: &Opened) -> Option<usiz
 
 /// Check again, while the row offers it.
 fn again_control(s: &App, opened: &Opened, tab: i32) -> Option<El> {
-    let again = Again::of(s, opened)?;
+    let wait = opened
+        .folder_feedback
+        .check
+        .as_ref()
+        .map(|face| face.wait)
+        .unwrap_or_default();
+    let enabled = if wait.busy() {
+        false
+    } else {
+        Again::of(s, opened)?.enabled(s, opened)
+    };
     Some(
-        draw::button(
+        draw::feedback_action(
             s,
             AGAIN,
-            alfonso_core::panes::details_dialog::CHECK_AGAIN,
+            (
+                alfonso_core::panes::details_dialog::CHECK_AGAIN,
+                "Checking…",
+            ),
             Weight::Plain,
-            again.enabled(s, opened),
+            enabled,
+            wait,
             check_again,
         )
         .control
@@ -602,9 +755,18 @@ fn removable(s: &App, opened: &Opened, known: &Known<'_>) -> Vec<bool> {
 fn notices(s: &App, opened: &Opened, check: &StartCheck) -> Vec<El> {
     let p = &s.palette;
     let folders = &opened.folders;
-    let notice = folders.notice().map(|notice| {
-        let ink = if folders.refused() { p.danger } else { p.ink_3 };
-        draw::wrap(notice, 12., ink).key("details-folder-notice")
+    let waiting = opened.folder_feedback.removal.as_ref();
+    let notice = match waiting {
+        Some(face) => face.notice.clone(),
+        None => folders
+            .notice()
+            .map(|note| (note.into_owned(), folders.refused())),
+    }
+    .map(|(notice, refused)| {
+        let ink = if refused { p.danger } else { p.ink_3 };
+        draw::wrap(notice, 12., ink)
+            .key("details-folder-notice")
+            .opacity(if waiting.is_some() { 0.55 } else { 1. })
     });
     let start = (folders.refresh().is_none() && *check == StartCheck::Unverified)
         .then(|| draw::wrap(there::UNVERIFIED, 12., p.ink_3).key("details-folder-start"));
@@ -616,7 +778,10 @@ pub(in crate::dialog::details) fn cards(s: &InWindow, opened: &Opened, tab: i32)
     let again = again_control(s, opened, tab);
     let known = match known(s, opened) {
         Ok(known) => known,
-        Err((notice, checks)) => return vec![said(s, notice, again.filter(|_| checks))],
+        Err((notice, checks)) => {
+            let dim = opened.folder_feedback.check.is_some();
+            return vec![super::said_dimmed(s, notice, again.filter(|_| checks), dim)];
+        }
     };
     let drawn = remote::review(s, s.id());
     let enabled = removable(s, opened, &known);
@@ -630,6 +795,7 @@ pub(in crate::dialog::details) fn cards(s: &InWindow, opened: &Opened, tab: i32)
             known.name,
             drawn,
             tab,
+            opened.folder_feedback.removal.clone(),
         ))
     } else {
         listed_card(
@@ -639,7 +805,12 @@ pub(in crate::dialog::details) fn cards(s: &InWindow, opened: &Opened, tab: i32)
                 .rows(known.roots)
                 .enumerate()
                 .map(|(index, folder)| {
-                    let remove = remove_button(&folder, enabled[index], drawn.clone());
+                    let remove = remove_button(
+                        &folder,
+                        enabled[index],
+                        drawn.clone(),
+                        opened.folder_feedback.removal.as_ref(),
+                    );
                     folder_card(s, folder, known.name, remove, tab)
                 }),
         )
@@ -657,6 +828,7 @@ fn remove_button(
     folder: &rules::Folder<'_>,
     enabled: bool,
     drawn: Option<Review<WindowId>>,
+    face: Option<&RemoveFace>,
 ) -> Option<RemoveButton> {
     if folder.starts() {
         return None;
@@ -667,7 +839,11 @@ fn remove_button(
             remove(s, tx, &root, drawn);
         }
     });
-    Some((enabled && folder.can_remove(), press))
+    let wait = face
+        .filter(|face| face.root == folder.path)
+        .map(|face| face.wait)
+        .unwrap_or_default();
+    Some((enabled && folder.can_remove(), wait, press))
 }
 
 /// A long list of the holder's folders, of which only the rows in sight
@@ -679,6 +855,7 @@ fn folder_list(
     name: &str,
     drawn: Option<Review<WindowId>>,
     tab: i32,
+    face: Option<RemoveFace>,
 ) -> El {
     let roots: Rc<[String]> = Rc::from(roots);
     let keys = Rc::clone(&roots);
@@ -694,7 +871,7 @@ fn folder_list(
             move |_: &App, i| keys[i].clone().into(),
             move |s: &App, i| {
                 let folder = check.row(&roots, i);
-                let remove = remove_button(&folder, enabled[i], drawn.clone());
+                let remove = remove_button(&folder, enabled[i], drawn.clone(), face.as_ref());
                 col()
                     .w_full()
                     .h(LONG_ROW)

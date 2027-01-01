@@ -1321,27 +1321,23 @@ pub fn other_speeds(names: &Names, exceptions: &[wire::Exception<Speed>]) -> Opt
     (!lines.is_empty()).then(|| lines.join(" "))
 }
 
-pub const FIXED_ORDER_KEEPS_ACCOUNT: &str =
-    "New chats try sign-ins in order. Existing chats keep their sign-in while it’s available.";
+pub const FIXED_ORDER_KEEPS_ACCOUNT: &str = "New chats follow the order.";
 
 /// A way to use several sign-ins: its title and what it does.
 pub fn strategy(strategy: &Strategy) -> Option<(&'static str, &'static str)> {
     Some(match strategy {
         Strategy::Sticky => (
             "Keep conversations on their account",
-            "Best for long chats. New ones start where unused quota would expire first.",
+            "Best for long chats.",
         ),
         Strategy::Hybrid => (
             "Keep conversations, spread new ones",
             "Running chats stay. New ones go to the least busy sign-in.",
         ),
-        Strategy::RoundRobin => (
-            "Spread every run",
-            "Every run goes to the least busy sign-in. Long chats cost more quota this way.",
-        ),
+        Strategy::RoundRobin => ("Spread every run", "Long chats cost more quota this way."),
         Strategy::Ordered => (
             "Fixed order",
-            "Uses the first sign-in until it is full, then the next.",
+            "Uses the first sign-in until it’s full, then the next.",
         ),
         Strategy::Unknown(_) => return None,
     })
@@ -1395,11 +1391,11 @@ pub fn paid_key(value: &PaidKey) -> Option<(&'static str, &'static str)> {
     Some(match value {
         PaidKey::AfterPlans => (
             "Only when no plan can",
-            "A key you pay by use takes a job only when none of your plans can do it.",
+            "Costs money only when none of your plans can do the job.",
         ),
         PaidKey::ByPrice => (
             "Whenever it’s cheaper",
-            "A key you pay by use takes a job when it costs less than your plans, even if a plan could do it.",
+            "Can cost money even when a plan could do the job.",
         ),
         PaidKey::Unknown(_) => return None,
     })
@@ -1648,23 +1644,27 @@ pub fn place_in_order(place: usize) -> String {
 
 /* ----------------------------------------------- the Sign-ins and quota tab */
 
+pub const PLANS_AUTOMATIC: &str = "Automatic work stops at the handle.";
+pub const PLANS_SHORTER: &str =
+    "Shorter limits, such as the five hours, can still run out before that.";
+
 /// The line over the plans. Two tasks stand for all automatic work, by the
 /// names routing serves for them.
-pub fn plans_about(names: &Names) -> String {
+pub fn plans_details(names: &Names) -> Vec<String> {
     use super::tasks::{DELEGATED, LOOKUPS};
     let stops = match (names.task_row(DELEGATED), names.task_row(LOOKUPS)) {
         (Some(_), Some(_)) => format!(
-            "{}, {} and other automatic work stop there.",
+            "{}, {} and other automatic work stop at the handle.",
             names.task(DELEGATED),
             names.task(LOOKUPS)
         ),
-        _ => "Automatic work stops there.".to_owned(),
+        _ => PLANS_AUTOMATIC.to_owned(),
     };
-    format!(
-        "Drag a handle to keep part of a plan’s week for your own chats. {stops} Shorter limits, \
-         such as the five hours, aren’t kept free."
-    )
+    vec![stops, PLANS_SHORTER.into()]
 }
+
+pub const PLANS_ABOUT: &str =
+    "Drag a handle to keep part of the week for your own chats. Shorter limits aren’t kept free.";
 
 pub const USAGE_NOT_KNOWN: &str = "Usage isn’t known";
 
@@ -2964,16 +2964,19 @@ mod tests {
     fn the_line_over_the_plans_uses_the_served_titles() {
         let page = page(SAVED);
         assert_eq!(
-            plans_about(&Names::of(&page)),
-            "Drag a handle to keep part of a plan’s week for your own chats. Delegated work, Quick \
-             lookups and other automatic work stop there. Shorter limits, such as the five hours, \
-             aren’t kept free."
+            plans_details(&Names::of(&page)),
+            [
+                "Delegated work, Quick lookups and other automatic work stop at the handle.",
+                "Shorter limits, such as the five hours, can still run out before that."
+            ]
         );
         let page = built(SAVED, |reply| reply["tasks"] = json!([]));
         assert_eq!(
-            plans_about(&Names::of(&page)),
-            "Drag a handle to keep part of a plan’s week for your own chats. Automatic work stops \
-             there. Shorter limits, such as the five hours, aren’t kept free."
+            plans_details(&Names::of(&page)),
+            [
+                "Automatic work stops at the handle.",
+                "Shorter limits, such as the five hours, can still run out before that."
+            ]
         );
     }
 

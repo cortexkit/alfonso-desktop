@@ -52,7 +52,10 @@ fn on_updates(
     let now = rt.state.model.now;
     let pressed = give(&mut rt, updates(Some(now)));
     rt.update(shell_open);
-    wait_for(&mut rt, |rt| has(rt, facts::THIS_COMPUTER));
+    wait_for(&mut rt, |rt| {
+        shown_page(rt) == Page::Updates
+            && rect_of(rt, &heading_key(pane_id(&rt.state), Part::Catalog)).is_some()
+    });
     (rt, pressed)
 }
 
@@ -641,12 +644,12 @@ fn the_page_says_each_state_in_its_words_and_offers_only_its_actions() {
         "Voice & Media",
         "1.2.0 \u{2192} 1.2.1",
         facts::CATALOG,
-        facts::CATALOG_CAPTION,
         "CTO persona",
         "1.0.0 \u{2192} 1.0.1",
     ] {
         assert!(has(&rt, words), "the page says {words:?}");
     }
+    assert!(!has(&rt, facts::CATALOG_CAPTION));
     assert!(!rt.elements().iter().any(|e| {
         e.text
             .as_deref()
@@ -1452,12 +1455,10 @@ fn each_report_lists_its_parts_in_the_drawn_order_with_only_its_actions() {
         [button(facts::UPDATE_THIS_COMPUTER), review()]
     );
 
-    // Nothing to install: no card, no Up to date and no Update this
-    // computer… under This computer, only the skipped list.
+    // Nothing to install: only the skipped list, not an empty section above it.
     let (rt, _) = on_updates((1280., 800.), sample_updates::skipped);
     let pane = pane_id(&rt.state);
     let order = [
-        facts::THIS_COMPUTER,
         facts::SKIPPED,
         "Automations",
         "No release is available for this computer.",
@@ -1466,6 +1467,7 @@ fn each_report_lists_its_parts_in_the_drawn_order_with_only_its_actions() {
     ]
     .map(|words| page_top(&rt, words));
     assert!(order.is_sorted(), "skipped: {order:?}");
+    assert!(all_in_page(&rt, facts::THIS_COMPUTER).is_empty());
     assert!(rect_of(&rt, &piece_key(pane, Part::Computer, 0)).is_none());
     assert!(all_in_page(&rt, facts::UP_TO_DATE).is_empty());
     assert!(all_in_page(&rt, facts::COMPUTER_CURRENT).is_empty());
@@ -1934,7 +1936,10 @@ fn blocks(rt: &Runtime<App>) -> Vec<(&'static str, [f32; 4])> {
             [first[0], first[1], first[2], last[1] + last[3] - first[1]]
         })
     };
-    let mut found = vec![("This computer", all_in_page(rt, facts::THIS_COMPUTER)[0])];
+    let mut found: Vec<_> = all_in_page(rt, facts::THIS_COMPUTER)
+        .into_iter()
+        .map(|rect| ("This computer", rect))
+        .collect();
     found.extend(card(Part::Computer).map(|r| ("This computer's card", r)));
     let skipped = Part::Skipped.shown(&facts);
     if !skipped.rows.is_empty() {
@@ -2103,13 +2108,13 @@ fn an_incomplete_catalog_check_lists_its_update_then_says_some_went_unchecked() 
     let (mut rt, pressed) = on_updates((1280., 800.), sample_updates::catalog_incomplete);
     for words in [
         facts::CATALOG,
-        facts::CATALOG_CAPTION,
         "CTO persona",
         "1.0.0 \u{2192} 1.0.1",
         facts::UNCHECKED,
     ] {
         assert!(has(&rt, words), "the page says {words:?}");
     }
+    assert!(!has(&rt, facts::CATALOG_CAPTION));
     assert_eq!(
         count(&rt, facts::UP_TO_DATE),
         1,

@@ -59,6 +59,8 @@ use super::{
 };
 
 mod declarations;
+mod decline_once;
+pub use decline_once::DeclineOnce;
 pub mod folder_choice;
 pub(crate) mod grant_frame;
 pub mod media;
@@ -526,6 +528,7 @@ pub struct Card {
     /// and on cards where the filer supplies no wording.
     pub no_answer: Option<String>,
     pub expires_at: Option<i64>,
+    decline_once: Option<decline_once::Offer>,
     /// An urgent request need not have an answer deadline. A permission's
     /// duration is not a deadline either.
     pub high_priority: bool,
@@ -608,6 +611,7 @@ pub struct Card {
     /// [`transient_preview`]. Absent on other cards and once a card has
     /// settled. One this app can't read leaves the card to be declined.
     pub transient_preview: Option<Result<transient_preview::Marker, String>>,
+    preview_wording: PreviewWording,
     /// The button that opens a service's sign-in again because the saved one
     /// lacks a permission (`signIn`). None on other cards, and where this app
     /// can't use what the card gives. A settled card can still have it.
@@ -634,6 +638,23 @@ pub struct Card {
     /// on a card without any, and while this app doesn't offer to sign them.
     /// A card on which they can't be read can only be declined.
     pub lasting: Option<Result<Arc<OnCard>, Unreadable>>,
+}
+
+#[derive(Clone, Default)]
+struct PreviewWording(Option<Arc<Value>>);
+
+impl PartialEq for PreviewWording {
+    fn eq(&self, _: &Self) -> bool {
+        // A translation is not part of an approval. Changing only the words
+        // must not reopen an Allow the computer has already refused here.
+        true
+    }
+}
+
+impl std::fmt::Debug for PreviewWording {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.debug_struct("PreviewWording").finish_non_exhaustive()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -699,6 +720,17 @@ pub const UNSUPPORTED_INPUT: &str =
     "This approval asks for something this app can\u{2019}t provide. You can still decline.";
 
 impl Card {
+    /// The served wording and the module that filed it, for reading notes
+    /// above the temporary preview. The shared reader checks the notes against
+    /// the wording of the whole card before drawing any of them.
+    pub fn preview_wording(&self) -> Option<(&Value, &str)> {
+        let value = self.preview_wording.0.as_deref()?;
+        let module = value["requesterLabel"]
+            .as_str()?
+            .strip_prefix("reserved:")?;
+        Some((value, module))
+    }
+
     /// Whether this card needs a permission review instead of an ordinary
     /// answer, even when its grant could not be verified.
     pub fn is_grant(&self) -> bool {
@@ -1218,6 +1250,7 @@ fn ordinary_card(value: &Value, report_warnings: bool) -> Result<Card, String> {
         default: text(value, "default"),
         no_answer,
         expires_at: value.get("expiresAtMs").and_then(Value::as_i64),
+        decline_once: decline_once::Offer::read(value),
         high_priority: value["urgency"] == "high",
         created_at: value
             .get("createdAtMs")
@@ -1226,6 +1259,13 @@ fn ordinary_card(value: &Value, report_warnings: bool) -> Result<Card, String> {
         facts,
         explanation: author_text(value, "explanation"),
         preview: preview(value),
+        preview_wording: PreviewWording(
+            (value["transientPreview"].is_object()
+                && value["words"]["preview_notes"]
+                    .as_array()
+                    .is_some_and(|notes| !notes.is_empty()))
+            .then(|| Arc::new(value.clone())),
+        ),
         changes: author_text(value, "changes"),
         warnings: value
             .get("warnings")
@@ -1553,6 +1593,7 @@ impl GrantIdentity {
             title: title.into(),
             requester: requester.unwrap_or_default().into(),
             expires_at: review.map(GrantReview::expires_at_ms),
+            decline_once: None,
             created_at: review.map_or(0, GrantReview::issued_at_ms),
             high_priority: review.is_some() && high_priority,
             prompt: String::new(),
@@ -1595,6 +1636,7 @@ impl GrantIdentity {
             // A permission is answered from its own review, never from an
             // opened temporary preview.
             transient_preview: None,
+            preview_wording: PreviewWording::default(),
             sign_in: None,
             access_added: false,
             person_stopped: false,
@@ -1687,7 +1729,13 @@ fn card_record(
             .as_ref()
             .map(|outer| replaced::replaces(outer, &identity.id))
             .unwrap_or_default();
-        let mut card = identity.into_card(frame, outer.is_some_and(|v| v["urgency"] == "high"));
+        let mut card = identity.into_card(
+            frame,
+            outer.as_ref().is_some_and(|v| v["urgency"] == "high"),
+        );
+        if card.grant_review().is_some() {
+            card.decline_once = outer.as_ref().and_then(decline_once::Offer::read);
+        }
         card.replaces = replaces;
         return Ok(card);
     }
@@ -3134,14 +3182,14 @@ impl AnswerRequest {
         card: &Card,
         choice: sandbox_escape::Choice,
         worktrees: bool,
-        may_answer: bool,
+        may_allow: bool,
         now: i64,
         kept: &AnswerRequests,
     ) -> Result<Arc<Self>, String> {
         if card.is_grant() {
             return Err(GRANT_ANSWER.into());
         }
-        if !sandbox_escape::offers(card, choice, may_answer, now) {
+        if !sandbox_escape::offers(card, choice, may_allow, now) {
             return Err("That choice is no longer on the card.".into());
         }
         let preview_card = if card.transient_preview.is_some() {

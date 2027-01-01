@@ -122,7 +122,44 @@
           ],
           "role": "management_surface"
         }
-      ]
+      ],
+      "capabilities": {
+        "provides": [
+          "gmail-addresses/v1"
+        ],
+        "requires": [],
+        "must_never_reach": []
+      }
+    },
+    {
+      "module_id": "basal",
+      "state": "running",
+      "ready": true,
+      "nonce_verified": true,
+      "control_ops": [],
+      "roles": [],
+      "capabilities": {
+        "provides": [
+          "mail-delivery/v1"
+        ],
+        "requires": [],
+        "must_never_reach": []
+      }
+    },
+    {
+      "module_id": "prefrontal",
+      "state": "running",
+      "ready": true,
+      "nonce_verified": true,
+      "control_ops": [],
+      "roles": [],
+      "capabilities": {
+        "provides": [
+          "mail-notices/v1"
+        ],
+        "requires": [],
+        "must_never_reach": []
+      }
     }
   ]
 }

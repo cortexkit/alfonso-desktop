@@ -278,6 +278,7 @@ const UNMANAGED_CHECK: &str = "analytics-runs-unmanaged";
 /// The Runs tab of Analytics pane `pane`: the shared title and tabs, then
 /// this window's list, or why it isn't shown.
 pub(super) fn pane(s: &InWindow, pane: u64, frame: Frame) -> Drawn {
+    let waiting = runs_tab::window(s, s.id()).is_some_and(|runs| runs.waiting().pending());
     let head = col()
         .key("analytics-heading")
         .w_full()
@@ -293,7 +294,9 @@ pub(super) fn pane(s: &InWindow, pane: u64, frame: Frame) -> Drawn {
             .min_h(0.)
             .child(head)
             .child(
-                crate::panes::first_picture::analytics_body(s, pane)
+                (!waiting)
+                    .then(|| crate::panes::first_picture::analytics_body(s, pane))
+                    .flatten()
                     .unwrap_or_else(|| body(s, pane)),
             ),
         count: None,
@@ -324,15 +327,13 @@ pub(super) fn opening_ready(s: &App, window: WindowId) -> bool {
 fn body(s: &InWindow, pane: u64) -> El {
     let window = s.id();
     let blocked = runs_tab::window(s, window).and_then(Window::blocked);
-    let damage = runs_tab::window(s, window)
-        .filter(|runs| runs.shows_computers(&s.data.analytics))
-        .and_then(Window::listing)
-        .and_then(|listing| match listing.failure()? {
-            alfonso_core::wire::runs::v2::Failure::Damaged(damage) => {
-                Some((damage, listing.totals().is_some()))
-            }
-            _ => None,
-        });
+    let waiting = wait(s, window);
+    let damage = drawn_listing(s, window).and_then(|listing| match listing.failure()? {
+        alfonso_core::wire::runs::v2::Failure::Damaged(damage) => {
+            Some((damage, listing.totals().is_some()))
+        }
+        _ => None,
+    });
     if let Some((damage, false)) = damage {
         return crate::ui::sight::scroller(el().w_full().grow(1.).min_h(0.))
             .child(crate::panes::damaged_notice(s, pane, "Runs", damage, false));
@@ -354,7 +355,20 @@ fn body(s: &InWindow, pane: u64) -> El {
         .children(
             damage.map(|(damage, _)| crate::panes::damaged_notice(s, pane, "Runs", damage, true)),
         )
-        .child(list(s, window, pane))
+        .child(list(s, window, pane).opacity(waiting.opacity()))
+}
+
+pub(super) fn wait(s: &App, window: WindowId) -> rules::Waiting {
+    runs_tab::window(s, window).map_or(rules::Waiting::Ready, Window::waiting)
+}
+
+fn drawn_listing(s: &App, window: WindowId) -> Option<&Listing> {
+    let runs = runs_tab::window(s, window)?;
+    if runs.holding_previous() || runs.shows_computers(&s.data.analytics) {
+        runs.drawn_listing()
+    } else {
+        None
+    }
 }
 
 /// The list under the filters, or the line in its place: an entry from
@@ -374,9 +388,7 @@ fn list(s: &App, window: WindowId, pane: u64) -> El {
         };
         return said(s, pane, message);
     }
-    let listing = runs_tab::window(s, window)
-        .filter(|runs| runs.shows_computers(&s.data.analytics))
-        .and_then(Window::listing);
+    let listing = drawn_listing(s, window);
     let Some((listing, totals)) = listing.and_then(|listing| Some((listing, listing.totals()?)))
     else {
         let Some(failed) = listing.and_then(Listing::failure) else {
@@ -425,9 +437,17 @@ fn list(s: &App, window: WindowId, pane: u64) -> El {
                 )
                 .child(try_again(s, window, pane, Size::Compact))
         });
-    let note = runs_tab::window(s, window)
-        .and_then(Window::note)
-        .map(|note| words_in(note, TEXT, p.ink_2).wrap().min_w(0.));
+    let runs = runs_tab::window(s, window);
+    let notes = super::figure_notes(
+        runs.and_then(|runs| runs.computers_line(&s.data.machines()))
+            .into_iter()
+            .chain(listing.coverage().and_then(coverage::credit_line))
+            .map(|note| super::computer_note(note, p))
+            .chain(
+                runs.and_then(Window::drawn_note)
+                    .map(|note| super::figure_note(note, p.ink_3)),
+            ),
+    );
     col()
         .w_full()
         .grow(1.)
@@ -436,32 +456,10 @@ fn list(s: &App, window: WindowId, pane: u64) -> El {
         .px(GUTTER)
         .pb(GUTTER)
         .gap(S12)
-        .children(
-            runs_tab::window(s, window)
-                .and_then(|window| window.computers_line(&s.data.machines()))
-                .map(|note| {
-                    let ink = if note.warning {
-                        p.page_warning
-                    } else {
-                        p.ink_2
-                    };
-                    words_in(&note.words, META, ink)
-                        .min_w(0.)
-                        .wrap()
-                        .role("label")
-                        .label(note.words)
-                }),
-        )
-        .child(summary(s, pane, totals))
         .children(update_failed)
-        .children(note)
+        .child(summary(s, pane, totals))
         .child(table_card(s, window, pane, listing, totals, lay))
-        .children(
-            listing
-                .coverage()
-                .and_then(coverage::credit_line)
-                .map(|line| super::overview::computers(line, p)),
-        )
+        .children(notes)
 }
 
 /// The button below a blocked Explore entry or an empty filtered list.
@@ -481,7 +479,7 @@ fn clear_target(s: &App, window: WindowId) -> Option<Clear> {
     if let Some(blocked) = runs.blocked() {
         return Some(Clear::Blocked(blocked));
     }
-    let listing = runs.listing()?;
+    let listing = runs.drawn_listing()?;
     table::no_matches(listing).then(|| Clear::Empty(listing.visit_number()))
 }
 
@@ -500,7 +498,11 @@ fn clear_filters(s: &App, window: WindowId, pane: u64) -> El {
         let shown = s.data.analytics.tab == rules::Tab::Runs
             && s.shown_panes(window)
                 .contains(&(pane, Component::Analytics));
-        if !shown || target.is_none() || clear_target(s, window) != target {
+        if !shown
+            || wait(s, window).pending()
+            || target.is_none()
+            || clear_target(s, window) != target
+        {
             return;
         }
         runs_tab::edit(s, window, Window::clear_filters);
@@ -627,7 +629,7 @@ fn table_card(
             ROW_MIN,
             move |s: &App, at| {
                 runs_tab::window(s, window)
-                    .and_then(Window::listing)
+                    .and_then(Window::drawn_listing)
                     .and_then(|listing| listing.rows().nth(at))
                     .map_or_else(
                         || format!("analytics-{pane}-run-at-{at}").into(),
@@ -712,7 +714,7 @@ fn execution_row(
     lay: Layout,
     owners: Option<&std::collections::BTreeMap<String, String>>,
 ) -> El {
-    let Some(listing) = runs_tab::window(s, window).and_then(Window::listing) else {
+    let Some(listing) = runs_tab::window(s, window).and_then(Window::drawn_listing) else {
         return el();
     };
     // The list changed between the count and this row's build.

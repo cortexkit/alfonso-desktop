@@ -239,6 +239,7 @@ pub fn route(op: Op) -> Route {
         | Op::CoreSessionList
         | Op::CoreSessionWatch
         | Op::CoreSessionDelete
+        | Op::CoreSessionRename
         | Op::CoreSessionSetModel
         | Op::CoreSessionModelChangeCosts
         | Op::CoreSessionPersonas

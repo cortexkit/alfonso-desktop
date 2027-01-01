@@ -1,25 +1,23 @@
 //! A Fonso's permissions, read from the same inventory as the Permissions
-//! place. The details keep only their search, disclosure and reading position.
+//! place. The details keep only their search and reading position.
 
 use std::cell::Cell;
-use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use alfonso_core::panes::details_dialog::shown_source::ShownSource;
 use alfonso_core::panes::details_dialog::window::{self as rules, Part};
-use alfonso_core::panes::permissions::{self, Row, View, Workers};
+use alfonso_core::panes::permissions::{self, Row, View, Workers, display};
 use rune::{Cursor, El, GrowthSpec, Key, KeyEvent, ScrollSpec, TextEdit, Tx, col, row, text_input};
 
 use super::{BACK, Opened, PAGE, SCROLL, cards, draw, list_key, opened, opened_mut};
 use crate::dialog::one_holder::Held;
 use crate::dialog::permission_review::{self, Inside};
 use crate::icons;
-use crate::panes::permissions::details as place;
+use crate::panes::permissions::{cards as permission_cards, details as place};
 use crate::source::Data;
 use crate::state::{App, InWindow, WindowId};
 use crate::ui::scale::{
-    BODY, CONTROL_LARGE, DETAILS_ROW_GAP, DETAILS_ROW_PAD, RADIUS_CONTROL, S2, S6, S8, S12, S16,
-    S24,
+    BODY, CONTROL_LARGE, DETAILS_ROW_PAD, RADIUS_CONTROL, S6, S8, S12, S16, S24,
 };
 use crate::ui::{self, icon};
 
@@ -31,7 +29,6 @@ const WORKERS: &str = "details-permissions-workers";
 pub(super) struct State {
     workers: Workers,
     search: TextEdit,
-    expanded: BTreeSet<String>,
     scroll: Rc<Cell<f32>>,
     pub(super) visit: usize,
     pub(super) review: Option<(Inside, String)>,
@@ -228,22 +225,15 @@ fn query<'a>(s: &App, shown: &'a Opened) -> &'a str {
 enum Line {
     Text(String),
     Workers(permissions::WorkersSection),
-    Permission(Box<Row>, Group),
+    Permission(Vec<Row>),
     Removal(permissions::Notice),
     Retry,
-}
-
-#[derive(Clone, Copy)]
-struct Group {
-    joined: bool,
-    more: bool,
-    repeats_scope: bool,
 }
 
 impl Line {
     fn key(&self, at: usize) -> String {
         match self {
-            Self::Permission(item, ..) => row_key(item),
+            Self::Permission(items) => row_key(&items[0]),
             Self::Workers(_) => WORKERS.to_owned(),
             Self::Retry => RETRY.to_owned(),
             _ => format!("details-permissions-line-{at}"),
@@ -264,13 +254,7 @@ fn row_key(row: &Row) -> String {
 
 fn lines(s: &App, opened: &Opened, name: &str, window: WindowId) -> Vec<Line> {
     let query = query(s, opened);
-    let view = place::view(
-        s,
-        window,
-        opened.agent(),
-        opened.window.permissions.workers,
-        query,
-    );
+    let view = place::view(s, window, opened.agent(), opened.window.permissions.workers);
     let mut list = match view {
         View::Reading => return vec![Line::Text(permissions::READING.into())],
         View::Failed(words) => return vec![Line::Text(words), Line::Retry],
@@ -282,26 +266,19 @@ fn lines(s: &App, opened: &Opened, name: &str, window: WindowId) -> Vec<Line> {
         .chain(list.missing.drain(..))
         .map(Line::Text)
         .collect();
+    let query = display::Query::new(query);
     let groups = |groups: Vec<permissions::HolderGroup>, lines: &mut Vec<Line>| {
         for group in groups {
-            let mut rows = group.rows.into_iter().peekable();
-            let mut joined = false;
-            let mut first_scope = String::new();
-            while let Some(row) = rows.next() {
-                let more = rows.peek().is_some_and(|next| next.continues(&row));
-                if !joined && more {
-                    first_scope.clone_from(&row.scope);
+            let cards = display::groups(&group.rows)
+                .map(|card| (card.len(), query.finds_card(card)))
+                .collect::<Vec<_>>();
+            let mut rows = group.rows.into_iter();
+            for (len, visible) in cards {
+                if visible {
+                    lines.push(Line::Permission(rows.by_ref().take(len).collect()));
+                } else {
+                    rows.by_ref().take(len).for_each(drop);
                 }
-                let repeats_scope = joined && row.repeats_scope_of(&first_scope);
-                lines.push(Line::Permission(
-                    Box::new(row),
-                    Group {
-                        joined,
-                        more,
-                        repeats_scope,
-                    },
-                ));
-                joined = more;
             }
             lines.extend(group.notices.into_iter().map(Line::Removal));
         }
@@ -314,7 +291,7 @@ fn lines(s: &App, opened: &Opened, name: &str, window: WindowId) -> Vec<Line> {
     }
     if list.empty.is_some() {
         lines.push(Line::Text(format!("{name} has no permissions yet.")));
-    } else if !query.is_empty()
+    } else if query.active()
         && !list.catalog_incomplete
         && !lines
             .iter()
@@ -334,204 +311,48 @@ fn lines(s: &App, opened: &Opened, name: &str, window: WindowId) -> Vec<Line> {
 
 fn permission(
     s: &InWindow,
-    item: &Row,
-    group: Group,
-    open: bool,
-    pressed: Pressed,
+    items: &[Row],
+    query: &display::Query,
+    width: f32,
+    pressed: &Pressed,
     tab: i32,
 ) -> El {
-    use permissions::everywhere::Standing;
-    let p = &s.palette;
-    let key = row_key(item);
-    let title = &item.subject;
-    let mut state = Vec::new();
-    let standing = match &item.standing {
-        Some(Standing::No) => Some(permissions::everywhere::NOT_ALLOWED),
-        Some(Standing::NoLocked) => Some(permissions::everywhere::NOT_ALLOWED_LOCKED),
-        Some(
-            Standing::NoThere { line }
-            | Standing::Stopped { line, .. }
-            | Standing::Waiting { line, .. },
-        ) => Some(line.as_str()),
-        None => item.refusal,
-    };
-    for words in [
-        standing,
-        item.danger,
-        item.status.as_deref(),
-        place::unavailable(s, item),
-    ]
-    .into_iter()
-    .flatten()
-    {
-        if words != title && !state.contains(&words) {
-            state.push(words);
-        }
-    }
-    let Group {
-        joined,
-        more,
-        repeats_scope,
-    } = group;
-    let summary = if repeats_scope {
-        ""
-    } else {
-        [
-            &*item.scope,
-            item.installed_module.as_deref().unwrap_or(""),
-            &item.detail,
-        ]
-        .into_iter()
-        .find(|words| !words.is_empty() && *words != title)
-        .unwrap_or_default()
-    };
-    let line = std::iter::once(summary)
-        .filter(|words| !words.is_empty())
-        .chain(state.iter().copied())
-        .collect::<Vec<_>>()
-        .join(" · ");
-    let spoken = [title.as_str(), line.as_str()]
-        .into_iter()
-        .filter(|words| !words.is_empty())
-        .collect::<Vec<_>>()
-        .join(". ");
-    let disclose = key.clone();
-    let heading = ui::pressable(
-        row()
-            .key(format!("{key}-show"))
-            .role("button")
-            .label(spoken)
-            .expanded(open)
-            .focusable(true)
-            .tab_index(tab)
-            .keyboard_focus_only()
-            .cursor(Cursor::Pointer)
-            .grow(1.)
-            .min_w(0.)
-            .shrink()
-            .gap(DETAILS_ROW_GAP)
-            .center_y()
-            .child(if joined {
-                rune::el().w(cards::ART).shrink_by(0.).a11y_hidden()
-            } else {
-                cards::picture(s, place::mark(s, item, S16))
-            })
-            .child(
-                col()
-                    .grow(1.)
-                    .min_w(0.)
-                    .shrink()
-                    .gap(S2)
-                    .a11y_hidden()
-                    .child(cards::title(s, title.clone()))
-                    .children((!line.is_empty()).then(|| {
-                        rune::text(line)
-                            .font(crate::ui::scale::TEXT)
-                            .color(p.ink_3)
-                            .min_w(0.)
-                            .shrink()
-                            .truncate()
-                    })),
-            )
-            .child(
-                icon(
-                    if open {
-                        &icons::CHEVRON_DOWN
-                    } else {
-                        &icons::CHEVRON_RIGHT
-                    },
-                    S12,
-                    p.ink_3,
-                )
-                .a11y_hidden(),
-            ),
-        move |s, tx| {
-            if let Some(opened) = opened_mut(s, tx.window_key()) {
-                let expanded = &mut opened.window.permissions.expanded;
-                if !expanded.remove(&disclose) {
-                    expanded.insert(disclose.clone());
-                }
-            }
-            tx.instant();
-        },
-    );
-    let mut detail = Vec::new();
-    let shared = match &item.shared {
-        Some(permissions::SharedRow::Card(card)) => Some(card),
-        _ => None,
-    };
-    for words in [
-        Some(item.detail.as_str()),
-        item.unchecked.as_deref(),
-        item.only.as_deref(),
-        item.problem.as_deref(),
-        shared.map(|card| card.summary.as_str()),
-        shared.and_then(|card| card.note),
-        shared.and_then(|card| card.message),
-        shared
-            .filter(|card| card.incomplete)
-            .map(|_| permissions::INCOMPLETE),
-    ]
-    .into_iter()
-    .flatten()
-    {
-        if !words.is_empty()
-            && words != title
-            && words != summary
-            && !state.contains(&words)
-            && !detail.contains(&words)
+    let head = &items[0];
+    let mut parts = items.iter().enumerate().map(|(offset, item)| {
+        let key = row_key(item);
+        let extras = if offset == 0 { items.len() - 1 } else { 0 };
+        let mut line = item.presentation((offset > 0).then_some(head));
+        if let Some(words) = place::unavailable(s, item)
+            .filter(|words| !line.notes.iter().any(|note| note.words == *words))
         {
-            detail.push(words);
+            line.notes.push(display::Note {
+                words: words.into(),
+                warning: true,
+            });
         }
-    }
-    let rounded = crate::ui::scale::RADIUS_PANEL;
-    let base = if joined || more {
-        col()
-            .w_full()
-            .min_w(0.)
-            .shrink_by(0.)
-            .fill(p.sheet)
-            .corners([
-                if joined { 0. } else { rounded },
-                if joined { 0. } else { rounded },
-                if more { 0. } else { rounded },
-                if more { 0. } else { rounded },
-            ])
-            .border_sides(
-                [
-                    if joined { 0. } else { 1. },
-                    1.,
-                    if more { 0. } else { 1. },
-                    1.,
-                ],
-                p.rule,
-            )
-            .border_layout()
-    } else {
-        cards::card(s)
-    };
-    base.children(joined.then(|| cards::line(s)))
-        .child(
-            row()
-                .w_full()
-                .min_w(0.)
-                .px(S16)
-                .py(DETAILS_ROW_PAD)
-                .gap(S12)
-                .center_y()
-                .child(heading)
-                .children(place::revoke(s, item, pressed, tab)),
-        )
-        .children(open.then(|| {
-            col()
-                .w_full()
-                .min_w(0.)
-                .gap(S6)
-                .px(S16)
-                .pb(S12)
-                .children(detail.into_iter().map(|words| cards::under(s, words)))
-                .children(place::computers(s, item))
-        }))
+        let mut pressed = pressed.clone();
+        pressed.key = format!("{key}-revoke");
+        let control = place::revoke(s, item, &line, extras, pressed, tab);
+        permission_cards::Part {
+            key: format!("{key}-line"),
+            line,
+            control,
+            help: None,
+            copy: item.copy_details(s.zone()),
+            reached: false,
+            focusable: true,
+        }
+    });
+    let first = parts.next().expect("a card has a head");
+    permission_cards::draw(
+        &s.palette,
+        format!("{}-group", first.key),
+        place::mark(s, head, S16),
+        width,
+        query,
+        first,
+        parts.collect(),
+    )
 }
 
 fn controls(s: &App, opened: &Opened, window: WindowId) -> Vec<(String, Option<String>)> {
@@ -545,10 +366,15 @@ fn controls(s: &App, opened: &Opened, window: WindowId) -> Vec<(String, Option<S
     {
         let key = line.key(at);
         match line {
-            Line::Permission(item, ..) => {
-                keys.push((format!("{key}-show"), Some(key.clone())));
-                if place::revokes(s, &item) {
-                    keys.push((format!("{key}-revoke"), Some(key)));
+            Line::Permission(items) => {
+                for item in items {
+                    let line = row_key(&item);
+                    let focus = if place::revokes(s, &item) {
+                        "revoke"
+                    } else {
+                        "line"
+                    };
+                    keys.push((format!("{line}-{focus}"), Some(key.clone())));
                 }
             }
             Line::Workers(_) | Line::Retry => keys.push((key.clone(), Some(key))),
@@ -604,22 +430,22 @@ pub(super) fn scene(s: &mut App, revoke: bool) {
     let Some(shown) = opened(s, window) else {
         return;
     };
-    let View::List(list) = place::view(s, window, shown.agent(), Workers::default(), "") else {
+    if !revoke {
+        return;
+    }
+    let View::List(list) = place::view(s, window, shown.agent(), Workers::default()) else {
         return;
     };
     let item = list
         .given
         .iter()
         .flat_map(|group| &group.rows)
-        .find(|row| row.id.id == if revoke { "bot-orchard" } else { "draft-mail" });
+        .find(|row| row.id.id == "bot-orchard");
     let Some(item) = item else {
         return;
     };
     let key = row_key(item);
-    if revoke {
-        let Some(control) = &item.revoke else {
-            return;
-        };
+    if let Some(control) = &item.revoke {
         let pressed = Pressed::new(s, shown, format!("{key}-revoke"));
         // A linked permission opens a review without sending. The sample
         // has no connection and its input gate refuses every write.
@@ -632,17 +458,15 @@ pub(super) fn scene(s: &mut App, revoke: bool) {
                 &mut Tx::default(),
             );
         }
-    } else if let Some(shown) = opened_mut(s, window) {
-        shown.window.permissions.expanded.insert(key);
     }
 }
 
-pub(super) fn content(s: &InWindow, shown: &Opened, name: &str, tab: i32) -> El {
+pub(super) fn content(s: &InWindow, shown: &Opened, name: &str, width: f32, tab: i32) -> El {
     let lines = Rc::new(lines(s, shown, name, s.id()));
     let keys = lines.clone();
     let window = s.id();
     let pressed = Pressed::new(s, shown, String::new());
-    let expanded = shown.window.permissions.expanded.clone();
+    let query = display::Query::new(query(s, shown));
     let scroll = shown.window.permissions.scroll.clone();
     let top = scroll.get();
     let list = col()
@@ -656,31 +480,18 @@ pub(super) fn content(s: &InWindow, shown: &Opened, name: &str, tab: i32) -> El 
             move |s: &App, at| {
                 let s = InWindow::new(s, window);
                 let line = &lines[at];
-                let key = line.key(at);
-                let mut pressed = pressed.clone();
-                pressed.key = format!("{key}-revoke");
                 let item = match line {
                     Line::Text(words) => cards::under(&s, words.clone()),
                     Line::Removal(notice) => place::notice(&s, notice),
-                    Line::Permission(item, group) => {
-                        permission(&s, item, *group, expanded.contains(&key), pressed, tab)
+                    Line::Permission(items) => {
+                        permission(&s, items, &query, width - 2. * S24, &pressed, tab)
                     }
                     Line::Workers(workers) => worker_control(&s, workers, tab),
                     Line::Retry => {
                         draw::quiet(&s, RETRY, "Try again", s.palette.ink_2, true, tab, retry)
                     }
                 };
-                col()
-                    .w_full()
-                    .min_w(0.)
-                    .pb(
-                        if matches!(line, Line::Permission(_, Group { more: true, .. })) {
-                            0.
-                        } else {
-                            S8
-                        },
-                    )
-                    .child(item)
+                col().w_full().min_w(0.).pb(S8).child(item)
             },
         );
     col()

@@ -6,6 +6,7 @@ use std::sync::{
     Arc, Mutex, Weak,
     atomic::{AtomicU64, Ordering},
 };
+use std::time::Instant;
 
 use chrono::TimeZone;
 
@@ -127,11 +128,40 @@ pub struct Intent {
     operation: Operation,
 }
 
+/// A proved decline, expressed as the operation the grant driver consumes.
+pub(crate) struct PermissionDecline<'a>(&'a Operation);
+
+impl PermissionDecline<'_> {
+    pub(crate) fn operation(&self) -> &Operation {
+        self.0
+    }
+}
+
 impl Intent {
     /// Authorize this operation with the owning window's gate on a real press,
     /// then give the same intent and gate to [`Rules::start`].
     pub fn operation(&self) -> &Operation {
         &self.operation
+    }
+
+    /// Keep the grant driver's existing one-use authorization. The proof can
+    /// authorize only this intent's decline, never its Allow.
+    pub fn authorize_decline_once(
+        &self,
+        card: &crate::wire::consent::Card,
+        decline: &crate::wire::consent::DeclineOnce,
+        card_now: i64,
+        gate: &mut crate::gate::Gate,
+        now: Instant,
+    ) -> Result<(), crate::gate::Refusal> {
+        if self.choice.decision() != Decision::Decline
+            || self.facts.key.id != card.id
+            || self.facts.round() != card.round
+            || !decline.names(card, "decline", card_now)
+        {
+            return Err(crate::gate::Refusal::NotAuthorized);
+        }
+        gate.authorize_permission_decline(PermissionDecline(&self.operation), now)
     }
 
     /// The Allow facts this operation binds, for the whole card; none for

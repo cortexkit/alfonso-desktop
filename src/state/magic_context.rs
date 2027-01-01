@@ -428,7 +428,9 @@ pub(crate) enum Line {
     Memory(String, usize, u64),
     /// While the kind's first page is on its way.
     Reading(String),
-    More(String, KindCount),
+    /// Room kept for a category that did not have to be read before the first view.
+    Room(String, u64),
+    More(String, KindCount, bool),
 }
 
 impl Line {
@@ -437,7 +439,8 @@ impl Line {
             Self::Category(category, _)
             | Self::Memory(category, _, _)
             | Self::Reading(category)
-            | Self::More(category, _) => category,
+            | Self::Room(category, _)
+            | Self::More(category, _, _) => category,
         }
     }
 }
@@ -737,7 +740,13 @@ impl<'a> Seen<'a> {
     }
 
     pub fn categories(&self) -> impl Iterator<Item = (&'a str, u64)> + use<'a> {
-        let key = self.view.memories.key();
+        self.memory_categories(self.view.memories.key())
+    }
+
+    pub fn memory_categories<'k>(
+        &self,
+        key: &'k alfonso_core::magic_context::memories::PageKey,
+    ) -> impl Iterator<Item = (&'a str, u64)> + use<'a, 'k> {
         self.stats()
             .into_iter()
             .flat_map(|stats| &stats.by_category)
@@ -771,17 +780,23 @@ impl<'a> Seen<'a> {
             if self.view.closed.contains(category) {
                 continue;
             }
+            let room = self.view.memory_rooms.get(category).copied().unwrap_or(0);
             match rows {
                 Some(rows) => lines.extend(
                     rows.iter()
                         .enumerate()
                         .map(|(at, row)| Line::Memory(category.to_owned(), at, row.id)),
                 ),
-                None if !failed => lines.push(Line::Reading(category.to_owned())),
+                None if !failed && room == 0 => lines.push(Line::Reading(category.to_owned())),
                 None => {}
             }
+            let room = room.saturating_sub(rows.map_or(0, |rows| rows.len() as u64));
             if more {
-                lines.push(Line::More(category.to_owned(), count));
+                lines.push(Line::More(category.to_owned(), count, room != 0));
+            }
+            let room = room.saturating_sub(u64::from(more));
+            if room != 0 {
+                lines.push(Line::Room(category.to_owned(), room));
             }
         }
         lines

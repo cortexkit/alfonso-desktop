@@ -83,13 +83,13 @@ fn served(work: &[Work]) -> Report {
 }
 
 fn hold(held: &mut Analytics, key: ReportKey, report: Report, by_day: Option<ByDay>) {
-    held.reports.by.entry(key).or_default().answer = Some(Answer {
+    held.reports.by.entry(key).or_default().answer = Some(Arc::new(Answer {
         bytes: 0,
         result: Ok(report),
         coverage: None,
         by_day,
         alone: false,
-    });
+    }));
 }
 
 /// The Overview by model over `span`, comparing with the period before.
@@ -500,9 +500,14 @@ fn this_computers_figures_stand_in_while_the_others_cannot_be_listed() {
     // Figures of every computer aren't given up for this one's.
     let later = begin(&mut held, clock + 2 * REREAD);
     assert!(held.apply_report_at(&later, Err(unlisted()), 8, at, "UTC"));
-    let said = says(&held).unwrap();
-    assert!(said.starts_with("Showing the last read. The latest failed: "));
-    assert!(said.ends_with(partial), "{said}");
+    let view = explore(&held, &Names::default(), &Default::default(), false);
+    assert!(view.table.is_ok());
+    assert!(
+        view.stale
+            .unwrap()
+            .starts_with("Showing the last read. The latest failed: ")
+    );
+    assert_eq!(view.computers.unwrap().words, partial);
 }
 
 #[test]

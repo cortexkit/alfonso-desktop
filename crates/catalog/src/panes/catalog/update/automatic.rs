@@ -7,19 +7,15 @@ use crate::wire::projects::automatic::{Answer, Eligibility};
 use crate::wire::projects::kinds::Installed;
 
 pub const TITLE: &str = "Automatic package updates";
-pub const SCOPE: &str = "Applies to all computers. Updates can install 24 hours after publication.";
-pub const ACCESS: &str = "CortexKit updates can add access. Other publishers’ updates need prior approval and can’t add access.";
+pub const ABOUT: &str = "About automatic package updates";
+pub const SUMMARY: &str = "On all your computers, a day after an update comes out.";
+pub const DETAILS: &[&str] = &[
+    "Updates from CortexKit install by themselves, also when they can do more than before.",
+    "Updates from other publishers install only if you’ve already allowed that version on the computer, and never when they can do more.",
+    "New major versions, choices, new sign-ins and removals always wait for you.",
+];
 pub const UNAVAILABLE: &str = "Couldn’t check this setting. Refresh Updates to try again.";
-pub const CHANGED: &str =
-    "The setting changed on another device. Check the current setting before changing it again.";
-
-pub fn explanation(on: bool) -> &'static str {
-    if on {
-        "Major versions, choices, new connections and removals still need review."
-    } else {
-        "Turning this on or off asks you to verify it\u{2019}s you."
-    }
-}
+pub const CHANGED: &str = "Changed on another device. Check it before you change it again.";
 
 /// No receipt is used as the current switch value. A replay, for example,
 /// can report an earlier successful change after someone switched it back.

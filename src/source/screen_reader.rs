@@ -132,7 +132,11 @@ const CONTROLS: &[&str] = &[
     "review-setup-begin",
     "review-setup-confirm",
     "save-key-cost",
+    crate::module_health::machine::START,
+    crate::module_health::machine::CONTINUE,
+    crate::module_health::machine::NO_KEY,
 ];
+
 /// The first of the keys of a check's timers in its window. Each check has
 /// its own pair, so a timer left from an ended check can neither replace
 /// nor cancel the timers of the check after it.
@@ -550,6 +554,17 @@ fn epoch(s: &App) -> Option<u64> {
         .filter(|e| *e != 0 && *e == active)
 }
 
+fn operation_epoch(s: &App, operation: &Operation) -> Option<u64> {
+    if matches!(
+        operation.kind,
+        super::machine::REPLACE | super::machine::ANSWER
+    ) {
+        s.data.machine.scope_for(operation)?.status_epoch()
+    } else {
+        epoch(s)
+    }
+}
+
 /// Hands the window the answer, or ends the wait without one, then raises
 /// the flag that has a window other than the one pressed pass the wake on.
 fn deliver(send: oneshot::Sender<Answer>, delivered: &AtomicBool, answer: Option<Answer>) {
@@ -561,6 +576,7 @@ fn deliver(send: oneshot::Sender<Answer>, delivered: &AtomicBool, answer: Option
 
 fn ask(
     s: &mut App,
+    operation: &Operation,
     summary: String,
     send: oneshot::Sender<Answer>,
     delivered: Arc<AtomicBool>,
@@ -581,13 +597,30 @@ fn ask(
         });
     }
     let live = s.live.as_ref()?;
-    let consumer = live.consumer.get()?.clone();
+    let machine = s.data.machine.scope_for(operation);
+    let ordinary = if matches!(
+        operation.kind,
+        super::machine::REPLACE | super::machine::ANSWER
+    ) {
+        None
+    } else {
+        Some(live.consumer.get()?.clone())
+    };
     let wake = live.out.waker.clone();
     let task = live.runtime.spawn(async move {
-        let reply = consumer.app_confirm_screen_reader(&summary, REUSE).await;
+        let reply = if let Some(machine) = machine {
+            machine.confirm(&summary, REUSE).await
+        } else if let Some(consumer) = ordinary {
+            consumer
+                .app_confirm_screen_reader(&summary, REUSE)
+                .await
+                .ok()
+        } else {
+            None
+        };
         // When the answer arrived, on the gate's clock, so an answer the
         // window takes late gets no fresh time to be used in.
-        let answer = reply.ok().map(|outcome| Answer {
+        let answer = reply.map(|outcome| Answer {
             outcome,
             at: Instant::now(),
         });
@@ -644,7 +677,7 @@ fn validity(s: &App, pending: &Pending, now: Instant) -> Validity {
     };
     if pending.stale
         || owner.gate.looks_only()
-        || epoch(s) != Some(pending.epoch)
+        || operation_epoch(s, &pending.operation) != Some(pending.epoch)
         || owner.departures != pending.departures
         || Shown::version(&owner.menu) != pending.menu
         || s.view_of(pending.window).id != pending.view
@@ -840,9 +873,9 @@ fn open(
     let summary = summary.split_whitespace().collect::<Vec<_>>().join(" ");
     let (send, answer) = oneshot::channel();
     let delivered = Arc::new(AtomicBool::new(false));
-    let Some((epoch, prompt)) = epoch(s)
+    let Some((epoch, prompt)) = operation_epoch(s, &operation)
         .filter(|_| (1..=200).contains(&summary.chars().count()))
-        .and_then(|epoch| ask(s, summary, send, delivered.clone()).map(|p| (epoch, p)))
+        .and_then(|epoch| ask(s, &operation, summary, send, delivered.clone()).map(|p| (epoch, p)))
     else {
         speak(s, tx, UNAVAILABLE);
         if let Continuation::Grant(grant) = commit {
@@ -934,7 +967,7 @@ fn admit_and_continue(
                 commit(s, tx, token);
             }
         }
-        Continuation::Grant(grant) => admit_grant(s, window, operation, press, grant),
+        Continuation::Grant(grant) => admit_grant(s, window, operation, press, grant, None),
         Continuation::GrantSetup(setup) => setup.admit(s, window, operation, press),
     }
     if press == Press::Assistive && s.windows.has(window) {
@@ -1092,6 +1125,28 @@ pub(crate) fn perform_grant(s: &mut App, tx: &mut Tx, press: Press, grant: Grant
     );
 }
 
+pub(crate) fn perform_grant_decline_once(
+    s: &mut App,
+    tx: &mut Tx,
+    grant: GrantPress,
+    decline: &alfonso_core::wire::consent::DeclineOnce,
+) {
+    let window = s.windows.id_of(tx.window_key());
+    let now = gate::now(s);
+    if counts(s, tx, window, Press::Assistive, now)
+        && let Some(operation) = grant::operation(s, window, &grant)
+    {
+        admit_grant(
+            s,
+            window,
+            &operation,
+            Press::Assistive,
+            grant,
+            Some(decline),
+        );
+    }
+}
+
 /// A checked registration press leaves the gate spend with the shared
 /// registration rules. It never uses the permission answer's continuation.
 pub(crate) fn perform_grant_setup(s: &mut App, tx: &mut Tx, press: Press, setup: GrantControl) {
@@ -1120,6 +1175,7 @@ fn admit_grant(
     operation: &Operation,
     press: Press,
     grant: GrantPress,
+    decline: Option<&alfonso_core::wire::consent::DeclineOnce>,
 ) {
     if !grant::ready(s, window, &grant, operation) {
         return;
@@ -1128,9 +1184,16 @@ fn admit_grant(
     let now = gate::now(s);
     // The operation itself doesn't say which answer it is.
     let unread = grant::allows(s, window, &grant) && sight::unread(s, window);
-    let gate = &mut s.windows.get_mut(window).gate;
-    gate.set_unread(unread);
-    if let Err(refusal) = gate.authorize(operation.clone(), press, now) {
+    s.windows.get_mut(window).gate.set_unread(unread);
+    let authorized = match decline {
+        Some(decline) => grant::authorize_decline_once(s, window, &grant, decline, now),
+        None => s
+            .windows
+            .get_mut(window)
+            .gate
+            .authorize(operation.clone(), press, now),
+    };
+    if let Err(refusal) = authorized {
         alfonso_core::log_line!("gate: the press on {GRANT_ANSWER} did nothing: {refusal:?}");
         return;
     }
@@ -1324,14 +1387,6 @@ impl Missed {
 /// can miss an announcement made while the password prompt still has focus.
 fn finish(s: &mut App, tx: &mut Tx, pending: &Pending, missed: Missed) -> bool {
     stop_timers(tx, pending.serial);
-    if let Continuation::CardAnswer(opening, _) = &pending.commit {
-        crate::panes::ask_dialog::return_focus::check_refused(
-            s,
-            pending.window,
-            *opening,
-            missed.words(),
-        );
-    }
     if missed.can_speak(s, pending.window) {
         missed.speak(s, tx);
     } else {

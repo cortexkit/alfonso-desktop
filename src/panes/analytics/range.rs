@@ -124,14 +124,52 @@ pub(super) fn button(s: &InWindow, pane: u64, note: Option<&str>) -> El {
 /// length. The three wrap as one when the tabs' line has no room for them.
 pub(super) fn controls(s: &InWindow, pane: u64, note: Option<&str>) -> El {
     let left = rules::Step::LEFT;
+    let waiting = if s.data.analytics.tab == alfonso_core::analytics::Tab::Runs {
+        super::runs::wait(s, s.id())
+    } else {
+        s.data.analytics.waiting()
+    };
+    let reading = waiting == alfonso_core::analytics::Waiting::Reading && reading_room(pane);
     row()
         .center_y()
         .gap(S8)
         .min_w(0.)
         .shrink()
+        .children(reading.then(|| {
+            row()
+                .absolute(-READING_ROOM, 0.)
+                .w(READING_ROOM - S8)
+                .h(BUTTON_H)
+                .justify_end()
+                .center_y()
+                .child(
+                    rune::text("Reading…")
+                        .font(crate::ui::scale::META)
+                        .color(s.palette.ink_3)
+                        .nowrap()
+                        .role("status"),
+                )
+        }))
         .child(step_button(s, pane, left))
         .child(button(s, pane, note))
         .child(step_button(s, pane, left.other()))
+}
+
+const READING_ROOM: f32 = 58.;
+
+fn reading_room(pane: u64) -> bool {
+    let drawn = |key: String| rune::memo::layout_with(&key, |rect| rect);
+    let Some(([arrow_x, top, _, h], [left, ..])) =
+        drawn(step_key(pane, rules::Step::LEFT)).zip(drawn(super::tab_row_key(pane)))
+    else {
+        return false;
+    };
+    // The date controls can wrap under the tabs. Use only the gap on the
+    // arrow's own line so the label never covers a tab or squeezes the date.
+    let occupied = drawn(super::tab_list_key(pane))
+        .filter(|[_, y, _, height]| *y < top + h && *y + height > top)
+        .map_or(left, |[x, _, width, _]| x + width);
+    arrow_x - occupied >= READING_ROOM
 }
 
 fn step_key(pane: u64, step: rules::Step) -> String {

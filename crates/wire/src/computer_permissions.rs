@@ -351,7 +351,8 @@ impl Row {
 /// What came of the presses since the last check.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Presses {
-    /// The rows whose program turned out not to be the verified one.
+    /// Rows whose program turned out not to be the verified one. It counts for
+    /// every row of the same program.
     pub unverified: Vec<VerifiedRow>,
     /// The row whose press last did nothing.
     pub failed: Option<VerifiedRow>,
@@ -396,6 +397,14 @@ pub fn rows(reading: &Reading, presses: &Presses, version: (i64, i64)) -> Vec<Ro
         .collect()
 }
 
+/// The same under an ability whose app can't be offered for its list. Without
+/// it the row would send the person to add an app that nobody can hand them.
+pub const UNVERIFIED: &str = concat!(
+    "CortexKit couldn\u{2019}t verify ",
+    crate::module_name!(CEREBELLUM),
+    " on this Mac. Run the check on the CortexKit page."
+);
+
 /// Why some rows have no state or no button: Subconscious couldn't verify the
 /// installed program. Said once above the rows, since they are all one
 /// program's.
@@ -406,16 +415,12 @@ pub fn unverified(rows: &[Row]) -> Option<&'static str> {
             .any(|line| line.state == state)
     };
     if any(State::CantBeSetUp) {
-        Some(concat!(
-            "CortexKit couldn\u{2019}t verify ",
-            crate::module_name!(CEREBELLUM),
-            " on this Mac. Run the check on the CortexKit page."
-        ))
+        Some(UNVERIFIED)
     } else if any(State::CantBeChecked) {
         Some(concat!(
             "CortexKit couldn\u{2019}t verify ",
             crate::module_name!(CEREBELLUM),
-            " on this Mac. That\u{2019}s normal for a development build."
+            " on this Mac, so it can\u{2019}t say what macOS allows."
         ))
     } else {
         None
@@ -443,7 +448,8 @@ fn row(feature: Feature, reading: &Reading, presses: &Presses, version: (i64, i6
         {
             continue;
         }
-        let verified = VerifiedRow::of(module, row).filter(|row| !presses.unverified.contains(row));
+        let verified = VerifiedRow::of(module, row)
+            .filter(|row| !presses.unverified.iter().any(|gone| gone.same_file(row)));
         let asked = verified.as_ref().and_then(|row| {
             presses
                 .requested

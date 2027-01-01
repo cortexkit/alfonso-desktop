@@ -11,9 +11,15 @@ pub use crate::wire::backup::setup::{
 };
 
 pub const INTRO: [&str; 2] = [
-    "Your Fonsos with their chats, memories and boards, your settings, and your saved sign-ins and keys. Of a project’s files, only those you list in its .engram file.",
+    "Your Fonsos, chats, memories, settings and saved keys, all encrypted.",
+    "Project files come along only if you list them.",
+];
+pub const INTRO_DETAILS: [&str; 2] = [
+    "Of a project’s files, only those you list in its .engram file.",
     "Everything is encrypted before it leaves this computer. Only your own computers and your recovery key can open it.",
 ];
+pub const ENROLLMENT_DETAILS: &str = "Cloud backup is by invitation for now.";
+pub const NEEDS_ACCOUNT: &str = "Sign in to see whether your account is invited to cloud backup.";
 pub const STORAGE_LIMIT: &str = "Storage limit";
 pub const AT_LIMIT: &str = "At the limit, new backups stop and nothing is deleted.";
 pub const BACKUP_OFF: &str = "Backup is off";
@@ -193,6 +199,8 @@ pub struct Card {
 /// What this app remembers of a computer's setup beside what engram last said.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Known<'a> {
+    /// Only the local card can compare the vault's key to the backup account's.
+    pub local_key: super::recovery::LocalKey,
     /// The person was asked to confirm the attempt that runs.
     pub asked_person: bool,
     /// The computers whose history didn't fit this one's, by id, the one
@@ -272,7 +280,7 @@ pub fn enrollment(setup: &Setup, has_backups: bool) -> Option<Card> {
     let (title, line, buttons): (_, _, &[_]) = if setup.state == State::NeedsAccount {
         (
             "Cloud backup needs a CortexKit account",
-            "Sign in on this computer first. Cloud backup is by invitation for now; after you sign in, you see here whether your account has one.",
+            NEEDS_ACCOUNT,
             &[Button::SignIn],
         )
     } else if setup.invitation == Invitation::NotInvited {
@@ -300,7 +308,10 @@ pub fn card(
     now: i64,
     zone: Zone,
 ) -> Option<Card> {
+    use super::recovery::LocalKey;
     use Button as B;
+    let can_read_everything =
+        !here || matches!(known.local_key, LocalKey::NoAccountKey | LocalKey::Matches);
     let first = setup.first_computer.as_ref();
     let first_name = first.and_then(|first| named(first.name.as_deref()));
     let waiting_name = named(setup.waiting_for.as_deref()).or(first_name);
@@ -453,7 +464,15 @@ pub fn card(
                 let case = Case::of(computers, helper(setup, known));
                 (
                     Body::Approval(approval(
-                        setup, computers, first_name, here, name, case, now, zone,
+                        setup,
+                        computers,
+                        first_name,
+                        here,
+                        name,
+                        case,
+                        now,
+                        zone,
+                        can_read_everything,
                     )),
                     case.buttons(here),
                 )
@@ -487,7 +506,16 @@ pub fn card(
                     let case = Case::of(computers, helper(setup, known));
                     (
                         Body::Approval(comes_back(
-                            cause, setup, computers, first_name, here, name, case, now, zone,
+                            cause,
+                            setup,
+                            computers,
+                            first_name,
+                            here,
+                            name,
+                            case,
+                            now,
+                            zone,
+                            can_read_everything,
                         )),
                         case.buttons_back(here),
                     )
@@ -875,14 +903,26 @@ fn comes_back(
     case: Case,
     now: i64,
     zone: Zone,
+    can_read_everything: bool,
 ) -> Approval {
-    let mut said = approval(setup, computers, first_name, here, name, case, now, zone);
+    let mut said = approval(
+        setup,
+        computers,
+        first_name,
+        here,
+        name,
+        case,
+        now,
+        zone,
+        can_read_everything,
+    );
     let (who, location) = place(here, name);
     said.paragraphs[0] = cause;
     match case {
         Case::Ready(_) => {
             said.paragraphs[1] = format!(
-                "Use your backups {location} again, and {who} is backed up with them as before. Every computer in your backup can read everything in it."
+                "Use your backups {location} again, and {who} is backed up with them as before.{}",
+                read_everything(can_read_everything)
             );
         }
         Case::Away => {
@@ -926,6 +966,7 @@ fn approval(
     case: Case,
     now: i64,
     zone: Zone,
+    can_read_everything: bool,
 ) -> Approval {
     let first = existing(setup, first_name, now, zone);
     let (who, location) = place(here, name);
@@ -940,7 +981,7 @@ fn approval(
     let mut paragraphs = vec![first];
     match case {
         Case::Ready(_) => paragraphs.push(format!(
-            "Use them {location} too, and {who} is backed up with them. Every computer in your backup can read everything in it."
+            "Use them {location} too, and {who} is backed up with them.{}", read_everything(can_read_everything)
         )),
         Case::Away => {
             paragraphs.push(away_line(&away, "them", &location));
@@ -992,6 +1033,14 @@ fn approval(
             _ => None,
         },
         recovery_note,
+    }
+}
+
+fn read_everything(can_read_everything: bool) -> &'static str {
+    if can_read_everything {
+        " Every computer in your backup can read everything in it."
+    } else {
+        ""
     }
 }
 

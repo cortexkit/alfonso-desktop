@@ -238,7 +238,12 @@ fn a_review_says_what_the_app_accepts_only_where_the_service_offers_it() {
         let sent = accepting(&s, request.clone());
         assert_eq!(
             sent.params()["accepts"],
-            serde_json::json!(["picks.packages", "flow.growth_text", "package.changelog"])
+            serde_json::json!([
+                "picks.packages",
+                "flow.growth_text",
+                "flow.template_text",
+                "package.changelog"
+            ])
         );
     }
     // Older services still get the same request; only a service that lists
@@ -253,6 +258,7 @@ fn a_review_says_what_the_app_accepts_only_where_the_service_offers_it() {
             serde_json::json!([
                 "picks.packages",
                 "flow.growth_text",
+                "flow.template_text",
                 "package.changelog",
                 "picks.grant"
             ])

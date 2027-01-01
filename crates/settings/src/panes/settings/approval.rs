@@ -40,8 +40,8 @@ const ON: &str = "On";
 const OFF: &str = "Off";
 pub const OFF_ABOUT: &str = "Any program on this computer, and any command of a Fonso, can \
      change CortexKit\u{2019}s settings without asking you.";
-pub const ON_ABOUT: &str = "When a program or a Fonso changes CortexKit\u{2019}s settings, the \
-     change waits for your approval. The same goes for a program of CortexKit that was replaced.";
+pub const ON_ABOUT: &str = "Changed settings and replaced programs wait for your approval.";
+pub const ON_DETAILS: &str = "That’s so whoever changes them: a program, a command or a Fonso.";
 pub const WAITING_FOR_YOU: &str = "Waiting for you";
 pub const NO_CARD: &str =
     "There’s no approval card. Run “ck config plan” in a terminal to review the changes.";

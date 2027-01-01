@@ -8,13 +8,14 @@ use std::time::{Duration, Instant};
 use alfonso_core::gate::Operation;
 use alfonso_core::panes::details_dialog::shown_source::ShownSource;
 use alfonso_core::panes::own_bot::{
-    self as rules, Bot, End, NoticeIssue, Owner, Run, Standing, Step,
+    self as rules, Bot, End, NoticeIssue, Owner, Run, Standing, Step, Work,
 };
 use alfonso_core::setup::inputs::Ck;
 use alfonso_core::wire::bot_setup::relay_retry;
 use alfonso_core::wire::bot_setup::{BotState, Event, OpenPage, Outcome, install_slug};
 use alfonso_core::wire::connections::bot as wire;
 use rune::{Tx, Waker};
+use tokio::sync::oneshot;
 
 use super::ck;
 use crate::shown::Shown;
@@ -27,7 +28,9 @@ use program::{Finished, Mode};
 #[cfg(test)]
 mod playback;
 #[cfg(test)]
-pub(crate) use playback::{finish, output, record, reply, starts, test_reads};
+pub(crate) use playback::{
+    finish, output, output_for, record, reply, run_number, starts, test_reads,
+};
 
 #[cfg(test)]
 tests_in! { source: mod tests; }
@@ -84,7 +87,8 @@ pub(crate) struct Driver {
 struct Active {
     number: u64,
     mode: Mode,
-    _child: ck::Running,
+    child: ck::Running,
+    stop: Option<oneshot::Sender<()>>,
     page: Option<OpenPage>,
 }
 
@@ -129,6 +133,7 @@ impl Driver {
 pub(crate) enum Action {
     Create(Owner, Option<String>),
     Restart(Owner, Option<String>),
+    StopCreate,
     Continue(String),
     ContinueDetails(String),
     RetryNotices(String),
@@ -161,6 +166,7 @@ impl Intent {
         let (kind, choice) = match &self.action {
             Action::Create(owner, own) => ("own_bot.create", owner_choice(owner, own.as_deref())),
             Action::Restart(owner, own) => ("own_bot.restart", owner_choice(owner, own.as_deref())),
+            Action::StopCreate => ("own_bot.stop_create", String::new()),
             Action::Continue(slug) => ("own_bot.continue", slug.clone()),
             Action::ContinueDetails(slug) => ("own_bot.continue_details", slug.clone()),
             Action::RetryNotices(slug) => ("own_bot.relay_retry", slug.clone()),
@@ -212,7 +218,7 @@ pub(crate) fn running(s: &App, agent: &str) -> bool {
         .own_bots
         .bots
         .get(agent)
-        .is_some_and(|bot| bot.active)
+        .is_some_and(|bot| bot.work.is_some())
 }
 
 pub(crate) fn has_page(s: &App, agent: &str) -> bool {
@@ -293,6 +299,10 @@ pub(crate) fn perform(s: &mut App, intent: &Intent, control: &str, tx: &mut Tx) 
         _ => None,
     };
     if (mode.is_some() && s.own_bot.runs.contains_key(agent))
+        || (matches!(action, Action::StopCreate)
+            && !s.own_bot.runs.get(agent).is_some_and(|run| {
+                run.stop.is_some() && matches!(run.page, Some(OpenPage::Create { .. }))
+            }))
         || !s.allows(control, &intent.operation(), tx)
     {
         return false;
@@ -303,6 +313,20 @@ pub(crate) fn perform(s: &mut App, intent: &Intent, control: &str, tx: &mut Tx) 
         return true;
     }
     match action {
+        Action::StopCreate => {
+            let run = s
+                .own_bot
+                .runs
+                .get_mut(agent)
+                .expect("the create page is open");
+            run.child.process().stop();
+            if let Some(stop) = run.stop.take() {
+                let _ = stop.send(());
+            }
+            run.page = None;
+            edit(s, agent, |bot| bot.page_open = false);
+            tx.instant();
+        }
         Action::Reopen(_) => {
             if let Some(page) = s.own_bot.runs.get(agent).and_then(|run| run.page.as_ref()) {
                 open(page, tx);
@@ -374,8 +398,13 @@ fn start(s: &mut App, agent: &str, mode: Mode) {
     let number = s.own_bot.next();
     let child = ck::Running::default();
     let held = child.process();
+    let (stop, stopped) = oneshot::channel();
     edit(s, agent, |bot| {
-        bot.active = true;
+        bot.work = Some(if matches!(mode, Mode::RetryNotices(_)) {
+            Work::Notices
+        } else {
+            Work::Setup
+        });
         bot.page_open = false;
         match &mode {
             Mode::Create(_) => {
@@ -398,7 +427,8 @@ fn start(s: &mut App, agent: &str, mode: Mode) {
         Active {
             number,
             mode,
-            _child: child,
+            child,
+            stop: Some(stop),
             page: None,
         },
     );
@@ -414,7 +444,7 @@ fn start(s: &mut App, agent: &str, mode: Mode) {
     runtime.spawn(async move {
         let end = match program {
             Some(program) => {
-                program::follow(&held, &program, &launch, &name, |event| {
+                program::follow(&held, &program, &launch, &name, stopped, |event| {
                     out.send(&name, number, Change::Event(event));
                 })
                 .await
@@ -501,7 +531,7 @@ fn ended(s: &mut App, agent: &str, mode: Mode, finish: Finished) -> bool {
     let computer = reads::computer(s, agent);
     let key = reads::key(s);
     edit(s, agent, |bot| {
-        bot.active = false;
+        bot.work = None;
         bot.page_open = false;
         let Some(run) = &mut bot.run else { return };
         let end = match finish {
@@ -524,7 +554,8 @@ fn ended(s: &mut App, agent: &str, mode: Mode, finish: Finished) -> bool {
                 return;
             }
             Finished::Outcome(Outcome::Refused(refused)) => {
-                let mut end = End::new(&refused.refusal.code);
+                let mut end =
+                    End::new(&refused.refusal.code).with_message(&refused.refusal.message);
                 end.computer = computer;
                 match refused.bot {
                     BotState::Saved { slug } => {
@@ -569,7 +600,7 @@ fn ended(s: &mut App, agent: &str, mode: Mode, finish: Finished) -> bool {
                 }
                 end
             }
-            Finished::Notices(_) => return,
+            Finished::Notices(_) | Finished::Stopped => return,
         };
         run.end = Some(end);
         if let Some(connection) = &bot.connection {
@@ -584,7 +615,7 @@ fn ended(s: &mut App, agent: &str, mode: Mode, finish: Finished) -> bool {
 fn notices_ended(s: &mut App, agent: &str, slug: &str, finish: Finished) -> bool {
     let key = reads::key(s);
     edit(s, agent, |bot| {
-        bot.active = false;
+        bot.work = None;
         let Finished::Notices(outcome) = finish else {
             return;
         };
@@ -640,7 +671,7 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
                 if s.own_bot
                     .runs
                     .get(&agent)
-                    .is_some_and(|r| r.number == number) =>
+                    .is_some_and(|r| r.number == number && r.stop.is_some()) =>
             {
                 event(s, &agent, one, tx)
             }
@@ -651,7 +682,17 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
                     .is_some_and(|r| r.number == number) =>
             {
                 let run = s.own_bot.runs.remove(&agent).expect("the run just ended");
-                ended(s, &agent, run.mode, end)
+                if run.stop.is_none() {
+                    // The slot stays occupied until the child exits, and its
+                    // queued output cannot move the sheet once stopping starts.
+                    edit(s, &agent, |bot| {
+                        bot.work = None;
+                        bot.run = None;
+                        bot.run_slug = None;
+                    })
+                } else {
+                    ended(s, &agent, run.mode, end)
+                }
             }
             _ => false,
         };

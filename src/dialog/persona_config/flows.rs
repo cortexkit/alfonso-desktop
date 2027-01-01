@@ -90,6 +90,91 @@ pub(crate) struct View {
     /// app reads it through. Nothing kept for one binding stands in
     /// another.
     kept_at: Option<u64>,
+    switch_faces: std::collections::BTreeMap<String, SwitchFace>,
+}
+
+struct SwitchFace {
+    drawn: Toggle,
+    copies: Vec<String>,
+    wait: crate::ui::action::Waiting,
+}
+
+const SWITCH_WAKE: rune::WakeKey = rune::WakeKey::new(0x5045_5253_464c_4f57);
+
+fn switch_face<'a>(s: &'a crate::state::InWindow, toggle: &Toggle) -> Option<&'a SwitchFace> {
+    let face = opened(s, s.id())?
+        .flows
+        .switch_faces
+        .get(&toggle.switch.request.package)?;
+    (face.drawn.switch.host == toggle.switch.host
+        && face.drawn.stamp.binding == toggle.stamp.binding)
+        .then_some(face)
+}
+
+fn copy_face<'a>(s: &'a crate::state::InWindow, id: &str) -> Option<&'a SwitchFace> {
+    opened(s, s.id())?
+        .flows
+        .switch_faces
+        .values()
+        .find(|face| face.copies.iter().any(|copy| copy == id))
+}
+
+pub(super) fn poll_switch_faces(s: &mut App, here: WindowId, tx: &mut Tx) -> bool {
+    use crate::ui::action::Waiting;
+    let Some(page) = opened(s, here) else {
+        tx.cancel_wake(SWITCH_WAKE);
+        return false;
+    };
+    if page.flows.switch_faces.is_empty() {
+        return false;
+    }
+    let now = crate::gate::now(s);
+    let shown = page.shows(Tab::Flows);
+    let updates: Vec<_> = page
+        .flows
+        .switch_faces
+        .iter()
+        .filter_map(|(package, face)| {
+            let agent = &face.drawn.switch.request.agent;
+            let pending = shown
+                && s.data.binding_number(agent) == face.drawn.stamp.binding
+                && !s.data.flows.persona_switch_open(agent, package)
+                && s.data.flows.persona_held(agent).failed.is_none();
+            let next = if pending {
+                face.wait.advance(now)
+            } else {
+                Waiting::Ready
+            };
+            (next != face.wait).then(|| (package.clone(), next))
+        })
+        .collect();
+    let changed = !updates.is_empty();
+    if changed {
+        let held = &mut opened_mut(s, here).unwrap().flows.switch_faces;
+        for (package, next) in updates {
+            if next.busy() {
+                held.get_mut(&package).unwrap().wait = next;
+            } else {
+                held.remove(&package);
+            }
+        }
+    }
+    let next = opened(s, here)
+        .unwrap()
+        .flows
+        .switch_faces
+        .values()
+        .filter_map(|face| match face.wait {
+            Waiting::Pending { name_at } => Some(name_at),
+            _ => None,
+        })
+        .min();
+    if let Some(at) = next {
+        tx.wake_after_key(SWITCH_WAKE, at.saturating_duration_since(now));
+    } else {
+        tx.cancel_wake(SWITCH_WAKE);
+    }
+    changed
 }
 
 /// The sections, in the order they show.
@@ -1399,6 +1484,27 @@ pub(crate) fn press_switch(s: &mut App, drawn: &Toggle, tx: &mut Tx) {
     }
     if !s.allows(&switch_key(&drawn.switch.host), &request.operation(), tx) {
         return;
+    }
+    let now = crate::gate::now(s);
+    let copies = s
+        .data
+        .flows
+        .persona_held(&request.agent)
+        .list
+        .and_then(|list| list.flows.iter().find(|row| row.package == request.package))
+        .and_then(|row| row.flow_ids.clone())
+        .unwrap_or_default();
+    if let Some(page) = opened_mut(s, tx.window_key()) {
+        let wait = crate::ui::action::Waiting::start(now);
+        wait.wake(now, SWITCH_WAKE, tx);
+        page.flows.switch_faces.insert(
+            request.package.clone(),
+            SwitchFace {
+                drawn: drawn.clone(),
+                copies,
+                wait,
+            },
+        );
     }
     crate::source::flow_reads::override_persona(s, request.clone());
     if let Host::Declaration(package) = &drawn.switch.host

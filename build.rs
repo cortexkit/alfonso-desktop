@@ -9,7 +9,7 @@ use std::{env, fs, path::Path};
 /// The areas of the window's tests that a run can leave out. A test file
 /// belongs to the area named where it is declared, `tests_in! { area: mod
 /// tests; }`; the tests of small areas name none and are always compiled.
-const TEST_AREAS: [&str; 21] = [
+const TEST_AREAS: [&str; 22] = [
     "add_server",
     "analytics",
     "ask_dialog",
@@ -31,6 +31,7 @@ const TEST_AREAS: [&str; 21] = [
     "settings_reads",
     "sign_ins",
     "source",
+    "spacing",
 ];
 
 /// Switches the window tests on by area. `ALFONSO_TESTS` names the areas to

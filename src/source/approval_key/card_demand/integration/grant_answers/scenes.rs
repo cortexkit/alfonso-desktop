@@ -16,7 +16,7 @@ use alfonso_approval_key::CheckOutcome;
 use rune::render::write_png;
 use subc_client_rs::AppConfirmScreenReaderOutcome as Outcome;
 
-use super::assisted::{answer, assisted, checking};
+use super::assisted::{answer, checking, unproved_decline_key};
 use super::lost::{GET, lose_answers, still_pending};
 use super::served::{Case, idle, list_of, list_reply, settle_gate, unknown_payload};
 use super::signing::{approved_here, prompt};
@@ -126,7 +126,7 @@ fn each_answering_state_is_drawn_with_its_footer() {
     // A screen reader's press waits for the computer check, rows drawn.
     let (mut w, _a) = reviewing_in(size);
     checking(&mut w, None);
-    assisted(&mut w, "permission-answer-2");
+    unproved_decline_key(&mut w);
     shows(&mut w, Status::Waiting);
     assert!(rect_of(&w.rt, "permission-answer-2").is_some());
     shoot(&mut w, &mut None, size, "waiting-check");

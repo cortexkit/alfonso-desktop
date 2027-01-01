@@ -1174,6 +1174,17 @@ pub(crate) fn stand_in_offers(
     });
 }
 
+pub(crate) fn picture_switch(
+    s: &mut App,
+    setting: &alfonso_core::wire::projects::automatic::Setting,
+    answer: Option<alfonso_core::wire::projects::automatic::Answer>,
+) {
+    Shown::apply(&mut s.data.cloud_catalog, |held| {
+        automatic::stand_in_value(held, setting, answer);
+        true
+    });
+}
+
 /// Has a window test that runs no service read the automatic updates switch
 /// as `setting` (None for a reply without a readable one), as one read sent
 /// now over a stand-in for this computer's connection whose watch follows

@@ -246,6 +246,18 @@ pub fn timing(grant: &Grant, now_ms: i64) -> String {
     )
 }
 
+const UNTIL_REVOKED: &str = "Until you revoke it";
+
+/// `timing` in a list of permissions, which says only what isn't so for every
+/// one: a permission that lasts until it is revoked needn't say it.
+pub fn listed_timing(timing: &str) -> String {
+    timing
+        .split(" · ")
+        .filter(|part| *part != UNTIL_REVOKED)
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
 /// How long a grant lasts, when it ends and, where the vault can know it, the
 /// `last_used` words about its use.
 pub(super) fn timing_of(
@@ -259,7 +271,7 @@ pub(super) fn timing_of(
         "hour" => Some("For an hour"),
         "session" => Some("For a day"),
         // The vault's one list of duration words, as on its cards.
-        "permanent" => Some("Until you revoke it"),
+        "permanent" => Some(UNTIL_REVOKED),
         _ => None,
     };
     let mut parts = duration.map(str::to_owned).into_iter().collect::<Vec<_>>();

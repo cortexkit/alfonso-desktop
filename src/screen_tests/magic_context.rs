@@ -18,6 +18,8 @@ use crate::{
 mod changed;
 #[path = "magic_context/edits.rs"]
 mod edits;
+#[path = "magic_context/memory_content_stays.rs"]
+mod memory_content_stays;
 #[path = "magic_context/pane_lists.rs"]
 mod pane_lists;
 #[path = "magic_context/removed.rs"]
@@ -384,7 +386,7 @@ fn returning_to_a_memory_query_shows_its_cards_while_it_refreshes() {
         source::recorded_call(op, params)
     });
     project(&mut rt);
-    for (query, showing_card) in [("", true), ("no match", false), ("", true)] {
+    for query in ["", "no match", ""] {
         rt.update(|s, _| {
             s.change_magic(crate::state::FIRST, |view, pages| {
                 view.search = rune::TextEdit::new(query);
@@ -396,10 +398,9 @@ fn returning_to_a_memory_query_shows_its_cards_while_it_refreshes() {
             });
         });
         crate::screen_tests::settle(&mut rt, 3);
-        assert_eq!(
+        assert!(
             rect_of(&rt, "mc-memory-2").is_some(),
-            showing_card,
-            "the original query must draw its last card on return"
+            "an unanswered search and a return to the original query both keep the card"
         );
         pause.set(true);
     }
@@ -1516,7 +1517,7 @@ fn magic_context_place_filters_status_with_one_tab_stop() {
         ("All", Key::Up, StatusFilter::Archived),
     ] {
         pick(&mut rt, shown, arrow);
-        assert_eq!(view(&rt.state).memories.key().status, picked);
+        assert_eq!(view(&rt.state).chosen_memories().status, picked);
     }
     // Esc closes the menu with no pick.
     key(&mut rt, Key::Down);
@@ -1526,11 +1527,11 @@ fn magic_context_place_filters_status_with_one_tab_stop() {
         rt.state.windows.first().menu.is_none() && focus(rt).as_deref() == Some("mc-memory-status")
     });
     assert_eq!(
-        view(&rt.state).memories.key().status,
+        view(&rt.state).chosen_memories().status,
         StatusFilter::Archived
     );
     pick(&mut rt, "Archived", Key::Up);
-    assert_eq!(view(&rt.state).memories.key().status, StatusFilter::Live);
+    assert_eq!(view(&rt.state).chosen_memories().status, StatusFilter::Live);
     // One Tab leaves the filter for the list.
     key(&mut rt, Key::Tab);
     assert!(

@@ -10,6 +10,8 @@ use serde::Deserialize;
 use crate::doctor::inputs::System;
 use crate::doctor::{nullable, words};
 
+pub mod machine;
+
 pub const STATUS_SCHEMA: &str = "ck.stack.status/v1";
 pub const RESULT_SCHEMA: &str = "ck.stack.result/v1";
 

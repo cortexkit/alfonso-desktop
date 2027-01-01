@@ -2,6 +2,16 @@
 
 What isn't obvious about single pages and windows.
 
+## While a button waits
+
+A press that starts a check, read or save leaves the button in the same place and at the same width: it dims in place, keeps keyboard focus, and takes no further presses (`aria_disabled`, not `disabled`). Nothing above or beside it appears, disappears or changes height; put any waiting message below the control or give it room that stays there. Apply everything the answer changes together, in one update, without delaying a changed result. Don’t show waiting words such as “Checking…” until half a second has passed; keep them for at least 400 ms if the same button stays, and keep the button dimmed for at least 400 ms when the answer changes nothing.
+
+## Keeping the page while it reads
+
+When a date, filter, search, or refresh asks for another view of the same thing, the controls show the choice straight away. Keep the last complete view in place, including its scroll position, and replace it once the newest choice has answered. After a short wait, dim the retained content without letting it take presses; any longer wait is said beside the controls, not in place of the content.
+
+Show another thing’s own retained content or its named frame, never the previous thing’s data. Put “Reading…” in the content only if nothing has been drawn there yet. If a refresh fails, keep the old view and explain why; if a different view fails, replace the old view with the reason.
+
 ## A Fonso's details
 
 **Change…** in About's first row opens one editor for the name and avatar. It starts with the name selected. Tab goes to the avatar types, Randomize, Cancel and Save; the arrow keys choose a type, and R randomizes only from the types. Return saves from the name or the types. The editor shows only what can be changed: in particular, an avatar needs a versioned picture from the identity hub. Save is available only for a change.

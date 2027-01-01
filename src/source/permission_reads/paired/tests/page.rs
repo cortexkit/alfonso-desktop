@@ -88,6 +88,11 @@ impl Rig {
             .find(|key| key.starts_with("permission-review-revoke-"))
     }
 
+    /// Whether another computer's row says that it counts only there.
+    fn says_where(&self) -> bool {
+        self.says("To anyone, only on this computer")
+    }
+
     fn says(&self, words: &str) -> bool {
         top_of(&self.rt, words).is_some()
     }
@@ -105,7 +110,7 @@ fn a_click_asks_and_the_answer_goes_to_that_computer_once() {
     let mut rig = rig(&[(WORKSHOP, WORKSHOP_BOX, &workshop), (SHED, SHED_BOX, &shed)]);
     rig.page(&[row("7", "Cedar", "Notion")]);
     rig.ready(&[WORKSHOP_BOX, SHED_BOX]);
-    assert!(rig.says("\u{b7} only on this computer"));
+    assert!(rig.says_where());
     let grant = rig.row(WORKSHOP_BOX, "7");
     crate::gate::take_attempted();
     crate::gate::take_authorized();
@@ -241,7 +246,9 @@ fn a_lost_answer_is_settled_by_a_fresh_list() {
     });
     settle(&mut rig.rt, 2);
     assert!(rig.says(&Revoke::Unknown.words()));
-    assert!(rect_of(&rig.rt, &revoke).is_none());
+    // The button keeps its place, and asks nothing while the answer is open.
+    rig.press(&revoke);
+    assert!(rig.confirm().is_none());
     list.send(()).unwrap();
     rig.until("the row settled", |s| {
         outcome(s, WORKSHOP_BOX, &grant).is_none()
@@ -297,7 +304,7 @@ fn the_row_under_the_pointer_stays_when_another_computer_answers() {
     list.send(()).unwrap();
     rig.ready(&[WORKSHOP_BOX]);
     settle(&mut rig.rt, 5);
-    assert!(rig.says("\u{b7} only on this computer"), "the row came in");
+    assert!(rig.says_where(), "the row came in");
     let now = rect_of(&rig.rt, card).expect("Marble's card")[1];
     assert!((now - y).abs() < 0.5, "from {y} to {now}");
 

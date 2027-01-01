@@ -157,33 +157,35 @@ impl Heading {
             tool,
             input,
             arguments,
+            finished_at_ms,
+            unanswered,
             ..
         } = part
         else {
             unreachable!("only a call can be opened")
         };
-        let parsed;
-        let input = match input {
-            Some(input) => input.as_ref(),
-            None => {
-                parsed = arguments
-                    .as_deref()
-                    .and_then(|args| serde_json::from_str(args).ok())
-                    .unwrap_or_default();
-                &parsed
-            }
+        let parsed = if input.is_none() {
+            arguments
+                .as_deref()
+                .and_then(|args| serde_json::from_str(args).ok())
+        } else {
+            None
         };
         // Made from the call alone, this head doesn't know whose chat the
         // call is in, so an ask reads as one to the person, and a Fonso has
         // no name here. A call opened from its row takes the row's own head
         // instead (`From<&Row>`).
-        let head = tools::row(
-            tool,
-            input,
-            &tools::AskTo::Person,
-            &|_| None,
-            sentences::Language::English,
-        );
+        let ask_to = &tools::AskTo::Person;
+        let language = sentences::Language::English;
+        let head = match input.as_deref().or(parsed.as_ref()) {
+            Some(input) => tools::row(tool, input, ask_to, &|_| None, language),
+            None => tools::row_without_input(
+                tool,
+                finished_at_ms.is_some() || unanswered.is_some(),
+                ask_to,
+                language,
+            ),
+        };
         Self {
             title: head.title,
             subtitle: head.subtitle,

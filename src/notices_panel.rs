@@ -24,6 +24,9 @@ use crate::ui::{BOLD, REGULAR, SEMIBOLD, avatar, icon, measured_paragraph};
 
 pub(crate) mod chat;
 pub(crate) mod scenes;
+mod waiting;
+
+use waiting::UnreadWait;
 
 pub(crate) use chat::{said_place, show_said};
 
@@ -65,6 +68,7 @@ pub struct Window {
 #[derive(Default)]
 struct Opened {
     panel: rules::Panel,
+    unread_wait: Option<UnreadWait>,
     focus: Focus,
     failure: Option<String>,
     hovered: Option<u64>,
@@ -190,6 +194,7 @@ pub(crate) fn dismiss(s: &mut App, which: impl Which) -> Option<Focus> {
 }
 
 fn apply(s: &mut App, input: Input, control: &str, tx: &mut Tx) -> bool {
+    let counted = service_counts_unread(s);
     let window = s.windows.get_mut(tx.window_key());
     let Some(held) = &mut window.notices_panel.open else {
         return false;
@@ -198,6 +203,24 @@ fn apply(s: &mut App, input: Input, control: &str, tx: &mut Tx) -> bool {
         return false;
     }
     tx.instant();
+    if let Input::Filter { unread_only } = &input {
+        if held.unread_wait.is_some() {
+            if !unread_only {
+                held.unread_wait = None;
+            }
+            return true;
+        }
+        if *unread_only && !held.panel.unread_only && UnreadWait::needed(&s.data.notices, counted) {
+            let rows = held.panel.shown(&s.data.notices);
+            if !rows.is_empty() {
+                held.unread_wait = Some(UnreadWait::begin(rows, s.data.notices.has_more(), tx));
+                s.wake_for_poll();
+                return true;
+            }
+        }
+    } else if held.unread_wait.is_some() && UnreadWait::blocks(&input) {
+        return true;
+    }
     let attached_to = match &input {
         Input::Attachment(id, _) => Some(*id),
         _ => held.panel.cursor,
@@ -286,6 +309,10 @@ enum Measured {
 }
 
 impl Opened {
+    fn chose_unread(&self) -> bool {
+        self.panel.unread_only || self.unread_wait.is_some()
+    }
+
     fn heights(&mut self, which: Measured) -> &mut BTreeMap<u64, f32> {
         match which {
             Measured::Body => &mut self.body_heights,
@@ -325,7 +352,10 @@ pub fn draw(s: &InWindow, cx: &Cx<App>, layer: &mut Vec<El>) {
         title_panel::outside(cx, layer, TRIGGER, [wide, high], close);
     }
     let p = &s.palette;
-    let shown = held.panel.shown(&s.data.notices);
+    let shown = held.unread_wait.as_ref().map_or_else(
+        || held.panel.shown(&s.data.notices),
+        |wait| wait.rows.clone(),
+    );
     let quiet = if shown.is_empty() && held.panel.unread_only && service_counts_unread(s) {
         rules::unread_search_words(s.data.notices.searching_older())
     } else {
@@ -346,6 +376,10 @@ pub fn draw(s: &InWindow, cx: &Cx<App>, layer: &mut Vec<El>) {
         let note = height(NOTE).unwrap_or(0.);
         [width - 12., max_height - head - foot - note - 6. - 2.]
     });
+    let more = held
+        .unread_wait
+        .as_ref()
+        .map_or_else(|| s.data.notices.has_more(), |wait| wait.more);
     let list = col()
         .key(LIST)
         .w_full()
@@ -353,6 +387,13 @@ pub fn draw(s: &InWindow, cx: &Cx<App>, layer: &mut Vec<El>) {
         .shrink()
         .px(S6)
         .pb(S6)
+        .opacity(
+            if held.unread_wait.as_ref().is_some_and(|wait| wait.faded) {
+                0.55
+            } else {
+                1.
+            },
+        )
         .scroll(ScrollSpec::default())
         .children(quiet.map(|quiet| {
             let line = |words: &str| label(words, 12.5, REGULAR, p.ink_3).px(S10).py(14.);
@@ -362,7 +403,7 @@ pub fn draw(s: &InWindow, cx: &Cx<App>, layer: &mut Vec<El>) {
             }
         }))
         .children(notice_rows(s, held, shown, today))
-        .children(s.data.notices.has_more().then(|| {
+        .children(more.then(|| {
             row()
                 .px(S10)
                 .py(S6)
@@ -370,6 +411,11 @@ pub fn draw(s: &InWindow, cx: &Cx<App>, layer: &mut Vec<El>) {
                     Input::Older
                 }))
         }));
+    let list = if held.unread_wait.is_some() {
+        list.role("group").label("Notices, busy")
+    } else {
+        list
+    };
     layer.push(
         title_panel::surface(
             p,
@@ -550,7 +596,7 @@ pub(crate) fn mark_all_shown(s: &App) -> bool {
 
 /// A filtered list can be empty even while the service counts more unread
 /// notices. Ask for the next page only while a window is looking for them.
-pub(crate) fn poll_older(s: &mut App) {
+pub(crate) fn poll_older(s: &mut App, tx: &mut Tx) -> bool {
     if Shown::peek(&s.data.notices).searching_older()
         && Shown::peek(&s.data.notices).has_more()
         && service_counts_unread(s)
@@ -560,17 +606,18 @@ pub(crate) fn poll_older(s: &mut App) {
                 && Shown::peek(&window.notices_panel)
                     .open
                     .as_ref()
-                    .is_some_and(|held| held.panel.unread_only)
+                    .is_some_and(Opened::chose_unread)
         })
     {
         s.older_notices();
     }
+    waiting::settle(s, tx)
 }
 
 fn header(s: &App, held: &Opened) -> El {
     let p = &s.palette;
     let segment = |words, unread_only| {
-        let on = held.panel.unread_only == unread_only;
+        let on = held.chose_unread() == unread_only;
         label(
             words,
             12.,
@@ -933,6 +980,7 @@ fn row_control(s: &App, id: u64, words: &'static str, input: fn(Option<u64>) -> 
 /// selected: a press on them opens or closes the notice, as a press on a
 /// plain body does.
 fn said_words(s: &App, notice: &Notice, body: &str, font: TextStyle, ink: Color) -> El {
+    let body = &*alfonso_core::own_lines::kept(body);
     // A link resolves as it would in the sender's chat, where the words were said.
     let sender = notice.sender.agent().to_owned();
     let style = crate::ui::markdown_fonts(crate::ui::markdown_style(s).text(ink), font);

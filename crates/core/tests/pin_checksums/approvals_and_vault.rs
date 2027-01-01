@@ -355,7 +355,7 @@ pub(super) const PINS: &[Pin] = &[
         archived: &[],
     },
     Pin {
-        dir: "grant-card-batch-v2.1-pretag",
+        dir: "grant-card-batch-v2.1",
         manifests: &[(
             "SHA256SUMS",
             "0a46317bb028ad668ce44a95999c97c5d198c596a46e15a1ed1aeee9ce85a854",

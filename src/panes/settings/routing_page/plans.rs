@@ -82,11 +82,21 @@ pub(super) fn page(s: &InWindow, pane: u64, fit: Fit, names: &Names, page: &Page
     if plans.is_empty() {
         return super::no_plan(pane, words::NO_SIGN_INS, &s.palette);
     }
+    let info = crate::ui::more_info::Info {
+        id: format!("routing-{pane}-quota-about"),
+        label: "About keeping part of the week",
+        paragraphs: words::plans_details(names),
+    };
+    let line = row().min_w(0.).child(
+        sub(words::PLANS_ABOUT, &s.palette)
+            .shrink()
+            .key(info.line_key()),
+    );
     col()
         .w_full()
         .min_w(0.)
         .gap(CARD_GAP)
-        .child(sub(words::plans_about(names), &s.palette))
+        .child(info.summary(s, line, 18.))
         .children(plans.iter().map(|plan| plan_card(s, pane, fit, plan)))
         .children(PaidKeysCard::of(page).map(|keys| paid_keys_card(s, pane, fit, &keys)))
         .children(StrategyCard::of(page, names).map(|shared| {
@@ -374,7 +384,7 @@ fn strategy_card(
                     let way = &shared.ways[at];
                     let chosen = asked.map_or(way.chosen, |asked| *asked == way.strategy);
                     let order = order.filter(|_| way.strategy == Strategy::Ordered);
-                    let face = tile(
+                    let mut faces = tile(
                         s,
                         pane,
                         Tile {
@@ -389,8 +399,8 @@ fn strategy_card(
                         locked.is_none(),
                         asked.is_some(),
                     );
-                    let link = order.and_then(|order| order_link(pane, order, p));
-                    std::iter::once(face).chain(link).collect()
+                    faces.extend(order.and_then(|order| order_link(pane, order, p)));
+                    faces
                 })),
         )
         .children(under(s, locked, &control))
@@ -437,7 +447,7 @@ fn paid_keys_card(s: &InWindow, pane: u64, fit: Fit, keys: &PaidKeysCard) -> El 
                 .children(tile_rows(keys.tiles.len(), room, |at| {
                     let key = &keys.tiles[at];
                     let chosen = asked.map_or(key.chosen, |asked| *asked == key.value);
-                    vec![tile(
+                    tile(
                         s,
                         pane,
                         Tile {
@@ -451,7 +461,7 @@ fn paid_keys_card(s: &InWindow, pane: u64, fit: Fit, keys: &PaidKeysCard) -> El 
                         chosen,
                         locked.is_none(),
                         asked.is_some(),
-                    )]
+                    )
                 })),
         )
         .children(under(s, locked, &control))
@@ -504,8 +514,44 @@ struct Tile<'a> {
 
 /// One tile of a choice card, with its picture above the words where it has
 /// one. A press on the chosen one changes nothing, so it asks for nothing.
-fn tile(s: &App, pane: u64, tile: Tile<'_>, chosen: bool, unlocked: bool, waits: bool) -> El {
+fn tile_details(part: &str, about: &str) -> Option<(&'static str, &'static str)> {
+    match part {
+        "way-sticky" => Some((
+            "About Keep conversations on their account",
+            "New chats start where unused quota would expire first.",
+        )),
+        "way-round-robin" => Some((
+            "About Spread every run",
+            "Every run goes to the least busy sign-in.",
+        )),
+        "way-ordered" if about == words::FIXED_ORDER_KEEPS_ACCOUNT => Some((
+            "About Fixed order",
+            "A chat that’s already running keeps its sign-in while it’s available.",
+        )),
+        "paid-key-by-price" => Some((
+            "About Whenever it’s cheaper",
+            "A key you pay by use takes a job when it costs less than your plans.",
+        )),
+        _ => None,
+    }
+}
+
+fn tile(
+    s: &InWindow,
+    pane: u64,
+    tile: Tile<'_>,
+    chosen: bool,
+    unlocked: bool,
+    waits: bool,
+) -> Vec<El> {
     let p = &s.palette;
+    let details = tile_details(tile.part, tile.about);
+    let info = details.map(|(label, paragraph)| crate::ui::more_info::Info {
+        id: format!("routing-{pane}-{}-about", tile.part),
+        label,
+        paragraphs: vec![paragraph.into()],
+    });
+    let picture = tile.picture.is_some();
     let (edge, ink) = if chosen {
         (CHOSEN_EDGE, p.ink)
     } else {
@@ -529,23 +575,44 @@ fn tile(s: &App, pane: u64, tile: Tile<'_>, chosen: bool, unlocked: bool, waits:
         .fill(p.raised)
         .border(edge, ink)
         .border_layout();
+    let title = wrapping(tile.title, STRONG, p.ink).a11y_hidden();
+    let title = if let Some(info) = &info {
+        title.key(info.title_key()).mr(24.)
+    } else {
+        title
+    };
     let face = match tile.picture {
-        Some(picture) => face
-            .child(picture)
-            .child(wrapping(tile.title, STRONG, p.ink).mt(S8).a11y_hidden()),
-        None => face.child(wrapping(tile.title, STRONG, p.ink).a11y_hidden()),
+        Some(picture) => face.child(picture).child(title.mt(S8)),
+        None => face.child(title),
     }
-    .child(wrapping(tile.about, SMALL, p.ink_3).a11y_hidden())
+    .child({
+        let line = wrapping(tile.about, SMALL, p.ink_3).a11y_hidden();
+        if let Some(info) = &info {
+            line.key(info.line_key())
+        } else {
+            line
+        }
+    })
     .children(tile.order.map(|order| order_lines(order, p)));
     let change = AskedChange::Own(tile.change.clone());
-    if !unlocked || !takes(s, &change) {
-        return off(face, !unlocked).key(part_key(pane, tile.part));
-    }
-    let face = live(face).opacity(if chosen && waits { WAITS } else { 1. });
-    if chosen {
-        return face.key(part_key(pane, tile.part));
-    }
-    super::asks::asks(pane, tile.part, face.hover_fill(p.sheet_2), change)
+    let face = if !unlocked || !takes(s, &change) {
+        off(face, !unlocked).key(part_key(pane, tile.part))
+    } else {
+        let face = live(face).opacity(if chosen && waits { WAITS } else { 1. });
+        if chosen {
+            face.key(part_key(pane, tile.part))
+        } else {
+            super::asks::asks(pane, tile.part, face.hover_fill(p.sheet_2), change)
+        }
+    };
+    let sign = info.map(|info| {
+        let top = TILE_PAD + 1. + if picture { 46. + S8 } else { 0. };
+        row()
+            .pin(None, Some(top), Some(TILE_PAD + 1.), None)
+            .focus_group()
+            .child(info.sign(s))
+    });
+    std::iter::once(face).chain(sign).collect()
 }
 
 /// The order under a tile's words, with room below it for the link that

@@ -149,11 +149,11 @@ pub enum Block {
     Refused,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ChatBlock {
     UpdateCoordination,
     WaitingForCoordination,
-    UpdateProgram(Option<&'static str>),
+    UpdateProgram(Option<String>),
     Work,
     Turn,
     Other,
@@ -172,7 +172,8 @@ impl ChatBlock {
             (Some("chat_program_too_old"), Some("update")) => Self::UpdateProgram(
                 cause["values"]["program"]["id"]
                     .as_str()
-                    .and_then(crate::module_names::plain),
+                    .filter(|id| !id.is_empty())
+                    .map(str::to_owned),
             ),
             (Some("work_running"), Some("wait")) => Self::Work,
             (Some("turn_running"), Some("wait")) => Self::Turn,

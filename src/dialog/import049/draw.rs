@@ -6,19 +6,19 @@ use std::borrow::Cow;
 use std::rc::Rc;
 
 use alfonso_core::panes::details_dialog::harness::Label;
-use alfonso_core::panes::import049::chats::{self, Group, Mark as ChipMark, Place};
+use alfonso_core::panes::import049::chats::Group;
 use alfonso_core::panes::import049::found::{self, Card, Page as Found};
 use alfonso_core::panes::import049::run::{self as rows, Button, Line as RunLine, Mark};
 use alfonso_core::panes::import049::setup;
 use alfonso_core::panes::import049::{self as rules, ChatRef, Known, STEPS, Stage, review};
-use alfonso_core::panes::import049::{counts, gone, memories, no_model};
-use rune::{Color, Cursor, El, GrowthSpec, Key, Mods, TextStyle, Tx, col, el, row, text_input};
+use alfonso_core::panes::import049::{gone, no_model};
+use rune::{Color, Cursor, El, Key, Mods, TextStyle, Tx, col, el, row, text_input};
 
 use super::{
     BACK, CLOSE, IMPORT, NEW_WORKSPACE, NEXT, Opened, SCAN, WORKSPACE, another_avatar, avatar_key,
-    back, change_project, change_workspace, chat_key, head_key, import, known, model_key, name_key,
-    named, next_project, open_catalog, opened_mut, pick_chats, press_row, rename_key, retag_key,
-    row_button_key, row_catalog_key, row_key, scan_again, set_up, toggle, workspace_named,
+    back, change_project, change_workspace, head_key, import, known, model_key, name_key, named,
+    next_project, open_catalog, opened_mut, pick_chats, press_row, rename_key, retag_key,
+    retry_model, row_button_key, row_catalog_key, row_key, scan_again, workspace_named,
 };
 use crate::creatures::PickerSize;
 use crate::dialog::choose_model::{self, Of};
@@ -36,14 +36,6 @@ use crate::ui::scale::{
 use crate::ui::tick::{round_mark, tick_box};
 use crate::ui::{MEDIUM, REGULAR, SEMIBOLD, icon, menu_field};
 
-/// From this many lines on, the chats' list builds only those near sight.
-const VIRTUAL_AT: usize = 60;
-/// Every line of the chats' list, a folder's heading or a chat, is as tall.
-pub(super) const LINE: f32 = 44.;
-/// The widths of the chats' columns.
-const HARNESS_W: f32 = 92.;
-const WHEN_W: f32 = 92.;
-const HISTORY_W: f32 = 120.;
 /// The type size of a fact a project's page writes in place of a choice,
 /// as its folder is written.
 const FACT_TYPE: f32 = 13.;
@@ -69,7 +61,7 @@ pub(crate) fn draw(s: &InWindow, opened: &Opened) -> Frame {
                 Stage::Chats => {
                     let marked = super::places::scan(s, opened).unwrap_or(Cow::Borrowed(&scan));
                     let folders = super::places::folders(s, opened, &marked, &known).groups;
-                    chats_page(s, opened, &groups, &folders, &known)
+                    super::chats_page::draw(s, opened, &groups, &folders, &known)
                 }
                 Stage::Project(at) => project_page(s, opened, &groups, &known, at),
                 _ => review_page(s, opened, &groups, &known),
@@ -94,6 +86,13 @@ pub(crate) fn draw(s: &InWindow, opened: &Opened) -> Frame {
             .min_w(0.)
             .min_h(560.)
             .child(steps(s, opened.stage))
+            .children(opened.folder_pick_problem.map(|problem| {
+                words(problem, 13., REGULAR, p.danger)
+                    .px(S24)
+                    .pt(S12)
+                    .wrap_anywhere()
+                    .role("status")
+            }))
             .child(body),
         foot,
     }
@@ -270,7 +269,7 @@ fn runs_words(s: &App, line: &review::Line) -> El {
 }
 
 /// A small grey chip of words.
-fn chip(s: &App, words_: &str) -> El {
+pub(super) fn chip(s: &App, words_: &str) -> El {
     let p = &s.palette;
     row()
         .px(S6)
@@ -412,7 +411,7 @@ fn found_page(s: &InWindow, opened: &Opened) -> (El, Foot) {
             Weight::Primary,
             opened.resume.is_none()
                 && scan.is_some()
-                && (found::can_pick(scan) || super::any_row(s, opened)),
+                && (found::can_pick(scan) || super::places::any_to_pick(s, opened)),
             pick_chats,
         ),
     ];
@@ -503,270 +502,9 @@ fn found_card(s: &App, one: &Card) -> El {
     )
 }
 
-/// One line of the chats' list. `at` is its place among the rows the arrows
-/// move through.
-#[derive(Clone)]
-enum ChatLine {
-    Heading {
-        folder: String,
-        says: String,
-        menu: Option<(super::places::Menu, usize)>,
-    },
-    Memories {
-        row: memories::Row,
-        at: Option<usize>,
-    },
-    /// Where the folder's memories go, when it has no row for them.
-    Elsewhere(String),
-    Chat {
-        row: chats::Row,
-        at: Option<usize>,
-    },
-}
-
-/// `groups` are the projects the chats go into, which say what is picked, and
-/// `folders` where the chats are, which the list shows.
-fn chats_page(
-    s: &InWindow,
-    opened: &Opened,
-    groups: &[Group],
-    folders: &[Group],
-    known: &Known,
-) -> (El, Foot) {
-    let p = &s.palette;
-    let (now, zone) = (s.fleet_model().now, s.zone());
-    let order = chats::order(folders);
-    let place = |one: Place| order.iter().position(|held| *held == one);
-    let picks = &opened.picks;
-    let mut lines = Vec::new();
-    for group in folders {
-        let at = place(Place::Goes(group.key.clone()));
-        lines.push(ChatLine::Heading {
-            folder: group.folder.clone(),
-            says: group.going_words().unwrap_or_else(|| group.says()),
-            menu: at.and_then(|at| Some((super::places::Menu::of(s, s.id(), group, at)?, at))),
-        });
-        // What is picked under another folder of the project counts for its
-        // row, too.
-        let whole = groups
-            .iter()
-            .find(|one| group.going.is_none() && one.key == group.key);
-        if let Some(row) = memories::row(whole.unwrap_or(group), picks) {
-            let at = place(Place::Memories(row.key.clone()));
-            lines.push(ChatLine::Memories { row, at });
-        } else if let Some(note) = &group.note {
-            lines.push(ChatLine::Elsewhere(note.clone()));
-        } else if let Some((_, folder)) = &group.elsewhere {
-            lines.push(ChatLine::Elsewhere(counts::elsewhere_words(folder)));
-        }
-        for one in chats::rows(group, known, picks, now, zone) {
-            let at = place(Place::Chat(one.chat.clone()));
-            lines.push(ChatLine::Chat { row: one, at });
-        }
-    }
-    let any = chats::any_picked(groups, picks);
-    let all = |key: &'static str, label: &'static str, enabled, select| {
-        crate::ui::action::compact(s, label, None, enabled, move |s, tx| {
-            super::set_all(s, select, tx)
-        })
-        .key(key)
-        .tab_index(BODY_TAB)
-        .press_on_return()
-    };
-    let heads = row()
-        .w_full()
-        .min_w(0.)
-        .px(20.)
-        .gap(S12)
-        .center_y()
-        .child(
-            words(chats::about(groups, picks), 13., REGULAR, p.ink_2)
-                .key("import049-about")
-                .grow(1.)
-                .w(0.)
-                .min_w(0.)
-                .shrink()
-                .truncate(),
-        )
-        .child(
-            row()
-                .gap(S6)
-                .center_y()
-                .child(all(
-                    super::SELECT_ALL,
-                    chats::SELECT_ALL,
-                    chats::any_unpicked(groups, picks),
-                    true,
-                ))
-                .child(all(super::DESELECT_ALL, chats::DESELECT_ALL, any, false)),
-        )
-        .child(
-            words(chats::HARNESS, 12., REGULAR, p.ink_3)
-                .w(HARNESS_W)
-                .nowrap(),
-        )
-        .child(right(
-            words(chats::LAST_ACTIVE, 12., REGULAR, p.ink_3).nowrap(),
-            WHEN_W,
-        ))
-        .child(right(
-            words(chats::HISTORY, 12., REGULAR, p.ink_3).nowrap(),
-            HISTORY_W,
-        ));
-    // One stop for Tab, at the row that had the keyboard last.
-    let on = opened.chat_at;
-    let list = card(s)
-        .key("import049-chats")
-        .role("list")
-        .label("Chats")
-        .focus_group()
-        .px(S8)
-        .py(S8);
-    let list = if lines.len() < VIRTUAL_AT {
-        list.children(lines.iter().map(|line| chat_line(s, line, on)))
-    } else {
-        let lines: Rc<Vec<ChatLine>> = Rc::new(lines);
-        let keys = lines.clone();
-        list.growth(GrowthSpec::default()).virtual_rows(
-            lines.len(),
-            LINE,
-            move |_: &App, i| {
-                Cow::Owned(match keys.get(i) {
-                    Some(
-                        ChatLine::Chat { at: Some(at), .. }
-                        | ChatLine::Memories { at: Some(at), .. },
-                    ) => chat_key(*at),
-                    Some(ChatLine::Heading {
-                        menu: Some((_, at)),
-                        ..
-                    }) => super::places::heading_key(*at),
-                    _ => format!("import049-line-{i}"),
-                })
-            },
-            move |s: &App, i| lines.get(i).map_or_else(el, |line| chat_line(s, line, on)),
-        )
-    };
-    let mut foot = foot(rules::hints(Stage::Chats, false, None), false, None, s);
-    foot.actions = vec![
-        button(s, BACK, rules::BACK, Weight::Plain, true, back),
-        button(s, NEXT, chats::NEXT, Weight::Primary, any, set_up),
-    ];
-    (
-        col()
-            .w_full()
-            .min_w(0.)
-            .px(20.)
-            .py(S16)
-            .gap(S8)
-            .children(super::programs::over_chats(s, opened))
-            .child(heads)
-            .child(list)
-            .children(super::memories_row::notes(s)),
-        foot,
-    )
-}
-
 /// A box that is ticked, empty, or faint for a chat that can't come.
 pub(super) fn check(s: &App, picked: bool, can: bool) -> El {
     tick_box(&s.palette, picked && can, can)
-}
-
-/// `on` is the place of the row at which Tab enters the list.
-fn chat_line(s: &App, line: &ChatLine, on: usize) -> El {
-    let p = &s.palette;
-    match line {
-        ChatLine::Heading { folder, says, menu } => {
-            let menu = menu.as_ref().map(|(menu, at)| (menu, *at));
-            super::places::heading(s, folder, says, menu, on)
-        }
-        ChatLine::Memories { row: one, at } => {
-            super::memories_row::draw(s, one, *at).focus_selected(*at == Some(on))
-        }
-        ChatLine::Elsewhere(says) => super::memories_row::elsewhere(s, says),
-        ChatLine::Chat { row: one, at } => {
-            let ink = if one.can { p.ink } else { p.ink_3 };
-            let sub_ink = p.ink_3;
-            let spoken = match (one.can, one.picked) {
-                (false, _) => std::iter::once(one.title.as_str())
-                    .chain(one.mark.as_ref().map(|ChipMark(mark)| mark.as_str()))
-                    .chain(one.why.as_deref())
-                    .collect::<Vec<_>>()
-                    .join(", "),
-                (true, true) => format!("{}, picked", one.title),
-                (true, false) => format!("{}, not picked", one.title),
-            };
-            let line = row()
-                .w_full()
-                .min_w(0.)
-                .h(LINE)
-                .px(S12)
-                .gap(S12)
-                .center_y()
-                .radius(RADIUS_CARD)
-                .role("checkbox")
-                .label(spoken)
-                .child(check(s, one.picked, one.can).a11y_hidden())
-                .child(
-                    col()
-                        .grow(1.)
-                        .w(0.)
-                        .min_w(0.)
-                        .shrink()
-                        .child(
-                            row()
-                                .w_full()
-                                .min_w(0.)
-                                .gap(S8)
-                                .center_y()
-                                .child(
-                                    words(one.title.clone(), 13., REGULAR, ink)
-                                        .nowrap()
-                                        .min_w(0.)
-                                        .shrink()
-                                        .truncate(),
-                                )
-                                .children(one.mark.as_ref().map(|ChipMark(mark)| {
-                                    let shown = chip(s, mark);
-                                    if one.can { shown } else { shown.a11y_hidden() }
-                                })),
-                        )
-                        .children((!one.sub.is_empty()).then(|| {
-                            words(one.sub.clone(), 12., REGULAR, sub_ink)
-                                .nowrap()
-                                .min_w(0.)
-                                .shrink()
-                                .truncate()
-                        })),
-                )
-                .child(
-                    words(one.harness.clone(), 12., REGULAR, sub_ink)
-                        .w(HARNESS_W)
-                        .nowrap(),
-                )
-                .child(right(
-                    words(one.when.clone(), 12., REGULAR, sub_ink).nowrap(),
-                    WHEN_W,
-                ))
-                .child(right(
-                    words(one.history.clone(), 12., REGULAR, sub_ink).nowrap(),
-                    HISTORY_W,
-                ));
-            match at {
-                Some(at) => {
-                    let chat = one.chat.clone();
-                    line.key(chat_key(*at))
-                        .focusable(true)
-                        .focus_selected(*at == on)
-                        .keyboard_focus_only()
-                        .tab_index(BODY_TAB)
-                        .hover(p.sheet_2)
-                        .cursor(Cursor::Pointer)
-                        .on_press(move |s: &mut App, tx: &mut Tx| toggle(s, &chat, tx))
-                }
-                None => line.disabled(true),
-            }
-        }
-    }
 }
 
 /// A caption beside what a row of a project's page or of the run holds, level
@@ -1710,6 +1448,19 @@ fn refusal_line(
 
 fn run_page(s: &InWindow, opened: &Opened) -> (El, Foot) {
     let p = &s.palette;
+    let waiting = if s.data.import049.disconnected {
+        Some((
+            "Connection lost",
+            "CortexKit is disconnected. Alfonso will check the import when it reconnects.",
+        ))
+    } else if s.data.import049.refreshing_run {
+        Some((
+            "Checking the import…",
+            "The last known progress is shown below.",
+        ))
+    } else {
+        None
+    };
     let run = opened
         .run
         .as_deref()
@@ -1747,7 +1498,13 @@ fn run_page(s: &InWindow, opened: &Opened) -> (El, Foot) {
             }))
             .child(match failure {
                 Some(why) => words(why, 13., REGULAR, p.danger),
-                None => words(rows::STARTING, 13., REGULAR, p.ink_2).key("import049-starting"),
+                None => words(
+                    waiting.map_or(rows::STARTING, |(_, why)| why),
+                    13.,
+                    REGULAR,
+                    p.ink_2,
+                )
+                .key("import049-starting"),
             });
         let mut foot = foot(Vec::new(), false, None, s);
         foot.actions = vec![button(
@@ -1761,9 +1518,14 @@ fn run_page(s: &InWindow, opened: &Opened) -> (El, Foot) {
         return (body, foot);
     };
     let mut top = row().gap(S12).center_y().child(
-        words(view.line.clone(), 13., MEDIUM, p.ink)
-            .nowrap()
-            .key("import049-run-line"),
+        words(
+            waiting.map_or_else(|| view.line.clone(), |(title, _)| title.into()),
+            13.,
+            MEDIUM,
+            p.ink,
+        )
+        .nowrap()
+        .key("import049-run-line"),
     );
     if let Some(done) = view.progress {
         top = top.child(
@@ -1812,7 +1574,14 @@ fn run_page(s: &InWindow, opened: &Opened) -> (El, Foot) {
         .gap(S12)
         .child(top)
         .child(groups)
-        .children((!view.ended).then(|| words(rows::AFTER, 12., REGULAR, p.ink_3)));
+        .children((!view.ended).then(|| {
+            words(
+                waiting.map_or(rows::AFTER, |(_, why)| why),
+                12.,
+                REGULAR,
+                p.ink_3,
+            )
+        }));
     let does = rows::foot_return(view);
     let mut foot = foot(rules::hints(Stage::Import, false, does), false, None, s);
     foot.actions = vec![if view.ended {
@@ -1882,6 +1651,7 @@ struct RowActionSpec {
     label: &'static str,
     strong: bool,
     enabled: bool,
+    keep_focus: bool,
     tab: i32,
 }
 
@@ -1899,8 +1669,13 @@ fn row_action(
             .key(spec.key)
             .role("button")
             .label(format!("{}, {name}", spec.label))
-            .focusable(spec.enabled)
-            .disabled(!spec.enabled)
+            .focusable(spec.enabled || spec.keep_focus)
+            .disabled(!spec.enabled && !spec.keep_focus)
+            .opacity(if spec.keep_focus && !spec.enabled {
+                0.5
+            } else {
+                1.
+            })
             .keyboard_focus_only()
             .tab_index(spec.tab)
             .cursor(crate::ui::hand_if(spec.enabled))
@@ -1961,10 +1736,19 @@ pub(super) fn run_line(s: &InWindow, opened: &Opened, line: &RunLine, stop: Opti
     let checking =
         (opened.run.as_deref()).is_some_and(|run| s.data.import049.checking(run, &line.row));
     let retrying = checking || opened.retrying.contains(&line.row);
+    let press = matches!(line.button, Some(Button::TryAgain))
+        .then(|| retry_model::press(s, opened, &line.row))
+        .flatten();
     // A row that is checked again keeps the shape it stopped with.
     let stopped = failed;
-    let failed = failed && !checking;
     let tab = if stop { BODY_TAB } else { -1 };
+    let model = line
+        .retry_edits
+        .model
+        .then(|| retry_model::field(s, opened, &line.row, 180., tab, retrying))
+        .flatten();
+    let checking = checking && model.is_none();
+    let failed = failed && !checking;
     // Drawn before the row's own button, so Tab goes row, "Open the Catalog",
     // Try again, and the arrows between rows are untouched.
     let catalog_button = line.catalog_package.as_ref().map(|_| {
@@ -1977,6 +1761,7 @@ pub(super) fn run_line(s: &InWindow, opened: &Opened, line: &RunLine, stop: Opti
                 label: rules::OPEN_CATALOG,
                 strong: false,
                 enabled: !retrying,
+                keep_focus: false,
                 tab,
             },
             move |s, tx| open_catalog(s, &row_id, tx),
@@ -1991,6 +1776,8 @@ pub(super) fn run_line(s: &InWindow, opened: &Opened, line: &RunLine, stop: Opti
             ),
         };
         let row_id = line.row.clone();
+        let press = press.clone();
+        let is_retry = matches!(button, Button::TryAgain) && !line.program;
         row_action(
             s,
             &line.name,
@@ -1999,9 +1786,18 @@ pub(super) fn run_line(s: &InWindow, opened: &Opened, line: &RunLine, stop: Opti
                 label,
                 strong,
                 enabled: !retrying,
+                keep_focus: model.is_some(),
                 tab,
             },
-            move |s, tx| press_row(s, &row_id, tx),
+            move |s, tx| {
+                if is_retry {
+                    if let Some(press) = &press {
+                        press.send(s, tx);
+                    }
+                } else {
+                    press_row(s, &row_id, tx);
+                }
+            },
         )
     });
     let dots = line.dots.as_ref().filter(|_| !stopped).map(|dots| {
@@ -2076,8 +1872,11 @@ pub(super) fn run_line(s: &InWindow, opened: &Opened, line: &RunLine, stop: Opti
             .wrap()
             .a11y_hidden()
     });
+    let row_id = line.row.clone();
+    let row_control = row_key(&row_id);
+    let is_retry = matches!(line.button, Some(Button::TryAgain)) && !line.program;
     let main = row()
-        .key(row_key(&line.row))
+        .key(row_control.clone())
         .role("group")
         .label(spoken)
         .focusable(true)
@@ -2085,6 +1884,24 @@ pub(super) fn run_line(s: &InWindow, opened: &Opened, line: &RunLine, stop: Opti
         // at its button or buttons.
         .tab_index(if stop { BODY_TAB } else { -1 })
         .keyboard_focus_only()
+        .on_key(move |s: &mut App, ev, tx| {
+            if ev.key != Key::Enter
+                || ev.mods != Mods::default()
+                || tx.focused() != Some(&row_control)
+            {
+                return false;
+            }
+            if !tx.key_repeat() {
+                if is_retry {
+                    if let Some(press) = &press {
+                        press.send(s, tx);
+                    }
+                } else {
+                    press_row(s, &row_id, tx);
+                }
+            }
+            true
+        })
         .w_full()
         .min_w(0.)
         .gap(S12)
@@ -2135,14 +1952,20 @@ pub(super) fn run_line(s: &InWindow, opened: &Opened, line: &RunLine, stop: Opti
     // mark, the creature, the name and the headline share one line.
     let level = |part: El| row().min_w(0.).h(STOPPED_LINE).center_y().child(part);
     let actions = (catalog_button.is_some() || button.is_some()).then(|| {
-        row()
+        let wraps = model.is_none();
+        let controls = row()
             .w_full()
             .min_w(0.)
-            .flex_wrap()
             .gap(S8)
             .center_y()
+            .children(model)
             .children(catalog_button)
-            .children(button)
+            .children(button);
+        if wraps {
+            controls.flex_wrap()
+        } else {
+            controls
+        }
     });
     // An offer to set up this computer's check stands in for the headline
     // where it says the same.

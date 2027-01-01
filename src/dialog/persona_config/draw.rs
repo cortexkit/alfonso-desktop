@@ -22,6 +22,7 @@ use rune::{
 };
 use rune_kit::SegmentedControl;
 
+use super::check_wait::For;
 use super::flows::Place;
 use super::grant_batch::CHECK_AGAIN;
 use super::{
@@ -56,9 +57,6 @@ const HELD: f32 = 0.6;
 /// The line over the shown tab's rows, as the one in place of them is set.
 const LINE_SIZE: f32 = 12.5;
 const LINE_HEIGHT: f32 = 18.;
-/// The words of a small button, as beside an ability that is off but not
-/// confirmed yet.
-const BUTTON_SIZE: f32 = 12.;
 /// The room after that line's button, which ends where the panel's cards do.
 /// The line itself starts where the tabs and the panel's headings do.
 const SIDES: f32 = 20.;
@@ -192,6 +190,18 @@ fn unresolved(opened: &Opened) -> bool {
 /// What stands beside Save, and whether it warns: how many changes wait, or
 /// why they can't be saved.
 pub(super) fn note(s: &App, opened: &Opened) -> Option<(String, bool)> {
+    if opened.check_wait.get(For::Grant).busy() {
+        return Some((super::grant_batch::UNKNOWN.into(), true));
+    }
+    if let Some(wait) = &opened.save_wait
+        && wait.pending()
+    {
+        return wait.note.clone();
+    }
+    note_now(s, opened)
+}
+
+pub(super) fn note_now(s: &App, opened: &Opened) -> Option<(String, bool)> {
     let draft = opened.draft.as_ref()?;
     let grant = opened
         .grant
@@ -215,17 +225,35 @@ pub(in crate::dialog) fn save_action(
     at: i32,
 ) -> Option<crate::dialog::FootAction> {
     let draft = opened.draft.as_ref()?;
+    if let Some(wait) = &opened.save_wait {
+        use crate::ui::action::{Size, longer_label, waiting_face};
+        let label = wait.feedback.words(&wait.label, rules::SAVING);
+        let reserve = longer_label(&wait.label, rules::SAVING, Weight::Primary, Size::Form);
+        let (face, width) = waiting_face(
+            &s.palette,
+            reserve,
+            label,
+            Weight::Primary,
+            Size::Form,
+            240.,
+        );
+        return Some(
+            crate::dialog::FootAction::fixed(face.key(SAVE).tab_index(at).focus_on_press(), width)
+                .for_review(wait.page, wait.revision, None, None, true),
+        );
+    }
     if unresolved(opened) {
         let ready = matches!(opened.grant, Some(super::grant_batch::Progress::Unknown(_)));
-        return Some(foot_button(
+        let (control, width) = check_action(
             s,
             "persona-config-check-grant",
-            super::grant_batch::CHECK_AGAIN,
             Weight::Primary,
             ready,
             at,
+            opened.check_wait.get(For::Grant),
             super::grant_batch::check_again,
-        ));
+        );
+        return Some(crate::dialog::FootAction::fixed(control, width));
     }
     // Where something still has to be chosen, Save leads to it.
     if super::missing(s, opened).is_some() {
@@ -259,18 +287,49 @@ pub(in crate::dialog) fn save_action(
     // still sends nothing.
     let pictured = super::source::pictured(s) && super::read_failed(s, opened).is_none();
     let can_save = drawn.action.can_save || (shown.can_save && pictured);
-    Some(
-        foot_button(
+    let label = if sending { rules::SAVING } else { done };
+    let face = if opened.inside() {
+        use crate::ui::action::{Size, longer_label, reserved_face};
+        let weight = if can_save {
+            Weight::Primary
+        } else {
+            Weight::Preparing
+        };
+        let reserve = longer_label(done, rules::SAVING, weight, Size::Form);
+        let (face, width) = reserved_face(
+            &s.palette,
+            label,
+            reserve,
+            weight,
+            Size::Form,
+            240.,
+            can_save,
+        );
+        crate::dialog::FootAction::fixed(face.key(SAVE), width)
+    } else {
+        foot_action(
             s,
             SAVE,
-            if sending { rules::SAVING } else { done },
-            Weight::Primary,
-            can_save,
-            at,
-            move |s, tx| super::press_save(s, &drawn, tx),
+            label,
+            if can_save {
+                Weight::Primary
+            } else {
+                Weight::Preparing
+            },
         )
-        .bind(|el| el.drawn_rect_into(&rect))
-        .for_review(page, revision, None, None, can_save),
+    };
+    let button = bind_foot_button(face, can_save, at, move |s, tx| {
+        super::press_save(s, &drawn, tx)
+    });
+    let button = if opened.inside() {
+        button.bind(rune::El::focus_on_press)
+    } else {
+        button
+    };
+    Some(
+        button
+            .bind(|el| el.drawn_rect_into(&rect))
+            .for_review(page, revision, None, None, can_save),
     )
 }
 
@@ -297,7 +356,15 @@ pub(in crate::dialog) fn in_details(s: &InWindow, opened: &Opened) -> Vec<El> {
             )
         });
     failed
-        .map(|reason| read_failed(s, reason, super::checking_read(s, opened), at))
+        .map(|reason| {
+            read_failed(
+                s,
+                reason,
+                super::checking_read(s, opened),
+                at,
+                opened.check_wait.get(For::Configuration),
+            )
+        })
         .into_iter()
         .chain(waiting)
         .chain(search)
@@ -314,13 +381,22 @@ pub(super) fn foot_button(
     at: i32,
     action: impl Fn(&mut App, &mut rune::Tx) + 'static,
 ) -> crate::dialog::FootAction {
-    foot_action(
+    let face = foot_action(
         s,
         key,
         label,
         if enabled { weight } else { Weight::Preparing },
-    )
-    .bind(|el| {
+    );
+    bind_foot_button(face, enabled, at, action)
+}
+
+fn bind_foot_button(
+    face: crate::dialog::FootAction,
+    enabled: bool,
+    at: i32,
+    action: impl Fn(&mut App, &mut rune::Tx) + 'static,
+) -> crate::dialog::FootAction {
+    face.bind(|el| {
         el.focusable(enabled)
             .disabled(!enabled)
             .tab_index(at)
@@ -362,37 +438,21 @@ fn back_button(s: &App) -> El {
 /// the Alfonso is made of failed, with Check again. While a read is on its
 /// way (`checking`) the button takes no press but keeps the keyboard, so it
 /// is still there if that read fails too. `at` is its [`tab_place`].
-fn read_failed(s: &App, reason: &str, checking: bool, at: i32) -> El {
+fn read_failed(
+    s: &App,
+    reason: &str,
+    checking: bool,
+    at: i32,
+    wait: crate::ui::action::Waiting,
+) -> El {
     let p = &s.palette;
-    let button = if checking {
-        row().cursor(Cursor::Default)
-    } else {
-        row().hover(p.sheet_3).cursor(Cursor::Pointer)
-    };
-    let again = crate::ui::pressable(
-        button
-            .key(CHECK_READ)
-            .h(CONTROL_REGULAR)
-            .px(S12)
-            .center_y()
-            .radius(RADIUS_CONTROL)
-            .role("button")
-            .label(CHECK_AGAIN)
-            .focusable(true)
-            .aria_disabled(checking)
-            .tab_index(at)
-            .keyboard_focus_only()
-            .press_on_return()
-            .fill(p.sheet)
-            .border(1., p.control_rule)
-            .border_layout()
-            .child(frame_text(
-                CHECK_AGAIN,
-                BUTTON_SIZE,
-                S16,
-                MEDIUM,
-                if checking { p.ink_3 } else { p.ink },
-            )),
+    let (again, _) = check_action(
+        s,
+        CHECK_READ,
+        Weight::Plain,
+        !checking,
+        at,
+        wait,
         super::check_read_again,
     );
     row()
@@ -409,11 +469,63 @@ fn read_failed(s: &App, reason: &str, checking: bool, at: i32) -> El {
                 .role("status")
                 .live_region(LiveRegion::Polite)
                 .label(reason.to_owned())
+                .opacity(if wait.busy() { 0.55 } else { 1. })
                 .wrap_anywhere()
                 .grow(1.)
                 .shrink(),
         )
         .child(again)
+}
+
+pub(super) fn check_action(
+    s: &App,
+    key: impl Into<String>,
+    weight: Weight,
+    enabled: bool,
+    at: i32,
+    wait: crate::ui::action::Waiting,
+    press: impl Fn(&mut App, &mut rune::Tx) + Clone + 'static,
+) -> (El, f32) {
+    use crate::ui::action::{Size, longer_label, reserved_face, waiting_face};
+    const CHECKING: &str = "Checking…";
+    let reserve = longer_label(CHECK_AGAIN, CHECKING, weight, Size::Form);
+    let (button, width) = if wait.busy() {
+        waiting_face(
+            &s.palette,
+            reserve,
+            wait.words(CHECK_AGAIN, CHECKING),
+            weight,
+            Size::Form,
+            240.,
+        )
+    } else {
+        reserved_face(
+            &s.palette,
+            CHECK_AGAIN,
+            reserve,
+            weight,
+            Size::Form,
+            240.,
+            enabled,
+        )
+    };
+    let button = button.key(key.into()).tab_index(at);
+    let button = if !wait.busy() {
+        let button = button
+            .focusable(enabled)
+            .disabled(!enabled)
+            .keyboard_focus_only()
+            .focus_on_press()
+            .press_on_return();
+        if enabled {
+            crate::ui::pressable(button, press)
+        } else {
+            button
+        }
+    } else {
+        button
+    };
+    (button, width)
 }
 
 /// A line in place of the shown tab's sections, while the first read is on
@@ -546,13 +658,29 @@ pub(super) fn heading(s: &App, title: &str, count: Option<&str>, about: Option<&
         title,
         count,
         about.map(|about| about_line(s, about, &[])),
+        None,
     )
 }
 
 /// A heading's title and count, over the line `about` under it. A long
 /// title gives way before the count does.
-fn titled(s: &App, title: &str, count: Option<&str>, about: Option<El>) -> El {
+fn titled(
+    s: &App,
+    title: &str,
+    count: Option<&str>,
+    about: Option<El>,
+    info: Option<(&InWindow, &crate::ui::more_info::Info)>,
+) -> El {
     let p = &s.palette;
+    let title = frame_text(title, 14., 20., SEMIBOLD, p.ink)
+        .role("heading")
+        .min_w(0.)
+        .shrink()
+        .truncate();
+    let title = match info {
+        Some((window, info)) => info.heading(window, title),
+        None => title,
+    };
     col()
         .w_full()
         .min_w(0.)
@@ -563,13 +691,7 @@ fn titled(s: &App, title: &str, count: Option<&str>, about: Option<El>) -> El {
                 .min_w(0.)
                 .gap(S8)
                 .center_y()
-                .child(
-                    frame_text(title, 14., 20., SEMIBOLD, p.ink)
-                        .role("heading")
-                        .min_w(0.)
-                        .shrink()
-                        .truncate(),
-                )
+                .child(title)
                 .children(count.map(|count| frame_text(count, 12., 16., REGULAR, p.ink_3))),
         )
         .children(about)
@@ -642,6 +764,23 @@ fn section_card(s: &InWindow, section: Section, frozen: bool, inside: bool) -> E
     let keys = rows.clone();
     let count = rows.len();
     let window = s.id();
+    let info = section
+        .about
+        .as_ref()
+        .filter(|about| !about.details.is_empty())
+        .map(|about| crate::ui::more_info::Info {
+            id: format!("persona-config-{}-about", section.key),
+            label: "About From the persona",
+            paragraphs: about.details.clone(),
+        });
+    let about = section.about.as_ref().map(|about| {
+        let line = about_line(s, &about.words, &about.strong);
+        if let Some(info) = &info {
+            line.key(info.line_key())
+        } else {
+            line
+        }
+    });
     col()
         .key(format!("persona-config-section-{}", section.key))
         .w_full()
@@ -651,10 +790,8 @@ fn section_card(s: &InWindow, section: Section, frozen: bool, inside: bool) -> E
             s,
             &section.title,
             section.count.as_deref(),
-            section
-                .about
-                .as_ref()
-                .map(|about| about_line(s, &about.words, &about.strong)),
+            about,
+            info.as_ref().map(|info| (s, info)),
         ))
         .child(nearby_rows(
             count,

@@ -27,7 +27,6 @@ use rune::{
 use rune_kit::ScrollBar as _;
 
 use super::draw::{check_glyph, words};
-use super::grant_batch::CHECK_AGAIN;
 use super::{
     AccessAt, Opened, ability_key_at, ability_search, ability_search_mut, check_ability_again,
     clear_ability_search, pick_ability, toggle_changes, typed,
@@ -35,11 +34,9 @@ use super::{
 use crate::dialog::{BODY_TAB, frame_text};
 use crate::icons;
 use crate::state::{App, InWindow};
-use crate::ui::scale::{
-    CONTROL_REGULAR, PACKAGE_PICK_SEARCH, RADIUS_CONTROL, S2, S4, S8, S10, S12, S16, S24,
-};
+use crate::ui::scale::{PACKAGE_PICK_SEARCH, RADIUS_CONTROL, S2, S4, S8, S10, S12, S16, S24};
 use crate::ui::tick::{MARK, round_mark, tick_box};
-use crate::ui::{MEDIUM, REGULAR, SEMIBOLD, icon};
+use crate::ui::{REGULAR, SEMIBOLD, icon};
 
 /// The lines under a row's name, which the scale has no style for.
 pub(super) const ROW_SIZE: f32 = 12.;
@@ -151,7 +148,7 @@ pub(super) fn details(
             shown
                 .unconfirmed
                 .clone()
-                .map(|line| unconfirmed(s, &shown.ability, line, at)),
+                .map(|line| unconfirmed(s, opened, &shown.ability, line, at)),
         )
         .chain(
             shown
@@ -210,28 +207,17 @@ fn unusable_lines(s: &App, key: &str, unusable: &Unusable) -> El {
 /// a row's other notes take, with the press that reads the list again. A
 /// screen reader says the line when it appears: the page stays open after
 /// Save only to show it.
-fn unconfirmed(s: &App, ability: &str, line: String, at: &AccessAt) -> El {
+fn unconfirmed(s: &App, opened: &Opened, ability: &str, line: String, at: &AccessAt) -> El {
     let p = &s.palette;
     let drawn = at.clone();
-    let again = crate::ui::pressable(
-        row()
-            .key(ability_key_at(at, ability, "check-again"))
-            .h(CONTROL_REGULAR)
-            .px(S12)
-            .center_y()
-            .radius(RADIUS_CONTROL)
-            .role("button")
-            .label(CHECK_AGAIN)
-            .focusable(true)
-            .tab_index(BODY_TAB)
-            .keyboard_focus_only()
-            .press_on_return()
-            .fill(p.sheet)
-            .border(1., p.control_rule)
-            .border_layout()
-            .hover(p.sheet_3)
-            .cursor(Cursor::Pointer)
-            .child(frame_text(CHECK_AGAIN, ROW_SIZE, S16, MEDIUM, p.ink)),
+    let wait = opened.check_wait.get(super::check_wait::For::Withdrawal);
+    let (again, _) = super::draw::check_action(
+        s,
+        ability_key_at(at, ability, "check-again"),
+        crate::dialog::Weight::Plain,
+        true,
+        BODY_TAB,
+        wait,
         move |s, tx| check_ability_again(s, &drawn, tx),
     );
     row()
@@ -245,6 +231,7 @@ fn unconfirmed(s: &App, ability: &str, line: String, at: &AccessAt) -> El {
                 .role("status")
                 .live_region(LiveRegion::Polite)
                 .label(line)
+                .opacity(if wait.busy() { 0.55 } else { 1. })
                 .wrap_anywhere()
                 .max_lines(3)
                 .grow(1.)

@@ -6,6 +6,8 @@ use crate::state::App;
 use crate::views::Component;
 use crate::{Scene, pane_alone, panes};
 
+pub(crate) mod held;
+
 /// The Analytics pane's pictures, drawn from recorded replies.
 pub(crate) const SCENES: &[Scene] = &[
     ("analytics-damaged", |s| damaged(s, false)),
@@ -37,11 +39,27 @@ pub(crate) const SCENES: &[Scene] = &[
     ),
     ("pane-analytics-explore", analytics_explore_scene),
     (
+        "pane-analytics-explore-notes",
+        analytics_explore_notes_scene,
+    ),
+    ("analytics-explore-dec24", |s| held::picture(s, false, 0)),
+    ("analytics-explore-dec23-waiting", |s| {
+        held::picture(s, false, 1)
+    }),
+    ("analytics-explore-dec23", |s| held::picture(s, false, 2)),
+    ("analytics-overview-dec23-waiting", |s| {
+        held::picture(s, true, 1)
+    }),
+    (
         "pane-analytics-explore-picked",
         analytics_explore_picked_scene,
     ),
     ("pane-analytics-explore-rows", analytics_explore_rows_scene),
     ("pane-analytics-explore-long", analytics_explore_long_scene),
+    (
+        "pane-analytics-explore-long-picked",
+        analytics_explore_long_picked_scene,
+    ),
     (
         "pane-analytics-explore-columns",
         analytics_explore_columns_scene,
@@ -506,6 +524,26 @@ pub(crate) fn analytics_explore_scene(s: &mut App) {
     s.data.analytics.explore = Some((Grouping::Model, Grouping::Alfonso));
 }
 
+/// A report whose figures need the missing-computer and attribution notes.
+pub(crate) fn analytics_explore_notes_scene(s: &mut App) {
+    use alfonso_core::analytics::{Tab, spend::Metric};
+    use serde_json::{Value, json};
+
+    let mut reply: Value = serde_json::from_slice(SHARED_CREDIT_REPORT).unwrap();
+    let result = &mut reply["result"];
+    result["computers"].as_array_mut().unwrap().push(json!({
+        "computer": "ffffffffffffffffffffffffffffffff", "name": "Workshop",
+        "included": false, "reason": "offline"
+    }));
+    result["attribution_coverage"] = json!({"attributed_calls": 18, "unattributed_calls": 1});
+    result["totals"][0]["paid_extras"] = json!({
+        "calls": 1, "nanos": 10_000_000, "estimated_calls": 0,
+        "estimated_nanos": 0, "unpriced_calls": 0
+    });
+    shared_credit_report(s, Tab::Explore, &serde_json::to_vec(&reply).unwrap());
+    s.data.analytics.metric = Metric::Paid;
+}
+
 /// Picks a Fonso row and one of its model cells so Explore draws both the
 /// row avatar and the selected figure's named path.
 pub(crate) fn analytics_explore_picked_scene(s: &mut App) {
@@ -547,6 +585,28 @@ fn analytics_explore_columns_scene(s: &mut App) {
 
 /// Uses long sample names to exercise the narrow table behind the Columns menu.
 fn analytics_explore_long_scene(s: &mut App) {
+    analytics_explore_long_labels(s);
+    panes::analytics::scene_menu(s, false);
+}
+
+fn analytics_explore_long_picked_scene(s: &mut App) {
+    use alfonso_core::analytics::{Place, spend::Key};
+
+    analytics_explore_long_labels(s);
+    let at = s
+        .panes
+        .analytics
+        .replay_at
+        .expect("recorded Analytics time");
+    let held = &mut s.data.analytics;
+    held.picked = held.targets(at).into_iter().find(|target| {
+        matches!(&target.place, Place::Cell { row: Key::Named(model), column: Some(Key::Named(_)) }
+            if model.ends_with("-alpha"))
+    });
+    assert!(held.picked.is_some(), "a cell with two long names");
+}
+
+fn analytics_explore_long_labels(s: &mut App) {
     use alfonso_core::wire::analytics::report::Grouping;
 
     analytics_explore_scene(s);
@@ -573,7 +633,6 @@ fn analytics_explore_long_scene(s: &mut App) {
     held.reports = Default::default();
     let ask = held.reports.begin(&key, at, "UTC").unwrap();
     held.reports.apply(&ask, Ok(report));
-    panes::analytics::scene_menu(s, false);
 }
 
 /// The date button and its calendar in the state `kind` names. A kind ending in

@@ -30,6 +30,60 @@ fn focused(rt: &Runtime<App>, key: &str) -> bool {
 }
 
 #[test]
+fn waiting_controls_pending_persona_confirm() {
+    use crate::test_support::waiting::observe;
+
+    for (private, lost) in [(true, false), (false, true)] {
+        let (mut rt, _, calls) = waiting(private, true);
+        if lost {
+            let seen = calls.clone();
+            rt.update(move |s, _| {
+                s.data.agent_dialogs.calls = Some(Box::new(move |op, params| {
+                    if op == Op::CoreAgentSetPersona {
+                        seen.borrow_mut().push((op, params));
+                        Ok(b"{}".to_vec())
+                    } else {
+                        default_reply(&seen, op, params)
+                    }
+                }));
+            });
+        }
+        press(&mut rt, inline::LINK);
+        bring_into_sight(&mut rt, inline::CONFIRM);
+        rt.update(|s, tx| {
+            s.data.agent_dialogs.held_details_replies = Some(Vec::new());
+            crate::ui::focus(tx, inline::CONFIRM);
+        });
+        settle(&mut rt, 3);
+
+        let seen = observe(
+            &mut rt,
+            inline::CONFIRM,
+            |rt| {
+                let sent = sent(&calls, Op::CoreAgentSetPersona).len() == 1;
+                if sent {
+                    assert!(!text(rt, "Changing…"), "the words changed at once");
+                }
+                sent
+            },
+            |rt| {
+                assert!(text(rt, "Changing…"), "the long wait was not named");
+                rt.update(|s, _| {
+                    let mut replies = s.data.agent_dialogs.held_details_replies.take().unwrap();
+                    s.data.agent_dialogs.replies.append(&mut replies);
+                });
+            },
+            |rt| rect_of(rt, inline::CONFIRM).is_none() && (!lost || text(rt, rules::UNANSWERED)),
+        );
+        let moved = seen.while_waiting();
+        assert!(moved.is_empty(), "private={private} lost={lost}: {moved:?}");
+        assert!(seen.waits_with_focus(), "{:?}", seen.focus_problem());
+        assert_eq!(text(&rt, rules::UNANSWERED), lost);
+        assert_eq!(sent(&calls, Op::CoreAgentSetPersona).len(), 1);
+    }
+}
+
+#[test]
 fn details_pending_instructions_question_cancels_to_the_link_and_sends_only_one_exact_version() {
     let (mut rt, id, calls) = waiting(true, true);
     let name = rt.state.agent(&id).unwrap().name.clone();

@@ -33,7 +33,7 @@ use alfonso_core::gate::{
     Awaiting, Gate, ModelPick, ModelPickAnswer, ModelPickToken, Operation, PickToken,
     PresenceFacts, Press,
 };
-use alfonso_core::wire::consent::{Card, transient_preview::Opened as PreviewText};
+use alfonso_core::wire::consent::{Card, DeclineOnce, transient_preview::Opened as PreviewText};
 use alfonso_core::wire::model_change::Moment;
 use rune::Tx;
 
@@ -380,6 +380,24 @@ impl App {
     ) -> bool {
         let now = now(self);
         self.admit(which, control, operation, press, now)
+    }
+
+    pub(crate) fn allows_decline_once(
+        &mut self,
+        which: WindowId,
+        control: &str,
+        decline: &DeclineOnce,
+        press: Press,
+    ) -> bool {
+        let now = now(self);
+        let operation = decline.operation();
+        crate::source::settings_reads::shared::window_unsettled(self, which);
+        #[cfg(any(test, feature = "test-support"))]
+        ATTEMPTED.with_borrow_mut(|attempted| attempted.push(operation.clone()));
+        let result = self
+            .gate_for(which, operation)
+            .press_decline_once(decline, press, now);
+        self.admitted(which, control, operation, result)
     }
 
     /// Whether `press` is the one the person made again after confirming

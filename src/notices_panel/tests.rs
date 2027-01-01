@@ -11,6 +11,9 @@ use serde_json::json;
 use crate::screen_tests::{click, rect_of, settle, top_of, window_of};
 use crate::source::NoticeCalls;
 
+#[path = "waiting_tests.rs"]
+mod waiting_tests;
+
 const BODY: &str = "The first line is a preview.\nThe second line is visible too.\nThe third line is only visible when open.\nThe final line is part of the full notice.";
 
 fn notice(id: u64, now: i64, unread: bool) -> Notice {

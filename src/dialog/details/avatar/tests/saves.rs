@@ -59,6 +59,84 @@ fn writes(calls: &Calls) -> Vec<Op> {
 }
 
 #[test]
+fn waiting_controls_identity_save() {
+    use crate::dialog::details::tests::bring_into_sight;
+    use crate::screen_tests::{rect_of, settle};
+    use crate::test_support::waiting::observe;
+
+    for (lost, retry) in [
+        (None, false),
+        (Some(Op::AgentRename), false),
+        (Some(Op::AgentSetAvatar), false),
+        (None, true),
+    ] {
+        let (mut rt, id, calls) = avatar_window();
+        changes(&mut rt, &id);
+        if retry {
+            replies(&mut rt, &calls, Some(Op::AgentSetAvatar), None);
+            key(&mut rt, Key::Enter);
+            assert!(text(
+                &rt,
+                "Verifying it’s you didn’t complete, so the avatar wasn’t changed."
+            ));
+        }
+        let prior = writes(&calls);
+        replies(&mut rt, &calls, None, lost);
+        until(&mut rt, ready);
+        bring_into_sight(&mut rt, SAVE);
+        rt.update(|s, tx| {
+            s.data.agent_dialogs.held_details_replies = Some(Vec::new());
+            crate::ui::focus(tx, SAVE);
+        });
+        settle(&mut rt, 3);
+
+        let seen = observe(
+            &mut rt,
+            SAVE,
+            |rt| {
+                let sent = writes(&calls).len() > prior.len();
+                if sent {
+                    assert!(!text(rt, "Saving…"), "the words changed at once");
+                }
+                sent
+            },
+            |rt| {
+                assert!(text(rt, "Saving…"), "the long wait was not named");
+                if retry {
+                    assert!(text(
+                        rt,
+                        "Verifying it’s you didn’t complete, so the avatar wasn’t changed."
+                    ));
+                }
+                rt.update(|s, _| {
+                    let mut replies = s.data.agent_dialogs.held_details_replies.take().unwrap();
+                    s.data.agent_dialogs.replies.append(&mut replies);
+                });
+            },
+            |rt| {
+                if lost.is_some() {
+                    text(rt, rules::UNANSWERED)
+                } else {
+                    rect_of(rt, SAVE).is_none()
+                }
+            },
+        );
+        let moved = seen.while_waiting();
+        assert!(moved.is_empty(), "{lost:?} retry={retry}: {moved:?}");
+        assert!(seen.waits_with_focus(), "{:?}", seen.focus_problem());
+        assert!(!text(&rt, "Saving…"), "the face outlasted the answer");
+        let mut expected = prior;
+        if !retry {
+            expected.push(Op::AgentRename);
+        }
+        if lost != Some(Op::AgentRename) {
+            expected.push(Op::AgentSetAvatar);
+        }
+        assert_eq!(writes(&calls), expected);
+    }
+}
+
+#[test]
 fn details_identity_sends_both_in_order_for_one_exact_press() {
     let (mut rt, id, calls) = avatar_window();
     replies(&mut rt, &calls, None, None);

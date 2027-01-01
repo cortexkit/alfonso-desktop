@@ -3,7 +3,7 @@ use alfonso_core::panes::details_dialog::remote_actions::{Action, Offer, Review}
 use alfonso_core::panes::details_dialog::{PendingPersona, pending_persona, pending_refusal};
 use alfonso_core::panes::private_personas::Versions;
 use alfonso_core::wire::Op;
-use rune::Tx;
+use rune::{Tx, WakeKey};
 
 use super::wire::{self, Apply, PersonaChanged, PersonaFailure};
 use super::{
@@ -11,16 +11,19 @@ use super::{
 };
 use crate::source::reach::WritePlace;
 use crate::state::{App, WindowId};
+use crate::ui::action::Waiting;
 
 pub(super) const LINK: &str = "details-pending-persona-link";
 pub(super) const CANCEL: &str = "details-pending-persona-cancel";
 pub(super) const CONFIRM: &str = "details-pending-persona-confirm";
+const WAKE: WakeKey = WakeKey::new(0x4445_5450_454e_4447);
 
 #[derive(Default)]
 pub(super) struct State {
     own: Option<(Place, Persona)>,
     pub(super) question: Option<Question>,
     write: Option<(Target, u64)>,
+    feedback: Waiting,
     note: Option<(Target, String)>,
     serial: u64,
 }
@@ -57,6 +60,14 @@ pub(super) struct Question {
 }
 
 impl State {
+    pub(super) fn feedback(&self) -> Waiting {
+        if self.writing() {
+            self.feedback
+        } else {
+            Waiting::Ready
+        }
+    }
+
     pub(super) fn writing(&self) -> bool {
         self.write.is_some()
     }
@@ -141,6 +152,7 @@ impl Target {
 pub(super) fn settle(s: &mut App, tx: &mut Tx) -> bool {
     let which = s.windows.id_of(tx.window_key());
     let Some(held) = opened(s, which) else {
+        tx.cancel_wake(WAKE);
         return false;
     };
     let state = &held.pending_persona;
@@ -176,7 +188,29 @@ pub(super) fn settle(s: &mut App, tx: &mut Tx) -> bool {
     if question_left {
         cancel(s, tx);
     }
-    own_left || note_left || write_left || question_left
+    let feedback_changed = poll_feedback(s, which, tx);
+    own_left || note_left || write_left || question_left || feedback_changed
+}
+
+fn poll_feedback(s: &mut App, which: WindowId, tx: &mut Tx) -> bool {
+    let held = opened(s, which).expect("the details are open");
+    let state = &held.pending_persona;
+    let now = crate::gate::now(s);
+    let pending = held.shows_about_rows() && state.question.is_some() && state.writing();
+    let next = if pending {
+        state.feedback.advance(now)
+    } else {
+        Waiting::Ready
+    };
+    next.wake(now, WAKE, tx);
+    if next == state.feedback {
+        return false;
+    }
+    opened_mut(s, which)
+        .expect("the details are open")
+        .pending_persona
+        .feedback = next;
+    true
 }
 
 pub(super) fn target(s: &App, opened: &Opened, which: WindowId) -> Option<Target> {
@@ -293,8 +327,11 @@ pub(super) fn confirm(s: &mut App, question: &Question, tx: &mut Tx) {
         ShownSource::Unavailable(_) => false,
     };
     if allowed {
+        let now = crate::gate::now(s);
         let held = opened_mut(s, which).expect("About is open");
         held.pending_persona.write = Some((drawn.clone(), question.serial));
+        held.pending_persona.feedback = Waiting::start(now);
+        held.pending_persona.feedback.wake(now, WAKE, tx);
         super::send(s, Call::ApplyPending(request, question.serial), tx);
     }
 }

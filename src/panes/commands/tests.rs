@@ -435,7 +435,7 @@ fn retire_and_archive_commands_open_reviews_for_the_fonso_in_focus_without_writi
 #[test]
 fn the_import_is_found_until_every_chat_has_come_over() {
     use alfonso_core::wire::mc_import;
-    let row = "Import from Magic Context 0.49\u{2026}";
+    let row = "Import from Legacy Magic Context\u{2026}";
     let found = |rt: &mut Runtime<App>, query: &str| {
         press(rt, Key::Command('k'));
         type_text(rt, query);
@@ -446,11 +446,11 @@ fn the_import_is_found_until_every_chat_has_come_over() {
         found
     };
     let mut rt = window();
-    for query in ["import", "Magic Context", "0.49"] {
+    for query in ["import", "Legacy Magic Context", "Magic Context", "0.49"] {
         assert!(found(&mut rt, query), "{query}");
     }
     press(&mut rt, Key::Command('k'));
-    type_text(&mut rt, "import from magic");
+    type_text(&mut rt, "import from legacy magic");
     press(&mut rt, Key::Enter);
     assert!(matches!(
         &*rt.state.windows.first().dialog,
@@ -472,7 +472,7 @@ fn the_import_is_found_until_every_chat_has_come_over() {
     none.chats.clear();
     for (scan, there) in [(none, true), (scan, false)] {
         rt.update(move |s, _| s.data.import049.scan = Some(Ok(scan)));
-        assert_eq!(found(&mut rt, "import from magic"), there);
+        assert_eq!(found(&mut rt, "import from legacy magic"), there);
     }
 }
 

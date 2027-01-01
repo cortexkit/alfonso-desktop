@@ -13,6 +13,7 @@
 
 use alfonso_core::panes::ask_dialog::approval::preview::{self as texts, Shown};
 use rune::{El, ScrollSpec, Tx, col, row, text};
+use sentences::Language;
 
 use super::*;
 use crate::panes::ask_dialog::preview as opening;
@@ -68,6 +69,11 @@ pub(super) fn section(s: &InWindow, opened: &Opened, card: &Card, room: f32) -> 
                 .selectable(false)
                 .a11y_hidden(),
         );
+    let notes = if matches!(&shown, Shown::Text(_)) {
+        notes(s, card, Language::English)
+    } else {
+        Vec::new()
+    };
     let body = match shown {
         Shown::Text(text_shown) => text_box(s, opened, &label, text_shown.text(), room),
         Shown::Opening => status(
@@ -105,8 +111,19 @@ pub(super) fn section(s: &InWindow, opened: &Opened, card: &Card, room: f32) -> 
             .min_w(0.)
             .gap(crate::ui::scale::CLEAR)
             .child(heading)
+            .children(notes)
             .child(body),
     )
+}
+
+pub(in crate::panes::ask_dialog) fn notes(s: &App, card: &Card, language: Language) -> Vec<El> {
+    texts::notes(card, language)
+        .iter()
+        .enumerate()
+        .map(|(index, note)| {
+            words(s, note, BODY, s.palette.ink).key(format!("approval-preview-note-{index}"))
+        })
+        .collect()
 }
 
 /// The text in its own scrolling box, at most `room` tall.

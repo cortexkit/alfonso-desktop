@@ -12,14 +12,15 @@
 //! what happens to its access, which its own review would show as a report
 //! to read.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 use super::super::{plugin::PluginAccess, present, words};
 use super::{
     Access, Answered, Assessment, Binding, Blocker, Chosen, FLOW, FleetChange, Line, Operation,
     PLUGIN, checked_uses, judge, push, root,
 };
-use crate::wire::projects::review::{AccessRow, PackageRef, Review, ReviewedChange};
+use crate::wire::projects::review::body::Changelog;
+use crate::wire::projects::review::{AccessRow, Growth, PackageRef, Review, ReviewedChange};
 
 /// What a package that has something to pick from says when it is left out.
 pub const NEEDS_CHOICE: &str = "Needs your choice";
@@ -48,6 +49,8 @@ pub struct Together {
     /// The packages the review moves or adds beside the chosen ones, each
     /// with the chosen ones that bring it in.
     brought: Vec<(String, Vec<String>)>,
+    notes: BTreeMap<String, Changelog>,
+    growth: BTreeMap<String, Vec<Growth>>,
 }
 
 impl Together {
@@ -84,6 +87,14 @@ impl Together {
             .filter(move |(_, by)| by.iter().any(|one| one == package))
             .filter_map(|(name, _)| self.assessment.line(name))
     }
+
+    pub fn notes(&self, package: &str) -> Option<&Changelog> {
+        self.notes.get(package)
+    }
+
+    pub fn growth(&self, package: &str) -> &[Growth] {
+        self.growth.get(package).map_or(&[], Vec::as_slice)
+    }
 }
 
 /// `review`, which `answered` brought to the opening `opening` over
@@ -107,7 +118,7 @@ pub fn assess_together(
             version: &one.version,
         })
         .collect();
-    let assessment = judge(Operation::Update, &targets, review, whole.clone());
+    let assessment = judge(Operation::Update, &targets, review, whole.clone(), true);
     let mut held = Holds {
         targets: &targets,
         assessment: &assessment,
@@ -186,6 +197,19 @@ pub fn assess_together(
         whole,
         verdicts,
         brought,
+        notes: review
+            .packages
+            .iter()
+            .filter_map(|row| Some((row.name.clone(), row.changelog.clone()?)))
+            .collect(),
+        growth: super::flows(review)
+            .filter_map(|(fact, flow)| {
+                let proof = flow.update.as_ref()?.access.as_ref()?;
+                proof
+                    .wider
+                    .then(|| (fact.package.clone(), proof.growth.clone()))
+            })
+            .collect(),
     }
 }
 
@@ -387,8 +411,13 @@ fn changes(assessment: &Assessment, line: &Line, own: bool) -> Verdict {
             .and_then(|card| card.access.as_ref())
         {
             Some(Access::NoChange) => Verdict::Unchanged,
-            // The tick that allows it stands in the flow's own review.
-            Some(Access::Wider(_)) => Verdict::Out(super::super::MORE_ACCESS.into()),
+            // Only flows whose entire growth could be described have an
+            // entry here. Data loss is held independently by the assessment.
+            Some(Access::Wider(_))
+                if assessment.new_access.iter().any(|a| a.package == line.name) =>
+            {
+                Verdict::Asks
+            }
             _ => unchecked(),
         },
         PLUGIN => {
@@ -400,7 +429,15 @@ fn changes(assessment: &Assessment, line: &Line, own: bool) -> Verdict {
             };
             match &card.access {
                 Some(PluginAccess::Kept) => Verdict::Unchanged,
-                Some(PluginAccess::Changes(_)) => {
+                Some(PluginAccess::Changes(moves)) => {
+                    if !moves.is_empty() {
+                        return Verdict::Out(present::NEW_CONNECTION.into());
+                    }
+                    let mut grows = card
+                        .update
+                        .as_ref()
+                        .and_then(|u| u.added_scopes.as_ref())
+                        .is_some_and(|scopes| !scopes.is_empty());
                     let rows = card.update.iter().flat_map(|update| &update.rows);
                     for row in rows {
                         match row {
@@ -410,10 +447,17 @@ fn changes(assessment: &Assessment, line: &Line, own: bool) -> Verdict {
                             AccessRow::AddedSignIn { .. } | AccessRow::ChangedSignIn { .. } => {
                                 return Verdict::Out(present::NEW_SIGN_IN.into());
                             }
+                            AccessRow::AddedAction { .. } | AccessRow::ChangedAction { .. } => {
+                                grows = true
+                            }
                             _ => {}
                         }
                     }
-                    Verdict::Asks
+                    if grows {
+                        Verdict::Asks
+                    } else {
+                        Verdict::Unchanged
+                    }
                 }
                 Some(PluginAccess::Unchecked) | None => unchecked(),
             }

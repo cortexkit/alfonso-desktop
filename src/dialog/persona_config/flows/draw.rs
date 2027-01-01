@@ -393,7 +393,7 @@ fn glyph_tile(s: &App, copy: &CopyLine) -> El {
 /// A copy's row: its sign, its title and where it comes from, when it runs
 /// and how often (or, needing attention, why), and the arrow that opens
 /// its disclosure. A press opens or closes it.
-fn copy_row(s: &App, key: &str, copy: &CopyLine, name: &str) -> El {
+fn copy_row(s: &InWindow, key: &str, copy: &CopyLine, name: &str) -> El {
     let p = &s.palette;
     let words_of = &copy.words;
     let active = copy.home == Home::Active;
@@ -428,6 +428,17 @@ fn copy_row(s: &App, key: &str, copy: &CopyLine, name: &str) -> El {
     } else {
         FLOW_ITEM_PAD_Y
     };
+    let mut before;
+    let spoken = if let Some(face) = super::copy_face(s, &copy.id) {
+        before = copy.clone();
+        if let Some(toggle) = &mut before.toggle {
+            toggle.switch.state = face.drawn.switch.state;
+        }
+        before.outcome = Some(face.drawn.switch.state);
+        copy_label(&before, name)
+    } else {
+        copy_label(copy, name)
+    };
     let control = row()
         .key(press_key(key))
         .w_full()
@@ -438,7 +449,7 @@ fn copy_row(s: &App, key: &str, copy: &CopyLine, name: &str) -> El {
         .gap(FLOW_ITEM_GAP)
         .center_y()
         .role("button")
-        .label(copy_label(copy, name))
+        .label(spoken)
         .expanded(copy.open)
         .focusable(true)
         .tab_index(BODY_TAB)
@@ -470,7 +481,7 @@ fn copy_row(s: &App, key: &str, copy: &CopyLine, name: &str) -> El {
 
 /// Show the selected copy's details and link to Flows. Several copies can
 /// share a switch; show it and its last result only on the designated row.
-fn facts(s: &App, copy: &CopyLine, name: &str, opening: &Rc<str>) -> El {
+fn facts(s: &InWindow, copy: &CopyLine, name: &str, opening: &Rc<str>) -> El {
     let p = &s.palette;
     let mut shown = col()
         .ml(FLOW_DISCLOSURE_INSET)
@@ -511,7 +522,10 @@ fn facts(s: &App, copy: &CopyLine, name: &str, opening: &Rc<str>) -> El {
         )
         .child(open_link(s, copy, opening));
     let outcome = copy.switch_state().and_then(|(state, carries)| {
+        let face = super::copy_face(s, &copy.id);
+        let state = face.map_or(state, |face| face.drawn.switch.state);
         outcome_line(s, state, carries, name, outcome_key(&copy_key(&copy.id)))
+            .map(|line| line.opacity(if face.is_some() { 0.55 } else { 1. }))
     });
     col()
         .w_full()
@@ -527,18 +541,33 @@ fn facts(s: &App, copy: &CopyLine, name: &str, opening: &Rc<str>) -> El {
 /// switch stands inside an element keyed by its whole identity
 /// ([`switch_identity_key`]), so a pointer held on it while that changes
 /// lets go on nothing.
-fn switch_control(s: &App, toggle: &Toggle, title: &str) -> El {
+fn switch_control(s: &InWindow, toggle: &Toggle, title: &str) -> El {
     let p = &s.palette;
     let switch = &toggle.switch;
-    let words = if switch.request.clear {
+    let rest = if switch.request.clear {
         TURN_ON
     } else {
         TURN_OFF
     };
-    let on = switch.pressable;
-    let control = action::button(p, words, Weight::Plain, Size::Compact, on)
+    let face = super::switch_face(s, toggle);
+    let on = switch.pressable && face.is_none();
+    let pending = "Saving…";
+    let reserve = action::longer_label(rest, pending, Weight::Plain, Size::Compact);
+    let words = face.map_or(rest, |face| face.wait.words(rest, pending));
+    let control = if face.is_some() {
+        action::waiting_face(p, reserve, words, Weight::Plain, Size::Compact, 240.).0
+    } else {
+        action::reserved_face(p, words, reserve, Weight::Plain, Size::Compact, 240., on)
+            .0
+            .focusable(on)
+            .disabled(!on)
+            .keyboard_focus_only()
+            .press_on_return()
+    };
+    let control = control
         .key(switch_key(&switch.host))
         .label(switch_label(words, title))
+        .focus_on_press()
         .tab_index(BODY_TAB);
     let control = if on {
         let drawn = toggle.clone();
@@ -548,7 +577,8 @@ fn switch_control(s: &App, toggle: &Toggle, title: &str) -> El {
     } else {
         control
     };
-    row().key(switch_identity_key(toggle)).child(control)
+    let drawn = face.map_or(toggle, |face| &face.drawn);
+    row().key(switch_identity_key(drawn)).child(control)
 }
 
 /// How a declaration's switch's last press went, on a row of the
@@ -659,7 +689,7 @@ fn note(s: &App, kind: &Kind) -> Option<El> {
 /// A kind inside its group, or in Off: its name, its package where that
 /// differs, its active copies, its declaration's switch where this row
 /// carries it, and its check or lock.
-fn kind_row(s: &App, kind: &Kind, drawn: &Drawn<'_>) -> El {
+fn kind_row(s: &InWindow, kind: &Kind, drawn: &Drawn<'_>) -> El {
     let p = &s.palette;
     let title = kind.row.title.clone();
     col()
@@ -715,17 +745,20 @@ fn kind_row(s: &App, kind: &Kind, drawn: &Drawn<'_>) -> El {
 
 /// How the switch `toggle` a row carries last went, where there is
 /// something to say.
-fn toggle_outcome(s: &App, toggle: Option<&Toggle>, name: &str) -> Option<El> {
+fn toggle_outcome(s: &InWindow, toggle: Option<&Toggle>, name: &str) -> Option<El> {
     let toggle = toggle?;
     let key = outcome_key(&switch_key(&toggle.switch.host));
-    outcome_line(s, toggle.switch.state, true, name, key)
+    let face = super::switch_face(s, toggle);
+    let state = face.map_or(toggle.switch.state, |face| face.drawn.switch.state);
+    outcome_line(s, state, true, name, key)
+        .map(|line| line.opacity(if face.is_some() { 0.55 } else { 1. }))
 }
 
 /// A choice the person may check: a Catalog flow ready to add, another
 /// choice, or one this computer can't serve. Its check, its title with
 /// its package and what it does, why it can't be checked, and the
 /// Catalog's install.
-fn choice_row(s: &App, kind: &Kind, drawn: &Drawn<'_>) -> El {
+fn choice_row(s: &InWindow, kind: &Kind, drawn: &Drawn<'_>) -> El {
     let p = &s.palette;
     let greyed = kind.row.check == Check::Greyed;
     let check = (!kind.catalog).then(|| {
@@ -793,7 +826,7 @@ fn choice_row(s: &App, kind: &Kind, drawn: &Drawn<'_>) -> El {
 
 /// A declaration's own row: its title, its package where that differs,
 /// where it stands, and its switch where this row carries it.
-fn declaration_row(s: &App, declared: &Declaration, name: &str) -> El {
+fn declaration_row(s: &InWindow, declared: &Declaration, name: &str) -> El {
     let p = &s.palette;
     let line = row()
         .w_full()

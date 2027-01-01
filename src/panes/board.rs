@@ -126,6 +126,14 @@ fn state_for<'a>(s: &'a mut App, which: impl Which, pane: u64, agent: &str) -> &
         .or_default()
 }
 
+#[cfg(any(test, feature = "tooling"))]
+pub(crate) fn open_scene_lane(s: &mut App, pane: u64, agent: &str, lane: &str) {
+    let window = s.windows.first_id();
+    let board = state_for(s, window, pane, agent);
+    board.open.insert(lane.into(), true);
+    board.finished.insert(lane.into());
+}
+
 fn shape(pane: u64) -> (BoardRep, f32) {
     match super::room(pane) {
         Some([w, h]) => (BoardRep::for_size(w, h), w),

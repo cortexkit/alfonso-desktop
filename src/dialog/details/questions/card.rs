@@ -11,9 +11,9 @@ use rune::{El, Tx, col, row};
 use super::super::draw::{line, wrap};
 use super::super::{Opened, opened};
 use super::{
-    DESCRIPTION, INHERIT, INVALID, INVALID_NOTE, LABEL, LEVEL, ROW, bound_save, configurations,
-    edit, from_settings, inherit, number_box, parts, settle_idle, shown, start, unset_words,
-    writable,
+    DESCRIPTION, DETAILS, INHERIT, INVALID, INVALID_NOTE, LABEL, LEVEL, ROW, bound_save,
+    configurations, edit, from_settings, inherit, number_box, parts, settle_idle, shown, start,
+    unset_words, writable,
 };
 use crate::state::{App, InWindow, WindowId};
 use crate::ui::level::{self, Edit};
@@ -89,13 +89,22 @@ pub(in crate::dialog::details) fn card_of(s: &InWindow, opened: &Opened, tab: i3
         tab,
         move |s: &mut App, change, tx: &mut Tx| slide(s, window, drawn_for, change, tx),
     );
+    let info = crate::ui::more_info::Info {
+        id: "details-questions-about".into(),
+        label: "About When you don’t answer a question",
+        paragraphs: vec![DETAILS.into()],
+    };
     let said = col()
         .min_w(0.)
         .grow(1.)
         .shrink()
         .gap(S2)
-        .child(super::super::window::cards::title(s, words::QUESTIONS))
-        .child(wrap(DESCRIPTION, TEXT.size, p.ink_3).max_w(WORDS_WIDTH))
+        .child(info.heading(s, super::super::window::cards::title(s, words::QUESTIONS)))
+        .child(
+            wrap(DESCRIPTION, TEXT.size, p.ink_3)
+                .max_w(WORDS_WIDTH)
+                .key(info.line_key()),
+        )
         .children(super::invalid(&draft).then(|| {
             wrap(INVALID, TEXT.size, p.danger)
                 .key(INVALID_NOTE)

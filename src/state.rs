@@ -257,6 +257,8 @@ pub struct App {
     #[cfg(test)]
     pub(crate) place_write_calls: Option<source::place_writes::Calls>,
     #[cfg(test)]
+    pub(crate) held_persona_override: Option<crate::source::flow_reads::HeldOverride>,
+    #[cfg(test)]
     pub(crate) computer_call: Option<source::computer_actions::Calls>,
     #[cfg(test)]
     pub(crate) computer_subscription: Option<source::computer_actions::Subscriptions>,
@@ -792,6 +794,8 @@ impl App {
             reset_files: config.map(source::place_writes::reset_files).into(),
             #[cfg(test)]
             place_write_calls: None,
+            #[cfg(test)]
+            held_persona_override: None,
             #[cfg(test)]
             computer_call: None,
             #[cfg(test)]
@@ -2960,6 +2964,7 @@ impl App {
         let typed_here = crate::chat::after_click::keep_typed_here(self, window);
         // Check the original operation only after applying replies and edits.
         let screen_reader = source::screen_reader::poll(self, tx);
+        crate::panes::room_list::poll_search(self, tx);
         source::screen_reader::feedback::poll(self, tx);
         let room_posts = crate::panes::room_posts::waiting::poll(self, tx);
         // A New room form's wait for the room hub ending turns its Create on.
@@ -3276,6 +3281,7 @@ impl App {
         // After the arrivals: an overview just taken may ask for a key whose
         // time to be added ends before anything else wakes this window.
         let window_changed = crate::panes::flow_details::wake_for_keys(self, tx) || window_changed;
+        let window_changed = crate::panes::flows::poll_scope(self, tx) || window_changed;
         // The account needs the daemon's current check availability. Its
         // current links and device key in turn decide which approval reads
         // can settle or go out in this frame.
@@ -3297,7 +3303,10 @@ impl App {
         // no longer holds lets go of the keyboard before the window's
         // queued keys reach it.
         crate::panes::settings::retire_stale_focus(self, tx);
-        crate::notices_panel::poll_older(self);
+        let window_changed = crate::notices_panel::poll_older(self, tx) || window_changed;
+        let window_changed =
+            crate::panes::permissions::history::poll_filters(self, tx) || window_changed;
+        let window_changed = crate::panes::artifacts::poll_filter(self, tx) || window_changed;
         let Some(live) = Shown::quiet(&mut self.live).as_mut() else {
             if let Some(at) = minute {
                 self.rebuild_model(at, false);
@@ -3344,7 +3353,7 @@ impl App {
             let asked = crate::panes::ask_dialog::poll(self, tx);
             let agent_dialogs = crate::dialog::poll_agent_dialogs(self, tx)
                 | crate::chat::arrival::poll_read_failure(self, tx);
-            let device = crate::panes::device_approvals::dialog::poll(self);
+            let device = crate::panes::device_approvals::poll(self, tx);
             #[cfg(test)]
             {
                 self.read_permissions_for_test();
@@ -3353,6 +3362,7 @@ impl App {
                 source::artifact_reads::replay_place_reads(self, &shown_places);
                 crate::panes::reader::replay_reads(self);
             }
+            crate::panes::artifacts::settle_pages(self, tx);
             let sent = self.show_sent_in_samples();
             let waiting: HashSet<String> = self.data.asks.held_ids().map(str::to_owned).collect();
             self.asks_wait_for_person(&waiting);
@@ -3537,7 +3547,7 @@ impl App {
         let agent_dialogs = crate::dialog::poll_agent_dialogs(self, tx)
             | crate::chat::arrival::poll_read_failure(self, tx)
             | answers;
-        let device = crate::panes::device_approvals::dialog::poll(self);
+        let device = crate::panes::device_approvals::poll(self, tx);
         let (detail_pages_changed, detail_pages_due) = self.poll_detail_pages();
         source::cache_reads::poll(self);
         source::cache_history::refresh_notices(self);
@@ -3668,6 +3678,7 @@ impl App {
             live.read_list_marks(&mut self.data, self.chats_beside.messages());
             live.read_listed_asks(&mut self.data, self.chats_beside.asks());
         }
+        crate::panes::artifacts::settle_pages(self, tx);
         let permissions_there = crate::panes::permissions::elsewhere::poll(self, tx);
         // Again now this poll has taken what was read: a file read ahead
         // that just came starts decoding at once.

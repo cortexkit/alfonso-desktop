@@ -37,6 +37,7 @@ mod outside;
 pub(crate) mod personal;
 pub(crate) mod recovery;
 mod route;
+mod row_feedback;
 pub(crate) mod scenes;
 mod search;
 mod secrets;
@@ -207,6 +208,7 @@ pub(crate) struct State {
     remove: Option<alfonso_core::sign_ins::state::RowKey>,
     tier: Option<String>,
     hold: Option<actions::Hold>,
+    row_feedback: row_feedback::Feedback,
     preview: Option<scenes::Preview>,
     secrets: secrets::Page,
     /// What install cards' Connect rows keep: the vault's describe answer
@@ -365,6 +367,14 @@ fn show_panel(s: &mut App, after: PanelFocus, tx: &mut Tx) {
     if s.windows.get(tx.window_key()).dialog.is_none()
         && let Some(pane) = pane
     {
+        if after.as_ref().is_some_and(|(id, phase, input)| {
+            s.panes
+                .sign_ins
+                .row_feedback
+                .keeps_focus(*id, phase, *input)
+        }) {
+            return;
+        }
         if let Some((id, PanelPhase::AccountChanged, _)) = after {
             other_account::take_keyboard(pane, id, tx);
             return;

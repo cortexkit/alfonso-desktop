@@ -17,10 +17,12 @@ mod harness;
 pub(super) mod listed;
 mod moved;
 mod nothing_new;
+mod pinned;
 mod refused_effort;
 mod refused_reset;
 mod restore_unknown;
 mod restore_waiters;
+mod standing;
 mod stopped;
 
 const FRAME: f64 = 1. / 60.;

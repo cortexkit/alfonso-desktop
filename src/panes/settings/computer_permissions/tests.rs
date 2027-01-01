@@ -127,7 +127,12 @@ fn a_row_that_needs_something_opens_once() {
     rt.update(|s, _| s.data.permission_setup.hold(Ok(unread()), 27));
     go_to(&mut rt, Page::ComputerPermissions);
     let (_, serial) = only(&mut rt);
-    assert!(open_rows(&rt).is_empty(), "nothing is known yet");
+    assert!(has(&rt, rules::State::Checking.words()));
+    let first = row_key(pane(&rt), Feature::ComputerUse);
+    assert!(
+        element(&rt, &first).is_none(),
+        "a row comes with its state, or it moves once that is known"
+    );
     answer(&mut rt, Answer::Read(serial, Ok(checked())));
     assert_eq!(open_rows(&rt), [Feature::ComputerUse]);
     let key = row_key(pane(&rt), Feature::ComputerUse);
@@ -147,6 +152,63 @@ fn a_row_that_needs_something_opens_once() {
     let (_, serial) = only(&mut rt);
     answer(&mut rt, Answer::Read(serial, Ok(checked())));
     assert_eq!(open_rows(&rt), [Feature::ComputerUse]);
+}
+
+/// Where every keyed part of the page and each word below its title stands.
+/// The title's button says by itself that it checks.
+fn places(rt: &Runtime<App>) -> Vec<(String, [f32; 4])> {
+    let page = format!("settings-permission-{}-", pane(rt));
+    let title = rect_of(rt, &check_key(pane(rt))).expect("the page’s button");
+    let mut places: Vec<_> = rt
+        .elements()
+        .into_iter()
+        .filter(|element| !element.exiting && element.rect[1] >= title[1] + title[3])
+        .filter_map(|element| {
+            let key = element.key.filter(|key| key.starts_with(&page));
+            Some((key.or(element.text)?, element.rect))
+        })
+        .collect();
+    places.sort_by(|a, b| a.0.cmp(&b.0));
+    places
+}
+
+/// The page is whole when the person gets there, and a check that finds the
+/// same again moves nothing: neither when they come back, nor on Check
+/// again. Seen on a Mac whose programs CortexKit couldn’t verify, where a
+/// line above the list went away during each check.
+#[test]
+fn a_check_that_finds_the_same_moves_nothing() {
+    let unverified = || {
+        let mut rows = scenes::usual("granted");
+        rows.iter_mut().for_each(|row| row.2 = false);
+        scenes::reading(&rows)
+    };
+    let mut rt = window(SIZE);
+    go_to(&mut rt, Page::Setup);
+    let (call, serial) = only(&mut rt);
+    assert_eq!(call, Call::Check(serial));
+    answer(&mut rt, Answer::Read(serial, Ok(unverified())));
+
+    go_to(&mut rt, Page::ComputerPermissions);
+    let first = places(&rt);
+    assert!(count(&rt, rules::State::CantBeChecked.words()) > 0);
+    let same = |rt: &mut Runtime<App>, first: &[(String, [f32; 4])]| {
+        let (call, serial) = only(rt);
+        assert_eq!(call, Call::Check(serial));
+        assert_eq!(places(rt), first, "while it checks");
+        answer(rt, Answer::Read(serial, Ok(unverified())));
+        assert_eq!(places(rt), first, "once it has");
+    };
+    same(&mut rt, &first);
+
+    go_to(&mut rt, Page::Setup);
+    go_to(&mut rt, Page::ComputerPermissions);
+    assert_eq!(places(&rt), first, "back on the page");
+    same(&mut rt, &first);
+
+    let check = check_key(pane(&rt));
+    hit(&mut rt, &check);
+    same(&mut rt, &first);
 }
 
 /// Every fact stands once: a permission alone in its row has no second name
@@ -295,16 +357,10 @@ fn a_hint_leads_to_its_row_and_can_be_closed() {
     hit(&mut rt, &set_up);
     assert_eq!(shown_page(&rt), Page::ComputerPermissions);
     let key = row_key(pane(&rt), Feature::MailAndMessages);
-    settle(&mut rt, 3);
-    assert_eq!(focused(&rt).as_deref(), Some(key.as_str()));
     let (_, serial) = only(&mut rt);
     answer(&mut rt, Answer::Read(serial, Ok(checked())));
     assert_eq!(open_rows(&rt), [Feature::ComputerUse]);
-    assert_eq!(
-        focused(&rt).as_deref(),
-        Some(key.as_str()),
-        "the answer moves nothing"
-    );
+    assert_eq!(focused(&rt).as_deref(), Some(key.as_str()));
 }
 
 /// The hint's notification leads to the same row.
@@ -325,8 +381,9 @@ fn a_press_on_the_notification_opens_the_same_row() {
     let (call, serial) = only(&mut rt);
     assert_eq!(call, Call::List(serial));
     answer(&mut rt, Answer::Read(serial, Ok(unread())));
-    let (call, _) = only(&mut rt);
-    assert!(matches!(call, Call::Check(_)), "{call:?}");
+    let (call, serial) = only(&mut rt);
+    assert_eq!(call, Call::Check(serial));
+    answer(&mut rt, Answer::Read(serial, Ok(checked())));
     assert_eq!(open_rows(&rt), [Feature::ComputerUse]);
     let key = row_key(pane(&rt), Feature::ComputerUse);
     assert_eq!(focused(&rt), Some(key));

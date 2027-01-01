@@ -199,7 +199,7 @@ pub enum Failure {
     Malformed,
 }
 
-fn call_failure(error: &CallError) -> Failure {
+pub(super) fn call_failure(error: &CallError) -> Failure {
     match error {
         CallError::Module(refusal) => Failure::Refused(Refusal::from_details(
             &refusal.code,

@@ -62,6 +62,7 @@ pub(super) fn begin(
     page.switches.start(&save.plugins.switches);
     page.signing = Some(Signing::UnderWay);
     page.stays_open = false;
+    page.permission_switch = None;
     page.changed_since = false;
     page.start_save_feedback(enabled_on_demand);
     details::window::saving(s, here);
@@ -128,7 +129,7 @@ fn release(s: &mut App, here: WindowId, save: &HeldSave) {
     if let Some(page) = opening_mut(s, here, &save.opening) {
         page.signing = None;
         page.switches.take_back(&save.plugins.switches);
-        page.changed_since = true;
+        page.draft_changed();
         // A window that was to go after the Save stays with the changes.
         details::window::keep_open(s, here);
     }
@@ -287,7 +288,7 @@ fn go(
             // Something changed since the press. What didn't go waits for
             // Save, so the page stays.
             page.switches.take_back(&rest);
-            page.changed_since = true;
+            page.draft_changed();
             page.stays_open = true;
         }
         hold_back(page, &withheld);
@@ -359,6 +360,43 @@ pub(super) fn ask_again(s: &mut App, here: WindowId, opening: &str, tx: &mut Tx)
 /// The part of a plugin's row that sends what was signed for it once more.
 pub(super) const AGAIN: &str = "again";
 
+const RETRY_WAKE: rune::WakeKey = rune::WakeKey::new(0x5045_5253_504c_5547);
+
+pub(super) struct RetryFace {
+    pub(super) row: alfonso_core::panes::persona_config::plugins::PluginRow,
+    pub(super) at: AccessAt,
+    pub(super) wait: crate::ui::action::Waiting,
+}
+
+pub(super) fn poll_retry_face(s: &mut App, here: WindowId, tx: &mut Tx) -> bool {
+    let Some(page) = opened(s, here) else {
+        tx.cancel_wake(RETRY_WAKE);
+        return false;
+    };
+    let Some(face) = &page.plugin_retry_face else {
+        return false;
+    };
+    let now = crate::gate::now(s);
+    let waiting =
+        page.shows(Tab::Abilities) && page.switches_at == face.at && page.switches.sending();
+    let next = if waiting {
+        face.wait.advance(now)
+    } else {
+        crate::ui::action::Waiting::Ready
+    };
+    next.wake(now, RETRY_WAKE, tx);
+    if next == face.wait {
+        return false;
+    }
+    let page = super::opened_mut(s, here).unwrap();
+    if next.busy() {
+        page.plugin_retry_face.as_mut().unwrap().wait = next;
+    } else {
+        page.plugin_retry_face = None;
+    }
+    true
+}
+
 /// Try again on the row of the plugin `package`, drawn from the list read at
 /// `drawn`: sends the permission the person already signed as it is, without
 /// another check.
@@ -384,8 +422,20 @@ pub(super) fn try_again(s: &mut App, package: &str, drawn: &AccessAt, tx: &mut T
     if !s.allows_press(here, &key, &operation, press) {
         return;
     }
+    let now = crate::gate::now(s);
+    let face = opened(s, here).and_then(|page| {
+        super::one_list::retry_face(s, page, package, drawn).map(|row| RetryFace {
+            row,
+            at: drawn.clone(),
+            wait: crate::ui::action::Waiting::start(now),
+        })
+    });
     if let Some(page) = opening_mut(s, here, &opening) {
         page.switches.start(std::slice::from_ref(&switch));
+        if let Some(face) = &face {
+            face.wait.wake(now, RETRY_WAKE, tx);
+        }
+        page.plugin_retry_face = face;
         // It says nothing of the page's other changes, which may still wait.
         page.stays_open = true;
         if let Stand::Details { saved, .. } = &mut page.stand {

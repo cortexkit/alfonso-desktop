@@ -20,7 +20,7 @@ use rune::{Color, Cursor, El, Key, KeyEvent, Tx, col, el, row};
 use rune_kit::Loader;
 
 use super::draw::{button, line, wrap};
-use super::window::cards::{fact, glyph, harness_mark, under};
+use super::window::cards::{fact, fact_of, glyph, harness_mark, title, under};
 use super::{Opened, opened, opened_mut, send};
 use crate::dialog::{BODY_TAB, FootAction, Weight, words};
 use crate::icons;
@@ -511,6 +511,35 @@ pub(super) fn section(s: &App, opened: &Opened, agent: &Agent, tab: i32) -> El {
             let blocked = targets
                 .blocked(&agent.harness, &agent.name)
                 .map(|why| wrap(why, 12., p.ink_3).key("details-harness-blocked"));
+            if let Some((target, label)) = crate::dialog::import049::chat_action(s, &agent.id) {
+                let action = |view: El| {
+                    let id = agent.id.clone();
+                    let target = target.clone();
+                    crate::ui::pressable(
+                        view.key("details-import-model")
+                            .role("button")
+                            .label(label)
+                            .help(label)
+                            .focusable(true)
+                            .tab_index(tab)
+                            .keyboard_focus_only()
+                            .cursor(Cursor::Pointer),
+                        move |s, tx| crate::dialog::import049::open_chat_row(s, &id, &target, tx),
+                    )
+                };
+                let heading = title(s, harness);
+                let (heading, model) = match model {
+                    Some(model) => (heading, Some(action(under(s, model)))),
+                    None => (action(heading), None),
+                };
+                return fact_of(
+                    ROW,
+                    glyph(s, harness_mark(&agent.harness)),
+                    heading,
+                    model.into_iter().chain(blocked),
+                    shows(s, opened, agent).then(|| again(s)),
+                );
+            }
             fact(
                 s,
                 ROW,

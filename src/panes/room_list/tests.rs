@@ -230,3 +230,5 @@ fn tab_reaches_new_room_on_an_empty_page_and_return_presses_it() {
         "{next}"
     );
 }
+
+mod search;

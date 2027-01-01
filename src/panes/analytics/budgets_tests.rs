@@ -6,7 +6,7 @@ use std::cell::Cell as Shared;
 use std::rc::Rc;
 use std::time::Instant;
 
-use alfonso_core::analytics::{Tab, spend};
+use alfonso_core::analytics::Tab;
 use alfonso_core::model::Source;
 use alfonso_core::panes::settings::Page as SettingsPage;
 use alfonso_core::panes::spending::{self as rules, computers, settings as limits, sync};
@@ -325,7 +325,6 @@ fn budgets_shows_the_trackers_words_in_order() {
     let pane = pane_of(&rt);
     let seen = whole_list(&mut rt);
     let order = [
-        rules::BUDGETS_INTRO,
         rules::OVERALL,
         "All paid usage",
         computers::ACROSS_COMPUTERS,
@@ -338,6 +337,7 @@ fn budgets_shows_the_trackers_words_in_order() {
         rules::EVERY_ALFONSO_ABOUT,
         rules::SUBSCRIPTIONS_SEE[0],
         rules::LIMITS_REACHED,
+        rules::BUDGETS_INTRO,
     ];
     let at = tops(&seen, &order);
     assert!(at.is_sorted(), "{order:?}\n{at:?}");
@@ -406,9 +406,7 @@ fn budgets_has_no_span_trail_or_time_note_and_mounts_its_edit_controls() {
     assert!(edit[1] > tab[1] + tab[3], "in the list, under the tabs");
     // Nowhere in the list, in words or a spoken label.
     let seen = whole_list(&mut rt);
-    for words in ["Times in", spend::DRILL_HINT] {
-        assert!(!anywhere(&seen, words), "{words}");
-    }
+    assert!(!anywhere(&seen, "Times in"));
     assert!(anywhere(&seen, "Edit budget"));
 }
 
@@ -418,13 +416,13 @@ fn budgets_keeps_the_title_and_tabs_above_its_scrolling_list() {
     let pane = pane_of(&rt);
     let tab = rect_of(&rt, &format!("analytics-{pane}-tab-5")).unwrap();
     let reset = top_of(&rt, "Daily reset at 00:00 \u{b7} UTC").unwrap();
-    let intro = top_of(&rt, rules::BUDGETS_INTRO).unwrap();
+    let overall = top_of(&rt, rules::OVERALL).unwrap();
     rt.update(|_, tx| tx.scroll_to_instant(super::super::scroll_key(pane), 0., 300.));
     settle(&mut rt, 2);
     assert_eq!(rect_of(&rt, &format!("analytics-{pane}-tab-5")), Some(tab));
     assert_eq!(top_of(&rt, "Daily reset at 00:00 \u{b7} UTC"), Some(reset));
     assert!(
-        top_of(&rt, rules::BUDGETS_INTRO).unwrap() < intro,
+        top_of(&rt, rules::OVERALL).is_none_or(|top| top < overall),
         "the list moved"
     );
 
@@ -529,7 +527,7 @@ fn waiting_budget_cells_use_ellipses_and_share_one_visible_notice() {
     assert_eq!(count(rules::WAITING_TOTALS), 1);
     assert_eq!(count(rules::WAITING), 0);
     assert!(count("\u{2026}") > 1);
-    let order = [rules::BUDGETS_INTRO, rules::WAITING_TOTALS, rules::OVERALL];
+    let order = [rules::WAITING_TOTALS, rules::OVERALL, rules::BUDGETS_INTRO];
     assert!(tops(&seen, &order).is_sorted());
     assert!(seen.iter().any(|e| {
         e.label

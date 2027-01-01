@@ -22,6 +22,9 @@ const ROW_HEIGHT: f32 = 63.;
 pub(super) fn shown(s: &App, opened: &Opened) -> Option<rules::Row> {
     let remote = source::elsewhere(s, opened.agent());
     let bot = s.data.own_bots.bots.get(opened.agent());
+    if remote.is_none() && bot.is_some_and(|bot| bot.work == Some(rules::Work::Setup)) {
+        return Some(rules::Row::setting_up());
+    }
     let standing = remote.as_ref().or_else(|| bot?.standing.as_ref());
     let mut row = rules::row(standing)?;
     if matches!(standing, Some(rules::Standing::Unheard { .. })) {

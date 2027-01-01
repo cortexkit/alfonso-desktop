@@ -80,6 +80,10 @@ codes!(RefusalCode {
     Changed => "changed_since_review",
     Expired => "review_ended",
     NotVerified => "not_verified",
+    OperatorDeclined => "operator_declined",
+    ConfirmationDeclined => "operator_confirmation_declined",
+    PresenceUnavailable => "operator_presence_unavailable",
+    SummaryInvalid => "operator_summary_invalid",
     TooMany => "too_many",
     NotAnAddress => "not_an_address",
     SubjectTooLong => "subject_too_long",
@@ -97,6 +101,7 @@ codes!(RefusalCode {
 #[serde(deny_unknown_fields)]
 pub struct Refusal {
     pub code: RefusalCode,
+    pub cause: Option<RefusalCode>,
     // The provider's message may contain diagnostics, not words for the page.
     #[serde(rename = "message")]
     _message: String,
@@ -108,6 +113,7 @@ impl Refusal {
     pub fn from_parts(code: String, message: String, detail: Option<serde_json::Value>) -> Self {
         Self {
             code: code.into(),
+            cause: None,
             _message: message,
             detail: detail.and_then(|detail| serde_json::from_value(detail).ok()),
         }
@@ -123,6 +129,7 @@ pub struct Detail {
     pub revision: Option<Decimal>,
     pub max: Option<usize>,
     pub reason: Option<Reason>,
+    pub cause: Option<RefusalCode>,
     pub addresses: Option<Vec<String>>,
 }
 

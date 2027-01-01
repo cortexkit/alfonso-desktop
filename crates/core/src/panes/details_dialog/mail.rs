@@ -9,6 +9,8 @@ mod words;
 
 pub use draft::*;
 pub use reads::*;
+mod result_check;
+pub use result_check::ResultCheck;
 pub use review::*;
 pub use words::*;
 
@@ -175,11 +177,15 @@ impl Overview {
 pub enum Availability {
     Available,
     UseGmail,
-    Twice { accounts: Vec<String> },
+    Twice {
+        accounts: Vec<String>,
+    },
     MailClosed,
     NotReadable,
     Unreachable,
     TooOld,
+    /// A later version of this source can give the address to a Fonso.
+    NotYet,
     Elsewhere,
     Unknown,
 }
@@ -211,6 +217,8 @@ impl Address {
 pub struct Addresses {
     pub rows: Vec<Address>,
     pub incomplete: Vec<Computer>,
+    /// The source as a whole gives no address to a Fonso yet.
+    pub not_yet: bool,
 }
 
 impl Addresses {

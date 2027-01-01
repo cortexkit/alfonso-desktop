@@ -330,6 +330,9 @@ pub(super) async fn follow_offers(
                 {
                     return;
                 }
+                if returned && !cfg!(test) {
+                    super::machine::observe_reconnect(&consumer, epoch, &out);
+                }
                 let watch = observe(
                     &consumer,
                     &out,

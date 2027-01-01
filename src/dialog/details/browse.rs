@@ -41,6 +41,7 @@ use crate::shown::Shown;
 use crate::source::agent_dialogs::details::Browsed;
 use crate::source::agent_dialogs::details::change::{Change, Changed, Destination};
 use crate::state::{App, WindowId};
+use crate::ui::action::Waiting;
 
 mod draw;
 pub(super) use draw::content;
@@ -51,6 +52,85 @@ pub(super) const OPEN: &str = "details-folder-add-there";
 pub(super) const ADD: &str = "details-browse-add";
 pub(super) const CANCEL: &str = "details-browse-cancel";
 pub(super) const AGAIN: &str = "details-browse-again";
+const WAKE: rune::WakeKey = rune::WakeKey::new(0x4445_5446_4f4c_4442);
+
+#[derive(Default)]
+pub(super) struct Feedback(Option<Face>);
+
+struct Face {
+    before: Picker,
+    visit: u64,
+    kind: Pressed,
+    wait: Waiting,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pressed {
+    Add,
+    Retry,
+}
+
+fn begin_feedback(
+    opened: &mut Opened,
+    before: Picker,
+    kind: Pressed,
+    now: std::time::Instant,
+    tx: &mut Tx,
+) {
+    if let Some(visit) = picker(opened).map(Picker::visit) {
+        let wait = Waiting::start(now);
+        wait.wake(now, WAKE, tx);
+        opened.browse_feedback.0 = Some(Face {
+            before,
+            visit,
+            kind,
+            wait,
+        });
+    }
+}
+
+pub(super) fn poll_feedback(s: &mut App, here: WindowId, tx: &mut Tx) -> bool {
+    let Some(opened) = opened(s, here) else {
+        tx.cancel_wake(WAKE);
+        return false;
+    };
+    let Some(face) = &opened.browse_feedback.0 else {
+        return false;
+    };
+    let pending = picker(opened).is_some_and(|picker| {
+        picker.visit() == face.visit
+            && standing(s, opened, picker).current()
+            && match face.kind {
+                Pressed::Add => picker.adding().is_some(),
+                Pressed::Retry => match picker.browser().view() {
+                    browsing::View::Places(load) => {
+                        matches!(load, browsing::Load::Due | browsing::Load::Reading)
+                    }
+                    browsing::View::Folder(folder) => matches!(
+                        folder.reading,
+                        browsing::Reading::First | browsing::Reading::More
+                    ),
+                },
+            }
+    });
+    let now = crate::gate::now(s);
+    let next = if pending {
+        face.wait.advance(now)
+    } else {
+        Waiting::Ready
+    };
+    next.wake(now, WAKE, tx);
+    if next == face.wait {
+        return false;
+    }
+    let feedback = &mut opened_mut(s, here).unwrap().browse_feedback.0;
+    if next.busy() {
+        feedback.as_mut().unwrap().wait = next;
+    } else {
+        *feedback = None;
+    }
+    true
+}
 
 /// The picker as the shared folder browser finds and moves it in a
 /// window's details.
@@ -546,9 +626,16 @@ fn retry(s: &mut App, tx: &mut Tx) {
     if !opened(s, which).is_some_and(|opened| can_retry(s, opened)) {
         return;
     }
-    if let Some(picker) = opened_mut(s, which).and_then(picker_mut)
-        && picker.retry()
-    {
+    let now = crate::gate::now(s);
+    let Some(opened) = opened_mut(s, which) else {
+        return;
+    };
+    let Some(picker) = picker_mut(opened) else {
+        return;
+    };
+    let before = picker.clone();
+    if picker.retry() {
+        begin_feedback(opened, before, Pressed::Retry, now, tx);
         tx.instant();
     }
 }
@@ -562,6 +649,9 @@ pub(super) fn add_control(s: &App, opened: &Opened, drawn: Option<(&str, u64)>) 
     let project = project(s, opened)?;
     let addable = picker
         .addable(listed(opened, project))
+        .filter(|(path, _)| {
+            alfonso_core::panes::projects::project_folder::check_listed(path).is_ok()
+        })
         .filter(|addable| drawn.is_none_or(|drawn| drawn == *addable));
     let eligible = addable.is_some()
         && standing(s, opened, picker).current()
@@ -650,11 +740,14 @@ pub(super) fn add(s: &mut App, tx: &mut Tx, drawn: &Review<WindowId>, path: &str
         pair,
         generation: pressed.catalog.binding_number(),
     };
+    let now = crate::gate::now(s);
     let Some(opened) = opened_mut(s, which) else {
         return;
     };
     if let Some(picker) = picker_mut(opened) {
+        let before = picker.clone();
         picker.start_adding(path, visit, &attempt);
+        begin_feedback(opened, before, Pressed::Add, now, tx);
     }
     opened.folders.start_addition(Addition {
         root: path.to_owned(),

@@ -294,26 +294,6 @@ pub(in crate::panes::ask_dialog) fn verifying(s: &App, which: WindowId, opened: 
     )
 }
 
-pub(super) fn answer_refusal(s: &App, which: WindowId, opened: &Opened) -> Option<&'static str> {
-    let drawn = s
-        .data
-        .approval_keys
-        .grant_drawn(s.windows.number(which), opened.serial())?;
-    let status = drawn.status?;
-    matches!(
-        status,
-        Status::NotSent
-            | Status::Refused
-            | Status::Unconfirmed
-            | Status::NothingApproved
-            | Status::Changed
-            | Status::VaultRefused(_)
-            | Status::CantConfirm
-            | Status::NoPassword
-    )
-    .then(|| status.words())
-}
-
 /// The footer of a card withdrawn a moment ago: what it last drew, with no
 /// answer to press.
 fn still(s: &InWindow, opened: &Opened, key: String, compact: bool, later: Option<&str>) -> El {
@@ -734,10 +714,17 @@ fn foot_with(
                 grant: false,
                 marked: false,
             });
+            let no = super::send::draw_decline(s, opened, "decline");
+            let check = no.is_none();
             let decline = choice(s, 1, false, label, compact, move |s, tx| {
-                answer(s, tx, 1, window, row.action)
+                answer_as_drawn(s, tx, 1, window, row.action, no.as_ref())
             })
             .tab_index(if cancel.is_some() { 102 } else { 101 });
+            let decline = if check {
+                decline.description(super::send::DECLINE_CHECK_SPOKEN)
+            } else {
+                decline
+            };
             choices.push(bound(binding, decline.drawn_rect_into(&rect)));
         }
         None => {
@@ -1273,9 +1260,27 @@ pub(crate) fn setup_paint(
 /// A press on the answer `index` drawn in the window numbered `window`
 /// under `binding`.
 fn answer(s: &mut App, tx: &mut Tx, index: usize, window: u64, binding: u64) {
+    answer_as_drawn(s, tx, index, window, binding, None);
+}
+
+fn answer_as_drawn(
+    s: &mut App,
+    tx: &mut Tx,
+    index: usize,
+    window: u64,
+    binding: u64,
+    no: Option<&super::send::DrawnDecline>,
+) {
     replaced::pressed(s, tx.window_key());
     let press = s.press_kind(&choice_key(index), tx);
-    crate::source::screen_reader::perform_grant(s, tx, press, GrantPress { window, binding });
+    let grant = GrantPress { window, binding };
+    if let Some(no) = no.filter(|_| press == Press::Assistive && tx.assistive_press()) {
+        if let Some(decline) = no.answer(s, s.windows.id_of(tx.window_key())) {
+            crate::source::screen_reader::perform_grant_decline_once(s, tx, grant, decline);
+        }
+    } else {
+        crate::source::screen_reader::perform_grant(s, tx, press, grant);
+    }
 }
 
 /// Number key `index`, counted from 0, on a permission review: the answer
@@ -2104,8 +2109,9 @@ pub(crate) fn decline_as_drawn(s: &App, which: crate::state::WindowId) -> Option
         .approval_keys
         .grant_drawn(window, opened.serial())?
         .decline?;
+    let no = super::send::draw_decline(s, opened, "decline");
     Some(Box::new(move |s: &mut App, tx: &mut Tx| {
-        answer(s, tx, 1, window, binding)
+        answer_as_drawn(s, tx, 1, window, binding, no.as_ref())
     }))
 }
 

@@ -9,7 +9,7 @@ use super::tests::{SUMMARY, confirm_last, record_checks, summaries};
 use super::*;
 use crate::holder::pane_key;
 use crate::panes::device_approvals::calls::{Calls, land, requests};
-use crate::screen_tests::{click, rect_of, settle, top_of, window_of};
+use crate::screen_tests::{click, rect_of, settle, window_of};
 use alfonso_core::gate::Gate;
 use alfonso_core::model::Source;
 use alfonso_core::wire::Op;
@@ -233,7 +233,11 @@ fn a_revoke_on_its_way_never_touches_the_row_that_replaced_it() {
     let button = rect_of(&rt, &format!("permission-revoke-2-{at}")).expect("Revoke");
     click(&mut rt, button);
     assert_eq!(requests(&rt), [revoke_of("gmail-exact")]);
-    assert!(top_of(&rt, "Revoking\u{2026}").is_some());
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|e| e.description.as_deref() == Some("Revoking…"))
+    );
     let reply = changing(&served(), "gmail-exact", |row| {
         row["id"] = "gmail-later".into()
     });

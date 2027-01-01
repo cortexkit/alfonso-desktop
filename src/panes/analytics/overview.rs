@@ -3,7 +3,7 @@
 use alfonso_core::analytics::{Notice, Place, Shortcut, Tab, spend};
 use rune::{Color, Cursor, El, LineCap, Shape, canvas, col, el, row};
 
-use super::{change, immediate_help, line, target_key};
+use super::{change, computer_note, figure_note, figure_notes, immediate_help, line, target_key};
 use crate::ui::scale::{META, S2, S4, S6, S8, S10, S12, S24};
 use crate::{
     palette::Palette,
@@ -53,34 +53,36 @@ pub(super) fn body(
         .into_iter()
         .map(|list| ranked_list(s, pane, list, ring, p))
         .chain([changes(s, pane, model.changes, ring, p)]);
+    let notes = figure_notes(
+        model
+            .computers
+            .into_iter()
+            .chain(model.shared_credit)
+            .map(|note| computer_note(note, p))
+            .chain(
+                model
+                    .valuation_notes
+                    .into_iter()
+                    .chain(model.coverage)
+                    .map(|words| figure_note(words, p.ink_3)),
+            )
+            .chain(model.comparison_note.map(|note| computer_note(note, p)))
+            .chain(model.grain_note.map(|words| figure_note(words, p.ink_3))),
+    );
     col()
         .w_full()
         .min_w(0.)
         .gap(CARD_GAP)
-        .children(model.computers.map(|line| computers(line, p)))
-        .children(model.comparison_note.map(|line| computers(line, p)))
+        .children(model.stale.map(|words| figure_note(words, p.page_warning)))
+        .children(
+            model
+                .comparison_stale
+                .map(|words| figure_note(words, p.page_warning)),
+        )
         .child(cards)
-        .children(model.shared_credit.map(|line| computers(line, p)))
-        .children(
-            model
-                .valuation_notes
-                .into_iter()
-                .chain(model.stale)
-                .map(|note| line(note, 11.5, REGULAR, p.ink_3).wrap()),
-        )
-        .children(model.coverage.map(|words| {
-            line(&words, 11.5, REGULAR, p.ink_3)
-                .wrap()
-                .role("label")
-                .label(words)
-        }))
         .child(chart(s, pane, model.chart, hovered, ring, p))
-        .children(
-            model
-                .grain_note
-                .map(|words| line(words, 11.5, REGULAR, p.ink_3).wrap()),
-        )
         .child(two_columns(lists))
+        .children(notes)
 }
 
 /// The shared card surface on the recessed Analytics sheet.
@@ -199,11 +201,17 @@ pub(super) fn pickable(
         return item.role("label").label(label);
     };
     let explore = matches!(target.place, Place::Cell { .. } | Place::Column(_));
+    let description = if explore && !selected {
+        "Pick this figure. Press again to look closer."
+    } else {
+        "Look closer at this figure."
+    };
     let ringed = selected && ring;
     let item = item
         .key(target_key(pane, &target))
         .role("button")
         .label(label)
+        .description(description)
         .focusable(false)
         .focus_selected(selected)
         .cursor(Cursor::Pointer)
@@ -217,6 +225,9 @@ pub(super) fn pickable(
         item
     };
     item.on_press(move |s: &mut App, tx: &mut rune::Tx| {
+        if !s.data.analytics.can_act_on_content() {
+            return;
+        }
         if explore {
             let held = &mut s.data.analytics;
             if held.tab != Tab::Explore || (held.picked.as_ref() == Some(&target)) != selected {
@@ -335,6 +346,9 @@ fn ranked_list(s: &App, pane: u64, model: spend::RankedList<'_>, ring: bool, p: 
                     .px(S4)
                     .child(line(more.words, 11., REGULAR, p.analytics_more))
                     .on_press(move |s: &mut App, tx: &mut rune::Tx| {
+                        if !s.data.analytics.can_act_on_content() {
+                            return;
+                        }
                         spend::More::open(more.dimensions, &mut s.data.analytics);
                         crate::ui::focus(tx, crate::holder::pane_key(pane));
                     })

@@ -8,7 +8,7 @@
 //! and Restart Alfonso… only opens the question that comes first
 //! (`dialog/restart.rs`).
 
-mod automatic;
+pub(super) mod automatic;
 mod changes;
 mod compact;
 mod note_prose;
@@ -475,6 +475,12 @@ pub(super) fn check_again(s: &App, pane: u64) -> El {
 pub(super) fn page(s: &InWindow, pane: u64, width: f32) -> El {
     let source = s.data.updates.as_ref();
     let shown = source.filter(|source| !source.opening_empty());
+    let computer = shown.filter(|source| {
+        let computer = source.shown(s, Part::Computer);
+        !computer.rows.is_empty()
+            || computer.all.is_some()
+            || source.shown(s, Part::Skipped).rows.is_empty()
+    });
     let checked = shown.and_then(|source| source.facts.checked_line(s.fleet_model().now, s.zone()));
     let checked_line = row()
         .key(format!("settings-updates-last-checked-{pane}"))
@@ -489,7 +495,7 @@ pub(super) fn page(s: &InWindow, pane: u64, width: f32) -> El {
         .pt(S12)
         .gap(UPDATES_SECTION_GAP)
         .child(checked_line)
-        .children(shown.map(|source| section(s, pane, width, Part::Computer, source)))
+        .children(computer.map(|source| section(s, pane, width, Part::Computer, source)))
         .children(
             [Part::Skipped, Part::StillToDo]
                 .into_iter()
@@ -580,10 +586,13 @@ fn section(s: &InWindow, pane: u64, width: f32, part: Part, source: &Source) -> 
         automatic::card(
             s,
             pane,
+            width,
             source.opening.as_ref().is_some_and(|first| !first.catalog),
         )
     });
-    let caption = shown.caption.filter(|_| switch.is_none());
+    let caption = shown
+        .caption
+        .filter(|_| switch.is_none() && part != Part::Catalog);
     let card = (!rows.is_empty()).then(|| col().w_full().min_w(0.).children(rows));
     let title = styled(shown.heading, UPDATES_SECTION, p.ink)
         .role("heading")

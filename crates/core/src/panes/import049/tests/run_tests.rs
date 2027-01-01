@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 
 use super::super::run::{self, Button, Mark, RetryEdits, Supervisors};
 use super::recorded;
-use crate::wire::import_run::{Followed, Notice, RowState, Run, RunState, notice};
+use crate::wire::import_run::{Followed, Notice, RetryModel, RowState, Run, RunState, notice};
 
 /// Row `at` of the run a recorded `import.status` reply holds.
 fn status_row(file: &str, at: usize) -> Value {
@@ -205,7 +205,10 @@ fn media_handoff_distinguishes_before_and_after_create() {
         expected[failed] = Mark::Failed;
         assert_eq!(line.dots.as_deref(), Some(expected.as_slice()));
         assert_eq!(line.button, again.then_some(Button::TryAgain));
-        assert_eq!(run::retry(&run.import_id, row, None, None).is_some(), again);
+        assert_eq!(
+            run::retry(&run.import_id, row, None, None, None, None).is_some(),
+            again
+        );
         lines.push(line.says.clone());
     }
     assert_eq!(
@@ -251,12 +254,13 @@ fn no_one<'a>(_: &str) -> Option<&'a str> {
 }
 
 /// No supervisor named by the fleet or seen before.
-fn nobody() -> Supervisors<'static> {
+fn nobody<'a>() -> Supervisors<'a> {
     Supervisors {
         now: &no_one,
         seen: &NOBODY,
         installable: &|_| false,
         counts: false,
+        model_name: &|_, model| model.model.clone(),
     }
 }
 
@@ -282,7 +286,7 @@ fn the_running_import_says_each_rows_step_in_words() {
         vec![
             vec![
                 ("Knowledge", "Memories, notes, primers and commits are in"),
-                ("Ledger", "Bringing its Magic Context history"),
+                ("Ledger", "Bringing its Legacy Magic Context history"),
                 (
                     "Hook",
                     "Couldn’t check the chat: another Fonso already continues this chat."
@@ -335,6 +339,7 @@ fn a_name_in_use_asks_for_another_and_unknown_words_show_as_they_are() {
         Some(("hire", "Lost")),
     );
     lost["stopped"]["code"] = json!("runner_gone");
+    lost["stopped"]["message"] = Value::Null;
     let run = run_of(
         "status-name-conflict.json",
         vec![taken, unresolved, odd, lost],
@@ -349,7 +354,8 @@ fn a_name_in_use_asks_for_another_and_unknown_words_show_as_they_are() {
         taken.retry_edits,
         RetryEdits {
             name: true,
-            tag: true
+            tag: true,
+            model: false,
         }
     );
     assert_eq!(taken.button, Some(Button::TryAgain));
@@ -411,9 +417,9 @@ fn a_stop_without_words_of_the_app_says_the_services_own() {
     assert_eq!(
         (history.says.as_str(), history.why.as_deref()),
         (
-            "Couldn’t bring its Magic Context history.",
+            "Couldn’t bring its Legacy Magic Context history.",
             Some(
-                "The import stopped while copying this chat's summaries. The Fonso stays, and Try again continues from this step without creating another Fonso."
+                "The import stopped while copying this chat's summaries. The Fonso stays, and Try again continues from this step without creating another Fonso. If it stops here once more, try again after the next update of CortexKit."
             )
         )
     );
@@ -476,6 +482,29 @@ fn a_stop_without_words_of_the_app_says_the_services_own() {
 }
 
 #[test]
+fn a_retryable_chat_stop_without_a_usable_reason_says_to_try_again() {
+    let file = "status-stopped.json";
+    for (retryable, expected) in [
+        (
+            json!(true),
+            "This chat was cut off on its way here. Try again.",
+        ),
+        (json!(false), run::NO_REASON),
+        (Value::Null, run::NO_REASON),
+    ] {
+        let mut row = status_row(file, 1);
+        row["stopped"] = json!({
+            "code": "claim_unavailable",
+            "message": "This chat's import stopped (claim_unavailable).",
+            "retryable": retryable,
+        });
+        let run = run_of(file, vec![row]);
+        let view = run::view(&run, &names(), nobody());
+        assert_eq!(view.groups[0].lines[0].why.as_deref(), Some(expected));
+    }
+}
+
+#[test]
 fn retry_only_sends_replacements_allowed_by_the_current_stop() {
     for (sample, name, tag, says) in [
         (
@@ -508,7 +537,14 @@ fn retry_only_sends_replacements_allowed_by_the_current_stop() {
         let view = run::view(&run, &names(), nobody());
         let line = &view.groups[0].lines[0];
         assert_eq!(line.says, says, "{sample}");
-        let retry = run::retry(&run.import_id, row, Some(" New Name "), Some(" New Tag "));
+        let retry = run::retry(
+            &run.import_id,
+            row,
+            Some(" New Name "),
+            Some(" New Tag "),
+            None,
+            None,
+        );
         if !tag {
             assert!(retry.is_none(), "{sample} is not retryable");
             assert_eq!(line.button, None, "{sample}");
@@ -527,7 +563,15 @@ fn retry_only_sends_replacements_allowed_by_the_current_stop() {
             assert_eq!(operation, request.operation());
             assert_eq!(line.button, Some(Button::TryAgain), "{sample}");
         }
-        assert_eq!(line.retry_edits, RetryEdits { name, tag }, "{sample}");
+        assert_eq!(
+            line.retry_edits,
+            RetryEdits {
+                name,
+                tag,
+                model: false
+            },
+            "{sample}"
+        );
     }
 
     let mut row: crate::wire::import_run::Row =
@@ -536,7 +580,8 @@ fn retry_only_sends_replacements_allowed_by_the_current_stop() {
     stop.code = "copy_failed".into();
     stop.retryable = Some(true);
     let ids = json!({"importId": "run", "rowId": row.row_id});
-    let (_, request) = run::retry("run", &row, Some("New Name"), Some("New Tag")).unwrap();
+    let (_, request) =
+        run::retry("run", &row, Some("New Name"), Some("New Tag"), None, None).unwrap();
     assert_eq!(
         request.params(),
         &ids,
@@ -550,7 +595,7 @@ fn retry_only_sends_replacements_allowed_by_the_current_stop() {
         (" ".into(), " ".into()),
         ("x".repeat(25), "é".repeat(129)),
     ] {
-        let (_, request) = run::retry("run", &row, Some(&name), Some(&tag)).unwrap();
+        let (_, request) = run::retry("run", &row, Some(&name), Some(&tag), None, None).unwrap();
         assert_eq!(
             request.params(),
             &ids,
@@ -661,7 +706,7 @@ fn every_step_has_its_words() {
             "Getting its folder ready",
             "Copying the chat",
             "Copying its undo history",
-            "Bringing its Magic Context history",
+            "Bringing its Legacy Magic Context history",
             "Preparing its first view",
             "Starting it",
         ]
@@ -785,9 +830,7 @@ fn each_alfonso_shows_its_role_as_the_run_reports_it() {
     let lookup = |id: &str| fleet.get(id).map(String::as_str);
     let by_id = Supervisors {
         now: &lookup,
-        seen: &NOBODY,
-        installable: &|_| false,
-        counts: false,
+        ..nobody()
     };
     let mut followed = Followed::default();
     followed.take(under_a_head());
@@ -855,9 +898,7 @@ fn each_alfonso_shows_its_role_as_the_run_reports_it() {
     assert_eq!(
         field(Supervisors {
             now: &cy,
-            seen: &NOBODY,
-            installable: &|_| false,
-            counts: false,
+            ..nobody()
         })[1],
         role("Notes", Some("Reports to Cy"))
     );
@@ -913,10 +954,8 @@ fn a_hire_whose_supervisor_was_retired_stops_for_good() {
             &run,
             &names(),
             Supervisors {
-                now: &no_one,
                 seen: &seen,
-                installable: &|_| false,
-                counts: false,
+                ..nobody()
             },
         );
         let [ledger, load] = &view.groups[0].lines[..] else {
@@ -929,7 +968,15 @@ fn a_hire_whose_supervisor_was_retired_stops_for_good() {
         assert_eq!(load.retry_edits, RetryEdits::default());
         assert_eq!(run::return_does(load), None);
         assert!(
-            run::retry(&run.import_id, &run.rows[1], Some("Other"), Some("OTHER")).is_none(),
+            run::retry(
+                &run.import_id,
+                &run.rows[1],
+                Some("Other"),
+                Some("OTHER"),
+                None,
+                None
+            )
+            .is_none(),
             "{retryable}: no retry is sent"
         );
         assert_eq!(ledger.role.as_deref(), Some("Hire"));
@@ -943,6 +990,128 @@ fn a_hire_whose_supervisor_was_retired_stops_for_good() {
         let unknown = run::view(&run, &names(), nobody());
         assert_eq!(unknown.groups[0].lines[1].says, run::HEAD_GONE);
     }
+}
+
+#[test]
+fn import_retry_model_row_explains_the_model_or_uses_the_service_sentence() {
+    let sample: Value = serde_json::from_str(include_str!(
+        "../../../../../../fixtures/import-run-app-v1/status-model-not-usable.json"
+    ))
+    .unwrap();
+    let mut raw = sample["replies"][0]["import"].clone();
+    let view = |raw: &Value, by: Supervisors| {
+        let run: Run = serde_json::from_value(raw.clone()).unwrap();
+        run::view(&run, &names(), by).groups[0].lines[1].clone()
+    };
+    let by = Supervisors {
+        model_name: &|harness, model| {
+            assert_eq!(harness, "pi");
+            assert_eq!(model.model, "claude");
+            "Claude (listed)".into()
+        },
+        ..nobody()
+    };
+    let line = view(&raw, by);
+    assert_eq!(line.says, "Couldn’t start it.");
+    assert_eq!(
+        line.why.as_deref(),
+        Some("Pi can’t use Claude (listed) with effort Fast.")
+    );
+    assert_eq!(
+        view(&raw, nobody()).why.as_deref(),
+        Some("Pi can’t use claude with effort Fast.")
+    );
+    assert!(line.retry_edits.model);
+    let run: Run = serde_json::from_value(raw.clone()).unwrap();
+    let row = &run.rows[1];
+    let original = row
+        .stopped
+        .as_ref()
+        .unwrap()
+        .detail
+        .as_ref()
+        .unwrap()
+        .model
+        .as_ref()
+        .unwrap();
+    let (_, unchanged) = run::retry(
+        &run.import_id,
+        row,
+        None,
+        None,
+        Some(original),
+        Some(original),
+    )
+    .unwrap();
+    assert_eq!(
+        unchanged.params(),
+        &json!({"importId":run.import_id,"rowId":row.row_id})
+    );
+    let accepted: Value = serde_json::from_str(include_str!(
+        "../../../../../../fixtures/import-run-app-v1/retry-model-accepted.json"
+    ))
+    .unwrap();
+    let changed = serde_json::from_value(accepted["request"]["params"]["model"].clone()).unwrap();
+    let (_, changed) = run::retry(
+        &run.import_id,
+        row,
+        None,
+        None,
+        Some(original),
+        Some(&changed),
+    )
+    .unwrap();
+    let refused: Value = serde_json::from_str(include_str!(
+        "../../../../../../fixtures/import-run-app-v1/retry-model-not-allowed.json"
+    ))
+    .unwrap();
+    let failure = crate::wire::import_run::retry_reply(Err(subc_client_rs::CallError::Module(
+        serde_json::from_value(refused["replies"][0].clone()).unwrap(),
+    )))
+    .unwrap_err();
+    assert_eq!(
+        run::retry_words(&failure),
+        "Another model can only be chosen when the chat’s program didn’t start."
+    );
+    assert_eq!(changed.params(), &accepted["request"]["params"]);
+    raw["rows"][1]["stopped"]["detail"]
+        .as_object_mut()
+        .unwrap()
+        .remove("model");
+    let line = view(&raw, by);
+    assert!(line.retry_edits.model);
+    assert_eq!(
+        line.why.as_deref(),
+        Some("The chat’s program can’t use the chat’s model here.")
+    );
+
+    raw["rows"][1]["stopped"]
+        .as_object_mut()
+        .unwrap()
+        .remove("retryWith");
+    let older = view(&raw, nobody());
+    assert_eq!(older.retry_edits, RetryEdits::default());
+    assert_eq!(older.says, "Couldn’t start it.");
+    assert_eq!(older.button, Some(Button::TryAgain));
+    let run: Run = serde_json::from_value(raw).unwrap();
+    let picked = RetryModel {
+        provider: "openai".into(),
+        model: "gpt-5".into(),
+        variant: None,
+    };
+    let (_, request) = run::retry(
+        &run.import_id,
+        &run.rows[1],
+        None,
+        None,
+        None,
+        Some(&picked),
+    )
+    .unwrap();
+    assert_eq!(
+        request.params(),
+        &json!({"importId":run.import_id,"rowId":run.rows[1].row_id})
+    );
 }
 
 /// The last name seen for each supervisor a run names: the fleet's while

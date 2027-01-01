@@ -546,7 +546,12 @@ fn card(
     let connector = held.as_ref();
     let id = connector.id.as_str();
     // Only this listing opens, though the row is open under every section.
-    let opened = actions::opened(view).as_ref() == Some(at);
+    let opened = match view.row_feedback.start.as_ref() {
+        Some(start) if matches!(start.from, super::row_feedback::From::Row(_)) => {
+            start.prior_opening.as_ref() == Some(at)
+        }
+        _ => actions::opened(view).as_ref() == Some(at),
+    };
     let provider = connector.fusiform_provider_id.as_deref();
     let name = provider.and_then(|id| vault.catalog_name(id));
     let plan = plans::plan_label(connector).filter(|_| uses::shows_plan(connector, at.section));
@@ -704,6 +709,16 @@ fn card(
         .gateway
         .as_ref()
         .map(|_| chip(s, gateway::ROW_CHIP));
+    let dim = view
+        .row_feedback
+        .start
+        .as_ref()
+        .is_some_and(|start| start.at == *at);
+    let removing = view
+        .row_feedback
+        .remove
+        .as_ref()
+        .filter(|remove| remove.at.id == id);
     let status_line = status
         .line
         .as_deref()
@@ -727,6 +742,7 @@ fn card(
         .map(|(message, ink)| {
             let line = line(message, 12.5, REGULAR, ink)
                 .key(format!("{}-status", row_key(pane, at)))
+                .opacity(if dim { 0.55 } else { 1. })
                 .min_w(0.)
                 .shrink();
             if suspension {
@@ -914,15 +930,23 @@ fn card(
                 .map(|message| note(s, message).px(S12)),
         )
         .children(
-            vault
-                .row_notice(id)
+            removing
+                .map_or_else(
+                    || vault.row_notice(id),
+                    |remove| remove.previous_note.as_deref(),
+                )
                 .map(str::to_owned)
                 .or_else(|| {
                     // An open copy says it under its buttons.
                     connector.home_computer.as_ref().filter(|_| !opened)?;
                     vault.home_notice(id, true, home_name(s, connector).as_deref())
                 })
-                .map(|message| note(s, &message).px(S12).pb(S6)),
+                .map(|message| {
+                    note(s, &message)
+                        .px(S12)
+                        .pb(S6)
+                        .opacity(if removing.is_some() { 0.55 } else { 1. })
+                }),
         )
         .children(
             super::moving::notice(s, connector)
@@ -968,6 +992,35 @@ pub(super) fn command<M>(
         command.on_press(press)
     } else {
         command
+    }
+}
+
+pub(super) fn waiting_command<M>(
+    s: &App,
+    words: (&str, &str),
+    style: (Weight, Size),
+    enabled: bool,
+    wait: action::Waiting,
+    press: impl IntoPressHandler<M>,
+) -> El {
+    let (rest, pending) = words;
+    let (weight, size) = style;
+    let reserve = action::longer_label(rest, pending, weight, size);
+    let words = wait.words(rest, pending);
+    let control = if wait.busy() {
+        action::waiting_face(&s.palette, reserve, words, weight, size, 480.).0
+    } else {
+        action::reserved_face(&s.palette, words, reserve, weight, size, 480., enabled)
+            .0
+            .focusable(enabled)
+            .disabled(!enabled)
+            .keyboard_focus_only()
+    };
+    let control = control.focus_on_press().press_on_return();
+    if enabled && !wait.busy() {
+        control.on_press(press)
+    } else {
+        control
     }
 }
 

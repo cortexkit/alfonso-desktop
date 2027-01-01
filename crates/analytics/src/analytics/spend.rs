@@ -8,7 +8,9 @@
 //! bound, which the views say as "at least". A group key Astrocyte doesn't
 //! know is its own series, "Not known", never dropped or merged.
 
+use super::display::SpendView;
 use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 use std::time::Instant;
 
 use crate::clock::Zone;
@@ -183,8 +185,6 @@ pub(super) fn display(grouping: Grouping, key: &Key, names: &Names) -> String {
     }
 }
 
-/// The hint above spend when no dimension is held to one value.
-pub const DRILL_HINT: &str = "Press a row, a legend entry or a cell to look closer at it.";
 /// The first button in the trail back to the whole fleet.
 pub const ALL_WORK: &str = "All work";
 /// The spoken label of the trail's first button.
@@ -237,7 +237,7 @@ pub struct PageHeading {
 
 /// The whole fleet doesn't need a heading below the trail; a named page does.
 pub fn page_heading(analytics: &Analytics, names: &Names) -> Option<PageHeading> {
-    let (grouping, value, detail) = match analytics.page() {
+    let (grouping, value, detail) = match analytics.spend_view().page() {
         Page::Fleet => return None,
         Page::Alfonso(value) => (
             Grouping::Alfonso,
@@ -255,7 +255,7 @@ pub fn page_heading(analytics: &Analytics, names: &Names) -> Option<PageHeading>
 }
 
 fn read<'a>(
-    analytics: &'a Analytics,
+    analytics: &SpendView<'a>,
     key: &ReportKey,
     unlinked: bool,
 ) -> Result<&'a Report, Notice<'a>> {
@@ -269,6 +269,7 @@ fn read<'a>(
 
 /// A report's latest refusal, even when its earlier figures still stand.
 pub fn damaged(analytics: &Analytics) -> Option<(&crate::wire::DamagedRead, bool)> {
+    let analytics = analytics.spend_view();
     let key = match analytics.tab {
         super::Tab::Overview => analytics.key(vec![analytics.split()], false, RowUse::Buckets),
         super::Tab::Explore => analytics.explore_key(),
@@ -288,7 +289,7 @@ pub struct Pick {
     pub selected: bool,
 }
 
-fn pick(analytics: &Analytics, target: Target) -> Pick {
+fn pick(analytics: &SpendView<'_>, target: Target) -> Pick {
     Pick {
         selected: analytics.picked.as_ref() == Some(&target),
         target,
@@ -543,7 +544,7 @@ pub(super) fn bucket_words(at_ms: i64, span: Span, zone: Zone) -> String {
 
 #[allow(clippy::too_many_arguments)]
 fn chart(
-    analytics: &Analytics,
+    analytics: &SpendView<'_>,
     names: &Names,
     stack: &Stack,
     before: Option<&[(i64, i64, Figures)]>,
@@ -883,7 +884,7 @@ pub struct RankedList<'a> {
 }
 
 fn ranked_list<'a>(
-    analytics: &'a Analytics,
+    analytics: &SpendView<'a>,
     grouping: Grouping,
     names: &Names,
     computers: &Machines<'_>,
@@ -982,7 +983,7 @@ pub struct Changes<'a> {
 const DIFFERENT_COMPUTERS: &str = "Can’t compare periods that include different computers.";
 
 fn changes_card<'a>(
-    analytics: &'a Analytics,
+    analytics: &SpendView<'a>,
     names: &Names,
     computers: &Machines<'_>,
     currency: &str,
@@ -1067,6 +1068,8 @@ pub struct Overview<'a> {
     pub valuation_notes: Vec<String>,
     /// Why the latest main report failed, when a previous answer is still shown.
     pub stale: Option<String>,
+    /// Why the comparison still uses its last answer, if separately stale.
+    pub comparison_stale: Option<String>,
     pub coverage: Option<String>,
     pub grain_note: Option<&'static str>,
     pub chart: Chart,
@@ -1083,6 +1086,11 @@ pub fn overview<'a>(
     unlinked: bool,
     now: DateTime<Zone>,
 ) -> Result<Overview<'a>, Notice<'a>> {
+    let now = analytics.spend_time(now);
+    let (chosen_metric, chosen_split, chosen_compare) =
+        (analytics.metric, analytics.split(), analytics.compare);
+    let view = analytics.spend_view();
+    let analytics = &view;
     let split = analytics.split();
     let key = analytics.key(vec![split], false, RowUse::Buckets);
     let main = read(analytics, &key, unlinked)?;
@@ -1104,12 +1112,17 @@ pub fn overview<'a>(
         .and_then(|read| read.as_ref().ok())
         .filter(|_| why_not.is_none());
     let mismatch =
-        previous.is_some() && !reports.comparable(analytics.computers(), &key, &previous_key);
+        previous.is_some() && !reports.comparable(analytics.computers, &key, &previous_key);
     let previous = previous.filter(|_| !mismatch);
     let by_day = main_by_day.or(previous_by_day.filter(|_| previous.is_some()));
+    let comparison_scope = || {
+        reports.difference_using(&key, &previous_key, |key| {
+            reports.scope_line(key, computers)
+        })
+    };
     let comparison_note = if mismatch {
         let mut words = DIFFERENT_COMPUTERS.to_owned();
-        if let Some(line) = analytics.reports.difference(&key, &previous_key, computers) {
+        if let Some(line) = comparison_scope() {
             words.push_str(&format!(" Previous period: {}", line.words));
         }
         Some(super::coverage::Line {
@@ -1117,13 +1130,10 @@ pub fn overview<'a>(
             warning: true,
         })
     } else if analytics.compare {
-        analytics
-            .reports
-            .difference(&key, &previous_key, computers)
-            .map(|mut line| {
-                line.words = format!("Previous period: {}", line.words);
-                line
-            })
+        comparison_scope().map(|mut line| {
+            line.words = format!("Previous period: {}", line.words);
+            line
+        })
     } else {
         None
     };
@@ -1159,28 +1169,37 @@ pub fn overview<'a>(
             .coverage(&key)
             .and_then(super::coverage::credit_line),
         comparison_note,
-        cards: Metric::ALL.map(|m| card(m, m == metric)),
+        cards: Metric::ALL.map(|m| card(m, m == chosen_metric)),
         valuation_notes: valuation_notes(main, &figures)
             .into_iter()
             .chain(super::credit::report_note(main))
             .chain(fee_note(main, &now))
             .collect(),
-        stale: analytics
-            .reports
-            .failed(&key)
-            .map(|reason| format!("Showing the last read. The latest failed: {reason}")),
+        stale: reports.stale(&key),
+        comparison_stale: previous
+            .and_then(|_| reports.stale(&previous_key))
+            .map(|words| format!("Previous period: {words}")),
         coverage: coverage(main),
         grain_note: by_day.map(ByDay::note),
-        chart: chart(
-            analytics,
-            names,
-            &stack,
-            before_line.as_deref(),
-            &currency,
-            now,
-            by_day.is_some(),
-            why_not,
-        ),
+        chart: Chart {
+            split: stepper(split_label(chosen_split), "s"),
+            compare: CompareSwitch {
+                on: chosen_compare,
+                words: "Compare with the period before",
+                key: "c",
+                why_not,
+            },
+            ..chart(
+                analytics,
+                names,
+                &stack,
+                before_line.as_deref(),
+                &currency,
+                now,
+                by_day.is_some(),
+                why_not,
+            )
+        },
         lists: analytics
             .lists()
             .into_iter()
@@ -1292,11 +1311,11 @@ pub struct ExploreRow {
     pub total: ExploreFigure,
 }
 
-/// Explore's pivot table and the attribution line above it.
+/// Explore's pivot table and the notes that explain its figures.
 pub struct ExploreTable {
     pub shared_credit: Option<super::coverage::Line>,
     pub credit: Option<String>,
-    /// How much of the span's work names a group, above the table.
+    /// How much of the span's work names a group.
     pub coverage: Option<String>,
     /// The figure picked, or the whole table's, which Show runs opens.
     pub path: ExplorePath,
@@ -1332,13 +1351,18 @@ pub struct ExplorePath {
 }
 
 /// Explore's controls remain visible while its table is unread or failed.
-pub struct Explore<'a> {
+pub struct ExploreControls {
     pub origin: Option<Stepper>,
-    pub computers: Option<super::coverage::Line>,
     pub rows: DimensionPicker,
     pub columns: DimensionPicker,
     pub values_heading: &'static str,
     pub metric: Stepper,
+}
+
+pub struct Explore<'a> {
+    pub computers: Option<super::coverage::Line>,
+    /// Why the table still shows the last answer rather than a new one.
+    pub stale: Option<String>,
     pub table: Result<ExploreTable, Notice<'a>>,
 }
 
@@ -1365,6 +1389,9 @@ pub fn explore<'a>(
     computers: &Machines<'_>,
     unlinked: bool,
 ) -> Explore<'a> {
+    let unavailable = analytics.outside_unavailable() && !analytics.waiting().pending();
+    let view = analytics.spend_view();
+    let analytics = &view;
     let (down, across) = analytics.explore();
     let metric = analytics.explore_metric();
     let key = analytics.explore_key();
@@ -1467,6 +1494,21 @@ pub fn explore<'a>(
         }
     });
     Explore {
+        computers: analytics.reports.scope_line(&key, computers),
+        stale: analytics.reports.stale(&key),
+        table: if unavailable {
+            Err(Notice::Failed(
+                "Spending Tracker can’t separate outside usage. Check for updates.",
+            ))
+        } else {
+            table
+        },
+    }
+}
+
+pub fn explore_controls(analytics: &Analytics) -> ExploreControls {
+    let (down, across) = analytics.explore();
+    ExploreControls {
         origin: analytics.can_switch_usage().then(|| {
             stepper(
                 if analytics.unmanaged() {
@@ -1477,25 +1519,17 @@ pub fn explore<'a>(
                 "u",
             )
         }),
-        computers: analytics.reports.computer_line(&key, computers),
         rows: dimension_picker("Rows", down, across, "y"),
         columns: dimension_picker("Columns", across, down, "x"),
         values_heading: "Values",
-        metric: stepper(metric.label(), "m"),
-        table: if analytics.outside_unavailable() {
-            Err(Notice::Failed(
-                "Spending Tracker can’t separate outside usage. Check for updates.",
-            ))
-        } else {
-            table
-        },
+        metric: stepper(analytics.explore_metric().label(), "m"),
     }
 }
 
 /// The line above Explore's table for what the keyboard picked, or `None`
 /// with nothing picked in the table shown.
 fn explore_path(
-    analytics: &Analytics,
+    analytics: &SpendView<'_>,
     table: &Table,
     rows: &[ExploreRow],
     columns: &[ExploreHeading],
@@ -2285,6 +2319,7 @@ struct Calendar {
     zone: String,
     long: bool,
     ends_today: bool,
+    finished_day: bool,
 }
 
 impl Calendar {
@@ -2317,7 +2352,7 @@ impl ByDay {
             .then_some(Self::Zone)
     }
 
-    /// Said under the chart that shows days in place of hours.
+    /// Why the chart shows days in place of hours.
     fn note(self) -> &'static str {
         match self {
             Self::TooLarge => "Shown by the day because this span is too detailed by the hour.",
@@ -2367,8 +2402,8 @@ struct ReportError {
 
 #[derive(Default)]
 struct Entry {
-    answer: Option<Answer>,
-    error: Option<ReportError>,
+    answer: Option<Arc<Answer>>,
+    error: Option<Arc<ReportError>>,
     calendar: Option<Calendar>,
     pending: PendingRead<ReadTicket>,
     too_large: bool,
@@ -2388,13 +2423,74 @@ pub struct Reports {
     epoch: Option<u64>,
     visible_tab: Option<Tab>,
     wanted: Vec<ReportKey>,
+    pinned: Vec<ReportKey>,
     visit: u64,
     // Issued numbers outlive evicted entries: returning to the same groups
     // and filters must not let an older read match a new one.
     issue: u64,
+    last_visible_read: Option<std::time::Duration>,
 }
 
 impl Reports {
+    pub(super) fn last_visible_read(&self) -> Option<std::time::Duration> {
+        self.last_visible_read
+    }
+
+    pub(super) fn in_flight(&self, ask: &ReportAsk) -> bool {
+        self.by
+            .get(&ask.key)
+            .is_some_and(|entry| entry.pending.ticket() == Some(ask.ticket))
+    }
+    /// Keep the exact answers that were shown even if a refresh replaces a key
+    /// or the clock moves its request to another day. Rows are shared with the cache.
+    pub(super) fn drawn(&self, keys: &[ReportKey]) -> Self {
+        Self {
+            by: keys
+                .iter()
+                .filter_map(|key| {
+                    let entry = self.by.get(key)?;
+                    Some((
+                        key.clone(),
+                        Entry {
+                            answer: entry.answer.clone(),
+                            error: entry.error.clone(),
+                            ..Entry::default()
+                        },
+                    ))
+                })
+                .collect(),
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn same_answers(&self, keys: &[ReportKey], drawn: &Self) -> bool {
+        fn same<T>(a: Option<&Arc<T>>, b: Option<&Arc<T>>) -> bool {
+            match (a, b) {
+                (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                (None, None) => true,
+                _ => false,
+            }
+        }
+        keys.iter().all(|key| {
+            let a = self.by.get(key);
+            let b = drawn.by.get(key);
+            same(
+                a.and_then(|e| e.answer.as_ref()),
+                b.and_then(|e| e.answer.as_ref()),
+            ) && same(
+                a.and_then(|e| e.error.as_ref()),
+                b.and_then(|e| e.error.as_ref()),
+            )
+        })
+    }
+
+    pub(super) fn replacing(&self, keys: &[ReportKey]) -> bool {
+        keys.iter().any(|key| {
+            self.by
+                .get(key)
+                .is_some_and(|entry| entry.pending.ticket().is_some() || entry.retry.is_some())
+        })
+    }
     /// A report row identifies its groups by name, not position. Reuse an
     /// existing query in either order without changing its ticket or filters.
     pub(super) fn pair_key(&self, mut key: ReportKey) -> ReportKey {
@@ -2470,14 +2566,18 @@ impl Reports {
             .and_then(|coverage| super::coverage::line(coverage, computers))
     }
 
+    fn stale(&self, key: &ReportKey) -> Option<String> {
+        self.failed(key)
+            .map(|reason| format!("Showing the last read. The latest failed: {reason}"))
+    }
+
     fn computer_line(
         &self,
         key: &ReportKey,
         computers: &Machines<'_>,
     ) -> Option<super::coverage::Line> {
         let line = self.scope_line(key, computers);
-        if let Some(reason) = self.failed(key) {
-            let mut words = format!("Showing the last read. The latest failed: {reason}");
+        if let Some(mut words) = self.stale(key) {
             if let Some(line) = line {
                 words.push(' ');
                 words.push_str(&line.words);
@@ -2498,10 +2598,19 @@ impl Reports {
         key: &ReportKey,
         computers: &Machines<'_>,
     ) -> Option<super::coverage::Line> {
+        self.difference_using(main, key, |entry| self.computer_line(entry, computers))
+    }
+
+    fn difference_using(
+        &self,
+        main: &ReportKey,
+        key: &ReportKey,
+        notice: impl Fn(&ReportKey) -> Option<super::coverage::Line>,
+    ) -> Option<super::coverage::Line> {
         if main == key {
             return None;
         }
-        let line = self.computer_line(key, computers);
+        let line = notice(key);
         if let Some((now, other)) = self.coverage(main).zip(self.coverage(key))
             && !super::coverage::same_contributors(now, other)
         {
@@ -2512,7 +2621,7 @@ impl Reports {
                 })
             });
         }
-        line.filter(|line| self.computer_line(main, computers).as_ref() != Some(line))
+        line.filter(|line| notice(main).as_ref() != Some(line))
     }
 
     pub(super) fn on_epoch(&mut self, epoch: u64) {
@@ -2559,7 +2668,13 @@ impl Reports {
             return None;
         }
         let failed = entry.error.is_some();
-        if !failed && entry.asked.is_some() && entry.calendar.as_ref().is_some_and(|c| c.long) {
+        if !failed
+            && entry.asked.is_some()
+            && entry
+                .calendar
+                .as_ref()
+                .is_some_and(|c| c.long || c.finished_day)
+        {
             return None;
         }
         Some(entry.asked.map_or(std::time::Duration::ZERO, |at| {
@@ -2630,6 +2745,7 @@ impl Reports {
             zone: zone.into(),
             long: period.long,
             ends_today: period.ends_today,
+            finished_day: period.complete && key.span.days(period.today) == 1,
         });
         self.issue = self.issue.checked_add(1).expect("report issues exhausted");
         let ticket = ReadTicket {
@@ -2685,7 +2801,11 @@ impl Reports {
             return None;
         }
         if let Some(asked) = entry.asked {
-            retention::log_slow(ask, received.saturating_duration_since(asked));
+            let elapsed = received.saturating_duration_since(asked);
+            retention::log_slow(ask, elapsed);
+            if visible {
+                self.last_visible_read = Some(elapsed);
+            }
         }
         if result.is_ok() {
             entry.answered = Some(received);
@@ -2780,13 +2900,15 @@ impl Entry {
                             && prior.result.as_ref().ok() == Some(&report)
                             && prior.coverage == coverage
                     });
-                self.answer = Some(Answer {
-                    bytes: retention::report_bytes(&report),
-                    result: Ok(report),
-                    coverage,
-                    by_day,
-                    alone,
-                });
+                if changed {
+                    self.answer = Some(Arc::new(Answer {
+                        bytes: retention::report_bytes(&report),
+                        result: Ok(report),
+                        coverage,
+                        by_day,
+                        alone,
+                    }));
+                }
                 self.error = None;
                 changed
             }
@@ -2798,20 +2920,23 @@ impl Entry {
                     .error
                     .as_ref()
                     .is_none_or(|prior| prior.failure != failure);
-                if self
-                    .answer
-                    .as_ref()
-                    .is_none_or(|answer| answer.result.is_err())
+                if changed
+                    && self
+                        .answer
+                        .as_ref()
+                        .is_none_or(|answer| answer.result.is_err())
                 {
-                    self.answer = Some(Answer {
+                    self.answer = Some(Arc::new(Answer {
                         bytes: words.len(),
                         result: Err(words.clone()),
                         coverage: None,
                         by_day: None,
                         alone: false,
-                    });
+                    }));
                 }
-                self.error = Some(ReportError { failure, words });
+                if changed {
+                    self.error = Some(Arc::new(ReportError { failure, words }));
+                }
                 changed
             }
         }
@@ -3945,13 +4070,13 @@ mod pane_tests {
                 })
             })
             .unwrap();
-            held.reports.by.entry(key.clone()).or_default().answer = Some(Answer {
+            held.reports.by.entry(key.clone()).or_default().answer = Some(Arc::new(Answer {
                 bytes: 0,
                 result: Ok(served.clone()),
                 coverage,
                 by_day: None,
                 alone: false,
-            });
+            }));
         };
         put(&mut analytics, &main, true);
         put(&mut analytics, &previous, false);

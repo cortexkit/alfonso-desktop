@@ -16,6 +16,31 @@ use crate::shown::Shown;
 const WORDS: &str = "Access is off. Apple Mail may still finish an email or draft that was \
                      already handed to it.";
 
+#[test]
+fn waiting_controls_ability_check_after_revoke() {
+    use crate::test_support::waiting::observe;
+
+    let (mut rt, _, calls, listing) = after_the_revoke(false);
+    let key = again();
+    let prior = lists_read(&calls);
+    turned_off(&listing, false);
+    super::super::reveal(&mut rt, &key);
+    let release = super::super::hold_configuration(&mut rt, Op::AbilityAccessList);
+    rt.update(|_, tx| crate::ui::focus(tx, &key));
+    settle(&mut rt, 3);
+    let seen = observe(
+        &mut rt,
+        &key,
+        |_| lists_read(&calls) == prior + 1,
+        release,
+        |rt| !shows(rt, &key) && !text(rt, NOT_CONFIRMED),
+    );
+    let moved = seen.while_waiting();
+    assert!(moved.is_empty(), "{moved:?}");
+    assert!(seen.waits_with_focus(), "{:?}", seen.focus_problem());
+    assert_eq!(sent(&calls, Op::AbilityAccessRevoke).len(), 1);
+}
+
 fn again() -> String {
     ability_key(CALENDAR, "check-again")
 }

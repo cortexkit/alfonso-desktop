@@ -187,17 +187,31 @@ fn permissions_draw_the_pinned_inventory_and_the_fold_limits_the_cursor() {
         rt.elements().iter().any(|e| {
             e.key.as_deref() == Some("permission-revoke-2-0")
                 && e.role == "button"
-                && e.label
-                    .as_deref()
-                    .is_some_and(|label| label.starts_with("Revoke ") && label.contains(" for "))
+                && e.label.as_deref().is_some_and(|label| {
+                    label.starts_with("Revoke: ") && label.len() > "Revoke: ".len()
+                })
         }),
-        "even the hidden revoke says what it takes back, and from whom"
+        "every revoke says what it takes back"
     );
     let reached = |rt: &Runtime<App>, index| {
-        let key = format!("permission-2-{index}");
-        rt.elements().iter().any(|e| {
-            e.key.as_deref() == Some(&key) && e.border_color != Some(rt.state.palette.rule)
-        })
+        let key = super::cards::face_key(&format!("permission-2-{index}"));
+        rt.elements()
+            .iter()
+            .any(|e| e.key.as_deref() == Some(&key) && e.fill.a > 0.01)
+    };
+    let wait_for_highlight = |rt: &mut Runtime<App>, index, expected| {
+        // The highlight eases in or out when a key changes the selection.
+        for _ in 0..90 {
+            if reached(rt, index) == expected {
+                return;
+            }
+            rt.frame(1. / 60.);
+        }
+        assert_eq!(
+            reached(rt, index),
+            expected,
+            "highlight on permission {index}"
+        );
     };
     for (key, index) in [
         (Key::Down, 0),
@@ -212,16 +226,13 @@ fn permissions_draw_the_pinned_inventory_and_the_fold_limits_the_cursor() {
         (Key::Home, 0),
     ] {
         press(&mut rt, key);
-        assert!(
-            reached(&rt, index),
-            "the reached permission at {index} has a different border"
-        );
+        wait_for_highlight(&mut rt, index, true);
     }
     press(&mut rt, Key::Text("e".into()));
-    assert!(!reached(&rt, 0), "the keyboard fold clears the pick");
+    wait_for_highlight(&mut rt, 0, false);
     assert!(rect_of(&rt, "permission-2-4").is_some());
     press(&mut rt, Key::End);
-    assert!(reached(&rt, 4), "End now reaches the worker's permission");
+    wait_for_highlight(&mut rt, 4, true);
     press(&mut rt, Key::Home);
     let fold = rect_of(&rt, "permission-workers-2").unwrap();
     click(&mut rt, fold);
@@ -234,7 +245,7 @@ fn permissions_draw_the_pinned_inventory_and_the_fold_limits_the_cursor() {
         Some(&Some(0)),
         "the pointer fold leaves the cursor where it was"
     );
-    assert!(!reached(&rt, 0), "the pointer fold drew the ring");
+    wait_for_highlight(&mut rt, 0, false);
 }
 
 /// The pinned list in the pane alone, holding the keyboard, with requests
@@ -573,7 +584,7 @@ fn restored_permissions_need_a_press_on_the_current_notice() {
 }
 
 #[test]
-fn revoke_button_gates_one_request_and_replaces_itself_with_the_outcome() {
+fn permission_card_revoke_gates_one_request_and_holds_its_place_while_sending() {
     let mut rt = with_revoke();
     press(&mut rt, Key::Down);
     let button_key = "permission-revoke-2-0";
@@ -593,10 +604,10 @@ fn revoke_button_gates_one_request_and_replaces_itself_with_the_outcome() {
     });
     click(&mut rt, button);
     assert_eq!(requests(&rt), [revoke_request("grt_02")]);
-    assert!(top_of(&rt, "Revoking…").is_some());
-    assert!(
-        rect_of(&rt, button_key).is_none(),
-        "no button while revoking"
+    assert_eq!(
+        rect_of(&rt, button_key),
+        Some(button),
+        "the disabled button stays put"
     );
     click(&mut rt, button);
     assert_eq!(requests(&rt), [revoke_request("grt_02")], "double click");
@@ -607,8 +618,8 @@ fn revoke_button_gates_one_request_and_replaces_itself_with_the_outcome() {
     );
     assert!(top_of(&rt, "Revoked. Stopping the work that used it…").is_some());
     assert!(
-        rect_of(&rt, button_key).is_none(),
-        "no button beside the outcome"
+        rect_of(&rt, button_key).is_some(),
+        "the inventory still holds the row"
     );
 }
 
@@ -620,8 +631,7 @@ fn a_second_revoke_key_while_the_first_call_is_out_does_not_send() {
     assert!(requests(&rt).is_empty(), "sent before the check");
     confirm_last(&mut rt, SUMMARY);
     assert_eq!(requests(&rt), [revoke_request("grt_02")]);
-    assert!(top_of(&rt, "Revoking…").is_some());
-    assert!(rect_of(&rt, "permission-revoke-2-0").is_none());
+    assert!(rect_of(&rt, "permission-revoke-2-0").is_some());
 
     // A separate press, not a held key. The first call is still unanswered.
     crate::gate::take_attempted();
@@ -947,7 +957,7 @@ fn a_long_site_keeps_its_access_level_above_the_scope_and_away_from_revoke() {
     };
     let [x, y, w, h] = bounds(subject);
     let [_, sy, _, sh] = bounds(scope);
-    let [danger, _, dw, _] = bounds("Dangerous");
+    let [danger, dy, dw, _] = bounds("Dangerous");
     let [button, ..] = els
         .iter()
         .find(|e| {
@@ -962,8 +972,9 @@ fn a_long_site_keeps_its_access_level_above_the_scope_and_away_from_revoke() {
         h > 2. * 13. * LINE_HEIGHT,
         "a truncated title could hide Edit: {w} × {h}"
     );
-    assert!(x + w <= danger && danger + dw <= button);
-    assert!(sy >= y + h - 0.5 && sh > 12. * LINE_HEIGHT);
+    assert!(x + w <= button && danger + dw <= button);
+    assert!(dy >= sy + sh - 0.5, "the warning stands below the scope");
+    assert!(sy >= y + h - 0.5 && sh >= TEXT.line_height);
     assert!(sy + sh < 640.);
 }
 
@@ -1283,7 +1294,7 @@ fn permission_wheel_jump_builds_rows_across_the_viewport_in_one_frame() {
 
 fn long_row_key(rt: &Runtime<App>, i: usize) -> String {
     let grant = &rt.state.data.permissions.inventory.as_ref().unwrap().grants[i];
-    card_row_key(2, i, Some(grant))
+    card_row_key(2, &grant.module, &grant.id)
 }
 
 #[test]
@@ -1403,7 +1414,10 @@ fn permission_first_measurement_of_a_wrapped_card_keeps_its_scroll_anchor() {
         y,
         "removing a grant above the viewport doesn't move the measured card"
     );
-    assert_eq!(rect_of(&rt, &card_key(2, index - 1)).unwrap()[1], y);
+    assert_eq!(
+        rect_of(&rt, &card_key(2, index - 1)).unwrap()[1],
+        y + BORDER_LINE
+    );
 }
 
 #[test]
@@ -1422,19 +1436,21 @@ fn permission_screen_reader_gets_list_size_positions_and_only_built_rows() {
     }
     let revoke = a11y_at(&built[1], "permission-revoke-2-0").unwrap();
     assert_eq!(revoke["role"], "button");
-    // The row is named by its permission and its holder, and the button says
-    // which one it takes back.
+    // The row is named by its permission and its holder, and the button names
+    // the action rather than repeating the holder’s name.
     let (what, who) = built[1]["name"].as_str().unwrap().split_once(", ").unwrap();
-    assert_eq!(revoke["name"], format!("Revoke {what} for {who}"));
-    // An agent the app has no name for is a Fonso, in the heading as in the
-    // names of the row and its button.
+    assert_eq!(
+        revoke["name"],
+        format!("Revoke: {what}, A made-up application")
+    );
+    // An agent the app has no name for is a Fonso in the heading and row.
     assert_eq!(built[0]["name"], "A Fonso", "the heading over it");
     assert_eq!(who, "A Fonso");
     assert!(a11y_at(list, "permission-revoke-2-299").is_none());
 }
 
 #[test]
-fn permission_tab_keeps_pane_focus_and_skips_built_revoke_buttons() {
+fn permission_tab_reaches_built_revoke_buttons_in_card_order() {
     let mut rt = long_permissions(SIZE);
     press(&mut rt, Key::Down);
     let elements = rt.elements();
@@ -1450,15 +1466,25 @@ fn permission_tab_keeps_pane_focus_and_skips_built_revoke_buttons() {
                 .key
                 .as_deref()
                 .is_some_and(|key| key.starts_with("permission-revoke-2-")))
-            .all(|el| !el.focusable)
+            .all(|el| el.focusable)
     );
-    press(&mut rt, Key::Tab);
-    let focused = rt
-        .elements()
-        .into_iter()
-        .find(|el| el.focused)
-        .and_then(|el| el.key);
-    assert_eq!(focused, Some(pane_key(2)));
+    let mut buttons = Vec::new();
+    for _ in 0..20 {
+        press(&mut rt, Key::Tab);
+        if let Some(key) = rt
+            .elements()
+            .into_iter()
+            .find(|el| el.focused)
+            .and_then(|el| el.key)
+            && key.starts_with("permission-revoke-2-")
+        {
+            buttons.push(key);
+            if buttons.len() == 2 {
+                break;
+            }
+        }
+    }
+    assert_eq!(buttons, ["permission-revoke-2-0", "permission-revoke-2-1"]);
 }
 
 /// A Revoke pressed after a read changed the grant under it revokes the
@@ -1548,9 +1574,8 @@ fn with_saved_revoke() -> Runtime<App> {
     rt
 }
 
-/// A row the list marks `revoke_pending` says "Revoke pending" where its
-/// Revoke button was, a screen reader reads that as the row's state, and
-/// no key revokes it a second time.
+/// A pending revoke keeps its dimmed button. A screen reader reads the state,
+/// and no key revokes it a second time.
 #[test]
 fn a_row_with_a_saved_revoke_says_revoke_pending_and_takes_no_revoke() {
     let mut rt = with_saved_revoke();
@@ -1558,8 +1583,10 @@ fn a_row_with_a_saved_revoke_says_revoke_pending_and_takes_no_revoke() {
     assert!(top_of(&rt, "TextEdit").is_some(), "the row is listed");
     assert!(top_of(&rt, "Revoke pending").is_some());
     assert!(
-        rect_of(&rt, "permission-revoke-2-0").is_none(),
-        "no Revoke button"
+        rt.elements()
+            .iter()
+            .any(|e| e.key.as_deref() == Some("permission-revoke-2-0") && !e.focusable),
+        "the disabled button remains in place"
     );
     let tree = rt.accessibility_json();
     let list = a11y_at(&tree, "permission-rows-2").unwrap();
@@ -1636,7 +1663,11 @@ fn a_pending_revoke_names_the_wait_over_the_list_and_reads_again() {
             top_of(&rt, "Revoke pending").is_some(),
             "the row says so too"
         );
-        assert!(rect_of(&rt, "permission-revoke-2-0").is_none());
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| e.key.as_deref() == Some("permission-revoke-2-0") && !e.focusable)
+        );
         let tree = rt.accessibility_json();
         let status = a11y_at(&tree, "permission-saved-2-0").unwrap();
         assert_eq!(status["role"], "status", "{status}");
@@ -1713,7 +1744,11 @@ fn a_recorded_removals_words_are_the_notice_until_its_row_is_gone() {
     land(&mut rt, Ok(on_the_wire(&case["inventory_revoke_pending"])));
     assert_eq!(notices(&rt), [WAITS]);
     assert!(top_of(&rt, "Revoke pending").is_some());
-    assert!(rect_of(&rt, "permission-revoke-2-0").is_none());
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|e| e.key.as_deref() == Some("permission-revoke-2-0") && !e.focusable)
+    );
 
     rt.update(|s, _| s.data.force_permission_read(false));
     settle(&mut rt, 2);

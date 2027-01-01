@@ -59,7 +59,7 @@ fn block(rt: &Runtime<App>) -> Vec<String> {
 }
 
 #[test]
-fn the_block_names_the_recorded_keys_right_under_the_intro() {
+fn the_block_names_the_recorded_keys_before_the_overall_figures() {
     let nano = ["NanoGPT", " \u{b7} 12 calls this month"];
     let work = ["My Provider work", " \u{b7} 3 calls this month"];
     for size in [WIDE, NARROW] {
@@ -68,7 +68,7 @@ fn the_block_names_the_recorded_keys_right_under_the_intro() {
         assert!(button(&rt, NANO).is_some());
         let rt = drawn(Keys::Two, size);
         assert_eq!(block(&rt), [nano, work].concat());
-        assert_eq!(line_keys(&rt.state)[..2], ["intro", "uncounted"]);
+        assert_eq!(line_keys(&rt.state)[..2], ["uncounted", "head-overall"]);
         assert!(button(&rt, NANO).is_some() && button(&rt, WORK).is_some());
     }
 }

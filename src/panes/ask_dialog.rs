@@ -189,6 +189,7 @@ pub(crate) mod with_fonso_scenes;
 #[cfg(test)]
 tests_in! { ask_dialog: mod with_fonso_tests; }
 
+use crate::ui::action::Waiting;
 use crate::ui::scale::{S4, S6, S8, S10};
 use alfonso_core::panes::ask_dialog::composer::MentionField;
 use closed_draft::Slot;
@@ -901,7 +902,6 @@ fn fresh() -> u64 {
 pub struct Opened {
     return_focus: Option<return_focus::Origin>,
     quiet_approval_focus: bool,
-    approval_check_refusal: Option<&'static str>,
     /// The ask's id, by which it is found among the fleet's asks.
     pub id: String,
     /// Taken afresh for every dialog opened, so a press made in one never
@@ -941,6 +941,9 @@ pub struct Opened {
     /// How the dialog's sends stand: whether the ask is over, what is on
     /// its way, and what the last send was told.
     exchange: Exchange,
+    own_answer_feedback: Option<OwnAnswerFeedback>,
+    approval_choice_feedback: Option<(Waiting, bool)>,
+    vault_retry_wait: Waiting,
     /// Which listed edition a pending answer belongs to. A late reply
     /// cannot release a newer send after the dialog is opened again.
     answering: Option<u64>,
@@ -958,6 +961,7 @@ pub struct Opened {
     /// The version of the approval the person saw, not a newer one.
     approval_round: Option<u64>,
     pub(in crate::panes) approval_card: RefCell<Option<alfonso_core::wire::consent::Card>>,
+    approval_expiry_words: approval_view::spoken::Expiry,
     /// Keep a space for a sign-in name if its list hadn't arrived when the
     /// dialog opened, so a late name cannot move the answers under a press.
     reserve_sign_in: bool,
@@ -997,7 +1001,7 @@ pub struct Opened {
     approval_top: RefCell<Option<ApprovalTop>>,
     armed_revision: u64,
     armed_epoch: Option<u64>,
-    sandbox_may_answer: bool,
+    sandbox_may_allow: bool,
     /// Whether the box under a command card's "Always allow these programs
     /// for this project" is ticked, extending that answer to the project's
     /// other worktrees. Unticked when the dialog opens, unless such an
@@ -1163,6 +1167,17 @@ const BODY_PADDING: f32 = 16.;
 struct ApprovalTop {
     window: [f32; 2],
     rect: rune::Live<[f32; 4]>,
+    first_top: Option<f32>,
+    exact_top: Option<f32>,
+}
+
+/// A send may clear a refusal from the exchange, but it does not clear a
+/// line from the window before a new answer can take its place.
+struct OwnAnswerFeedback {
+    wait: Waiting,
+    kept: bool,
+    failure: Option<String>,
+    changed: Option<(i64, HashSet<String>)>,
 }
 
 impl Opened {
@@ -1186,13 +1201,59 @@ impl Opened {
         let held = held.get_or_insert_with(|| ApprovalTop {
             window,
             rect: rune::Live::new([0.; 4]),
+            first_top: None,
+            exact_top: None,
         });
         let [_, top, _, high] = held.rect.get();
-        if high > 0. {
+        if high > 0. && held.first_top.is_none() {
+            held.first_top = Some(top);
+        }
+        // A settings disclosure keeps the top where the card is now, even
+        // if earlier content had already pushed it above its first top.
+        let panel = if held.first_top.is_none()
+            || self
+                .approval_card
+                .borrow()
+                .as_ref()
+                .is_some_and(|card| card.plan.is_some())
+        {
+            panel.drawn_rect_into(&held.rect)
+        } else {
+            panel
+        };
+        if let Some(top) = held.exact_top.or(held.first_top) {
             (Some((top - margin).max(0.)), panel.shrink_by(0.))
         } else {
-            (None, panel.drawn_rect_into(&held.rect))
+            (None, panel)
         }
+    }
+
+    fn toggle_exact_setting(&mut self, at: usize) {
+        let open = &mut self.approval_folds.exact_settings;
+        let held = self.approval_top.get_mut();
+        if open.remove(&at) {
+            if open.is_empty()
+                && let Some(held) = held
+            {
+                held.exact_top = None;
+            }
+        } else {
+            open.insert(at);
+            if let Some(held) = held {
+                let [_, top, _, high] = held.rect.get();
+                if high > 0. {
+                    held.exact_top = Some(top);
+                }
+            }
+        }
+    }
+
+    /// The room for an expanded settings card below the top it keeps. A
+    /// resize lays the card out afresh rather than keeping that top.
+    pub(crate) fn exact_approval_room(&self, window: [f32; 2], margin: f32) -> Option<f32> {
+        let held = self.approval_top.borrow();
+        let held = held.as_ref().filter(|held| held.window == window)?;
+        held.exact_top.map(|top| (window[1] - margin - top).max(0.))
     }
 
     /// Stands in for what the card's last press came back with, as a write
@@ -1228,7 +1289,6 @@ impl Opened {
         Opened {
             return_focus: None,
             quiet_approval_focus: false,
-            approval_check_refusal: None,
             id: id.to_string(),
             serial: fresh(),
             taken_as: fresh(),
@@ -1242,6 +1302,9 @@ impl Opened {
             reached: Reached::default(),
             surface_focused: true.into(),
             exchange: Exchange::default(),
+            own_answer_feedback: None,
+            approval_choice_feedback: None,
+            vault_retry_wait: Waiting::Ready,
             answering: None,
             after: Default::default(),
             photo_waits: Default::default(),
@@ -1249,6 +1312,7 @@ impl Opened {
             danger_open: false,
             approval_round: None,
             approval_card: RefCell::new(None),
+            approval_expiry_words: Default::default(),
             reserve_sign_in: false,
             permission_visit: None,
             #[cfg(test)]
@@ -1266,7 +1330,7 @@ impl Opened {
             approval_top: RefCell::default(),
             armed_revision: 0,
             armed_epoch: None,
-            sandbox_may_answer: true,
+            sandbox_may_allow: true,
             sandbox_worktrees: false,
             access_expanded: HashMap::new(),
             vault_home: vault_home::Read::Due,
@@ -2794,13 +2858,19 @@ fn shown(s: &App, opened: &Opened) -> (Ask, Option<Closing>, Option<String>, boo
 
 /// The dialog's surface for the ask `opened`, in a window `window` points
 /// wide and high.
-pub(crate) fn draw(s: &InWindow, opened: &Opened, window: [f32; 2]) -> Drawing {
+pub(crate) fn draw(
+    s: &InWindow,
+    opened: &Opened,
+    window: [f32; 2],
+    width_for: impl FnOnce(f32) -> f32,
+    exact_room: Option<f32>,
+) -> Drawing {
     let this_window = s.id();
     if opened.is_proposal() {
         return proposal::draw(s, opened).into();
     }
     if opened.is_approval() {
-        return approval_view::draw(s, opened, window);
+        return approval_view::draw(s, opened, window, width_for, exact_room);
     }
     let p = &s.palette;
     let layout = s.panes.ask_dialog.layout;
@@ -2818,9 +2888,20 @@ pub(crate) fn draw(s: &InWindow, opened: &Opened, window: [f32; 2]) -> Drawing {
     // where they were, dimmed, and take up again over its next one.
     let reach = opened.reach(s);
     let between = opened.between(s);
+    let feedback = opened.own_answer_feedback.as_ref();
+    let held = feedback.filter(|feedback| {
+        exchange.sending
+            && !exchange.sending_question
+            && !matches!(feedback.wait, Waiting::Finishing { .. })
+    });
     let destination_ready = reach != relink::Reach::Moved;
     let looks_live = destination_ready
-        && rules::looks_live(over, closed, exchange.sending, exchange.sending_question);
+        && rules::looks_live(
+            over,
+            closed,
+            exchange.sending && held.is_none(),
+            exchange.sending_question,
+        );
     let armed = opened.armed.filter(|_| !over).map(|(what, _)| what);
     // An answer on its way shows on the control that sent it.
     let answering = exchange.sending && !exchange.sending_question;
@@ -2835,7 +2916,10 @@ pub(crate) fn draw(s: &InWindow, opened: &Opened, window: [f32; 2]) -> Drawing {
     let kept_answers = answer::kept_answers(s.panes.ask_dialog.kept_send(&opened.id, ANSWER));
     let two = rules::two_columns(width);
     let (left_width, right_width) = rules::column_widths(width, layout);
-    let changed = opened.changed.borrow().clone();
+    let changed = held.map_or_else(
+        || opened.changed.borrow().clone(),
+        |held| held.changed.clone(),
+    );
     let mut head = Head::new(s, rules::asker_line(&name, closed && !with_fonso)).key_title(HEADER);
     head.tile = agent.map(|agent| avatar(s, agent, 32.).key("ask-creature").a11y_hidden());
     head.close_last = true;
@@ -2859,25 +2943,37 @@ pub(crate) fn draw(s: &InWindow, opened: &Opened, window: [f32; 2]) -> Drawing {
     let withheld = rules::offers_dismiss(&q, looks_live)
         .then(|| send::dismiss_withheld(s, opened))
         .flatten();
+    let park_action = |action: FootAction| {
+        if held.is_some() {
+            action.bind(crate::ui::action::dim_waiting)
+        } else {
+            action
+        }
+    };
     if closed {
         reopen::foot(s, opened, &q, &mut foot);
     } else if rules::offers_dismiss(&q, looks_live) {
         // While the person writes the note to keep the question with, the
         // foot offers only to cancel that or to keep it.
         if opened.keep.note.is_some() {
-            foot.actions
-                .extend(keep::note_actions(s, opened.keep.sending));
+            foot.actions.extend(
+                keep::note_actions(s, opened.keep.sending)
+                    .into_iter()
+                    .map(park_action),
+            );
         } else {
             if rules::offers_keep(&q, looks_live) {
-                foot.actions.push(keep::keep_action(s));
+                foot.actions.push(park_action(keep::keep_action(s)));
             }
             if rules::offers_stop_keeping(&q, looks_live) {
-                foot.actions.push(keep::stop_action(s, opened.keep.sending));
+                foot.actions
+                    .push(park_action(keep::stop_action(s, opened.keep.sending)));
             }
             foot.actions.push(parts::dismiss(
                 s,
                 armed == Some(Armed::Dismiss),
                 withheld.is_some(),
+                held.is_some(),
             ));
         }
     }
@@ -2899,7 +2995,7 @@ pub(crate) fn draw(s: &InWindow, opened: &Opened, window: [f32; 2]) -> Drawing {
         let dim = |action: FootAction| action.bind(|control| control.opacity(0.5));
         foot.actions = foot.actions.into_iter().map(dim).collect();
     }
-    let option_sending = answering && q.form.is_none();
+    let option_sending = answering && q.form.is_none() && held.is_none();
     if let Some((words, ink)) = exchange
         .over
         .clone()
@@ -2918,10 +3014,12 @@ pub(crate) fn draw(s: &InWindow, opened: &Opened, window: [f32; 2]) -> Drawing {
                 })
         })
         .or_else(|| {
-            exchange.failure.clone().map(|words| {
-                let ink = p.write_failure(answer::reason(&words));
-                (words, ink)
-            })
+            held.map_or(&exchange.failure, |held| &held.failure)
+                .clone()
+                .map(|words| {
+                    let ink = p.write_failure(answer::reason(&words));
+                    (words, ink)
+                })
         })
         .or_else(|| reopen::footer_note(opened, &q).map(|words| (words.to_owned(), p.ink_3)))
         .or_else(|| {
@@ -3375,7 +3473,7 @@ pub(crate) fn draw(s: &InWindow, opened: &Opened, window: [f32; 2]) -> Drawing {
                         rules::SEND_QUESTION,
                         &rules::send_question_tip(crate::chat::composer::message_key_labels(s).0),
                     ),
-                    asking.then_some(answer::SENDING_QUESTION_LABEL),
+                    parts::ComposerWait::other(asking.then_some(answer::SENDING_QUESTION_LABEL)),
                     kept.then_some(opened),
                     p,
                 ))
@@ -3669,7 +3767,10 @@ fn own_words_box(
             &with_notes::with_notes(rules::SEND_ANSWER, notes),
             &rules::send_answer_tip(notes, crate::chat::composer::message_key_labels(s).0),
         ),
-        answering.then_some(answer::SENDING_ANSWER_LABEL),
+        opened.own_answer_feedback.as_ref().map_or_else(
+            || parts::ComposerWait::other(answering.then_some(answer::SENDING_ANSWER_LABEL)),
+            |feedback| parts::ComposerWait::Here(feedback.wait),
+        ),
         kept.then_some(opened),
         &s.palette,
     );
@@ -3744,7 +3845,9 @@ fn key_foot(
     let (mut hints, escape) = rules::foot_keys(rules::FootKeys {
         ask,
         closed,
-        can_answer: send::can_act(s, which) || opened.between(s),
+        can_answer: send::can_act(s, which)
+            || opened.between(s)
+            || (opened.exchange.sending && opened.own_answer_feedback.is_some()),
         looks_live,
         armed: opened.armed.map(|(what, _)| what),
         can_go_back: s.can_go(which, false),

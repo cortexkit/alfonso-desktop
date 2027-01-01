@@ -109,7 +109,7 @@ pub(super) fn list(s: &InWindow, pane: u64) -> El {
                 .wrap_anywhere(),
         );
     }
-    // While Magic Context 0.49 left something not yet imported, or an
+    // While Legacy Magic Context has something not yet imported, or an
     // import runs, the way to the import sheet follows the modules.
     if super::import_listed(s) {
         entries.push(import_entry(s, pane));
@@ -159,7 +159,7 @@ pub(super) fn list(s: &InWindow, pane: u64) -> El {
         )
 }
 
-/// "Import from Magic Context 0.49…" after the modules: a press, or Return
+/// "Import from Legacy Magic Context…" after the modules: a press, or Return
 /// or Space while it holds the keyboard, opens the import sheet.
 fn import_entry(s: &App, pane: u64) -> El {
     let p = &s.palette;

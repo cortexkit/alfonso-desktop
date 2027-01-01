@@ -273,6 +273,17 @@ impl Artifacts {
         }
     }
 
+    /// Whether this computer still owes the next page of this list, even
+    /// if it has no turn to start that read yet.
+    pub fn place_more_pending(&self, key: &str) -> bool {
+        self.place.more.contains(key)
+            || self
+                .place
+                .flights
+                .get(key)
+                .is_some_and(|flight| !flight.fresh)
+    }
+
     /// The reads to begin now, each recorded as begun: while fewer than
     /// [`MAX_READS`] are under way, the next pages asked for, then the lists
     /// in sight not read yet, then those due again ([`Self::read_request`]),

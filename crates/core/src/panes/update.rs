@@ -91,6 +91,8 @@ pub const SHOW_DETAILS: &str = "Show details";
 /// The title bar's entry while an update runs.
 pub const ENTRY: &str = "Updating\u{2026}";
 const NO_BACKUP: &str = "A backup isn\u{2019}t possible right now, so you can\u{2019}t go back.";
+/// The same where only Alfonso is updated.
+const NO_BACKUP_NEEDED: &str = "A backup isn\u{2019}t possible right now.";
 
 /// The plan the dialog's first page shows, read each time it opens.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -889,15 +891,25 @@ pub fn end_notes(run: &Run) -> Vec<String> {
     lines
 }
 
-/// The words beside the backup's box.
+/// The words beside the backup's box. Going back never changes Alfonso itself,
+/// so where nothing else is updated they don't speak of it.
 pub fn backup_line(plan: &Preview) -> String {
     let backup = &plan.backup;
+    let goes_back = (plan.parts.iter()).any(|part| part.finish != Some(Finish::AppRestart));
     if !backup.possible {
-        return backup.reason.clone().unwrap_or_else(|| NO_BACKUP.into());
+        let none = if goes_back {
+            NO_BACKUP
+        } else {
+            NO_BACKUP_NEEDED
+        };
+        return backup.reason.clone().unwrap_or_else(|| none.into());
     }
     let size = backup
         .bytes
         .map_or_else(String::new, |bytes| format!(" ({})", size(bytes)));
+    if !goes_back {
+        return format!("Back up first{size}.");
+    }
     format!("Back up first{size}. Without a backup you can\u{2019}t go back.")
 }
 

@@ -1656,6 +1656,45 @@ pub(crate) fn allows(s: &App, window: WindowId, press: &GrantPress) -> bool {
     pressed_row(s, window, press).is_some_and(|row| row.decision == Decision::Allow)
 }
 
+/// Authorize only the decline of the permission review still bound to the row.
+pub(crate) fn authorize_decline_once(
+    s: &mut App,
+    window: WindowId,
+    press: &GrantPress,
+    decline: &alfonso_core::wire::consent::DeclineOnce,
+    now: Instant,
+) -> Result<(), alfonso_core::gate::Refusal> {
+    use alfonso_core::gate::Refusal;
+    let data = &s.data;
+    let held = data
+        .approval_keys
+        .grant
+        .held
+        .get(&press.window)
+        .ok_or(Refusal::NotAuthorized)?;
+    let row = held
+        .decline
+        .as_ref()
+        .filter(|row| row.binding == press.binding)
+        .ok_or(Refusal::NotAuthorized)?;
+    let card = data
+        .approvals
+        .cards
+        .get(&held.found.id)
+        .ok_or(Refusal::NotAuthorized)?;
+    let card_now = data
+        .approvals
+        .clock_of(&card.id)
+        .their_time(s.app_clock_ms());
+    row.intent.authorize_decline_once(
+        card,
+        decline,
+        card_now,
+        &mut s.windows.get_mut(window).gate,
+        now,
+    )
+}
+
 /// "Allow 3 permissions": an answer and how many permissions it covers.
 fn counted(action: &str, count: usize) -> String {
     let noun = if count == 1 {

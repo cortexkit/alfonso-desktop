@@ -140,6 +140,9 @@ fn a_silent_watch_is_given_up_at_its_deadline_and_opened_again_without_spinning(
     rig.until("A's watch given up", |rig| {
         rig.host().wake.as_ref().map(|(at, _)| *at) != due
     });
+    // Looked at here, not after the wait below: the pause is one real second,
+    // and on a slow computer that wait takes longer.
+    assert_eq!(a.script.watches(), 1, "nothing sent while held back");
     // On a busy computer the last answers still wake the window now, but they
     // come to an end. A loop goes on waking it.
     let quiet_by = std::time::Instant::now() + Duration::from_secs(5);
@@ -154,12 +157,12 @@ fn a_silent_watch_is_given_up_at_its_deadline_and_opened_again_without_spinning(
             "a wake loop while held back"
         );
     }
-    assert_eq!(a.script.watches(), 1, "nothing sent while held back");
     a.script.hold_silent(false);
+    let opened = a.script.watches();
     rig.rt
         .update(|s, _| s.data.quick_sessions.ahead = Duration::from_secs(600));
     rig.until("A read again", |_| a.script.lists() == 1);
-    assert_eq!(a.script.watches(), 2);
+    assert_eq!(a.script.watches(), opened + 1);
 }
 
 #[test]

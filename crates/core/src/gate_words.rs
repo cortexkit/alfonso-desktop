@@ -290,6 +290,7 @@ fn line(operation: &Operation) -> Option<Line> {
             Around(verb, Thing::Approver, "this device", after)
         }
         "ask.answer" => Says(answer(choice)),
+        crate::wire::consent::DeclineOnce::KIND => Says("Decline this request"),
         "lasting_card.press" => Says("Always allow what this card asks for"),
         // A proposal's operation names its whole request, whose answer is one
         // of the app's own two words.
@@ -351,6 +352,7 @@ fn line(operation: &Operation) -> Option<Line> {
         "rules.add" | "rules.add_for_all" => Says("Add a rule for a connection"),
         "own_bot.create" => OwnBot("Create a GitHub bot", "in"),
         "own_bot.restart" => OwnBot("Start creating a GitHub bot again", "in"),
+        "own_bot.stop_create" => Named("Stop setting up the GitHub bot for", Fonso, a_fonso),
         "own_bot.continue" | "own_bot.continue_details" => {
             OwnBot("Continue setting up a GitHub bot", "named")
         }
@@ -429,6 +431,7 @@ fn line(operation: &Operation) -> Option<Line> {
         }),
         "session.open" => Says("Start a session"),
         "session.delete" => Says("Delete the selected session"),
+        "session.rename" => Says("Change this session’s name"),
         "session.set_model" => Says("Change this session’s model"),
         "session.set_personas" => Says("Change the personas of quick sessions"),
         "commands.run" => Says("Run the selected command"),
@@ -732,8 +735,14 @@ fn line(operation: &Operation) -> Option<Line> {
         // The installation itself.
         "update.start" => Says("Update CortexKit on this computer"),
         "update.stop" => Says("Stop the update on this computer"),
-        "import.start" | "import.retry" => Says("Import from Magic Context"),
+        "import.start" | "import.retry" => Says("Import from Legacy Magic Context"),
         "stack.start" => Says("Start CortexKit"),
+        "machine.replaces_old" => {
+            Says("Use this computer in place of the old computer and start your Fonsos here")
+        }
+        "machine.answer_open_vault" => {
+            Says("Answer the question about opening your saved keys on this computer")
+        }
         "app.open" => Says("Open Alfonso again"),
         "app.trust" => Says("Trust this build of Alfonso"),
         "setup.start" => Says("Set up CortexKit"),

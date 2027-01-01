@@ -55,7 +55,9 @@ pub(crate) fn of(s: &InWindow, pane: u64) -> Vec<Stop> {
         stops.extend(removal::stops(s, pane));
     }
     let moving = held.recovery.as_ref().is_some_and(|moving| moving.out);
-    if recovery::face(s)
+    let face = recovery::face(s);
+    stops.extend(recovery::more_info(&face, pane).map(|info| Stop::new(info.sign_key())));
+    if face
         .button
         .is_some_and(|offer| !(offer == Offer::Move && moving))
     {

@@ -341,7 +341,7 @@ fn flows_search_state_and_alfonso_filters_use_the_new_controls() {
     let row = picker_option(&rt, &name).unwrap();
     press_control(&mut rt, &row);
     until(&mut rt, |rt| {
-        rt.state.data.flows.scope.as_ref() == Some(&agent) && top_of(rt, "Reading…").is_some()
+        chosen_scope(&rt.state).as_ref() == Some(&agent) && top_of(rt, "1 of 2 failed").is_some()
     });
 }
 

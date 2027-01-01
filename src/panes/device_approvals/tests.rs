@@ -211,9 +211,9 @@ fn the_cards_answer_with_compact_commands_the_pane_s_keys_reach() {
         ("device-approve-2-1", Weight::Primary),
     ] {
         assert_flat(&mut rt, key, weight, COMPACT);
-        // The pane's arrows and letters answer the card reached; Tab
-        // never stops on its buttons.
-        assert!(!command(&mut rt, key).focusable, "{key} takes focus");
+        // The pane's arrows and letters still reach the card's decisions.
+        // Check again can also keep focus while a read is in progress.
+        assert_eq!(command(&mut rt, key).focusable, key == "device-check-2-0");
     }
 }
 

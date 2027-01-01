@@ -21,6 +21,8 @@ mod context_recording;
 pub(crate) mod held_waits;
 pub(crate) mod model_gone;
 pub(crate) mod model_list;
+#[cfg(any(test, feature = "tooling"))]
+pub(crate) mod readme;
 pub(crate) mod restore_folder;
 mod ring;
 pub(crate) mod running_call;

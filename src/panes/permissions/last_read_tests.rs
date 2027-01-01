@@ -153,7 +153,11 @@ fn revoking_a_row_as_last_read_sends_one_request_and_leaves_it_waiting() {
         );
         assert_eq!(requests(&rt), std::slice::from_ref(&request));
         assert_eq!(crate::gate::take_authorized().len(), 1);
-        assert!(top_of(&rt, "Revoking\u{2026}").is_some());
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| e.description.as_deref() == Some("Revoking…"))
+        );
 
         land(&mut rt, Ok(br#"{"result":{"outcome":"pending"}}"#.to_vec()));
         assert!(top_of(&rt, "Revoke pending").is_some());
@@ -176,7 +180,11 @@ fn revoking_a_row_as_last_read_sends_one_request_and_leaves_it_waiting() {
             "the line over the rows already says that the revoke waits"
         );
         assert!(top_of(&rt, "Revoke pending").is_some());
-        assert!(rect_of(&rt, "permission-revoke-2-0").is_none());
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| e.key.as_deref() == Some("permission-revoke-2-0") && !e.focusable)
+        );
         revoke(&mut rt);
         assert_eq!(requests(&rt), [request, read], "nothing goes twice");
     }

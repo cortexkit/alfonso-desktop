@@ -31,6 +31,172 @@ fn boxes(rt: &Runtime<App>, agent: &str) -> usize {
 }
 
 #[test]
+fn chat_start_import_retry_model_goes_from_the_chat_to_a_started_import() {
+    use crate::dialog::import049::{self, scenes::retry_model as sample};
+    use alfonso_core::wire::Op;
+    use rune::{Key, KeyEvent};
+    use std::sync::{Arc, Mutex};
+
+    let mut rt = window_of((1440., 800.));
+    let mut id = String::new();
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let seen = sent.clone();
+    let mut stopped = sample::recorded();
+    let mut target = stopped["rows"][1].clone();
+    // Put the linked row below the visible part of the list.
+    let rows = stopped["rows"].as_array_mut().unwrap();
+    let knowledge = rows[0].clone();
+    rows.clear();
+    for at in 0..24 {
+        let mut earlier = knowledge.clone();
+        earlier["rowId"] = json!(format!("earlier-{at}"));
+        rows.push(earlier);
+    }
+    rows.push(target.clone());
+    let accepted: Value = serde_json::from_str(include_str!(
+        "../../fixtures/import-run-app-v1/retry-model-accepted.json"
+    ))
+    .unwrap();
+    rt.update(|s, _| {
+        id = scenes::prepare(s, "Ada").unwrap();
+        *s.data.link = alfonso_core::wire::Link::Connected {
+            modules: 1,
+            ready: 1,
+        };
+        target["agentId"] = json!(id);
+        *stopped["rows"].as_array_mut().unwrap().last_mut().unwrap() = target.clone();
+        let run = sample::recorded();
+        let reason = run["rows"][1]["stopped"]["message"].as_str().unwrap();
+        watch(
+            s,
+            "resync",
+            json!({"agentId":id,"activity":"idle","status":sample::chat_status(reason)}),
+        );
+        let mut started = stopped.clone();
+        started["state"] = json!("done");
+        target["state"] = json!("done");
+        target["steps"].as_array_mut().unwrap().last_mut().unwrap()["state"] = json!("done");
+        target.as_object_mut().unwrap().remove("stopped");
+        *started["rows"].as_array_mut().unwrap().last_mut().unwrap() = target.clone();
+        let mut pending = accepted["replies"][0].clone();
+        pending["row"]["agentId"] = json!(id);
+        let stopped = stopped.clone();
+        s.data.import049.calls = Some(Arc::new(move |op, params| {
+            let mut seen = seen.lock().unwrap();
+            let run = if seen.is_empty() { &stopped } else { &started };
+            let reply = match op {
+                Op::CoreImportStatus => json!({"result":{"import":run}}),
+                Op::CoreImportWatch => json!({"kind":"resync","import":run}),
+                Op::CoreImportList => json!({"result":{"imports":[]}}),
+                Op::CoreImportRetry => {
+                    seen.push(params.clone());
+                    json!({"result":pending})
+                }
+                _ => return Err(alfonso_core::wire::no_link()),
+            };
+            Ok(reply.to_string().into_bytes())
+        }));
+        let mut list =
+            crate::dialog::agent_scenes::billed_choices(&[("openai", "gpt-5", "subscription")]);
+        list.models[0].variants = vec!["low".into(), "high".into()];
+        s.data.import049.models.insert(
+            "pi".into(),
+            alfonso_core::panes::import049::setup::Listing::read(list, false),
+        );
+        *s.windows.first_mut().gate = alfonso_core::gate::Gate::settled(crate::gate::now(s));
+    });
+    let wait = |rt: &mut Runtime<App>, what: &str, ready: &dyn Fn(&Runtime<App>) -> bool| {
+        for _ in 0..120 {
+            if ready(rt) {
+                return;
+            }
+            rt.frame(0.05);
+        }
+        panic!("never reached: {what}");
+    };
+    let tap = |rt: &mut Runtime<App>, key| {
+        rt.key(KeyEvent::from(key));
+        settle(rt, 3);
+    };
+    let action = |rt: &Runtime<App>| {
+        rt.elements().into_iter().find(|e| {
+            !e.exiting && e.role == "button" && e.label.as_deref() == Some("Choose a model…")
+        })
+    };
+    wait(&mut rt, "the chat’s import button", &|rt| {
+        action(rt).is_some()
+    });
+    let action = action(&rt).unwrap().key.unwrap();
+    rt.update(move |_, tx| crate::ui::focus(tx, action));
+    tap(&mut rt, Key::Enter);
+    let model = import049::retry_model_key(sample::ROW);
+    wait(
+        &mut rt,
+        "the linked Model field scrolled into sight and focused",
+        &|rt| {
+            rt.elements().iter().any(|e| {
+                !e.exiting && e.key.as_deref() == Some(&model) && e.focused && e.visible[3] > 0.
+            })
+        },
+    );
+    tap(&mut rt, Key::Enter);
+    wait(&mut rt, "the shared picker", &|rt| {
+        rect_of(rt, crate::dialog::model::SEARCH).is_some()
+    });
+    tap(&mut rt, Key::Text("gpt-5".into()));
+    rt.update(|_, tx| crate::ui::focus(tx, "model-effort"));
+    tap(&mut rt, Key::Left);
+    rt.update(|_, tx| crate::ui::focus(tx, crate::dialog::model::SEARCH));
+    tap(&mut rt, Key::Enter);
+    wait(&mut rt, "the chosen model replaces the original", &|rt| {
+        rt.elements().iter().any(|e| {
+            !e.exiting
+                && e.key.as_deref() == Some(&model)
+                && e.label
+                    .as_deref()
+                    .is_some_and(|label| label.starts_with("Model, GPT-5 · Low"))
+        })
+    });
+    assert!(sent.lock().unwrap().is_empty());
+    let retry = import049::row_button_key(sample::ROW);
+    rt.update(|_, tx| crate::ui::focus(tx, retry.clone()));
+    wait(&mut rt, "the Try again button focused", &|rt| {
+        rt.elements()
+            .iter()
+            .any(|e| !e.exiting && e.key.as_deref() == Some(&retry) && e.focused)
+    });
+    tap(&mut rt, Key::Enter);
+    wait(&mut rt, "the gate-authorized retry sent", &|_| {
+        !sent.lock().unwrap().is_empty()
+    });
+    wait(&mut rt, "the started import", &|rt| {
+        text_is_visible(rt, "Ready · its chat continues here")
+    });
+    assert_eq!(
+        sent.lock().unwrap().as_slice(),
+        &[accepted["request"]["params"].clone()]
+    );
+
+    rt.update(|s, _| {
+        let mut row = serde_json::from_str::<Value>(scenes::FLEET).unwrap()["agents"][0].clone();
+        row["agentId"] = json!(id);
+        row["status"] = Value::Null;
+        let chat = (
+            "opencode2".into(),
+            row["residence"]["session"].as_str().unwrap().into(),
+        );
+        Served::new(s, &id, &chat, &json!({"messages":[]}));
+        watch(s, "changes", row);
+    });
+    tap(&mut rt, Key::Escape);
+    wait(&mut rt, "the chat’s message box", &|rt| {
+        boxes(rt, &id) == 1
+    });
+    assert!(!text_is_visible(&rt, "Ada’s chat didn’t start"));
+    assert_eq!(sent.lock().unwrap().len(), 1);
+}
+
+#[test]
 fn chat_start_status_keeps_the_ask_count_in_the_rail() {
     let mut rt = window_of((1440., 900.));
     let mut id = String::new();

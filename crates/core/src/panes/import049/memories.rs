@@ -26,7 +26,7 @@ pub fn offered(catalog: &CatalogList) -> bool {
     declares(catalog, crate::wire::is_prefrontal, KNOWLEDGE_ONLY)
 }
 
-pub const TITLE: &str = "Its memories and notes";
+pub const TITLE: &str = "Memories and notes";
 /// Under the title while its numbers aren't known.
 pub const UNCOUNTED: &str = "What its agents remembered there, and its indexed commits.";
 /// Under the title while a chat of the project is picked.

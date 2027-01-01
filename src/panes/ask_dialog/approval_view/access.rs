@@ -253,7 +253,13 @@ fn proven_home(
     statement.is_some_and(|statement| opened.vault_home.proves(statement.computer.as_deref()))
 }
 
-pub(in crate::panes::ask_dialog) fn pressed(s: &mut App, index: usize, press: Press, tx: &mut Tx) {
+pub(in crate::panes::ask_dialog) fn pressed(
+    s: &mut App,
+    index: usize,
+    press: Press,
+    decline: Option<&alfonso_core::wire::consent::DeclineOnce>,
+    tx: &mut Tx,
+) {
     if press == Press::Refused || !send::can_act(s, tx.window_key()) {
         return;
     }
@@ -342,7 +348,14 @@ pub(in crate::panes::ask_dialog) fn pressed(s: &mut App, index: usize, press: Pr
     {
         return;
     }
-    send::give_approval(s, option, &control, press, tx);
+    send::give_approval_as_drawn(
+        s,
+        option,
+        &control,
+        press,
+        decline.filter(|_| choice == Choice::Decline),
+        tx,
+    );
 }
 
 pub(super) fn draw(
@@ -466,6 +479,15 @@ pub(super) fn draw(
             super::spoken::expiry(line);
             super::spoken::without(|| fact(s, &icons::CLOCK, line))
         }));
+    recording.keep_expiry(
+        s,
+        opened,
+        record.round,
+        decoded
+            .map(|access| access.expires_at_ms)
+            .or(record.expires_at),
+        deadline.as_ref(),
+    );
     let description = recording.finish(s, opened, deadline.as_ref(), record.no_answer.as_deref());
 
     let choices = if opened.change.waits() {
@@ -734,6 +756,10 @@ fn button(s: &InWindow, opened: &Opened, record: &Card, choice: Choice, index: u
         choice.label()
     };
     let key = rules::option_number(index);
+    let decline = (choice == Choice::Decline)
+        .then(|| send::draw_decline(s, opened, "decline"))
+        .flatten();
+    let decline_check = decline.is_none();
     // Approve stands only where this computer checks that it's the person.
     let check = (choice == Choice::Approve && enabled && !this_answer)
         .then(alfonso_core::panes::computer_check::badge);
@@ -797,7 +823,14 @@ fn button(s: &InWindow, opened: &Opened, record: &Card, choice: Choice, index: u
             super::sections::check_badge(check, p).key(format!("ask-option-{index}-check"))
         }))
         .children(enabled.then(|| number(key, p)))
-        .on_press(move |s: &mut App, tx: &mut Tx| send::option_clicked(s, index, tx));
+        .on_press(move |s: &mut App, tx: &mut Tx| {
+            send::option_clicked_as_drawn(s, index, decline.as_ref(), tx)
+        });
+    let button = if enabled && choice == Choice::Decline && !this_answer && decline_check {
+        button.description(send::DECLINE_CHECK_SPOKEN)
+    } else {
+        button
+    };
     if enabled || this_answer {
         button
     } else if unread {

@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# Survey the complete light-theme scene table at both sizes before a release.
+# Set SPACING_OUT to keep the Markdown measurements in a file.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+if [[ $(uname -s) != Linux ]]; then
+    echo 'Run the spacing survey on Linux, which has the reference window metrics.' >&2
+    exit 2
+fi
+
+export CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-3}
+export CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0
+cargo test --locked -p alfonso-program --bin alfonso-desktop -- spacing_release_survey --ignored --nocapture

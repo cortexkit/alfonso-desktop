@@ -140,6 +140,7 @@ pub(super) struct Driver {
     /// controls go on meanwhile: what they send names the versions shown, and
     /// the vault checks those.
     pub(super) quiet: bool,
+    pub(super) retry: Option<Retry>,
     /// The list shown was read over this connection.
     pub(super) listed: bool,
     /// A delete refused because the person's computers hold different
@@ -162,6 +163,16 @@ pub(super) struct Driver {
     /// The connection a test says there is.
     #[cfg(test)]
     pub(super) test_link: Option<u64>,
+}
+
+const RETRY_WAKE: rune::WakeKey = rune::WakeKey::new(0x5345_4352_4554_5259);
+
+/// A retry reads the home first, then its list. Keep the last refusal in
+/// sight until both reads have answered, not just until the home is known.
+pub(super) struct Retry {
+    pub(super) home_failed: bool,
+    pub(super) note: String,
+    pub(super) waiting: crate::ui::action::Waiting,
 }
 
 impl Driver {
@@ -198,6 +209,7 @@ impl Driver {
         self.inbox = None;
         self.reading = false;
         self.quiet = false;
+        self.retry = None;
         self.choose = None;
     }
 
@@ -315,7 +327,35 @@ pub(in super::super) fn poll(s: &mut App, showing: bool, tx: &mut Tx) -> bool {
     if changed {
         super::there_delete::close_stale(s);
     }
-    changed | super::reported::close_stale(s) | look_again(s, shown, came_forward && !opened, tx)
+    changed
+        | retry_feedback(s, shown, tx)
+        | edit::poll_feedback(s, shown, tx)
+        | super::detail::poll_feedback(s, shown, tx)
+        | super::reported::close_stale(s)
+        | look_again(s, shown, came_forward && !opened, tx)
+}
+
+fn retry_feedback(s: &mut App, shown: bool, tx: &mut Tx) -> bool {
+    let driver = &Shown::peek(&s.panes.sign_ins).secrets.driver;
+    let Some(retry) = driver.retry.as_ref() else {
+        tx.cancel_wake(RETRY_WAKE);
+        return false;
+    };
+    if !shown || !driver.is_reading() {
+        s.panes.sign_ins.secrets.driver.retry = None;
+        tx.cancel_wake(RETRY_WAKE);
+        return true;
+    }
+    let now = crate::gate::now(s);
+    let next = retry.waiting.advance(now);
+    next.wake(now, RETRY_WAKE, tx);
+    if next == retry.waiting {
+        return false;
+    }
+    if let Some(retry) = &mut s.panes.sign_ins.secrets.driver.retry {
+        retry.waiting = next;
+    }
+    true
 }
 
 /// Looks again at what the page shows, while the page goes on.
@@ -400,6 +440,30 @@ pub(super) fn refresh(s: &mut App, tx: &mut Tx) {
     if !s.panes.sign_ins.secrets.driver.reading {
         s.panes.sign_ins.secrets.driver.quiet = false;
         send(s, Call::Plain(secrets::home_request()), Purpose::Home, tx);
+    }
+}
+
+pub(super) fn retry(s: &mut App, tx: &mut Tx) {
+    let page = &s.panes.sign_ins.secrets;
+    let home_failed = matches!(page.book.home, rules::HomeState::Failed(_));
+    let note = match &page.book.home {
+        rules::HomeState::Failed(error) => rules::refusal(error).to_owned(),
+        _ if page.book.list_error.is_some() => super::draw::list_refusal(s),
+        _ => return,
+    };
+    if page.driver.reading {
+        return;
+    }
+    refresh(s, tx);
+    if s.panes.sign_ins.secrets.driver.is_reading() {
+        let now = crate::gate::now(s);
+        let waiting = crate::ui::action::Waiting::start(now);
+        waiting.wake(now, RETRY_WAKE, tx);
+        s.panes.sign_ins.secrets.driver.retry = Some(Retry {
+            home_failed,
+            note,
+            waiting,
+        });
     }
 }
 

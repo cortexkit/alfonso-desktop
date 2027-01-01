@@ -4,8 +4,8 @@ use std::borrow::Cow;
 
 use alfonso_core::gate::{EXPIRY, Operation};
 use alfonso_core::panes::details_dialog::mail::{
-    self as rules, Action, Assignment, Clock, Direction, GapSeen, Request, Source, Status, Target,
-    Tone,
+    self as rules, Action, Assignment, Clock, Direction, GapSeen, Refusal, Request, RowWords,
+    Source, Status, Target, Tone,
 };
 use alfonso_core::panes::details_dialog::window::Part;
 use alfonso_core::panes::empty::Empty;
@@ -17,9 +17,9 @@ use super::super::cards::{ART, card, fact, glyph, line, listed, under};
 use super::super::draw::{HeadStyle, quiet, scrolled};
 use super::super::inner::Inner;
 use super::{
-    ASSIGN, COUNTS, COUNTS_SHEET, Editor, FINAL, Opened, back, dismiss, help, local, name,
-    open_assignment, open_picker, reading_only, review_press, rule_box, sign_in, start_new,
-    unassign,
+    ASSIGN, COUNTS, COUNTS_SHEET, Editor, FINAL, Opened, RETRY, back, dismiss, help, local, name,
+    open_assignment, open_picker, reading_only, retry_review, review_press, rule_box, sign_in,
+    start_new, unassign,
 };
 use crate::dialog::{BODY_TAB, Foot, FootAction, Weight, line_width};
 use crate::icons;
@@ -243,10 +243,11 @@ pub(in super::super) fn content(s: &InWindow, opened: &Opened, tab: i32) -> El {
     if let Some(words) = overview.limit.banner(name(s, opened)) {
         cards.push(note(s, &words, None, None));
     }
-    if let Some(words) = sent_line(inbox).or_else(|| {
+    if let Some(status) = sent_status(s, inbox, tab).or_else(|| {
         rules::picker_permission_reply(inbox.picker_automation(s.id(), &opened.opening)?.reply?)
+            .map(|words| quiet_line(s, words))
     }) {
-        cards.push(quiet_line(s, words));
+        cards.push(status);
     }
     if let Some(words) = at_limit(inbox) {
         cards.push(quiet_line(s, words));
@@ -367,9 +368,7 @@ pub(super) fn row_key(id: &str) -> String {
     format!("mail-assignment-{id}")
 }
 
-fn address(s: &InWindow, opened: &Opened, inbox: &Inbox, one: &Assignment, tab: i32) -> El {
-    let p = &s.palette;
-    let press = inbox.automation(one);
+fn address_words(s: &App, opened: &Opened, inbox: &Inbox, one: &Assignment) -> RowWords {
     let mut spoken = one.row_with_permission(
         name(s, opened),
         &inbox
@@ -378,7 +377,7 @@ fn address(s: &InWindow, opened: &Opened, inbox: &Inbox, one: &Assignment, tab: 
             .expect("the list has answered")
             .limit,
         clock(s),
-        press.and_then(|press| press.reply),
+        inbox.automation(one).and_then(|press| press.reply),
     );
     if let Some(wrong) = inbox
         .wrong_mailbox
@@ -387,32 +386,47 @@ fn address(s: &InWindow, opened: &Opened, inbox: &Inbox, one: &Assignment, tab: 
     {
         spoken.line = rules::wrong_mailbox(&wrong.expected_address);
     }
-    let ink = match spoken.tone {
-        Tone::Quiet => p.ink_3,
-        Tone::Waiting => p.page_warning,
-        Tone::Stopped => p.danger,
+    spoken
+}
+
+fn status_ink(s: &App, tone: Tone) -> rune::Color {
+    match tone {
+        Tone::Quiet => s.palette.ink_3,
+        Tone::Waiting => s.palette.page_warning,
+        Tone::Stopped => s.palette.danger,
+    }
+}
+
+fn status_button(s: &App, drawn: DrawnAction, tab: i32) -> El {
+    let key = format!("mail-action-{}", drawn.row.key.assignment_id);
+    let words = if drawn.action == Action::Open(Source::AppleMail)
+        && drawn.row.state == Status::MailClosed
+    {
+        "Open Mail…"
+    } else {
+        drawn.action.words()
     };
+    button(
+        s,
+        STATUS_ACTION,
+        words,
+        Weight::Plain,
+        !matches!(drawn.press, Some((_, None))),
+        move |s, tx| row_action(s, &drawn, tx),
+    )
+    .into_control()
+    .key(key)
+    .tab_index(tab)
+}
+
+fn address(s: &InWindow, opened: &Opened, inbox: &Inbox, one: &Assignment, tab: i32) -> El {
+    let p = &s.palette;
+    let spoken = address_words(s, opened, inbox, one);
+    let ink = status_ink(s, spoken.tone);
     let row_id = one.key.assignment_id.clone();
-    let action = spoken.action.map(|action| {
-        let drawn = DrawnAction {
-            row: one.clone(),
-            agent: opened.agent().to_owned(),
-            opening: opened.opening.clone(),
-            press: press.map(|press| (press.ticket, press.reply)),
-            action,
-        };
-        button(
-            s,
-            STATUS_ACTION,
-            drawn.action.words(),
-            Weight::Plain,
-            !matches!(drawn.press, Some((_, None))),
-            move |s, tx| row_action(s, &drawn, tx),
-        )
-        .into_control()
-        .key(format!("mail-action-{}", one.key.assignment_id))
-        .tab_index(tab)
-    });
+    let action = spoken
+        .action
+        .map(|action| status_button(s, DrawnAction::new(opened, inbox, one, action, false), tab));
     let dismiss_button = match &one.state {
         Status::Missed(gap) if spoken.dismiss => {
             let gap = GapSeen {
@@ -482,6 +496,28 @@ pub(super) struct DrawnAction {
     pub(super) opening: String,
     pub(super) press: Option<(u64, Option<automation::Answer>)>,
     pub(super) action: Action,
+    pub(super) address_page: bool,
+}
+
+impl DrawnAction {
+    fn new(
+        opened: &Opened,
+        inbox: &Inbox,
+        row: &Assignment,
+        action: Action,
+        address_page: bool,
+    ) -> Self {
+        Self {
+            row: row.clone(),
+            agent: opened.agent().to_owned(),
+            opening: opened.opening.clone(),
+            press: inbox
+                .automation(row)
+                .map(|press| (press.ticket, press.reply)),
+            action,
+            address_page,
+        }
+    }
 }
 
 struct PickerAction {
@@ -521,7 +557,24 @@ fn picker_action(s: &mut App, drawn: &PickerAction, tx: &mut Tx) {
 
 pub(super) fn row_action(s: &mut App, drawn: &DrawnAction, tx: &mut Tx) {
     let window = s.windows.id_of(tx.window_key());
-    if reading_only(s, tx) || !super::list_shown(s, window, &drawn.agent, &drawn.opening) {
+    if reading_only(s, tx) {
+        return;
+    }
+    let visible = if drawn.address_page {
+        super::shown(s, window).is_some_and(|opened| {
+            opened.agent() == drawn.agent
+                && opened.opening == drawn.opening
+                && opened.window.closing.is_none()
+                && opened.window.mail.editor.as_ref().is_some_and(|editor| {
+                    matches!(&editor.change.target, Target::Existing(row) if row.key == drawn.row.key)
+                        && !editor.change.unassign
+                        && !editor.change.dirty()
+                })
+        }) && drawn.action == Action::Open(Source::AppleMail)
+    } else {
+        super::list_shown(s, window, &drawn.agent, &drawn.opening)
+    };
+    if !visible {
         return;
     }
     let inbox = s.data.mail.inbox(&drawn.agent);
@@ -640,12 +693,99 @@ fn quiet_line(s: &App, words: impl Into<String>) -> El {
         .role("status")
 }
 
-fn sent_line(inbox: &Inbox) -> Option<&'static str> {
-    match inbox.sent {
-        Some(Sent::Checking(_)) => Some(rules::UNCERTAIN),
-        Some(Sent::Sending(_) | Sent::Refreshing(_)) => Some(rules::WAITING_COMMIT),
-        None => None,
+fn sent_status(s: &App, inbox: &Inbox, tab: i32) -> Option<El> {
+    let sent = inbox.sent.as_ref()?;
+    let line = quiet_line(s, sent.result_words().unwrap_or(rules::WAITING_COMMIT));
+    let Some((id, enabled)) = sent.check_action() else {
+        return Some(line);
+    };
+    let id = id.to_owned();
+    let action = button(
+        s,
+        "mail-check-result",
+        rules::CHECK_AGAIN,
+        Weight::Plain,
+        true,
+        move |s, tx| crate::source::mail::check_again(s, &id, tx),
+    )
+    .into_control()
+    .tab_index(tab);
+    let action = if enabled {
+        action
+    } else {
+        crate::ui::action::dim_waiting(action)
+    };
+    Some(line_with_action(line, Some(action)))
+}
+
+pub(super) fn commit_waits(inbox: &Inbox) -> bool {
+    matches!(inbox.sent, Some(Sent::Sending(_) | Sent::Refreshing(_)))
+}
+
+fn line_with_action(line: El, action: Option<El>) -> El {
+    row()
+        .w_full()
+        .min_w(0.)
+        .center_y()
+        .gap(S8)
+        .child(line.grow(1.).min_w(0.).shrink())
+        .children(action.map(|action| action.shrink_by(0.)))
+}
+
+fn retry_status(s: &App, editor: &Editor, refusal: &Refusal) -> El {
+    let line = quiet_line(s, refusal.words());
+    if *refusal != Refusal::Other {
+        return line;
     }
+    use crate::ui::action::{Size, button, dim_waiting};
+    let retry = button(
+        &s.palette,
+        rules::TRY_AGAIN,
+        Weight::Plain,
+        Size::Form,
+        true,
+    )
+    .key(RETRY)
+    .tab_index(BODY_TAB)
+    .press_on_return()
+    .focus_on_press();
+    let retry = if editor.attempt.is_some() {
+        dim_waiting(retry)
+    } else {
+        crate::ui::pressable(retry, retry_review)
+    };
+    line_with_action(line, Some(retry))
+}
+
+fn address_status(
+    s: &InWindow,
+    opened: &Opened,
+    inbox: &Inbox,
+    current: &Assignment,
+) -> Option<El> {
+    if current.state != Status::MailClosed {
+        return current.checked(clock(s)).map(|line| quiet_line(s, line));
+    }
+    let spoken = address_words(s, opened, inbox, current);
+    let color = status_ink(s, spoken.tone);
+    let action = spoken.action.map(|action| {
+        status_button(
+            s,
+            DrawnAction::new(opened, inbox, current, action, true),
+            BODY_TAB,
+        )
+    });
+    Some(
+        col()
+            .w_full()
+            .min_w(0.)
+            .gap(S4)
+            .child(line_with_action(
+                wrap(spoken.line, TEXT.size, color),
+                action,
+            ))
+            .children(spoken.last_checked.map(|line| quiet_line(s, line))),
+    )
 }
 
 pub(in super::super) fn inside(s: &InWindow, opened: &Opened) -> Option<(Inner, HeadStyle)> {
@@ -658,10 +798,11 @@ pub(in super::super) fn inside(s: &InWindow, opened: &Opened) -> Option<(Inner, 
     let owner = name(s, opened);
     let mailbox = editor.change.target.mailbox();
     let conflict = editor.change.target.changed(overview, &inbox.addresses);
+    let waiting = editor.sent.is_some() && commit_waits(inbox);
     let review = editor
         .review
         .as_ref()
-        .filter(|_| conflict.is_none() && inbox.sent.is_none());
+        .filter(|_| waiting || (conflict.is_none() && inbox.sent.is_none()));
     let visible = review.map(|review| &review.prepared);
     let twice = match &editor.change.target {
         Target::New(address) => address.twice(),
@@ -681,16 +822,19 @@ pub(in super::super) fn inside(s: &InWindow, opened: &Opened) -> Option<(Inner, 
     } else {
         mailbox.address.clone()
     };
-    let status = sent_line(inbox)
-        .map(str::to_owned)
-        .or_else(|| conflict.map(|conflict| conflict.words().into()))
-        .or_else(|| {
-            editor
-                .refusal
-                .as_ref()
-                .filter(|refusal| refusal.field().is_none())
-                .map(rules::Refusal::words)
-        });
+    let status = if waiting {
+        None
+    } else {
+        sent_status(s, inbox, BODY_TAB)
+            .or_else(|| conflict.map(|conflict| quiet_line(s, conflict.words())))
+            .or_else(|| {
+                editor
+                    .refusal
+                    .as_ref()
+                    .filter(|refusal| refusal.field().is_none())
+                    .map(|refusal| retry_status(s, editor, refusal))
+            })
+    };
     let mut foot = Foot::new([]);
     let body = if let Some((words, detail)) = twice {
         foot.escape_action("Back");
@@ -707,7 +851,7 @@ pub(in super::super) fn inside(s: &InWindow, opened: &Opened) -> Option<(Inner, 
         col()
             .gap(S8)
             .child(note(s, &words, Some(detail), Some(open)))
-            .children(status.map(|line| quiet_line(s, line)))
+            .children(status)
     } else {
         let resting = matches!(editor.change.target, Target::Existing(_))
             && !unassigning
@@ -740,34 +884,36 @@ pub(in super::super) fn inside(s: &InWindow, opened: &Opened) -> Option<(Inner, 
             };
             let drawn = review.cloned();
             let owner = owner.to_owned();
+            let weight = if unassigning {
+                Weight::Danger
+            } else {
+                Weight::Primary
+            };
+            let action = if waiting {
+                use crate::ui::action::{Size, waiting_face};
+                let label = editor.feedback.words(&main, "Saving…");
+                let (face, width) =
+                    waiting_face(&s.palette, &main, label, weight, Size::Form, 240.);
+                FootAction::fixed(face.key(FINAL).tab_index(BODY_TAB).focus_on_press(), width)
+            } else {
+                button(s, FINAL, &main, weight, drawn.is_some(), move |s, tx| {
+                    if let Some(drawn) = &drawn {
+                        review_press(s, drawn, &owner, tx);
+                    }
+                })
+                .bind(El::focus_on_press)
+            };
             foot.actions = visible
                 .is_some_and(|prepared| prepared.verifies)
                 .then(|| verifies(s))
                 .into_iter()
-                .chain([
-                    cancel(s),
-                    button(
-                        s,
-                        FINAL,
-                        &main,
-                        if unassigning {
-                            Weight::Danger
-                        } else {
-                            Weight::Primary
-                        },
-                        drawn.is_some(),
-                        move |s, tx| {
-                            if let Some(drawn) = &drawn {
-                                review_press(s, drawn, &owner, tx);
-                            }
-                        },
-                    ),
-                ])
+                .chain([cancel(s), action])
                 .collect();
         }
-        let preparing =
-            (!resting && visible.is_none() && editor.attempt.is_some() && status.is_none())
-                .then_some(rules::PREPARING.to_owned());
+        let status = status.or_else(|| {
+            (!resting && visible.is_none() && editor.attempt.is_some())
+                .then(|| quiet_line(s, rules::PREPARING))
+        });
         if unassigning {
             col()
                 .w_full()
@@ -778,7 +924,7 @@ pub(in super::super) fn inside(s: &InWindow, opened: &Opened) -> Option<(Inner, 
                     13.,
                     s.palette.ink,
                 )))
-                .children(status.or(preparing).map(|line| quiet_line(s, line)))
+                .children(status)
         } else {
             let moving = visible
                 .and_then(|prepared| prepared.moving())
@@ -792,12 +938,12 @@ pub(in super::super) fn inside(s: &InWindow, opened: &Opened) -> Option<(Inner, 
             let affected = visible.into_iter().flat_map(rules::Prepared::wider_scope);
             let wider = visible
                 .is_some_and(|prepared| prepared.direction == Direction::Wider)
-                .then_some(rules::WIDER.to_owned());
+                .then(|| quiet_line(s, rules::WIDER));
             let checked = if resting {
                 match &editor.change.target {
                     Target::Existing(old) => overview
                         .assignment(&old.key.assignment_id)
-                        .and_then(|row| row.checked(clock(s))),
+                        .and_then(|row| address_status(s, opened, inbox, row)),
                     Target::New(_) => None,
                 }
             } else {
@@ -827,9 +973,9 @@ pub(in super::super) fn inside(s: &InWindow, opened: &Opened) -> Option<(Inner, 
                         start
                             .into_iter()
                             .chain(affected)
-                            .chain(status.or(preparing).or(wider).or(checked))
                             .map(|line| quiet_line(s, line)),
-                    ),
+                    )
+                    .children(status.or(wider).or(checked)),
             )
         }
     };

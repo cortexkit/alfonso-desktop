@@ -4,6 +4,8 @@ use alfonso_core::panes::own_bot::Owner;
 use alfonso_core::wire::bot_setup::relay_retry;
 use alfonso_core::wire::bot_setup::{Event, Line, OpenPage, Outcome, RunReader, UnknownReason};
 use tokio::io::BufReader;
+use tokio::process::ChildStdout;
+use tokio::sync::oneshot;
 
 use crate::source::ck;
 use crate::source::doctor::line::{Line as Bounded, Lines};
@@ -67,6 +69,7 @@ pub(super) enum Finished {
     NeedsUpdate,
     NotStarted,
     Notices(relay_retry::Outcome),
+    Stopped,
 }
 
 /// Send browser events only from the checked stream. In particular a helper
@@ -77,13 +80,32 @@ pub(super) async fn follow(
     program: &str,
     mode: &Mode,
     agent: &str,
-    mut send: impl FnMut(Event),
+    stopped: oneshot::Receiver<()>,
+    send: impl FnMut(Event),
 ) -> Finished {
     let mut command = ck::command(program, mode.args(agent));
     command.stdin(Stdio::null()).stdout(Stdio::piped());
     let Ok(Some((_, Some(stdout)))) = process.spawn(&mut command) else {
         return Finished::NotStarted;
     };
+    tokio::select! {
+        biased;
+        _ = stopped => {
+            // Stopping the child need not close stdout if it passed the pipe
+            // on. Wait for the process itself, not for another line from it.
+            let _ = process.exit().await;
+            Finished::Stopped
+        }
+        end = follow_output(process, mode, stdout, send) => end,
+    }
+}
+
+async fn follow_output(
+    process: &ck::Process,
+    mode: &Mode,
+    stdout: ChildStdout,
+    mut send: impl FnMut(Event),
+) -> Finished {
     let mut lines = Lines::new(BufReader::new(stdout));
     if let Mode::RetryNotices(slug) = mode {
         let mut reader = relay_retry::Reader::default();

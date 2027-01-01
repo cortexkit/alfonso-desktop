@@ -23,7 +23,7 @@ pub fn case(id: &str) -> &'static Value {
 pub fn v17_cases() -> &'static [Value] {
     static CASES: OnceLock<Value> = OnceLock::new();
     CASES.get_or_init(|| {
-        serde_json::from_str(fixture!("computer-pairing-ops-v17-pretag/cases.json")).unwrap()
+        serde_json::from_str(fixture!("computer-pairing-ops-v17/cases.json")).unwrap()
     })["cases"]
         .as_array()
         .unwrap()

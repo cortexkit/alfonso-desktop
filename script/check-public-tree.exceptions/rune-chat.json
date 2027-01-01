@@ -1,0 +1,8 @@
+[
+  {
+    "path": "fixtures/rune-chat/pickup-times.png",
+    "category": "host",
+    "sha256": "fc008aee5ae627168ec963d9ed0f2291eb06e63947459aa77f31d651bc4aa415",
+    "reason": "An invented pickup-page sketch. Compressed pixels only look like a site’s name."
+  }
+]

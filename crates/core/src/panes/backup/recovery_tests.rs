@@ -4,10 +4,11 @@
 
 use serde_json::{Value, json};
 
-use super::recovery::{self, After, Button, Card};
+use super::recovery::{self, After, Button, Card, LocalKey, Read};
 use super::{Tone, head};
 use crate::clock::Zone;
 use crate::wire::backup::{Failure, Overview, Refusal, answer, body};
+use crate::wire::recovery::{Status, decode_status};
 
 /// The samples' own instant: Fri 15 Jan 2027, 08:00 UTC.
 const AT: i64 = 1_800_000_000_000;
@@ -41,7 +42,18 @@ fn refusal(code: &str) -> Failure {
 }
 
 fn card(overview: &Overview) -> Card {
-    recovery::card(Some(overview), false, None)
+    recovery::card(Some(overview), with_matching_vault(overview), false, None)
+}
+
+fn vault(reply: &[u8]) -> Status {
+    decode_status(Ok(reply)).unwrap()
+}
+
+fn with_matching_vault(overview: &Overview) -> LocalKey {
+    let status = vault(include_bytes!(
+        "../../../../../fixtures/recovery-import-desktop-v1/already-kept.reply.json"
+    ));
+    LocalKey::compare(Read::Answered(overview), Read::Answered(&status))
 }
 
 #[test]
@@ -49,13 +61,105 @@ fn backup_recovery_sealed_promises_nothing_that_doesnt_work_yet() {
     let sealed = card(&overview("overview"));
     assert_eq!(
         sealed.line,
-        "Keep your recovery key safe. If you lose all your computers, it brings these backups back, with a later version of CortexKit."
+        "Keep your recovery key safe. It brings these backups back if you lose all your computers, with a later version of CortexKit."
     );
     assert!(!sealed.warn);
     assert_eq!((sealed.button, sealed.note), (None, None));
     // A move a press left waiting doesn't hide a copy another computer moved.
-    let after = recovery::card(Some(&overview("overview")), false, Some(&After::Waiting));
+    let overview = overview("overview");
+    let after = recovery::card(
+        Some(&overview),
+        with_matching_vault(&overview),
+        false,
+        Some(&After::Waiting),
+    );
     assert_eq!(after.line, sealed.line);
+}
+
+#[test]
+fn backup_recovery_warns_when_this_vault_has_no_key_or_another_key() {
+    let overview = overview("overview");
+    for reply in [
+        &include_bytes!("../../../../../fixtures/recovery-status-desktop-v1/status.no-key.json")[..],
+        &include_bytes!(
+            "../../../../../fixtures/recovery-status-desktop-v1/status.this-computer-differs.json"
+        )[..],
+    ] {
+        let local = LocalKey::compare(Read::Answered(&overview), Read::Answered(&vault(reply)));
+        let card = recovery::card(Some(&overview), local, false, None);
+        assert_eq!(
+            card.line,
+            "If you lose this computer, the sign-ins and keys saved on it can’t come back."
+        );
+        assert!(card.warn);
+        assert_eq!(card.button, Some(Button::SetUp));
+        assert_eq!(recovery::SET_UP, "Set up recovery key…");
+    }
+}
+
+/// A vault can lock its backup for the account's recovery key without having
+/// that key. What it says of its own key then decides nothing.
+#[test]
+fn backup_recovery_goes_by_the_keys_that_open_this_computers_backup() {
+    let overview = overview("overview");
+    let id = overview.recovery_key.as_ref().unwrap().id.clone().unwrap();
+    let kept = |reply: &[u8], opens_with: &[&str]| {
+        let mut status = vault(reply);
+        status.recovery_opens_with = Some(opens_with.iter().map(|&key| key.into()).collect());
+        LocalKey::compare(Read::Answered(&overview), Read::Answered(&status))
+    };
+    let other = "ec6a224f51624fcb0da9f4f8cb2fd9dd";
+    let no_key =
+        include_bytes!("../../../../../fixtures/recovery-status-desktop-v1/status.no-key.json");
+    let differs = include_bytes!(
+        "../../../../../fixtures/recovery-status-desktop-v1/status.this-computer-differs.json"
+    );
+    let same = include_bytes!(
+        "../../../../../fixtures/recovery-import-desktop-v1/already-kept.reply.json"
+    );
+    assert_eq!(kept(no_key, &[&id]), LocalKey::Matches);
+    assert_eq!(kept(differs, &[other, &id]), LocalKey::Matches);
+    assert_eq!(kept(differs, &[other]), LocalKey::NeedsSetup);
+    assert_eq!(kept(no_key, &[]), LocalKey::NeedsSetup);
+    assert_eq!(kept(same, &[other]), LocalKey::NeedsSetup);
+}
+
+#[test]
+fn backup_recovery_waits_for_both_reads_and_offers_retry_if_either_fails() {
+    let mut overview = overview("overview");
+    let status = vault(include_bytes!(
+        "../../../../../fixtures/recovery-import-desktop-v1/already-kept.reply.json"
+    ));
+    for (engram, vault) in [
+        (Read::Pending, Read::Answered(&status)),
+        (Read::Answered(&overview), Read::Pending),
+    ] {
+        let local = LocalKey::compare(engram, vault);
+        let card = recovery::card(Some(&overview), local, false, None);
+        assert_eq!(card.line, super::DASH);
+        assert_eq!(card.button, None);
+    }
+    let unreadable = vault(include_bytes!(
+        "../../../../../fixtures/recovery-status-desktop-v1/status.unreadable.json"
+    ));
+    for (engram, vault) in [
+        (Read::Failed, Read::Answered(&status)),
+        (Read::Answered(&overview), Read::Failed),
+        (Read::Answered(&overview), Read::Answered(&unreadable)),
+    ] {
+        let local = LocalKey::compare(engram, vault);
+        let card = recovery::card(Some(&overview), local, false, None);
+        assert_eq!(
+            card.line,
+            "Couldn’t check whether this computer has your recovery key."
+        );
+        assert_eq!(card.button, Some(Button::TryAgain));
+    }
+    overview.recovery_key.as_mut().unwrap().id = None;
+    assert_eq!(
+        LocalKey::compare(Read::Answered(&overview), Read::Answered(&status)),
+        LocalKey::CouldNotCheck
+    );
 }
 
 #[test]
@@ -63,14 +167,19 @@ fn backup_recovery_ready_offers_the_move() {
     let ready = card(&overview("overview-recovery-move-ready"));
     assert_eq!(
         ready.line,
-        "These backups are still protected by the old Backup and Restore code. Move them to your recovery key, so that you only need to keep that key. The old code then stops working."
+        "Move these backups to your recovery key. The old code then stops working."
     );
     assert_eq!(ready.button, Some(Button::Move));
     assert_eq!(recovery::MOVE, "Move to my recovery key\u{2026}");
     assert_eq!(ready.note, None);
     assert!(!ready.warn);
     // While engram waits for this computer's check, the card says so.
-    let sending = recovery::card(Some(&overview("overview-recovery-move-ready")), true, None);
+    let sending = recovery::card(
+        Some(&overview("overview-recovery-move-ready")),
+        LocalKey::NoAccountKey,
+        true,
+        None,
+    );
     assert_eq!(sending.button, Some(Button::Move));
     assert_eq!(
         sending.note,
@@ -132,7 +241,7 @@ fn backup_recovery_no_key_sends_the_person_to_sign_ins() {
     let none = card(&cloud);
     assert_eq!(
         none.line,
-        "Your vault has no recovery key yet. One recovery key will protect the vault and these backups: create it, then press Move here once."
+        "Create a recovery key in Sign-ins & keys first, then press Move here."
     );
     assert!(none.warn);
     assert_eq!(none.button, Some(Button::OpenSignIns));
@@ -140,10 +249,15 @@ fn backup_recovery_no_key_sends_the_person_to_sign_ins() {
     let local = card(&overview("overview-local-only"));
     assert_eq!(
         local.line,
-        "Your vault has no recovery key yet. Create one in Sign-ins & keys; it protects the vault."
+        "Create a recovery key in Sign-ins & keys. It protects your vault."
     );
     assert!(local.warn);
     assert_eq!(local.button, Some(Button::OpenSignIns));
+    let local = overview("overview-local-only");
+    assert_eq!(
+        LocalKey::compare(Read::Answered(&local), Read::Failed),
+        LocalKey::NoAccountKey
+    );
 }
 
 #[test]
@@ -154,7 +268,7 @@ fn backup_recovery_says_nothing_it_doesnt_know() {
         button: None,
         note: None,
     };
-    assert_eq!(recovery::card(None, false, None), dash);
+    assert_eq!(recovery::card(None, LocalKey::Checking, false, None), dash);
     // engram leaves `recoveryKey` out when it can't vouch for its copy.
     let mut unvouched = overview("overview");
     unvouched.recovery_key = None;
@@ -169,7 +283,7 @@ fn backup_recovery_a_press_reads_as_the_state_its_refusal_names() {
     // it answers with the names.
     let waiting = recovery::after(&refusal("readers_not_ready"));
     assert_eq!(waiting, After::Waiting);
-    let card = recovery::card(Some(&ready), false, Some(&waiting));
+    let card = recovery::card(Some(&ready), LocalKey::NoAccountKey, false, Some(&waiting));
     assert_eq!(
         (card.line.as_str(), card.button),
         (
@@ -179,12 +293,12 @@ fn backup_recovery_a_press_reads_as_the_state_its_refusal_names() {
     );
     let declined = recovery::after(&refusal("operator_declined"));
     assert_eq!(declined, After::Declined);
-    let card = recovery::card(Some(&ready), false, Some(&declined));
+    let card = recovery::card(Some(&ready), LocalKey::NoAccountKey, false, Some(&declined));
     assert_eq!(card.button, Some(Button::Move));
     assert_eq!(card.note, Some((recovery::DECLINED.into(), Tone::Quiet)));
     // Any other refusal keeps the move on offer and says why in red.
     let busy = recovery::after(&refusal("recovery_move_in_progress"));
-    let card = recovery::card(Some(&ready), false, Some(&busy));
+    let card = recovery::card(Some(&ready), LocalKey::NoAccountKey, false, Some(&busy));
     assert_eq!(card.button, Some(Button::Move));
     assert_eq!(
         card.note,

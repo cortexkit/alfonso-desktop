@@ -2,6 +2,7 @@ use super::*;
 
 /// The person was asked to confirm, and no computer was found to disagree.
 const ASKED: Known = Known {
+    local_key: super::super::recovery::LocalKey::NoAccountKey,
     asked_person: true,
     disagreed: &[],
     asking: None,
@@ -322,6 +323,31 @@ fn backup_setup_a_ready_computer_offers_the_existing_backups() {
         approval(face).paragraphs[1],
         "Use them on Test VM too, and Test VM is backed up with them. Every computer in your backup can read everything in it."
     );
+}
+
+#[test]
+fn backup_setup_only_qualifies_the_local_computers_backup() {
+    use super::super::recovery::LocalKey;
+    let setup = existing(vec![paired(
+        "studio",
+        Some("Studio"),
+        ComputerState::Ready,
+        None,
+    )]);
+    for local_key in [
+        LocalKey::Checking,
+        LocalKey::NeedsSetup,
+        LocalKey::CouldNotCheck,
+    ] {
+        let known = Known { local_key, ..ASKED };
+        let here = card(&setup, known, true, "", NOW, Zone::Utc).unwrap();
+        assert_eq!(
+            approval(here).paragraphs[1],
+            "Use them here too, and this computer is backed up with them."
+        );
+        let there = card(&setup, known, false, "Test VM", NOW, Zone::Utc).unwrap();
+        assert_eq!(there, show(&setup, false));
+    }
 }
 
 #[test]

@@ -762,16 +762,16 @@ fn each_tab_lists_the_persona_then_the_others() {
         .expect("the persona's tools say how they reach the model");
     assert_eq!(
         about.words,
-        "Direct lists the tools in the prompt. Pinned adds a short note so Mae can call them from \
-         code. Search lets Mae find them when needed. These choices don\u{2019}t grant permission \
-         or change what workers can use."
+        "How Mae finds each tool. This gives no permission."
     );
-    let strong: Vec<&str> = about
-        .strong
-        .iter()
-        .map(|range| &about.words[range.clone()])
-        .collect();
-    assert_eq!(strong, ["Direct", "Pinned", "Search"]);
+    assert_eq!(
+        about.details,
+        [
+            "Direct lists a tool in the prompt.",
+            "Pinned adds a short note, so Mae can call it from code.",
+            "Search lets Mae find it when it’s needed. What workers can use doesn’t change.",
+        ]
+    );
     assert_eq!(row(&tools, "code.search/v1").tag, Some(Tag::NotInPersona));
     assert_eq!(row(&skills, "fixture-extra").tag, None);
     assert_eq!(row(&skills, "fixture-notes").tag, Some(Tag::Optional));

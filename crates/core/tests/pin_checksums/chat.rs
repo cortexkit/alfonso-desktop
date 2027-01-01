@@ -5,6 +5,14 @@ use super::Pin;
 
 pub(super) const PINS: &[Pin] = &[
     Pin {
+        dir: "chat-list-awaits-record-v1",
+        manifests: &[(
+            "SHA256SUMS",
+            "c277fc79283c7a178ce56e15fb4e74c0eabaabe3ae4ca1d6b66d79eb1b2c36c6",
+        )],
+        archived: &[],
+    },
+    Pin {
         dir: "chat-restore-waiters-v1.2",
         manifests: &[],
         archived: &[(
@@ -29,10 +37,10 @@ pub(super) const PINS: &[Pin] = &[
         archived: &[],
     },
     Pin {
-        dir: "chat-list-pool-reset-v1",
+        dir: "chat-list-pool-reset-v2",
         manifests: &[(
             "SHA256SUMS",
-            "1dbc46dca81d5c0d4fd7c2f1ecc081f45f7002b9c8a435a3e51322daaa22b4e1",
+            "bc8c93fdb10a513bc99fe28fbd554dde6e4d83dad415b752da1e4100099e5ae1",
         )],
         archived: &[],
     },
@@ -63,10 +71,10 @@ pub(super) const PINS: &[Pin] = &[
         )],
     },
     Pin {
-        dir: "chat-list-retry-unsent-v2",
+        dir: "chat-list-retry-unsent-v3",
         manifests: &[(
             "SHA256SUMS",
-            "186d58c649a57970c56b01f851631a27eb2e0414d48d354e10bd3213ef1b371e",
+            "c1a81200393bcdd69968aa910149d2e62a7e0c8a19b941c80eb4bd88ca247045",
         )],
         archived: &[],
     },

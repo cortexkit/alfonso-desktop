@@ -229,7 +229,7 @@ fn what_macos_allows_shows_for_a_program_that_is_not_verified_too() {
         assert_eq!(
             unverified(&[unknown]),
             Some(
-                "CortexKit couldn\u{2019}t verify Browser and Computer Use on this Mac. That\u{2019}s normal for a development build."
+                "CortexKit couldn\u{2019}t verify Browser and Computer Use on this Mac, so it can\u{2019}t say what macOS allows."
             )
         );
     }
@@ -531,7 +531,8 @@ fn a_row_says_once_how_its_program_gets_into_a_list() {
     assert_eq!(row.finder, None);
 }
 
-/// What a press came to shows on its own permission only.
+/// What a press came to shows on its own permission only, except that its
+/// program couldn't be verified.
 #[test]
 fn a_press_that_did_nothing_shows_where_it_was_made() {
     let reading = checked(&[
@@ -551,9 +552,10 @@ fn a_press_that_did_nothing_shows_where_it_was_made() {
         ..Presses::default()
     };
     let lines = super::rows(&reading, &unverified, (27, 0)).remove(0).lines;
+    // The two are for the same program, and what couldn't be verified is that.
     assert_eq!(
         [lines[0].state, lines[1].state],
-        [State::Off, State::CantBeSetUp]
+        [State::CantBeSetUp, State::CantBeSetUp]
     );
 }
 

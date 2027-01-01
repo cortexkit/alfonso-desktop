@@ -4,7 +4,8 @@
 //! head of an account out of credit.
 
 use alfonso_core::panes::backup::recovery::{
-    DECLINED, MOVE, NO_KEY, NO_KEY_LOCAL, OPEN_SIGN_INS, READY, sealed,
+    CANNOT_CHECK, CANNOT_RECOVER, DECLINED, MOVE, NO_KEY, NO_KEY_LOCAL, OPEN_SIGN_INS, READY,
+    SET_UP, sealed,
 };
 use alfonso_core::wire::backup::recovery_move_operation;
 
@@ -129,6 +130,66 @@ fn backup_recovery_each_state_draws_its_words_and_button() {
 }
 
 #[test]
+fn backup_recovery_follows_the_vault_without_reopening_the_page() {
+    use alfonso_core::sign_ins::key_import::words::{OLD_WORDS, WORDS_SOURCE};
+    use support::recovery::{answer_status, hold_status, import_target, status_requested};
+
+    let engram = Engram::default();
+    engram.watch("overview");
+    let mut rt = window_of((1400., 900.));
+    rt.update(|s, _| hold_status(s));
+    show(&mut rt, &engram);
+    until(&mut rt, |rt| {
+        boxed(rt, "recovery").is_some() && status_requested(&rt.state)
+    });
+    assert!(!shows(&rt, &sealed()));
+    assert!(!shows(&rt, CANNOT_RECOVER));
+    assert!(!shows(&rt, CANNOT_CHECK));
+    rt.update(|s, tx| answer_status(s, tx, refused("store_error")));
+    until(&mut rt, |rt| shows(rt, CANNOT_CHECK));
+    press(&mut rt, "button:retry-recovery-key");
+    until(&mut rt, |rt| status_requested(&rt.state));
+    rt.update(|s, tx| answer_status(s, tx, Ok(scenes::NO_VAULT_KEY.into())));
+    until(&mut rt, |rt| shows(rt, CANNOT_RECOVER));
+    assert!(labelled(&rt, SET_UP).is_some());
+
+    rt.update(|s, _| s.pin_sample_time(scenes::NOW + 60_000));
+    until(&mut rt, |rt| status_requested(&rt.state));
+    rt.update(|s, tx| {
+        answer_status(
+            s,
+            tx,
+            Ok(include_bytes!(
+                "../../../../fixtures/recovery-status-desktop-v1/status.this-computer-differs.json"
+            )
+            .to_vec()),
+        );
+    });
+    press(&mut rt, "button:setup-recovery-key");
+    until(&mut rt, |rt| {
+        shows(rt, OLD_WORDS) && shows(rt, WORDS_SOURCE)
+    });
+    let target = import_target(&rt.state, FIRST).unwrap();
+    assert_eq!(target.expect_id, "98eb754175c8f03265af4994858466a0");
+    assert!(!target.joining);
+
+    rt.update(|s, _| s.pin_sample_time(scenes::NOW + 120_000));
+    until(&mut rt, |rt| status_requested(&rt.state));
+    // The import answer publishes the new key before the read that went out
+    // during the import returns with the previous one.
+    rt.update(|s, _| area::sample_vault_recovery(s, scenes::MATCHING_VAULT_KEY));
+    until(&mut rt, |rt| shows(rt, &sealed()));
+    rt.update(|s, tx| answer_status(s, tx, Ok(scenes::NO_VAULT_KEY.into())));
+    settle(&mut rt, 2);
+    assert!(shows(&rt, &sealed()));
+    assert!(!shows(&rt, CANNOT_RECOVER));
+    assert_eq!(
+        rt.state.view_of(FIRST).template_name(),
+        alfonso_core::panes::backup::TITLE
+    );
+}
+
+#[test]
 fn backup_recovery_move_goes_out_once_through_the_gate_and_reads_the_overview_again() {
     let engram = Engram::default();
     engram.watch("overview-recovery-move-ready");
@@ -140,6 +201,7 @@ fn backup_recovery_move_goes_out_once_through_the_gate_and_reads_the_overview_ag
         serde_json::to_vec(&json!({"result": {"moved": true}})).unwrap()
     ));
     engram.answer(Ok(scenes::v5_reply("overview")));
+    rt.update(|s, _| area::sample_vault_recovery(s, scenes::MATCHING_VAULT_KEY));
     take_authorized();
     press(&mut rt, "button:recovery-move");
     until(&mut rt, |rt| shows(rt, &sealed()));

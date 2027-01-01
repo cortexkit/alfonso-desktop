@@ -16,7 +16,7 @@ pub const FOOT: &str = "This project’s folder isn’t there any more.";
 /// project's memories can't come by its id: Magic Context finds what the
 /// agents remembered by the old folder.
 pub const REMEMBERED: &str =
-    "Its chats come along. What its agents remembered stays in Magic Context.";
+    "Its chats come along. What its agents remembered stays in Legacy Magic Context.";
 
 /// What the project of `group` says of its folder. Without a chat there is
 /// nothing to put into another folder.

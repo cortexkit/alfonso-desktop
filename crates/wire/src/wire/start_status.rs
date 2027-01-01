@@ -16,6 +16,8 @@ pub enum StartStatus {
         retrying: Option<bool>,
         #[serde(default)]
         causes: StartCauses,
+        #[serde(rename = "import", default, deserialize_with = "import_row")]
+        import: Option<ImportRow>,
     },
     Failed {
         code: String,
@@ -24,7 +26,23 @@ pub enum StartStatus {
         retrying: Option<bool>,
         #[serde(default)]
         causes: StartCauses,
+        #[serde(rename = "import", default, deserialize_with = "import_row")]
+        import: Option<ImportRow>,
     },
+}
+
+/// A chat that hasn't been taken over yet can be resumed from its import row.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportRow {
+    pub import_id: String,
+    pub row_id: String,
+}
+
+fn import_row<'de, D: Deserializer<'de>>(d: D) -> Result<Option<ImportRow>, D::Error> {
+    Ok(serde_json::from_value(Value::deserialize(d)?)
+        .ok()
+        .filter(|row: &ImportRow| !row.import_id.is_empty() && !row.row_id.is_empty()))
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -34,11 +52,19 @@ pub enum StartCauses {
     Other,
     FirstHire,
     Admission(Option<String>),
+    ImportModelNotUsable,
 }
 
 impl<'de> Deserialize<'de> for StartCauses {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         let causes = Value::deserialize(d)?;
+        if causes.as_array().is_some_and(|causes| {
+            causes
+                .iter()
+                .any(|cause| cause["code"] == "import_model_not_usable")
+        }) {
+            return Ok(Self::ImportModelNotUsable);
+        }
         let Some([cause]) = causes.as_array().map(Vec::as_slice) else {
             return Ok(Self::Other);
         };
@@ -102,6 +128,7 @@ pub(super) fn read(value: &Value) -> Result<Option<StartStatus>, serde_json::Err
                 detail: None,
                 retrying: None,
                 causes: StartCauses::Missing,
+                import: None,
             })),
             _ => Err(error),
         }

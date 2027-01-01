@@ -12,7 +12,7 @@ use rune::{Cursor, El, GrowthSpec, Tx, col, el, row, text};
 use rune_kit::{ControlSize, RangeHandle, RangeSlider};
 
 use super::{GUTTER, line, overview, read_notice, room};
-use crate::ui::scale::{CLEAR, RANGE_SLIDER_WIDTH, S2, S4, S6, S8, S10, TEXT};
+use crate::ui::scale::{CLEAR, RANGE_SLIDER_WIDTH, S2, S4, S6, S8, S10, S12, TEXT};
 use crate::{
     palette::Palette,
     state::App,
@@ -27,6 +27,7 @@ const COLUMN_GAP: f32 = 12.;
 const WORKER_INSET: f32 = 14.;
 const WORKER_ROOM: f32 = 100.;
 const SPREAD: f32 = 200.;
+pub(super) const RESULTS_GAP: f32 = 14.;
 
 #[derive(Clone, Copy)]
 struct Columns {
@@ -57,7 +58,7 @@ impl Columns {
     }
 }
 
-pub(super) fn body(s: &App, pane: u64, now: DateTime<Zone>) -> El {
+pub(super) fn controls(s: &App, pane: u64) -> El {
     let p = &s.palette;
     let held = &s.data.analytics;
     let split = held.split_score_effort;
@@ -78,14 +79,20 @@ pub(super) fn body(s: &App, pane: u64, now: DateTime<Zone>) -> El {
                 }
             },
         ));
-    let controls = row()
+    row()
         .w_full()
         .min_w(0.)
         .center_y()
         .flex_wrap()
         .gap(S10 + S10)
         .child(effort)
-        .child(difficulty(s, pane));
+        .child(difficulty(s, pane))
+}
+
+pub(super) fn body(s: &App, pane: u64, now: DateTime<Zone>) -> El {
+    let p = &s.palette;
+    let held = crate::shown::Shown::peek(&s.data.analytics);
+    let split = held.drawn_selection().split_score_effort;
     let view = held.score_view(now);
     let content = match view.table {
         Ok(report) => table(s, pane, report, split),
@@ -94,12 +101,20 @@ pub(super) fn body(s: &App, pane: u64, now: DateTime<Zone>) -> El {
     col()
         .w_full()
         .min_w(0.)
-        .gap(14.)
-        .child(controls)
+        .gap(S12)
+        .children(view.stale.map(|reason| {
+            text(format!(
+                "Showing the last read. The latest failed: {reason}"
+            ))
+            .font(TEXT)
+            .color(p.ink_3)
+            .min_w(0.)
+            .wrap()
+        }))
         .child(content)
         .children(
             scores::difficulty_note(view.excluded_for_difficulty)
-                .map(|note| text(note).font(TEXT).color(p.ink_3).min_w(0.).wrap()),
+                .map(|note| super::figure_note(note, p.ink_3)),
         )
 }
 

@@ -84,6 +84,10 @@ pub struct Row {
     pub open_request_key: String,
     /// The latest display title supplied by the service, if any.
     pub title: Option<String>,
+    /// Present as `person` when the name was chosen by a person.
+    pub title_by: Option<String>,
+    /// The automatic name, supplied alongside a person's title.
+    pub auto_title: Option<String>,
 }
 
 /// Why an open row or an individual list row could not be decoded.
@@ -132,6 +136,10 @@ fn decode_row(value: Value) -> Result<Row, RowError> {
 /// Decode the row from a `session.open` success. Attempt attribution and
 /// comparison with the frozen request are separate from decoding.
 pub fn decode_open(body: &[u8]) -> Result<Row, RowError> {
+    decode_session_receipt(body)
+}
+
+pub(super) fn decode_session_receipt(body: &[u8]) -> Result<Row, RowError> {
     let session = result_object(body)
         .and_then(|mut result| required(&mut result, "session"))
         .map_err(RowError::Shape)?;

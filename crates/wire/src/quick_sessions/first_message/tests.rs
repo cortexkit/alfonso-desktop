@@ -11,6 +11,7 @@ mod model;
 mod no_project;
 mod opening;
 mod presses;
+mod renaming;
 
 const PROJECT: &str = "proj_example";
 const HELLO: &str = "Hello";

@@ -9,6 +9,9 @@ use alfonso_core::wire::{Op, projects::update_check};
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 
+#[path = "more_info.rs"]
+mod more_info;
+
 fn snapshot(name: &str) -> update_check::Snapshot {
     let rows: Vec<Value> = serde_json::from_str(include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -77,17 +80,10 @@ fn automatic_offer_and_switch_fit_together_and_an_offer_read_again_keeps_its_rea
         let switch = rect_of(&rt, &switch_key(pane, 0)).unwrap();
         let title = text_rect(&rt, rules::TITLE, [0., 0., width, height]);
         assert!(switch[0] >= title[0] + title[2] - 0.5 && switch[0] + switch[2] <= width);
-        let mut bottom = switch[1] + switch[3];
-        for line in [rules::SCOPE, rules::ACCESS, rules::explanation(false)] {
-            let [x, y, w, h] = text_rect(&rt, line, [0., 0., width, height]);
-            assert!(
-                y >= bottom - 0.5 && x + w <= width && y + h <= height,
-                "{line} at {width}: {x},{y},{w},{h}, previous bottom {bottom}"
-            );
-            bottom = y + h;
-        }
+        let [x, y, w, h] = text_rect(&rt, rules::SUMMARY, [0., 0., width, height]);
+        assert!(y >= title[1] + title[3] - 0.5 && x + w <= width && y + h <= height);
         let card = rect_of(&rt, &piece_key(pane, Part::Catalog, 0)).unwrap();
-        assert!(card[1] >= bottom + 12.);
+        assert!(card[1] >= y + h + 12.);
         let reason = |rt: &Runtime<App>| {
             rt.elements().iter().any(|e| {
                 !e.exiting
@@ -282,7 +278,10 @@ fn a_recorded_change_shows_saving_until_its_read_shows_the_new_value() {
     settle(&mut rt, 3);
     assert!(!has(&rt, "Saving…"));
     assert!(rect_of(&rt, &switch_key(pane, 1)).is_some());
-    assert!(has(&rt, rules::explanation(true)), "the switch is on");
+    assert!(
+        has(&rt, rules::SUMMARY),
+        "the summary returns after the read"
+    );
 }
 
 /// A read sent after an unclear answer that comes back without a readable

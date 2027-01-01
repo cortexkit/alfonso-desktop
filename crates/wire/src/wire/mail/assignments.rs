@@ -249,6 +249,7 @@ pub enum Outcome {
     },
     NotDone {
         code: Option<RefusalCode>,
+        cause: Option<RefusalCode>,
         detail: Option<Box<Detail>>,
     },
     Unknown,

@@ -49,6 +49,21 @@ fn press(state: &State, revoke: &Revoke, gate: &mut Gate) -> Option<Request> {
 }
 
 #[test]
+fn a_row_says_only_what_is_special_about_a_permission() {
+    let book = state(listing("fleet_own_grants"));
+    let entry = book.entry("deploy-key").expect("the sample key");
+    let said = |grant: &FleetGrant| listed_use(grant, &Place::Own, NOW);
+    let mut grant = book.own_grants(entry).unwrap()[0].clone();
+    grant.duration = "permanent".into();
+    grant.expires_at_ms = None;
+    grant.last_use_ms = None;
+    grant.methods.clear();
+    assert_eq!(said(&grant), "Not used yet");
+    grant.methods = vec!["GET".into(), "HEAD".into()];
+    assert_eq!(said(&grant), "GET, HEAD only · Not used yet");
+}
+
+#[test]
 fn a_report_receipt_marks_only_that_permission_until_the_vault_list_replaces_it() {
     let records: Value = serde_json::from_str(fixture!("shown-grants-v1/routes.json")).unwrap();
     let read = |reply: &Value| secrets::decode_list(&serde_json::to_vec(reply).unwrap());

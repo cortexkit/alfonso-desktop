@@ -14,8 +14,8 @@ use std::time::Duration;
 use crate::app_update::{FAILED, NOTHING, STARTED, Unfinished, WAITING, read};
 
 /// How long this process has to have been recognised before it opens itself
-/// again. A service that crashes again and again would otherwise close and
-/// open Alfonso each time.
+/// again without a look at when a copy last did. A service that crashes again
+/// and again would otherwise close and open Alfonso each time.
 pub const RECOGNISED_FOR: Duration = Duration::from_secs(60);
 
 /// How long the person has to have pressed no key and no button of the pointer

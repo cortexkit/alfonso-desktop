@@ -16,6 +16,7 @@ pub mod no_folder;
 mod pack;
 pub mod paired;
 pub mod placement;
+pub mod project_folder;
 pub mod removal;
 pub use changes::*;
 pub use choices::*;

@@ -33,12 +33,16 @@ pub mod names;
 pub(crate) mod new_ids;
 pub mod opener;
 pub mod pointer;
+#[cfg(feature = "test-support")]
+pub mod recovery;
 pub mod rested;
+pub mod spacing;
 #[cfg(feature = "test-support")]
 pub mod startup;
 pub mod still;
 pub mod touches;
 pub mod tree;
+pub mod waiting;
 
 /// A test's own window: it takes a key without a physical code for the
 /// person's, as Rune plays them here. A window that isn't made here refuses

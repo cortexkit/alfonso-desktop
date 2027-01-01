@@ -123,6 +123,7 @@ pub(super) fn review(s: &InWindow, pane: u64, review: &Review) -> El {
     let name = folder(&review.entry().source.name);
     let computer = folder(&review.entry().computer);
     let step = &review.step;
+    let has_update = review.has_update(s);
     let number = review.number;
     let done = *step == Step::Updated;
     let close = button(
@@ -188,7 +189,7 @@ pub(super) fn review(s: &InWindow, pane: u64, review: &Review) -> El {
                     step.choose().then_some(number),
                 )),
         );
-    if let Some((title, words)) = step.explanation(&review.entry().source.name) {
+    if let Some((title, words)) = step.explanation(&name, &review.entry().source.from, has_update) {
         page = page.child(
             col()
                 .w_full()
@@ -209,19 +210,25 @@ pub(super) fn review(s: &InWindow, pane: u64, review: &Review) -> El {
         .gap(S8)
         .center_y()
         .justify_end();
-    if matches!(step.next(), Some(Next::Approve | Next::Confirm)) {
+    let next = step.next(has_update);
+    if matches!(next, Some(Next::Approve | Next::Confirm)) {
         page = page.child(text(format!("{name} keeps its Fonsos and memories. Its Fonsos can read and change files in the new folder. Alfonso won’t move any files.")).font(BODY).color(p.ink).wrap_anywhere());
     }
     actions = actions.child(close);
-    if let Some(next) = step.next() {
-        actions = actions.child(button(
+    if let Some(next) = next {
+        let action = button(
             s,
             pane,
             next.label(),
             Action::Locate(Press::Next(number, next)),
             Tone::Strong,
             true,
-        ));
+        );
+        actions = actions.child(if review.checking {
+            crate::ui::action::dim_waiting(action)
+        } else {
+            action
+        });
     }
     page.child(actions)
 }

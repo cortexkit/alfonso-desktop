@@ -49,6 +49,7 @@ fn mail_picker_sorts_gmail_before_apple_mail_for_the_same_address_and_never_admi
             address("gmail", "billing@example.com", Source::Gmail),
         ],
         incomplete: vec![],
+        not_yet: false,
     };
     list.sort();
     assert_eq!(
@@ -321,5 +322,12 @@ fn mail_press_names_the_exact_prepared_review_and_current_facts() {
         changed
             .commit(&drawn, Facts::default(), 19, String::new)
             .is_none()
+    );
+}
+#[test]
+fn mail_too_old_explains_what_to_do_with_a_computer_you_no_longer_have() {
+    assert_eq!(
+        Refusal::TooOld(computer("Oak", false)).words(),
+        "Update CortexKit on Oak to make this change. If you no longer have it, remove it under Computers."
     );
 }

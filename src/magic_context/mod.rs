@@ -621,7 +621,7 @@ fn open_categories(s: &mut App, tx: &mut Tx, key: &str, spoken: &'static str) {
             alfonso_core::magic_context::memories::ANY_CATEGORY,
             |s, tx| {
                 s.change_magic(tx.window_key(), |view, pages| {
-                    let status = view.memories.key().status;
+                    let status = view.chosen_memories().status;
                     view.filter(status, None, pages);
                 });
             },
@@ -633,7 +633,7 @@ fn open_categories(s: &mut App, tx: &mut Tx, key: &str, spoken: &'static str) {
             let window = tx.window_key();
             if target == memories::CATEGORY {
                 s.change_magic(window, |view, pages| {
-                    let status = view.memories.key().status;
+                    let status = view.chosen_memories().status;
                     view.filter(status, Some(category), pages);
                 });
             } else if target == memories::EDIT_CATEGORY {

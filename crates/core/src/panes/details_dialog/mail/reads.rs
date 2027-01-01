@@ -96,7 +96,10 @@ impl Sources {
     }
 
     pub fn addresses(&self) -> Addresses {
-        let mut out = Addresses::default();
+        let mut out = Addresses {
+            not_yet: (self.gmail.last()).is_some_and(|read| read.addresses.not_yet),
+            ..Default::default()
+        };
         for source in [&self.gmail, &self.apple] {
             if let Some(read) = source.last() {
                 out.rows
@@ -106,6 +109,10 @@ impl Sources {
                                 out.incomplete.push(row.mailbox.computer.clone());
                             }
                             row.availability = super::Availability::Unknown;
+                        } else if out.not_yet && row.availability == super::Availability::UseGmail {
+                            // Gmail can't take the address yet, so it's no
+                            // way out for a Google account in Apple Mail.
+                            row.availability = super::Availability::NotYet;
                         }
                         row
                     }));

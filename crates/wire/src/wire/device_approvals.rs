@@ -387,7 +387,10 @@ fn refused(code: &str, detail: Option<&Value>) -> String {
 /// How the last answer ended.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Answer {
-    Sending,
+    Sending {
+        /// Keep the last refusal in sight until the new answer replaces it.
+        refusal: Option<(String, bool)>,
+    },
     /// The account took it.
     Taken(Decision),
     /// Refused before or without changing anything.
@@ -441,6 +444,12 @@ impl DeviceApprovals {
         self.recheck
     }
 
+    /// An explicit read is due or in flight. A failed read leaves the card
+    /// blocked, but does not stop someone from asking to check again.
+    pub fn checking_again(&self) -> bool {
+        self.recheck && (self.asked.is_none() || self.reading)
+    }
+
     /// The cards still waiting, as last read; none before a read answers.
     pub fn pending(&self) -> Vec<Card> {
         self.pending_cards().to_vec()
@@ -490,8 +499,16 @@ impl DeviceApprovals {
 
     /// Records an answer to `card` as sending.
     pub fn sending(&mut self, card: &Card) {
+        let refusal = self
+            .answers
+            .get(&card.id)
+            .and_then(|(_, answer)| match answer {
+                Answer::Refused(reason) => Some((reason.clone(), false)),
+                Answer::RefusedSetup(reason) => Some((reason.clone(), true)),
+                _ => None,
+            });
         self.answers
-            .insert(card.id.clone(), (card.clone(), Answer::Sending));
+            .insert(card.id.clone(), (card.clone(), Answer::Sending { refusal }));
     }
 
     /// Records how an answer to `card` went, and lets the next read go out at
@@ -535,7 +552,9 @@ impl DeviceApprovals {
                         Answer::Unknown(_) if recheck => !listed,
                         Answer::Unconfirmed => !fresh,
                         Answer::Taken(_) | Answer::Unknown(_) => true,
-                        Answer::Sending | Answer::Refused(_) | Answer::RefusedSetup(_) => listed,
+                        Answer::Sending { .. } | Answer::Refused(_) | Answer::RefusedSetup(_) => {
+                            listed
+                        }
                     }
                 });
                 if self.read.as_ref().and_then(|read| read.as_ref().ok()) != Some(&list) {

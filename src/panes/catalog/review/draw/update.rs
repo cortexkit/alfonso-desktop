@@ -89,29 +89,7 @@ pub(super) fn notes(s: &InWindow, shown: &rules::Reviewed) -> El {
             .px(S16)
             .py(S16)
             .child(words(s, &by, TITLE, p.ink_2));
-        for entry in &log.entries {
-            if log.entries.len() > 1 || &package.name != root {
-                card = card.child(words(s, &entry.version, TITLE, p.ink).pt(S4));
-            }
-            for line in &entry.changes {
-                card = card.child(
-                    row()
-                        .w_full()
-                        .min_w(0.)
-                        .gap(S8)
-                        .child(words(s, "•", BODY, p.ink_3))
-                        .child(
-                            words(s, line, BODY, p.ink)
-                                .grow(1.)
-                                .min_w(0.)
-                                .wrap_anywhere(),
-                        ),
-                );
-            }
-        }
-        if log.earlier_missing {
-            card = card.child(words(s, "Earlier changes may be missing.", TEXT, p.ink_3));
-        }
+        card = note_entries(s, card, log, &package.name != root);
         list = list.child(sheet::panel(p).child(card));
         count += 1;
     }
@@ -123,4 +101,37 @@ pub(super) fn notes(s: &InWindow, shown: &rules::Reviewed) -> El {
         ));
     }
     list
+}
+
+pub(super) fn note_entries(
+    s: &App,
+    mut card: El,
+    log: &alfonso_core::wire::projects::review::body::Changelog,
+    show_version: bool,
+) -> El {
+    let p = &s.palette;
+    for entry in &log.entries {
+        if show_version || log.entries.len() > 1 {
+            card = card.child(words(s, &entry.version, TITLE, p.ink).pt(S4));
+        }
+        for line in &entry.changes {
+            card = card.child(
+                row()
+                    .w_full()
+                    .min_w(0.)
+                    .gap(S8)
+                    .child(words(s, "•", BODY, p.ink_3))
+                    .child(
+                        words(s, line, BODY, p.ink)
+                            .grow(1.)
+                            .min_w(0.)
+                            .wrap_anywhere(),
+                    ),
+            );
+        }
+    }
+    if log.earlier_missing {
+        card = card.child(words(s, "Earlier changes may be missing.", TEXT, p.ink_3));
+    }
+    card
 }

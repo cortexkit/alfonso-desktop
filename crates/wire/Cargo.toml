@@ -12,6 +12,7 @@ alfonso-pdf-wire = { path = "../pdf-wire" }
 base64.workspace = true
 cause-words.workspace = true
 chat-outbox.workspace = true
+service-answers.workspace = true
 phone-approval.workspace = true
 sentences.workspace = true
 chrono.workspace = true

@@ -205,21 +205,21 @@ fn an_unread_list_of_computers_leaves_this_computers_runs_and_says_so() {
         (980., 640.),
     );
     let message = "Only this computer: the list of your computers couldn’t be read.";
-    let note = top_of(&rt, message).expect("the line over the runs");
+    let note = top_of(&rt, message).expect("the line under the runs");
     let table = rect_of(&rt, &super::super::table_key(pane)).expect("this computer's runs");
-    assert!(table[1] > note && table[3] > 0.);
+    assert!(table[1] + table[3] <= note && table[3] > 0.);
     assert!(!shows(&rt, "Couldn’t read the list of computers."));
     assert!(!shows(&rt, "ignored service detail"));
 }
 
 #[test]
-fn the_second_page_explains_a_missing_computer_before_the_totals() {
+fn the_second_page_explains_a_missing_computer_below_the_table() {
     let (mut rt, pane) = window(|s| load(s, true), (980., 640.));
     let message = "Not included: Desktop is offline.";
     let note = top_of(&rt, message).expect("the first page gave the missing computer's name");
     assert!(note > 0. && note < 640.);
     let table = rect_of(&rt, &super::super::table_key(pane)).unwrap();
-    assert!(table[1] > note && table[3] > 0.);
+    assert!(table[1] + table[3] <= note && table[3] > 0.);
     assert!(!shows(&rt, "Includes This computer and Desktop."));
     assert!(
         rt.accessibility_tree()

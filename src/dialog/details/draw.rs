@@ -84,6 +84,49 @@ pub(super) fn button(
     })
 }
 
+fn feedback_button(
+    s: &App,
+    key: &'static str,
+    words: (&str, &str),
+    weight: Weight,
+    enabled: bool,
+    feedback: crate::ui::action::Waiting,
+    press: impl Fn(&mut App, &mut Tx) + 'static,
+) -> El {
+    feedback_action(s, key, words, weight, enabled, feedback, press).control
+}
+
+pub(super) fn feedback_action(
+    s: &App,
+    key: &'static str,
+    words: (&str, &str),
+    weight: Weight,
+    enabled: bool,
+    feedback: crate::ui::action::Waiting,
+    press: impl Fn(&mut App, &mut Tx) + 'static,
+) -> FootAction {
+    use crate::ui::action::{Size, longer_label, waiting_face, width};
+    let (rest, waiting) = words;
+    let reserve = longer_label(rest, waiting, weight, Size::Form);
+    if feedback.busy() {
+        let (control, width) = waiting_face(
+            &s.palette,
+            reserve,
+            feedback.words(rest, waiting),
+            weight,
+            Size::Form,
+            240.,
+        );
+        return FootAction::fixed(control.key(key).label(rest).tab_index(BODY_TAB), width);
+    }
+    let width = width(reserve, weight, Size::Form, false).min(240.);
+    let control = button(s, key, rest, weight, enabled, press)
+        .control
+        .w(width)
+        .focus_on_press();
+    FootAction::fixed(control, width)
+}
+
 /// A row while something in it is changed: its picture, `lead`, then its
 /// fields.
 fn open_row(key: &'static str, lead: El, body: El) -> El {
@@ -183,7 +226,16 @@ pub(super) fn purpose_editor(
     let ready = change
         .request(opened.agent(), &opened.edit.text, hire)
         .is_ok();
-    let note = change.note(opened.agent(), &opened.edit.text, hire);
+    let (label, note, feedback) = match &opened.about_face {
+        Some(super::AboutFace::Purpose { label, note }) if change.sending() => {
+            (*label, *note, opened.about_feedback)
+        }
+        _ => (
+            change.button(&opened.edit.text),
+            change.note(opened.agent(), &opened.edit.text, hire),
+            Default::default(),
+        ),
+    };
     open_row(
         "details-purpose-row",
         lead,
@@ -195,6 +247,7 @@ pub(super) fn purpose_editor(
                 .children(note.map(|(note, refused)| {
                     wrap(note, 12., if refused { p.danger } else { p.ink_3 })
                         .key("details-purpose-notice")
+                        .opacity(if feedback.busy() { 0.55 } else { 1. })
                         .grow(1.)
                 }))
                 .child(el().grow(1.))
@@ -211,17 +264,15 @@ pub(super) fn purpose_editor(
                     )
                     .control,
                 )
-                .child(
-                    button(
-                        s,
-                        super::PURPOSE_SAVE,
-                        change.button(&opened.edit.text),
-                        Weight::Primary,
-                        ready,
-                        move |s, tx| super::save_purpose(s, drawn.as_ref(), tx),
-                    )
-                    .control,
-                ),
+                .child(feedback_button(
+                    s,
+                    super::PURPOSE_SAVE,
+                    (label, "Saving…"),
+                    Weight::Primary,
+                    ready,
+                    feedback,
+                    move |s, tx| super::save_purpose(s, drawn.as_ref(), tx),
+                )),
         ),
     )
 }
@@ -385,6 +436,7 @@ pub(super) fn personas(s: &InWindow, opened: &Opened, browser: &Browser, name: &
         )
         .child(persona_detail(
             s,
+            opened,
             browser,
             name,
             computer,
@@ -513,6 +565,7 @@ fn section(s: &App, title: &str, count: Option<usize>) -> El {
 
 fn persona_detail(
     s: &App,
+    opened: &Opened,
     browser: &Browser,
     name: &str,
     computer: &str,
@@ -537,7 +590,28 @@ fn persona_detail(
     };
     let shown = picked_id(browser);
     let actions = browser.actions();
-    let saved = browser.saved();
+    let held = match &opened.about_face {
+        Some(super::AboutFace::Persona {
+            pressed,
+            labels,
+            notes,
+            saved,
+        }) if browser.sending()
+            || (*pressed == PERSONA_CHECK
+                && matches!(browser.saved(), Some((_, rules::SavedPersona::Checking)))) =>
+        {
+            Some((*pressed, labels, notes, *saved))
+        }
+        _ => None,
+    };
+    let saved = held.map_or_else(|| browser.saved(), |(_, _, _, saved)| saved);
+    let feedback = |key| {
+        if held.is_some_and(|(pressed, ..)| pressed == key) {
+            opened.about_feedback
+        } else {
+            Default::default()
+        }
+    };
     let note = if saved.is_some() {
         None
     } else if choice.current {
@@ -586,29 +660,35 @@ fn persona_detail(
         col()
             .min_w(0.)
             .gap(S8)
-            .child(wrap(note, 12., p.ink_2).key("details-persona-saved-notice"))
+            .child(
+                wrap(note, 12., p.ink_2)
+                    .key("details-persona-saved-notice")
+                    .opacity(if held.is_some() { 0.55 } else { 1. }),
+            )
             .children((outcome != Checking).then(|| {
-                row().min_w(0.).justify_end().child(
-                    match outcome {
-                        Saved => {
-                            button(s, PERSONA_RETRY, rules::TRY_AGAIN, Weight::Primary, true, {
-                                let (drawn, shown) = (drawn.clone(), shown.clone());
-                                move |s, tx| {
-                                    change_persona(s, apply, &shown, drawn.as_ref(), true, tx)
-                                }
-                            })
-                        }
-                        _ => button(
-                            s,
-                            PERSONA_CHECK,
-                            rules::CHECK_AGAIN,
-                            Weight::Plain,
-                            true,
-                            super::check_saved_persona_again,
-                        ),
-                    }
-                    .control,
-                )
+                row().min_w(0.).justify_end().child(match outcome {
+                    Saved => feedback_button(
+                        s,
+                        PERSONA_RETRY,
+                        (rules::TRY_AGAIN, "Changing…"),
+                        Weight::Primary,
+                        true,
+                        feedback(PERSONA_RETRY),
+                        {
+                            let (drawn, shown) = (drawn.clone(), shown.clone());
+                            move |s, tx| change_persona(s, apply, &shown, drawn.as_ref(), true, tx)
+                        },
+                    ),
+                    _ => feedback_button(
+                        s,
+                        PERSONA_CHECK,
+                        (rules::CHECK_AGAIN, "Checking…"),
+                        Weight::Plain,
+                        true,
+                        feedback(PERSONA_CHECK),
+                        super::check_saved_persona_again,
+                    ),
+                })
             }))
     }))
     .children((actions && saved.is_none()).then(|| {
@@ -619,37 +699,47 @@ fn persona_detail(
             .gap(S8)
             .justify_end()
             .flex_wrap()
-            .children([Apply::NextRefresh, Apply::Now].into_iter().map(|apply| {
-                col()
-                    .min_w(0.)
-                    .shrink()
-                    .gap(S4)
-                    .children(
-                        browser
-                            .note(apply, computer)
-                            .map(|note| wrap(&note, 12., p.danger).key("details-persona-notice")),
-                    )
-                    .child(
-                        button(
-                            s,
-                            apply_key(apply),
-                            browser.button(apply),
-                            if apply == Apply::Now {
-                                Weight::Primary
-                            } else {
-                                Weight::Plain
-                            },
-                            !browser.sending(),
-                            {
-                                let (drawn, shown) = (drawn.clone(), shown.clone());
-                                move |s, tx| {
-                                    change_persona(s, apply, &shown, drawn.as_ref(), false, tx)
-                                }
-                            },
-                        )
-                        .control,
-                    )
-            }))
+            .children(
+                [Apply::NextRefresh, Apply::Now]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, apply)| {
+                        let key = apply_key(apply);
+                        let label =
+                            held.map_or_else(|| browser.button(apply), |(_, labels, ..)| labels[i]);
+                        let note = held.map_or_else(
+                            || browser.note(apply, computer),
+                            |(_, _, notes, _)| notes[i].clone(),
+                        );
+                        col()
+                            .min_w(0.)
+                            .shrink()
+                            .gap(S4)
+                            .children(note.map(|note| {
+                                wrap(&note, 12., p.danger)
+                                    .key("details-persona-notice")
+                                    .opacity(if held.is_some() { 0.55 } else { 1. })
+                            }))
+                            .child(feedback_button(
+                                s,
+                                key,
+                                (label, "Changing…"),
+                                if apply == Apply::Now {
+                                    Weight::Primary
+                                } else {
+                                    Weight::Plain
+                                },
+                                !browser.sending(),
+                                feedback(key),
+                                {
+                                    let (drawn, shown) = (drawn.clone(), shown.clone());
+                                    move |s, tx| {
+                                        change_persona(s, apply, &shown, drawn.as_ref(), false, tx)
+                                    }
+                                },
+                            ))
+                    }),
+            )
     }))
 }
 

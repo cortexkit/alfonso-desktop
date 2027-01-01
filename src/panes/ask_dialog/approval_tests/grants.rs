@@ -578,6 +578,85 @@ fn the_card_answer_waits_for_the_vault_and_each_lost_reply_retries_that_step_onl
 }
 
 #[test]
+fn waiting_controls_in_place_vault_answer_retry() {
+    use crate::test_support::waiting;
+
+    let (mut rt, id, _) = window(ApprovalScene::Vault, true);
+    let log = vault_wire(&mut rt);
+    open_in_dialog(&mut rt, &id);
+    let request = first_request(&rt);
+    grant(&mut rt);
+    vault_reply(&mut rt, &log, grant_reply(&request));
+    vault_reply(&mut rt, &log, lost());
+    read_on(&mut rt);
+    crate::screen_tests::let_pass(&mut rt, 0.6);
+    rt.update(|_, tx| crate::ui::focus(tx, VAULT_RETRY));
+    settle(&mut rt, 2);
+    let report = waiting::observe(
+        &mut rt,
+        VAULT_RETRY,
+        |_| vault_ops(&log).get(2) == Some(&Op::ConsentAnswer),
+        |rt| {
+            assert!(
+                log.borrow_mut()
+                    .awaiting
+                    .pop_front()
+                    .unwrap()
+                    .send(lost())
+                    .is_ok()
+            );
+            rt.update(|_, _| {});
+        },
+        |rt| !opened(rt).exchange.sending && top_of(rt, "Send the answer again").is_some(),
+    );
+    assert!(
+        report.while_waiting().is_empty(),
+        "{:#?}",
+        report.while_waiting()
+    );
+    assert_eq!(report.focus_problem(), None);
+}
+
+#[test]
+fn waiting_controls_in_place_vault_grant_retry() {
+    use crate::test_support::waiting;
+
+    let (mut rt, id, _) = window(ApprovalScene::Vault, true);
+    let log = vault_wire(&mut rt);
+    open_in_dialog(&mut rt, &id);
+    let request = first_request(&rt);
+    grant(&mut rt);
+    vault_reply(&mut rt, &log, lost());
+    read_on(&mut rt);
+    rt.update(|_, tx| crate::ui::focus(tx, VAULT_RETRY));
+    settle(&mut rt, 2);
+    let keys = [SURFACE, CARD, VAULT_RETRY, crate::dialog::CLOSE_BUTTON];
+    let before = keys.map(|key| rect_of(&rt, key).unwrap_or_else(|| panic!("{key} not drawn")));
+    let report = waiting::observe(
+        &mut rt,
+        VAULT_RETRY,
+        |_| vault_ops(&log).get(1) == Some(&Op::VaultSecretApprove),
+        |rt| {
+            assert!(top_of(rt, "Sending…").is_some());
+            vault_reply(rt, &log, grant_reply(&request));
+            assert_eq!(vault_ops(&log).get(2), Some(&Op::ConsentAnswer));
+            crate::screen_tests::let_pass(rt, 0.6);
+            assert_eq!(keys.map(|key| rect_of(rt, key)), before.map(Some));
+            press(rt, Key::Enter);
+            assert_eq!(vault_ops(&log).len(), 3, "retry accepted another press");
+            vault_reply(rt, &log, lost());
+        },
+        |rt| top_of(rt, "Send the answer again").is_some(),
+    );
+    assert!(
+        report.while_waiting().is_empty(),
+        "{:#?}",
+        report.while_waiting()
+    );
+    assert_eq!(report.focus_problem(), None);
+}
+
+#[test]
 fn an_unconfirmed_vault_grant_hides_both_decline_paths_after_reopening() {
     let (mut rt, id, ordinary) = window(ApprovalScene::Vault, true);
     let log = vault_wire(&mut rt);

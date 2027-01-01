@@ -112,6 +112,16 @@ pub(crate) fn check_again(data: &mut Data, agent: &str) {
     }
 }
 
+pub(crate) fn checking_withdrawal(data: &Data, agent: &str, at: &AccessAt) -> bool {
+    Shown::peek(&data.configurations)
+        .reads
+        .get(agent)
+        .is_some_and(|followed| {
+            followed.abilities_at.as_ref() == Some(at)
+                && (followed.abilities_due || followed.abilities_in_flight)
+        })
+}
+
 /// Notes at `now`, on the clock all windows share, each read of a list that ended
 /// since the last poll. Every window's poll does, whatever it shows, so a
 /// page that comes back into sight knows how old its list is.

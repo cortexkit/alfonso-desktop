@@ -24,6 +24,9 @@
 
 use std::collections::BTreeMap;
 
+use card_words::{Reader, Text};
+use sentences::Language;
+
 use crate::wire::consent::Card;
 use crate::wire::consent::transient_preview::{
     Hold, Marker, OpenFailed, Opened, Refusal, Reply, Ticket,
@@ -39,6 +42,37 @@ pub const CHANGED: &str = "This request changed. Review it again.";
 pub const TRY_AGAIN: &str = "Try again";
 /// Said after the text's label, over the text.
 pub const SHOWN_HERE: &str = "shown only on this computer while open";
+
+/// What a person reading an untranslated preview needs to know in their own
+/// language. In English the preview already includes these sentences.
+pub fn notes(card: &Card, language: Language) -> Vec<String> {
+    let Some((served, module)) = card.preview_wording() else {
+        return Vec::new();
+    };
+    let reader = Reader {
+        language,
+        names: &(),
+    };
+    let Some(words) = card_words::read(served, module, &reader) else {
+        return Vec::new();
+    };
+    (0..)
+        .map_while(|at| words.preview_note(at))
+        .filter_map(|note| match note {
+            Text::Ours(paragraphs) => Some(paragraphs),
+            Text::AsWritten => None,
+        })
+        .flatten()
+        .map(|paragraph| {
+            paragraph
+                .lines
+                .iter()
+                .map(sentences::text)
+                .collect::<Vec<_>>()
+                .join("\n")
+        })
+        .collect()
+}
 
 /// The card as a text was opened for it: its marker, round and filing time.
 /// A card still pending with all three unchanged waits on the same text.

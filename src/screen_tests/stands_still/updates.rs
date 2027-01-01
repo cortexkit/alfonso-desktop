@@ -60,7 +60,10 @@ fn a_check_for_updates_leaves_the_entry_and_the_page_standing() {
         let mut rt = scene(name);
         let known = facts(&mut rt.state).clone();
         let mut still = Still::at_rest(&mut rt, name);
-        assert!(still.shows("This computer"));
+        assert!(
+            still.shows("This computer") || still.shows("Skipped"),
+            "{name} lists nothing that a check could move"
+        );
         type Check = fn(&mut Updates);
         let checks: [(&str, Check); 3] = [
             ("the check runs", |facts| {

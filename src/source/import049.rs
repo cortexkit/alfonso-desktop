@@ -52,7 +52,9 @@ use subc_client_rs::{CallError, CatalogList, SubscribeOptions};
 
 use super::Out;
 use crate::shown::Shown;
-use crate::state::App;
+use crate::state::{App, WindowId};
+
+mod find_folders;
 
 /// Stands in for the modules in a test: answers a request at once.
 #[cfg(test)]
@@ -61,6 +63,7 @@ pub(crate) type Calls =
 
 pub(crate) enum Event {
     Scanned(Result<Scan, Failure>),
+    Rescanned(u64, Result<(Scan, Projects), Failure>),
     /// What each project has left to bring, by the number of the read.
     Counted(u64, Result<Projects, Failure>),
     Listed(Result<Vec<Run>, agent_details::Failure>),
@@ -70,12 +73,12 @@ pub(crate) enum Event {
         u64,
         Result<alfonso_core::wire::head_model::Choices, String>,
     ),
-    Notice(String, Notice),
+    Notice(u64, String, Notice),
     /// The run as one read of it gave it, taken only while no frame of
     /// the watch has: the watch's own frames are newer.
-    Status(String, Box<Run>),
+    Status(u64, String, Box<Run>),
     /// The run's watch can't follow it: Prefrontal doesn't know it.
-    Lost(String),
+    Lost(u64, String),
     Launched(Box<Launch>, Result<Started, Refusal>),
     /// A row's Try again, by the import and the row.
     Retried(String, String, Result<Box<Row>, RetryFailure>),
@@ -84,6 +87,7 @@ pub(crate) enum Event {
     Checked(String, u64, Result<Box<Run>, agent_details::Failure>),
     /// The folders looked for on this computer, each with whether it is gone.
     Folders(Vec<(String, bool)>),
+    FoundFolders(WindowId, String, find_folders::Matches),
 }
 
 /// What a launch or a retry came back with, for the sheet that sent it.
@@ -197,7 +201,11 @@ pub(crate) struct Held {
     /// whose supervisor was retired names it so.
     pub supervisors: BTreeMap<String, BTreeMap<String, String>>,
     following: Option<String>,
+    follow_number: u64,
+    watch_has_run: bool,
     watch: Option<tokio::task::AbortHandle>,
+    pub disconnected: bool,
+    pub refreshing_run: bool,
     /// Set by a Try again that went through, since the run goes on and its
     /// watch ended with it, and by a connection that came back: the run a
     /// sheet shows is watched anew.
@@ -301,7 +309,7 @@ impl Held {
     pub(crate) fn recounted(&self) -> bool {
         self.events
             .iter()
-            .any(|event| matches!(event, Event::Counted(..)))
+            .any(|event| matches!(event, Event::Counted(..) | Event::Rescanned(_, Ok(_))))
     }
 
     fn run_ended(&self) -> bool {
@@ -479,13 +487,16 @@ pub(super) fn observe_offers(data: &mut super::Data, offers: Offers) {
 
 /// Whether calls can go out: the app has its link, or a test stands in.
 pub(crate) fn can_call(s: &App) -> bool {
+    if Shown::peek(&s.data.import049).disconnected {
+        return false;
+    }
     #[cfg(test)]
     if Shown::peek(&s.data.import049).calls.is_some() {
         return true;
     }
     s.live
         .as_ref()
-        .is_some_and(|live| live.consumer.get().is_some())
+        .is_some_and(|live| !live.consumer.asking() && live.consumer.get().is_some())
 }
 
 fn deliver(out: &Out, event: Event) {
@@ -496,17 +507,25 @@ fn deliver(out: &Out, event: Event) {
 /// anew, since what its watch said last is from before, and so are the lists
 /// that couldn't be read.
 pub(super) fn connection_changed(data: &mut super::Data, restored: bool) {
-    if !restored {
-        return;
-    }
     Shown::apply(&mut data.import049, |held| {
+        let changed = held.disconnected == restored;
+        held.disconnected = !restored;
+        if !restored {
+            held.follow_number += 1;
+            if let Some(task) = held.watch.take() {
+                task.abort();
+            }
+            return changed;
+        }
         held.rewatch = true;
+        let refreshing = held.following.is_some() && !held.refreshing_run;
+        held.refreshing_run |= refreshing;
         held.checks.again.all_at_once();
         held.revisit();
         let before = held.models.len();
         held.models
             .retain(|_, list| !matches!(list, Listing::Failed(_)));
-        held.models.len() != before
+        changed || refreshing || held.models.len() != before
     });
 }
 
@@ -539,6 +558,22 @@ pub(crate) fn look_for_folders(s: &mut App, folders: BTreeSet<String>) {
             .map(|(gone, folder)| (folder, gone))
             .collect();
         deliver(&out, Event::Folders(looked));
+    });
+}
+
+/// A slow or unreachable directory never holds up a window.
+pub(crate) fn find_folders(
+    s: &mut App,
+    which: WindowId,
+    ticket: String,
+    parent: String,
+    old: Vec<String>,
+) {
+    let Some(live) = s.live.as_ref() else { return };
+    let out = live.out.clone();
+    live.runtime.spawn_blocking(move || {
+        let matches = find_folders::find(std::path::Path::new(&parent), old);
+        deliver(&out, Event::FoundFolders(which, ticket, matches));
     });
 }
 
@@ -616,6 +651,42 @@ pub(crate) fn scan(s: &mut App) {
     let unsent = Event::Scanned(Err(Failure::Unreachable(NOT_CONNECTED.into())));
     spawn(s, unsent, |consumer| async move {
         Event::Scanned(mc_import::scan(&consumer).await)
+    });
+}
+
+/// Keep both previous lists visible until a scan of the drive can replace
+/// them together. The scan alone doesn't say which folders are reachable.
+pub(crate) fn rescan_folders(s: &mut App) {
+    let held = Shown::quiet(&mut s.data.import049);
+    if !held.projects_served || !held.memories_alone {
+        return scan(s);
+    }
+    held.scanning = true;
+    held.scan_sent = held.imports;
+    held.projects_due = false;
+    held.projects_read += 1;
+    let read = held.projects_read;
+    #[cfg(test)]
+    if let Some(calls) = test_calls(s) {
+        let scan = ready(mc_import::scan_using(
+            |params| std::future::ready(calls(Op::McImportScan, &params)),
+            |_| std::future::ready(()),
+        ));
+        let counts = || {
+            ready(projects::projects_using(
+                |params| std::future::ready(calls(Op::McImportProjects, &params)),
+                |_| std::future::ready(()),
+            ))
+        };
+        return recorded(
+            s,
+            Event::Rescanned(read, scan.and_then(|scan| Ok((scan, counts()?)))),
+        );
+    }
+    let unsent = Event::Rescanned(read, Err(Failure::Unreachable(NOT_CONNECTED.into())));
+    spawn(s, unsent, move |consumer| async move {
+        let (scan, counts) = tokio::join!(mc_import::scan(&consumer), projects::read(&consumer));
+        Event::Rescanned(read, scan.and_then(|scan| Ok((scan, counts?))))
     });
 }
 
@@ -729,7 +800,13 @@ pub(crate) fn launch(s: &mut App, launch: Launch) {
 }
 
 /// Sends a row's Try again, which one press authorised.
-pub(crate) fn retry(s: &mut App, request: agent_details::Request, import: String, row: String) {
+pub(crate) fn retry(
+    s: &mut App,
+    request: agent_details::Request,
+    import: String,
+    row: String,
+    epoch: u64,
+) {
     #[cfg(test)]
     if let Some(calls) = test_calls(s) {
         let event = Event::Retried(
@@ -745,12 +822,51 @@ pub(crate) fn retry(s: &mut App, request: agent_details::Request, import: String
         run::retry_reply(Err(no_link())).map(Box::new),
     );
     spawn(s, unsent, move |consumer| async move {
-        Event::Retried(
-            import,
-            row,
-            run::retry_reply(request.call(&consumer).await).map(Box::new),
-        )
+        let reply = send_retry(&consumer, epoch, &request).await;
+        Event::Retried(import, row, run::retry_reply(reply).map(Box::new))
     });
+}
+
+/// A library call can reopen a route after a disconnect. Request directly on
+/// one route so neither the app nor the library repeats this write.
+async fn send_retry(
+    consumer: &subc_client_rs::SubcConsumer,
+    epoch: u64,
+    request: &agent_details::Request,
+) -> Result<Vec<u8>, CallError> {
+    if consumer.current_epoch() != epoch {
+        return Err(no_link());
+    }
+    let (target, identity, body) = alfonso_core::wire::request(request.op(), request.params());
+    let options = request.options();
+    let route = consumer
+        .open_route(target, identity, options.clone())
+        .await?;
+    if consumer.current_epoch() != epoch {
+        return Err(no_link());
+    }
+    let reply = consumer.request(&route, body, options).await;
+    if consumer.current_epoch() != epoch {
+        return Err(no_link());
+    }
+    reply
+}
+
+/// A press takes the same local link on which its button was drawn.
+pub(crate) fn retry_epoch(s: &App) -> Option<u64> {
+    let reported = s.data.sign_ins_transport_epoch;
+    if reported == Some(0) {
+        return None;
+    }
+    #[cfg(test)]
+    if test_calls(s).is_some() {
+        return Some(reported.unwrap_or(0));
+    }
+    let consumer = s.live.as_ref()?.consumer.get()?;
+    let epoch = consumer.current_epoch();
+    reported
+        .is_none_or(|reported| reported == epoch)
+        .then_some(epoch)
 }
 
 /// Reads the import a sheet shows, `id`, when one of its rows was tried again
@@ -837,11 +953,15 @@ pub(crate) fn resume(s: &App, id: &str) -> Resume {
 }
 
 /// What a read of run `id` answered, as an event for the window.
-fn status_event(id: String, reply: Result<Run, agent_details::Failure>) -> Option<Event> {
+fn status_event(
+    number: u64,
+    id: String,
+    reply: Result<Run, agent_details::Failure>,
+) -> Option<Event> {
     match reply {
-        Ok(run) => Some(Event::Status(id, Box::new(run))),
+        Ok(run) => Some(Event::Status(number, id, Box::new(run))),
         Err(agent_details::Failure::Refused(code)) if code == "import_not_found" => {
-            Some(Event::Lost(id))
+            Some(Event::Lost(number, id))
         }
         Err(_) => None,
     }
@@ -849,13 +969,15 @@ fn status_event(id: String, reply: Result<Run, agent_details::Failure>) -> Optio
 
 /// Reads run `id` once, so the sheet shows it whole whatever shape the
 /// watch's first frame takes.
-fn status(s: &mut App, id: String) {
+fn status(s: &mut App, number: u64, id: String) {
     let request = run::status(&id);
     #[cfg(test)]
     if let Some(calls) = test_calls(s) {
-        if let Some(event) =
-            status_event(id, run::status_reply(calls(request.op(), request.params())))
-        {
+        if let Some(event) = status_event(
+            number,
+            id,
+            run::status_reply(calls(request.op(), request.params())),
+        ) {
             recorded(s, event);
         }
         return;
@@ -868,7 +990,9 @@ fn status(s: &mut App, id: String) {
     };
     let out = live.out.clone();
     live.runtime.spawn(async move {
-        if let Some(event) = status_event(id, run::status_reply(request.call(&consumer).await)) {
+        if let Some(event) =
+            status_event(number, id, run::status_reply(request.call(&consumer).await))
+        {
             deliver(&out, event);
         }
     });
@@ -881,16 +1005,19 @@ fn follow(s: &mut App, id: String) {
     let held = Shown::quiet(&mut s.data.import049);
     held.following = Some(id.clone());
     held.rewatch = false;
-    status(s, id.clone());
+    held.follow_number += 1;
+    held.watch_has_run = false;
+    let number = held.follow_number;
+    status(s, number, id.clone());
     #[cfg(test)]
     if let Some(calls) = test_calls(s) {
         let event = match calls(Op::CoreImportWatch, &run::watch_params(&id)) {
             Ok(bytes) => match run::notice(&bytes) {
-                Ok(notice) => Event::Notice(id, notice),
+                Ok(notice) => Event::Notice(number, id, notice),
                 Err(_) => return,
             },
             Err(CallError::Module(refusal)) if refusal.code == "import_not_found" => {
-                Event::Lost(id)
+                Event::Lost(number, id)
             }
             Err(_) => return,
         };
@@ -903,11 +1030,11 @@ fn follow(s: &mut App, id: String) {
         return;
     };
     let out = live.out.clone();
-    let task = live.runtime.spawn(watch(conn, out, id));
+    let task = live.runtime.spawn(watch(conn, out, number, id));
     Shown::quiet(&mut s.data.import049).watch = Some(task.abort_handle());
 }
 
-async fn watch(conn: Conn, out: Out, id: String) {
+async fn watch(conn: Conn, out: Out, number: u64, id: String) {
     let mut failures = 0u32;
     loop {
         let mut ended_run = false;
@@ -927,7 +1054,7 @@ async fn watch(conn: Conn, out: Out, id: String) {
                             if let Notice::Run(run) = &notice {
                                 ended_run = run.state.ended();
                             }
-                            deliver(&out, Event::Notice(id.clone(), notice));
+                            deliver(&out, Event::Notice(number, id.clone(), notice));
                         }
                         Err(error) => alfonso_core::log_line!("import watch: {error}"),
                     }
@@ -942,7 +1069,7 @@ async fn watch(conn: Conn, out: Out, id: String) {
             Ok(()) if ended_run => return,
             Ok(()) => REOPEN_AFTER,
             Err(CallError::Module(refusal)) if refusal.code == "import_not_found" => {
-                deliver(&out, Event::Lost(id));
+                deliver(&out, Event::Lost(number, id));
                 return;
             }
             Err(error) => {
@@ -964,6 +1091,10 @@ fn arrivals(s: &mut App) -> bool {
     let mut changed = false;
     let now = crate::gate::now(s);
     for event in events {
+        if let Event::FoundFolders(which, ticket, matches) = event {
+            changed |= crate::dialog::import049::places::take_find(s, which, &ticket, matches);
+            continue;
+        }
         // An import registers projects and workspaces before it starts, and
         // some of them stand also when the rest or the start was refused.
         if matches!(event, Event::Launched(..)) {
@@ -985,6 +1116,14 @@ fn arrivals(s: &mut App) -> bool {
 
 fn apply(held: &mut Held, event: Event, now: Instant) -> bool {
     match event {
+        Event::FoundFolders(..) => false,
+        Event::Rescanned(read, result) => match result {
+            Ok((scan, projects)) => {
+                apply(held, Event::Scanned(Ok(scan)), now)
+                    | apply(held, Event::Counted(read, Ok(projects)), now)
+            }
+            Err(error) => apply(held, Event::Scanned(Err(error)), now),
+        },
         Event::Scanned(result) => {
             held.scanning = false;
             // A scan that failed after one that answered keeps the answer,
@@ -1072,8 +1211,8 @@ fn apply(held: &mut Held, event: Event, now: Instant) -> bool {
             }
             changed
         }
-        Event::Notice(id, notice) => {
-            if held.following.as_deref() != Some(id.as_str()) {
+        Event::Notice(number, id, notice) => {
+            if held.follow_number != number || held.following.as_deref() != Some(id.as_str()) {
                 return false;
             }
             if held
@@ -1085,23 +1224,27 @@ fn apply(held: &mut Held, event: Event, now: Instant) -> bool {
                 held.followed = Followed::default();
             }
             held.starting = false;
-            held.followed.apply(notice)
+            let fresh = if matches!(&notice, Notice::Run(run) if run.import_id == id) {
+                held.watch_has_run = true;
+                std::mem::take(&mut held.refreshing_run)
+            } else {
+                false
+            };
+            held.followed.apply(notice) | fresh
         }
-        Event::Status(id, run) => {
-            if held.following.as_deref() != Some(id.as_str())
-                || held
-                    .followed
-                    .run
-                    .as_ref()
-                    .is_some_and(|held| held.import_id == id)
+        Event::Status(number, id, run) => {
+            if held.follow_number != number
+                || held.following.as_deref() != Some(id.as_str())
+                || run.import_id != id
+                || held.watch_has_run
             {
                 return false;
             }
             held.starting = false;
-            held.followed.take(*run)
+            held.followed.take(*run) | std::mem::take(&mut held.refreshing_run)
         }
-        Event::Lost(id) => {
-            if held.following.as_deref() == Some(id.as_str()) {
+        Event::Lost(number, id) => {
+            if held.follow_number == number && held.following.as_deref() == Some(id.as_str()) {
                 held.watch = None;
                 held.starting = false;
             }
@@ -1371,6 +1514,8 @@ pub(crate) fn poll(s: &mut App, mut wanted: Wanted) -> bool {
         });
         if let Some(id) = wanted.follow.filter(|_| rewatch || !ended) {
             follow(s, id);
+        } else {
+            held.refreshing_run = false;
         }
     }
     changed

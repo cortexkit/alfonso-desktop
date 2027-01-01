@@ -164,6 +164,9 @@ pub struct Window {
     seen_range: Option<Range>,
     /// The list, kept while the window hides so it can show again at once.
     listing: Option<Listing>,
+    /// The previous list, used only for drawing while its replacement is read.
+    drawn: Option<(Listing, Kept, bool)>,
+    wait: crate::analytics::display::Wait,
     scope_visit: Option<ListVisit>,
     /// All computers are chosen, but they couldn't be listed, so the list is
     /// of this one's runs. All are asked for again at the next visit or
@@ -205,16 +208,29 @@ impl Window {
         &self.seen
     }
 
-    /// The note above the table, while the totals can't be shown to be the
+    /// The note below the table, while the totals can't be shown to be the
     /// Explore figure a Show runs opened them from.
     pub fn note(&self) -> Option<&'static str> {
-        let listing = self.listing.as_ref();
+        let listing = self.listing();
         transfer::note(
             self.compared.map(|compared| compared.origin),
             &self.filter,
             self.include_unmanaged,
             listing.and_then(Listing::totals),
             usize::from(listing.is_some_and(Listing::incomplete)),
+        )
+    }
+
+    pub fn drawn_note(&self) -> Option<&'static str> {
+        let Some((listing, kept, _)) = &self.drawn else {
+            return self.note();
+        };
+        transfer::note(
+            kept.compared.map(|compared| compared.origin),
+            &kept.filter,
+            kept.include_unmanaged,
+            listing.totals(),
+            usize::from(listing.incomplete()),
         )
     }
 
@@ -248,6 +264,9 @@ impl Window {
         let query = self.filter != kept.filter
             || self.include_unmanaged != kept.include_unmanaged
             || self.blocked != kept.blocked;
+        if query && kept.blocked.is_none() {
+            self.keep_drawn();
+        }
         self.filter = kept.filter;
         self.include_unmanaged = kept.include_unmanaged;
         self.blocked = kept.blocked;
@@ -309,6 +328,7 @@ impl Window {
             return;
         };
         if self.blocked.is_some() {
+            self.drawn = None;
             listing.leave();
             self.visiting = false;
             return;
@@ -324,6 +344,56 @@ impl Window {
         self.listing.as_ref()
     }
 
+    pub fn drawn_listing(&self) -> Option<&Listing> {
+        self.drawn
+            .as_ref()
+            .map(|(list, _, _)| list)
+            .or(self.listing.as_ref())
+    }
+
+    pub fn holding_previous(&self) -> bool {
+        self.drawn.is_some()
+    }
+
+    fn keep_drawn(&mut self) {
+        if self.drawn.is_none()
+            && let Some(listing) = &self.listing
+            && listing.totals().is_some()
+        {
+            self.drawn = Some((listing.clone(), self.kept(), self.alone));
+        }
+    }
+
+    pub fn waiting(&self) -> crate::analytics::Waiting {
+        use crate::analytics::Waiting;
+        if self.drawn.is_some() && self.wait.phase == Waiting::Ready {
+            Waiting::Pending
+        } else {
+            self.wait.phase
+        }
+    }
+
+    fn advance_display(&mut self, clock: Instant) -> bool {
+        let settled = self
+            .listing
+            .as_ref()
+            .is_some_and(|list| list.totals().is_some() || list.failure().is_some());
+        let replaced = if settled || self.blocked.is_some() {
+            self.drawn.take().is_some()
+        } else {
+            false
+        };
+        let refreshing = self.reading()
+            && self
+                .listing
+                .as_ref()
+                .is_some_and(|list| list.totals().is_some() && list.rechecking());
+        self.wait.update(
+            self.reading() && (self.drawn.is_some() || refreshing),
+            clock,
+        ) || replaced
+    }
+
     pub fn detail(&self) -> Option<&DetailPages> {
         self.detail.as_ref()
     }
@@ -335,10 +405,14 @@ impl Window {
 
     /// Which computers the list covers, where that needs saying.
     pub fn computers_line(&self, computers: &Machines<'_>) -> Option<coverage::Line> {
-        if self.alone {
+        if self
+            .drawn
+            .as_ref()
+            .map_or(self.alone, |(_, _, alone)| *alone)
+        {
             return Some(coverage::only_this());
         }
-        coverage::line(self.listing()?.coverage()?, computers)
+        coverage::line(self.drawn_listing()?.coverage()?, computers)
     }
 
     /// Windows share the computer selection. Another window can change it
@@ -379,6 +453,9 @@ impl Window {
     /// Open only an execution the current visit still lists. Selecting it
     /// also gives the list a position to return to if the execution leaves.
     pub fn open_detail(&mut self, key: ExecutionKey) -> bool {
+        if self.waiting().pending() {
+            return false;
+        }
         let Some(listing) = self.listing.as_mut().filter(|_| self.visiting) else {
             return false;
         };
@@ -428,6 +505,9 @@ impl Window {
 
     /// Opens or closes a group's lines.
     pub fn toggle(&mut self, group: Group) {
+        if self.waiting().pending() {
+            return;
+        }
         let open = match group {
             Group::Earlier => &mut self.earlier_open,
             Group::Unmanaged => &mut self.unmanaged_open,
@@ -463,6 +543,9 @@ impl Window {
     /// or last when none is selected. Only executions are selected: the
     /// lines for calls outside any execution are not rows of the list.
     pub fn step(&mut self, by: isize) -> bool {
+        if self.waiting().pending() {
+            return false;
+        }
         let Some(listing) = self.listing.as_mut() else {
             return false;
         };
@@ -484,6 +567,9 @@ impl Window {
 
     /// Selects one execution, as a press on its row does.
     pub fn select(&mut self, key: ExecutionKey) -> bool {
+        if self.waiting().pending() {
+            return false;
+        }
         self.listing
             .as_mut()
             .is_some_and(|listing| listing.select(Some(key)))
@@ -492,6 +578,9 @@ impl Window {
     /// Records the rows the window drew. Returns whether a read may now be
     /// due.
     pub fn in_sight(&mut self, rows: Rows<usize>) -> bool {
+        if self.drawn.is_some() {
+            return false;
+        }
         self.listing
             .as_mut()
             .is_some_and(|listing| listing.in_sight(rows))
@@ -507,6 +596,7 @@ impl Window {
         {
             return false;
         }
+        self.keep_drawn();
         self.listing = None;
         self.alone = false;
         self.detail = None;
@@ -543,6 +633,9 @@ impl Window {
             .is_some_and(|listing| *listing.scope() == scope && listing.computers() == computers);
         if self.visiting && current {
             return false;
+        }
+        if !current {
+            self.keep_drawn();
         }
         self.close_detail();
         self.refresh_at = None;
@@ -805,6 +898,18 @@ impl<W: Clone + Eq + Hash> Live<W> {
             .map(|at| at.saturating_duration_since(clock))
     }
 
+    pub fn advance_display(&mut self, clock: Instant) -> (Vec<W>, Option<Duration>) {
+        let mut keys = Vec::new();
+        let mut deadline = None;
+        for (id, window) in &mut self.windows {
+            if window.advance_display(clock) {
+                keys.push(id.clone());
+            }
+            deadline = deadline.into_iter().chain(window.wait.wake(clock)).min();
+        }
+        (keys, deadline)
+    }
+
     fn list_reads<R>(&mut self, next: impl Fn(&mut Listing) -> Option<R>) -> Vec<(W, R)> {
         let mut reads = Vec::new();
         for (id, window) in &mut self.windows {
@@ -1060,6 +1165,9 @@ impl Window {
                 Subject::Lost => self.detail = None,
             }
             return true;
+        }
+        if applied.changed && (listing.totals().is_some() || listing.failure().is_some()) {
+            self.drawn = None;
         }
         applied.changed
     }

@@ -126,13 +126,28 @@ fn persona_config_mail_lost_answer_is_read_and_stale_review_opens_again() {
     assert_eq!(gated[0].kind, "desktop.mail_review");
     assert!(gated[0].choice.starts_with("lift\n"));
     answer(&mut rt, &commit, Answer::Commit(Outcome::Unknown));
+    wait(&mut rt, |rt| text(rt, rules::UNCERTAIN));
+    settle(&mut rt, 1);
     let calls = take(&mut rt);
     assert!(
         !calls
             .iter()
             .any(|call| matches!(call.request, Request::Commit(_)))
     );
-    let result = calls.iter().find(|call| matches!(&call.request, Request::Result { request_id } if request_id == &sent.request_id)).unwrap();
+    assert!(calls.iter().any(|call| matches!(&call.request, Request::Result { request_id } if request_id == &sent.request_id)));
+    rt.update(|s, _| crate::test_support::gate_later(s, 120.05));
+    crate::screen_tests::let_pass(&mut rt, 120.05);
+    wait(&mut rt, |rt| text(rt, rules::RESULT_UNKNOWN));
+    assert!(!text(&rt, rules::UNCERTAIN));
+    assert!(take(&mut rt).is_empty());
+    press(&mut rt, "mail-limit-check-result");
+    let calls = take(&mut rt);
+    let [result] = calls.as_slice() else {
+        panic!("expected one lookup")
+    };
+    assert!(
+        matches!(&result.request, Request::Result { request_id } if request_id == &sent.request_id)
+    );
     answer(
         &mut rt,
         result,

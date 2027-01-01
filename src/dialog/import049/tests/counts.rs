@@ -70,20 +70,26 @@ fn projects(rt: &Runtime<App>) -> Option<usize> {
     held.projects.as_ref().map(|read| read.projects.len())
 }
 
+fn spoken(rt: &Runtime<App>, words: &str) -> usize {
+    (0..24)
+        .filter(|at| label_of(rt, &chat_key(*at)).is_some_and(|label| label.contains(words)))
+        .count()
+}
+
 /// Not before the catalog names the operation, once when the sheet opens,
 /// and once after an import ended, whose numbers replace the old ones.
 #[test]
 fn the_numbers_are_read_at_the_opening_and_after_an_import() {
     let (mut rt, sent, reply) = sheet(Ok(reply!("without_folder.").into()));
     assert_eq!(asked(&sent), 0, "an older Magic Context isn't asked");
-    assert_eq!(drawn(&rt, UNCOUNTED), 2);
+    assert_eq!(spoken(&rt, UNCOUNTED), 2);
     serve(&mut rt);
     assert_eq!(asked(&sent), 1);
     assert_eq!(projects(&rt), Some(2));
     let gone = "46 memories and notes belong to projects whose folder wasn’t found.";
     assert_eq!(drawn(&rt, gone), 1);
     assert_eq!(
-        drawn(&rt, "812 memories, 14 notes"),
+        spoken(&rt, "812 memories, 14 notes"),
         1,
         "a group of its own"
     );
@@ -139,21 +145,21 @@ fn the_numbers_move_nothing_the_person_holds() {
     };
     // The recipes have nothing left: their row goes, and their chat stays.
     let (mut rt, _, _) = sheet(read(&[("billing-api", 812, 14), ("field-notes", 5, 0)]));
-    let label = |rt: &Runtime<App>, at: usize| label_of(rt, &chat_key(at)).unwrap();
+    let label = |rt: &Runtime<App>, at: usize| label_of(rt, &chat_key(at)).unwrap_or_default();
     let at = (0..9)
-        .find(|at| label(&rt, *at) == "Weekly menu, not picked")
+        .find(|at| label(&rt, *at).contains("Weekly menu, not picked"))
         .unwrap();
     rt.update(move |_, tx| crate::ui::focus(tx, chat_key(at)));
     settle(&mut rt, 3);
     let first = rect_of(&rt, &chat_key(0)).unwrap();
     serve(&mut rt);
     assert_eq!(rect_of(&rt, &chat_key(0)), Some(first));
-    assert_eq!(drawn(&rt, "5 memories"), 1);
-    assert_eq!(drawn(&rt, UNCOUNTED), 0);
+    assert_eq!(spoken(&rt, "5 memories"), 1);
+    assert_eq!(spoken(&rt, UNCOUNTED), 0);
     assert_eq!(focused(&rt), Some(chat_key(at - 1)));
-    assert_eq!(label(&rt, at - 1), "Weekly menu, not picked");
+    assert!(label(&rt, at - 1).contains("Weekly menu, not picked"));
     key(&mut rt, Key::Text(" ".into()));
-    assert_eq!(label(&rt, at - 1), "Weekly menu, picked");
+    assert!(label(&rt, at - 1).contains("Weekly menu, picked"));
     assert_eq!(
         about(&rt),
         "2 chats picked in 2 projects, and the memories of 1 more"

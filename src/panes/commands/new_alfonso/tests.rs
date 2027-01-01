@@ -204,6 +204,20 @@ fn start(rt: &mut Runtime<App>) {
     assert_eq!(typed(&rt.state).as_deref(), Some(""));
 }
 
+#[test]
+fn the_workspace_search_finds_names_without_typing_their_accents() {
+    for (typed, name) in [("Zoe", "Zoë"), ("istanbul", "İstanbul")] {
+        let (mut rt, _) = window(made_and_hired());
+        rt.update(|s, _| s.data.projects.registry = Some(registry(name)));
+        start(&mut rt);
+        type_text(&mut rt, typed);
+        key(&mut rt, Key::Enter);
+        assert!(
+            matches!(step(&rt.state), Some(Step::Project(Space::Listed { name: picked, .. })) if picked == name)
+        );
+    }
+}
+
 /// The folder picker's answer, `folder`, and the frames until the form
 /// for the project it makes shows.
 fn pick_folder(rt: &mut Runtime<App>, folder: &str) {

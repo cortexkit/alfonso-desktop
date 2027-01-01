@@ -1291,8 +1291,16 @@ fn toggle_more(s: &mut App, tx: &mut Tx) {
     s.wake_for_poll();
 }
 
-fn switch(s: &InWindow, _pane: u64) -> El {
+fn switch(s: &InWindow, pane: u64) -> El {
     let p = &s.palette;
+    let info = crate::ui::more_info::Info {
+        id: format!("catalog-{pane}-more-about"),
+        label: "About More: the open MCP directory",
+        paragraphs: rules::MORE_DETAILS
+            .iter()
+            .map(|words| (*words).to_owned())
+            .collect(),
+    };
     let on = s.window().panes.catalog.more;
     let track = el()
         .w(28.)
@@ -1306,7 +1314,7 @@ fn switch(s: &InWindow, _pane: u64) -> El {
                 .mt(2.)
                 .ml(if on { 14. } else { 2. }),
         );
-    row()
+    let face = row()
         .key("catalog-more")
         .role("switch")
         .label(rules::MORE)
@@ -1324,14 +1332,27 @@ fn switch(s: &InWindow, _pane: u64) -> El {
                 .grow(1.)
                 .min_w(0.)
                 .shrink()
-                .child(line(rules::MORE, 12., MEDIUM, p.ink).min_w(0.).wrap())
+                .child(
+                    line(rules::MORE, 12., MEDIUM, p.ink)
+                        .key(info.title_key())
+                        .mr(24.)
+                        .min_w(0.)
+                        .wrap(),
+                )
                 .child(
                     line(rules::MORE_NOTE, 11., REGULAR, p.ink_3)
+                        .key(info.line_key())
                         .min_w(0.)
                         .wrap(),
                 ),
         )
-        .on_press(|s: &mut App, tx: &mut Tx| toggle_more(s, tx))
+        .on_press(|s: &mut App, tx: &mut Tx| toggle_more(s, tx));
+    row().w_full().min_w(0.).child(face).child(
+        row()
+            .pin(None, Some(S4), Some(0.), None)
+            .focus_group()
+            .child(info.sign(s)),
+    )
 }
 
 fn pick_chip(s: &mut App, pane: u64, chip: Chip, tx: &mut Tx) {

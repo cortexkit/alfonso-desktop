@@ -185,9 +185,10 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
     let Some(Ok(rows)) = held.rows() else {
         return false;
     };
+    // The rows are drawn once their states are known.
     let arrives = opened
         .to
-        .filter(|to| rows.iter().any(|row| row.feature == *to));
+        .filter(|to| held.was_checked() && rows.iter().any(|row| row.feature == *to));
     if !settles && arrives.is_none() {
         return false;
     }
@@ -216,15 +217,36 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
 /// and while there is no link; the page reads by itself once the link is
 /// back.
 pub(super) fn check_again(s: &App, pane: u64) -> El {
-    let ready = s.data.permission_setup.can_check();
-    let face = fields::command(
-        &s.palette,
-        rules::CHECK_AGAIN,
-        Weight::Plain,
-        Size::Compact,
-        ready,
-    )
-    .key(check_key(pane));
+    let held = &s.data.permission_setup;
+    let ready = held.can_check();
+    let feedback = held.check_feedback();
+    let face = if feedback.busy() {
+        crate::ui::action::waiting_button(
+            &s.palette,
+            rules::CHECK_AGAIN,
+            rules::State::Checking.words(),
+            Weight::Plain,
+            Size::Compact,
+            feedback,
+        )
+        .focus_on_press()
+        .min_w(0.)
+        .shrink()
+    } else {
+        let face = fields::command(
+            &s.palette,
+            rules::CHECK_AGAIN,
+            Weight::Plain,
+            Size::Compact,
+            ready || held.checking,
+        );
+        if held.checking {
+            crate::ui::action::dim_waiting(face)
+        } else {
+            face
+        }
+    };
+    let face = face.key(check_key(pane));
     if !ready {
         return face;
     }
@@ -234,9 +256,16 @@ pub(super) fn check_again(s: &App, pane: u64) -> El {
 /// The page under its title.
 pub(super) fn page(s: &InWindow, pane: u64) -> El {
     let p = &s.palette;
-    let network = local_network_row(s);
-    let doctor = s.data.permission_setup.still_empty();
-    let (why, rows) = match s.data.permission_setup.rows() {
+    let held = &s.data.permission_setup;
+    let doctor = held.still_empty();
+    // One word until the first states are in, and then the whole list at
+    // once: a row's height follows from its state, so rows without one would
+    // move as soon as it comes.
+    let found = held
+        .rows()
+        .filter(|found| found.is_err() || held.was_checked());
+    let network = local_network_row(s).filter(|_| found.is_some());
+    let (why, rows) = match found {
         None => (Some(rules::State::Checking.words()), Vec::new()),
         Some(Err(Gone::Empty)) if doctor => (Some(rules::STILL_EMPTY), Vec::new()),
         // The network row has its own source and remains usable on its own.
@@ -500,14 +529,14 @@ fn way(s: &InWindow, pane: u64, feature: Feature, line: &Line) -> Option<El> {
         return Some(button.key(key).help(rules::OPEN_SETTINGS));
     }
     let words = rules::TURN_ON;
-    let face = fields::command(&s.palette, words, Weight::Plain, Size::Compact, ready)
+    let face = fields::command(&s.palette, words, Weight::Plain, Size::Compact, true)
         .key(key)
         // Several permissions can offer the same button.
         .label(format!("{words}, {}", line.name));
     Some(if ready {
         crate::ui::pressable(face, press)
     } else {
-        face
+        crate::ui::action::dim_waiting(face)
     })
 }
 

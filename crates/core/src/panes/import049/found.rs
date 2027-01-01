@@ -15,14 +15,14 @@ pub const SCAN_AGAIN: &str = "Scan again";
 pub const PICK_CHATS: &str = "Pick chats";
 pub const NEED_SIGN_INS: &str =
     "No sign-in or key here works with the programs your Fonsos need. Add one, or sign in again.";
-pub const READING: &str = "Looking for Magic Context 0.49’s chats\u{2026}";
+pub const READING: &str = "Looking for Legacy Magic Context’s chats\u{2026}";
 pub const AFTER: &str = "Subagent chats are never offered. Projects with knowledge but no chat you bring are left as they are.";
 /// The same, where a project can come with its memories and notes alone.
 pub const AFTER_MEMORIES: &str = "Subagent chats are never offered. Projects without a chat you bring are left as they are, unless you tick their memories.";
 pub const STORE_PLUGIN: &str =
-    "Magic Context 0.49’s store, as the plugin left it. It is only read.";
-pub const STORE_NONE: &str = "There’s no Magic Context 0.49 store on this computer.";
-pub const STORE_UNREADABLE: &str = "The old Magic Context database on this computer can’t be read, so its chats and memories can’t be brought over.";
+    "Legacy Magic Context’s store, as the old plugin left it. It is only read.";
+pub const STORE_NONE: &str = "There’s no Legacy Magic Context store on this computer.";
+pub const STORE_UNREADABLE: &str = "The Legacy Magic Context database on this computer can’t be read, so its chats and memories can’t be brought over.";
 pub const SCAN_LATER: &str = "Scan again to check.";
 pub const OPENCODE1: &str = "OpenCode 1";
 pub const COUNT_UNKNOWN: &str =

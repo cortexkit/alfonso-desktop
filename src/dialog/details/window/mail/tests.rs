@@ -6,7 +6,7 @@ use rune::{Key, Runtime};
 
 use super::super::super::tests::{element, key, press, show, text, turn_to, window, window_sized};
 use super::*;
-use crate::screen_tests::{keyboard_at, rect_of, settle};
+use crate::screen_tests::{keyboard_at, let_pass, rect_of, settle};
 use crate::source::mail::{self as service, Call, SignInAnswer, SignInIntent};
 use crate::state::FIRST;
 
@@ -372,6 +372,50 @@ fn mail_types_chips_and_offers_to_keep_a_draft_before_leaving_or_closing() {
 }
 
 #[test]
+fn waiting_controls_mail_review() {
+    let (mut rt, id, _) = window();
+    set_up(&mut rt, &id, 2);
+    press(&mut rt, ASSIGN);
+    press(&mut rt, "picker-row-0");
+    let window = rt.state.windows.first_id();
+    prepare_as(&mut rt, window, 10);
+    appears(&mut rt, "Limit access and assign");
+    rt.update(|_, tx| crate::ui::focus(tx, FINAL));
+    settle(&mut rt, 2);
+    let seen = crate::test_support::waiting::observe(
+        &mut rt,
+        FINAL,
+        |rt| {
+            shown(&rt.state, window)
+                .unwrap()
+                .window
+                .mail
+                .editor
+                .as_ref()
+                .unwrap()
+                .sent
+                .is_some()
+        },
+        |rt| {
+            let calls = take(rt);
+            let [call] = calls.as_slice() else {
+                panic!("expected one commit")
+            };
+            assert!(matches!(call.request, Request::Commit(_)));
+            reply(rt, call, Answer::Commit(Outcome::Unknown));
+        },
+        |rt| text(rt, rules::UNCERTAIN),
+    );
+    let moved = seen.while_waiting();
+    assert!(moved.is_empty(), "Limit access and assign: {moved:#?}");
+    assert_eq!(
+        seen.focus_problem(),
+        None,
+        "Mail's action lost focus or didn't dim"
+    );
+}
+
+#[test]
 fn mail_prepared_assign_and_an_unknown_commit_are_sent_once_and_read_back() {
     let (mut rt, id, _) = window();
     set_up(&mut rt, &id, 2);
@@ -418,6 +462,314 @@ fn mail_prepared_assign_and_an_unknown_commit_are_sent_once_and_read_back() {
     appears(&mut rt, rules::UNCERTAIN);
     press(&mut rt, ASSIGN);
     assert!(take(&mut rt).is_empty());
+}
+
+fn send_unassign(rt: &mut Runtime<App>, id: &str) -> Call {
+    set_up(rt, id, 12);
+    press(rt, &draw::row_key("billing"));
+    press(rt, "mail-ask-unassign");
+    let window = rt.state.windows.first_id();
+    prepare_as(rt, window, 16);
+    press(rt, FINAL);
+    let sent = take(rt);
+    let [call] = sent.as_slice() else {
+        panic!("expected one unassign commit")
+    };
+    assert!(matches!(call.request, Request::Commit(_)));
+    call.clone()
+}
+
+fn lose_unassign_reply(rt: &mut Runtime<App>, id: &str) -> String {
+    let call = send_unassign(rt, id);
+    let Request::Commit(commit) = &call.request else {
+        unreachable!()
+    };
+    reply(rt, &call, Answer::Commit(Outcome::Unknown));
+    appears(rt, rules::UNCERTAIN);
+    settle(rt, 1);
+    commit.request_id.clone()
+}
+
+fn lookups(rt: &mut Runtime<App>, id: &str) -> Vec<Call> {
+    take(rt)
+        .into_iter()
+        .filter(|call| match &call.request {
+            Request::Result { request_id } => {
+                assert_eq!(request_id, id);
+                true
+            }
+            Request::Commit(_) => panic!("checking the result must never commit again"),
+            _ => false,
+        })
+        .collect()
+}
+
+#[track_caller]
+fn one_lookup(rt: &mut Runtime<App>, id: &str) -> Call {
+    let mut calls = lookups(rt, id);
+    assert_eq!(calls.len(), 1, "one result read for the original request");
+    calls.pop().unwrap()
+}
+
+fn later(rt: &mut Runtime<App>, seconds: f64) {
+    rt.update(|s, _| crate::test_support::gate_later(s, seconds));
+    let_pass(rt, seconds);
+    settle(rt, 2);
+}
+
+#[test]
+fn mail_unassign_accepts_a_late_stand_in_reply_while_the_window_is_inactive() {
+    let (mut rt, agent, _) = window();
+    rt.window_focus(true);
+    wait(&mut rt, "the window to gain focus", |rt| {
+        *rt.state.windows.first().window_active
+    });
+    rt.update(|s, _| crate::test_support::settle_gate(s, FIRST));
+    let call = send_unassign(&mut rt, &agent);
+    rt.window_focus(false);
+    wait(&mut rt, "the window to lose focus", |rt| {
+        !*rt.state.windows.first().window_active
+    });
+    later(&mut rt, 9.0);
+    assert!(take(&mut rt).is_empty());
+    reply(&mut rt, &call, Answer::Commit(Outcome::Done));
+    rt.update(|s, _| {
+        let (mut rows, _, _) = scenes::replies(&agent, "cedar", 12);
+        rows.rows.retain(|row| row.key.assignment_id != "billing");
+        s.data.mail.assignment_answer(&agent, Ok(rows));
+    });
+    wait(&mut rt, "the completed unassign while inactive", |rt| {
+        !text(rt, scenes::BILLING) && !shown(&rt.state, FIRST).unwrap().window.mail.editing()
+    });
+    assert!(!*rt.state.windows.first().window_active);
+    assert!(!text(&rt, rules::UNCERTAIN));
+}
+
+#[test]
+fn mail_lost_unassign_checks_with_growing_pauses_only_on_the_visible_page() {
+    let (mut rt, agent, _) = window();
+    let id = lose_unassign_reply(&mut rt, &agent);
+    let first = one_lookup(&mut rt, &id);
+    reply(&mut rt, &first, Answer::Result(Outcome::Unknown));
+    later(&mut rt, 0.5);
+    assert!(lookups(&mut rt, &id).is_empty());
+    later(&mut rt, 0.55);
+    let second = one_lookup(&mut rt, &id);
+    reply(&mut rt, &second, Answer::Result(Outcome::Unknown));
+    later(&mut rt, 1.0);
+    assert!(
+        lookups(&mut rt, &id).is_empty(),
+        "the pause grew to two seconds"
+    );
+
+    turn_to(&mut rt, Part::About);
+    rt.update(|s, _| service::refresh(s, &agent));
+    later(&mut rt, 0.25);
+    assert!(
+        lookups(&mut rt, &id).is_empty(),
+        "watch notices don’t check a closed page"
+    );
+    turn_to(&mut rt, Part::Mail);
+    let back = one_lookup(&mut rt, &id);
+    reply(&mut rt, &back, Answer::Result(Outcome::Done));
+    rt.update(|s, _| {
+        let (mut rows, _, _) = scenes::replies(&agent, "cedar", 12);
+        rows.rows.retain(|row| row.key.assignment_id != "billing");
+        s.data.mail.assignment_answer(&agent, Ok(rows));
+    });
+    wait(
+        &mut rt,
+        "the removed address and checking notice to clear",
+        |rt| !text(rt, scenes::BILLING) && !text(rt, rules::UNCERTAIN),
+    );
+    later(&mut rt, 30.0);
+    assert!(lookups(&mut rt, &id).is_empty());
+}
+
+#[test]
+fn mail_checking_ends_at_two_minutes_even_without_an_answer_and_check_again_only_reads() {
+    let (mut rt, agent, _) = window();
+    let id = lose_unassign_reply(&mut rt, &agent);
+    let _first = one_lookup(&mut rt, &id);
+    later(&mut rt, 119.0);
+    assert!(text(&rt, rules::UNCERTAIN));
+    assert!(
+        lookups(&mut rt, &id).is_empty(),
+        "don’t overlap a lookup in flight"
+    );
+    later(&mut rt, 1.05);
+    appears(
+        &mut rt,
+        "Alfonso doesn’t know whether this change was made.",
+    );
+    assert!(!text(&rt, rules::UNCERTAIN));
+    assert!(lookups(&mut rt, &id).is_empty());
+
+    later(&mut rt, 60.0);
+    assert!(lookups(&mut rt, &id).is_empty());
+    press(&mut rt, "mail-check-result");
+    let manual = one_lookup(&mut rt, &id);
+    reply(&mut rt, &manual, Answer::Result(Outcome::Unknown));
+    appears(&mut rt, rules::RESULT_UNKNOWN);
+    later(&mut rt, 30.0);
+    assert!(lookups(&mut rt, &id).is_empty(), "Check again reads once");
+
+    press(&mut rt, "mail-check-result");
+    let _manual = one_lookup(&mut rt, &id);
+    later(&mut rt, 20.05);
+    appears(&mut rt, rules::RESULT_UNKNOWN);
+    assert!(!text(&rt, rules::UNCERTAIN));
+}
+
+#[test]
+fn mail_try_again_reads_one_fresh_review_and_never_resends_the_old_yes() {
+    let (mut rt, id, _) = window();
+    set_up(&mut rt, &id, 2);
+    press(&mut rt, ASSIGN);
+    press(&mut rt, "picker-row-0");
+    let window = rt.state.windows.first_id();
+    prepare_as(&mut rt, window, 10);
+    appears(&mut rt, "Limit access and assign");
+    press(&mut rt, FINAL);
+    let first = take(&mut rt);
+    let [first] = first.as_slice() else {
+        panic!("expected one commit")
+    };
+    let Request::Commit(old) = &first.request else {
+        panic!("expected a commit")
+    };
+    reply(
+        &mut rt,
+        first,
+        Answer::Commit(Outcome::NotDone(Some(Refusal::Other))),
+    );
+    appears(&mut rt, "The change couldn’t be made.");
+    assert!(take(&mut rt).iter().all(|call| matches!(
+        call.request,
+        Request::Overview { .. } | Request::Addresses { .. }
+    )));
+    control(&mut rt, RETRY);
+    let seen = crate::test_support::waiting::observe(
+        &mut rt,
+        RETRY,
+        |rt| {
+            shown(&rt.state, window)
+                .unwrap()
+                .window
+                .mail
+                .editor
+                .as_ref()
+                .unwrap()
+                .attempt
+                .is_some()
+        },
+        |rt| {
+            key(rt, Key::Enter);
+            let queued = take(rt);
+            let [call] = queued.as_slice() else {
+                panic!("expected exactly one fresh read")
+            };
+            let Request::Prepare(request) = &call.request else {
+                panic!("retry must not commit")
+            };
+            let editor = shown(&rt.state, window)
+                .unwrap()
+                .window
+                .mail
+                .editor
+                .as_ref()
+                .unwrap();
+            let mut answer = scenes::prepare(request.clone(), &editor.change.target, 10);
+            answer.key.id = "another-review".into();
+            answer.key.digest = "another-digest".into();
+            reply(rt, call, Answer::Prepared(Box::new(Ok(answer))));
+        },
+        |rt| rect_of(rt, RETRY).is_none() && text(rt, rules::VERIFY),
+    );
+    assert!(seen.while_waiting().is_empty());
+    assert_eq!(seen.focus_problem(), None);
+    assert!(
+        take(&mut rt).is_empty(),
+        "the fresh review still needs a yes"
+    );
+    press(&mut rt, FINAL);
+    let next = take(&mut rt);
+    let [next] = next.as_slice() else {
+        panic!("expected one new commit")
+    };
+    let Request::Commit(new) = &next.request else {
+        panic!("expected a commit")
+    };
+    assert_ne!(new.request_id, old.request_id);
+    assert_eq!(new.review.id, "another-review");
+    assert_eq!(new.review.digest, "another-digest");
+}
+
+const CLOSED: &str = "Mail is closed on Birch. Open it there and let it fetch new mail.";
+
+#[test]
+fn mail_closed_address_shows_the_lists_words_and_only_offers_to_open_local_mail() {
+    for here in [true, false] {
+        let (mut rt, id, _) = window();
+        set_up(&mut rt, &id, 28);
+        if !here {
+            rt.update(|s, tx| {
+                let (mut rows, _, _) = scenes::replies(&id, "cedar", 28);
+                rows.rows[0].mailbox.computer.here = false;
+                s.data.mail.assignment_answer(&id, Ok(rows));
+                tx.instant();
+            });
+        }
+        wait(
+            &mut rt,
+            "the list’s closed Mail status and local action",
+            |rt| text(rt, CLOSED) && text(rt, "Open Mail…") == here,
+        );
+        assert_eq!(text(&rt, "Open Mail…"), here);
+        press(&mut rt, &draw::row_key("repairs"));
+        wait(
+            &mut rt,
+            "the address’s closed Mail status and local action",
+            |rt| {
+                shown(&rt.state, FIRST).is_some_and(|shown| shown.window.mail.editing())
+                    && text(rt, CLOSED)
+                    && text(rt, "Open Mail…") == here
+            },
+        );
+        assert_eq!(text(&rt, "Open Mail…"), here);
+        assert!(text(&rt, "Last checked 09:38"));
+        assert!(
+            take(&mut rt).is_empty(),
+            "opening an assigned row needs no read"
+        );
+    }
+}
+
+#[test]
+fn mail_open_address_updates_in_place_when_the_provider_checks_change() {
+    let (mut rt, id, _) = window();
+    set_up(&mut rt, &id, 12);
+    press(&mut rt, &draw::row_key("repairs"));
+    appears(&mut rt, "Last checked today at 09:38.");
+    assert!(!text(&rt, CLOSED));
+    for closed in [true, false] {
+        rt.update(|s, _| {
+            let (_, _, mut apple) = scenes::replies(&id, "cedar", 12);
+            if closed {
+                apple.checks[0].problems = vec![Status::MailClosed];
+            }
+            s.data
+                .mail
+                .source_answer(&id, rules::Source::AppleMail, Ok(apple));
+        });
+        wait(
+            &mut rt,
+            "the latest source check on the open address",
+            |rt| text(rt, CLOSED) == closed && text(rt, "Last checked today at 09:38.") != closed,
+        );
+        assert!(shown(&rt.state, FIRST).unwrap().window.mail.editing());
+        assert_eq!(text(&rt, "Open Mail…"), closed);
+    }
 }
 
 #[test]
@@ -744,7 +1096,7 @@ fn mail_first_address_offers_the_local_repair_and_keeps_other_failures() {
 }
 
 #[test]
-fn mail_first_address_press_asks_once_and_its_line_lasts_until_reopening() {
+fn mail_first_address_press_asks_once_and_its_line_lasts_until_reopening_without_a_new_read() {
     use alfonso_core::wire::permission_setup::mail::Answer as Permission;
 
     for (answer, words) in [
@@ -851,6 +1203,84 @@ fn mail_first_address_press_asks_once_and_its_line_lasts_until_reopening() {
 }
 
 #[test]
+fn mail_picker_permission_instruction_clears_on_the_sources_next_successful_read() {
+    use alfonso_core::wire::permission_setup::mail::Answer as Permission;
+
+    let (mut rt, id, _) = window();
+    set_up(&mut rt, &id, 1);
+    rt.update(|s, _| {
+        let (read, computer) = scenes::missing_automation();
+        s.data.mail.source_answer_with_permission(
+            &id,
+            rules::Source::AppleMail,
+            Ok(read),
+            Some((computer, Permission::NotRequested)),
+        );
+    });
+    press(&mut rt, ASSIGN);
+    let initial = take(&mut rt);
+    let apple = |call: &&Call| {
+        matches!(
+            call.request,
+            Request::Addresses {
+                source: rules::Source::AppleMail,
+                ..
+            }
+        )
+    };
+    let control = element(&rt, |el| {
+        el.label
+            .as_deref()
+            .is_some_and(|label| label.ends_with("Turn on Apple Mail…"))
+            && !el.disabled
+    })
+    .and_then(|el| el.key)
+    .unwrap();
+    press(&mut rt, &control);
+    let permission = take(&mut rt);
+    let [permission] = permission.as_slice() else {
+        panic!("expected one permission request")
+    };
+    assert!(matches!(permission.request, Request::AskAutomation { .. }));
+    reply(
+        &mut rt,
+        permission,
+        Answer::Automation(Permission::NotRequested),
+    );
+    let words = "Choose Allow in macOS’s question, then assign the address.";
+    appears(&mut rt, words);
+    let (read, computer) = scenes::missing_automation();
+    reply(
+        &mut rt,
+        initial.iter().find(apple).unwrap(),
+        Answer::AppleAddresses {
+            read,
+            computer,
+            permission: Permission::NotRequested,
+        },
+    );
+    assert!(text(&rt, words));
+
+    rt.update(|s, _| service::refresh(s, &id));
+    let reads = take(&mut rt);
+    reply(
+        &mut rt,
+        reads.iter().find(apple).unwrap(),
+        Answer::Addresses(Ok(scenes::renamed_accounts())),
+    );
+    wait(
+        &mut rt,
+        "the instruction to clear without opening the picker",
+        |rt| !text(rt, words),
+    );
+    assert!(!picker::open_from(&rt.state, FIRST, ASSIGN));
+    assert!(take(&mut rt).is_empty());
+    press(&mut rt, ASSIGN);
+    appears(&mut rt, "orders@example.org");
+    assert!(!text(&rt, "Turn on Apple Mail…"));
+}
+
+#[test]
 fn mail_first_address_look_only_picker_does_not_ask() {
     let (mut rt, id, _) = window();
     set_up(&mut rt, &id, 1);
@@ -910,6 +1340,7 @@ fn mail_automation_a_look_only_window_or_replaced_row_does_not_ask() {
             opening: opened.opening.clone(),
             press: None,
             action: Action::AskAutomation,
+            address_page: false,
         };
         let (mut assignments, _, _) = scenes::replies(&id, "cedar", 21);
         assignments.rows[0].key.revision = "replaced".into();

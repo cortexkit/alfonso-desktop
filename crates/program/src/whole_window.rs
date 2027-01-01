@@ -15,6 +15,7 @@ mod open_failure;
 mod places;
 mod pointer_cursor;
 mod return_press;
+mod spacing;
 mod spoken_names;
 mod start;
 mod start_still;

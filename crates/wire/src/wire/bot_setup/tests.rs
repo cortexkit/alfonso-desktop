@@ -1184,7 +1184,6 @@ fn unreadable_or_unknown_lines_poison_the_run_even_before_a_clean_done() {
         br#"{"event":"installed"}"#.to_vec(),
         br#"{"event":"done"}"#.to_vec(),
         br#"{"event":"done","slug":"mira-alfonso","notices":"yes"}"#.to_vec(),
-        br#"{"event":"refused","code":"approval_declined"}"#.to_vec(),
         br#"{"event":"refused","code":"approval_declined","message":"Declined.","slug":7}"#
             .to_vec(),
         br#"{"event":"refused","code":"","message":"Empty code."}"#.to_vec(),
@@ -1223,6 +1222,17 @@ fn unreadable_or_unknown_lines_poison_the_run_even_before_a_clean_done() {
         run(&mixed, Some(0)),
         Outcome::Unknown(UnknownReason::UnknownEvent)
     );
+}
+
+#[test]
+fn a_refusal_without_a_message_keeps_its_code_and_bot_state() {
+    let bytes = br#"{"event":"refused","code":"not_found"}"#;
+    let Outcome::Refused(outcome) = run([bytes], Some(1)) else {
+        panic!("a missing message does not obscure the outcome");
+    };
+    assert_eq!(outcome.refusal.code, "not_found");
+    assert!(outcome.refusal.message.is_empty());
+    assert_eq!(outcome.bot, BotState::RemovedFromVault);
 }
 
 #[test]

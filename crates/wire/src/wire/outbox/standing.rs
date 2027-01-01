@@ -366,6 +366,12 @@ fn stands<'a>(
                 }
             }
         },
+        // A message whose files are still on their way needs no waiting line.
+        // Keep its floating bubble and leave the room below it unchanged.
+        SendState::Sending
+            if sent.uploads.iter().any(|upload| {
+                matches!(upload, super::Upload::NotDone | super::Upload::Begun(_))
+            }) => {}
         SendState::Sending | SendState::Held => says(&mut shown, SENDING.into(), Tone::Quiet),
         // Taken, it waits for the running turn to end, joins it at its
         // next step, or starts a turn of its own. "Send now" moves a waiting
@@ -483,6 +489,15 @@ fn stands<'a>(
             shown.edit = true;
             shown.delete = true;
         }
+        SendState::CostDeclined => {
+            says(&mut shown, COULDNT_BE_SENT.into(), Tone::Danger);
+            shown.reason = Some(alfonso_chat::spend_pause::declined_before_sending(
+                sentences::Language::English,
+            ));
+            shown.try_again = to_session && sent.missing.is_empty();
+            shown.edit = true;
+            shown.delete = true;
+        }
         SendState::RunnerUnavailable => {
             let line = format!("Didn\u{2019}t reach {}", name.unwrap_or("this Fonso"));
             says(&mut shown, line, Tone::Danger);
@@ -545,6 +560,7 @@ pub fn offers_doctor(state: &SendState) -> bool {
         | SendState::Archived
         | SendState::Released(_)
         | SendState::CheckFailed
+        | SendState::CostDeclined
         | SendState::Unconfirmed => false,
         SendState::RunnerUnavailable | SendState::NeedsProgram(_) | SendState::ModelGone(_) => {
             false
@@ -774,6 +790,7 @@ mod tests {
                 SendState::Moving
                 | SendState::RunnerUnavailable
                 | SendState::CheckFailed
+                | SendState::CostDeclined
                 | SendState::NeedsProgram(_) => &[TryAgain, Edit, Delete],
                 SendState::ModelGone(_) => &[TryAgain, ChooseModel, Edit, Delete],
                 SendState::DeferredByMove
@@ -801,6 +818,7 @@ mod tests {
             SendState::DeferredByMove,
             SendState::RunnerUnavailable,
             SendState::CheckFailed,
+            SendState::CostDeclined,
             SendState::NeedsProgram(crate::wire::outbox::NeedsProgram {
                 switched_off: false,
                 broken: false,

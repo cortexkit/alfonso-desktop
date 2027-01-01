@@ -24,7 +24,7 @@ pub(in crate::dialog::details) fn instead(s: &App, name: &str, press: fn(&mut Ap
         .gap(S12)
         .center_y()
         .px(S10)
-        .py(S6)
+        .py(S8)
         .radius(8.)
         .fill(s.palette.sheet_2)
         .child(

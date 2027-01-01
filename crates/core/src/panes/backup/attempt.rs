@@ -201,6 +201,7 @@ impl Standing {
     /// [`Self::known`] at `now` on the clock [`Self::declined_at`] is kept on.
     pub fn known_at(&self, now: Instant) -> Known<'_> {
         Known {
+            local_key: Default::default(),
             asked_person: self.asked,
             disagreed: &self.disagreed,
             asking: self.kept.as_ref().and_then(|(start, _)| match start {

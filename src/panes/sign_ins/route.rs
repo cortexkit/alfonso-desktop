@@ -669,6 +669,7 @@ fn poll_route(s: &mut App, tx: &mut Tx) -> bool {
     changed |= super::mail::poll(s, tx);
     changed |= flow_key::poll(s, tx);
     changed |= super::away::settle(s, tx);
+    changed |= super::row_feedback::poll(s, showing_place, tx);
     actions::poll(s, tx) || changed || secret_changed || recovery_changed
 }
 
@@ -771,6 +772,14 @@ fn apply_in_poll(s: &mut App, answer: Arrival, tx: &mut Tx, cost: Option<&mut co
             Write(id, kind, reply) => match kind {
                 WriteKind::Start => effects.extend(vault.start_reply(id, reply.as_deref())),
                 WriteKind::Operator | WriteKind::Remove | WriteKind::Mark | WriteKind::Move => {
+                    if state
+                        .row_feedback
+                        .remove
+                        .as_ref()
+                        .is_some_and(|remove| remove.id == id)
+                    {
+                        state.row_feedback.remove = None;
+                    }
                     effects.extend(vault.operator_reply(id, reply.as_deref()));
                 }
                 WriteKind::Complete => effects.extend(vault.complete_reply(id, reply.as_deref())),

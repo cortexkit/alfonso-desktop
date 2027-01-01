@@ -27,7 +27,8 @@ use crate::panes::hire::name_fits;
 mod models;
 pub use models::{
     CHOOSE_MODEL, List, Listing, Models, has_to_choose, model, model_for_picker, model_label,
-    models_needed, offers, pick, revisit_models, runs_on, speeds_offered,
+    models_needed, offers, pick, retry_label, retry_selection, revisit_models, runs_on,
+    speeds_offered,
 };
 mod workspaces;
 pub(super) use workspaces::same_name;

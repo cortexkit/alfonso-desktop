@@ -87,13 +87,18 @@ fn scores_reply_only_changes_the_cell_for_a_changed_table_or_notice() {
 
     let t2 = t1 + REREAD;
     let third = held.begin_reads(now, "utc", t2).scores.unwrap();
-    assert!(!held.scores.apply(third, Err(Failure::Unreadable)));
+    assert!(held.scores.apply(third, Err(Failure::Unreadable)));
     assert!(held.score_view(now).table.is_ok());
+    assert_eq!(
+        held.score_view(now).stale,
+        Some(Failure::Unreadable.words())
+    );
 
     let t3 = t2 + REREAD;
     let fourth = held.begin_reads(now, "utc", t3).scores.unwrap();
     assert!(held.scores.apply(fourth, Err(Failure::TooLong)));
-    assert_eq!(held.score_view(now).table.unwrap_err().words(), TOO_LONG);
+    assert!(held.score_view(now).table.is_ok());
+    assert_eq!(held.score_view(now).stale, Some(TOO_LONG));
 }
 
 #[test]

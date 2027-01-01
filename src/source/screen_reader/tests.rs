@@ -71,6 +71,9 @@ fn checked_writes_have_unique_names_across_panes_and_dialogs() {
         "review-setup-begin",
         "review-setup-confirm",
         "save-key-cost",
+        crate::module_health::machine::START,
+        crate::module_health::machine::CONTINUE,
+        crate::module_health::machine::NO_KEY,
     ];
     assert_eq!(CONTROLS.len(), expected.len());
     for (at, name) in CONTROLS.iter().enumerate() {

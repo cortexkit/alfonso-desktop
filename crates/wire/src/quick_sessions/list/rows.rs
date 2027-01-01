@@ -17,6 +17,8 @@ struct Known {
     first_observed: u64,
     last_observed: u64,
     display_issued: u64,
+    title_issued: u64,
+    listed_issued: Option<u64>,
     /// Only list pages report whether the last turn failed. A model receipt
     /// can supersede other display fields without superseding this one.
     failure_issued: Option<u64>,
@@ -86,6 +88,9 @@ impl Rows {
                 return Err(RowRejection::ChangedEvidence);
             }
             known.last_observed = now;
+            if matches!(source, Source::Page { .. }) {
+                known.listed_issued = known.listed_issued.max(Some(issued));
+            }
             if matches!(source, Source::Page { .. })
                 && known.failure_issued.is_none_or(|last| issued >= last)
             {
@@ -94,11 +99,16 @@ impl Rows {
             }
             if issued >= known.display_issued {
                 known.display_issued = issued;
-                known.row.title = row.title;
                 known.row.computer.name = row.computer.name;
                 known.row.model = row.model;
                 known.row.activity = row.activity;
                 known.row.last_activity_at_ms = row.last_activity_at_ms;
+            }
+            if issued >= known.title_issued {
+                known.title_issued = issued;
+                known.row.title = row.title;
+                known.row.title_by = row.title_by;
+                known.row.auto_title = row.auto_title;
             }
         } else if !entry.retired {
             entry.known = Some(Known {
@@ -106,6 +116,8 @@ impl Rows {
                 first_observed: now,
                 last_observed: now,
                 display_issued: issued,
+                title_issued: issued,
+                listed_issued: matches!(source, Source::Page { .. }).then_some(issued),
                 failure_issued: matches!(source, Source::Page { .. }).then_some(issued),
                 accepted: None,
                 contradicted: None,
@@ -129,6 +141,35 @@ impl Rows {
             .get(id)
             .and_then(Entry::live)
             .is_some_and(|known| known.display_issued > issued)
+    }
+
+    /// A rename receipt updates the title only, not the current model or
+    /// whether a turn is running. It can't bring a retired row back.
+    pub(super) fn rename(&mut self, row: Row, now: u64) -> bool {
+        let Some(entry) = self.0.get_mut(&row.id).filter(|entry| !entry.retired) else {
+            return false;
+        };
+        let Some(known) = entry
+            .known
+            .as_mut()
+            .filter(|known| same_evidence(&known.row, &row))
+        else {
+            return false;
+        };
+        known.last_observed = now;
+        known.title_issued = now;
+        known.row.title = row.title;
+        known.row.title_by = row.title_by;
+        known.row.auto_title = row.auto_title;
+        true
+    }
+
+    pub(super) fn listed_since(&self, id: &str, after: u64) -> bool {
+        self.0
+            .get(id)
+            .and_then(Entry::live)
+            .and_then(|known| known.listed_issued)
+            .is_some_and(|listed| listed > after)
     }
 
     /// Whether a list page of the watch `epoch` accepted this live row, with

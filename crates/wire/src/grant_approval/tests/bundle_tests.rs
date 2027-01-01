@@ -55,13 +55,13 @@ fn b64(value: &Value) -> Vec<u8> {
 /// One card of the recordings of the one-signature answer, by its file's name.
 fn sample(card: &str) -> Value {
     let text = match card {
-        "two-records" => fixture!("grant-card-batch-v2.1-pretag/two-records.json"),
-        "six-records" => fixture!("grant-card-batch-v2.1-pretag/six-records.json"),
-        "plugins" => fixture!("grant-card-batch-v2.1-pretag/plugins.json"),
-        "most-records" => fixture!("grant-card-batch-v2.1-pretag/most-records.json"),
-        "signing-input" => fixture!("grant-card-batch-v2.1-pretag/signing-input.json"),
-        "rsa-answer" => fixture!("grant-card-batch-v2.1-pretag/rsa-answer.json"),
-        "refusals" => fixture!("grant-card-batch-v2.1-pretag/refusals.json"),
+        "two-records" => fixture!("grant-card-batch-v2.1/two-records.json"),
+        "six-records" => fixture!("grant-card-batch-v2.1/six-records.json"),
+        "plugins" => fixture!("grant-card-batch-v2.1/plugins.json"),
+        "most-records" => fixture!("grant-card-batch-v2.1/most-records.json"),
+        "signing-input" => fixture!("grant-card-batch-v2.1/signing-input.json"),
+        "rsa-answer" => fixture!("grant-card-batch-v2.1/rsa-answer.json"),
+        "refusals" => fixture!("grant-card-batch-v2.1/refusals.json"),
         _ => unreachable!("no recording {card}"),
     };
     serde_json::from_str(text).unwrap()

@@ -294,6 +294,13 @@ pub struct FilterChip {
     pub label: String,
 }
 
+/// A control can show the chosen filter before its list is ready to draw.
+pub fn filter_chip(filter: &PlaceFilter, model: &Model) -> FilterChip {
+    let title = filter_words(filter, model);
+    let label = format!("Showing {title}. Show another project or Fonso");
+    FilterChip { title, label }
+}
+
 /// The older-page control's visible and screen-reader words.
 pub struct More {
     pub title: &'static str,
@@ -379,11 +386,7 @@ pub fn list(
         })
         .collect();
     Ok(List {
-        filter: scoped.then(|| {
-            let title = filter_words(filter, model);
-            let label = format!("Showing {title}. Show another project or Fonso");
-            FilterChip { title, label }
-        }),
+        filter: scoped.then(|| filter_chip(filter, model)),
         rows: shown,
         empty: (rows.is_empty() && joined.whole).then(|| no_artifacts(key, scoped, filter, model)),
         more: (scoped && joined.continues).then_some(More {

@@ -118,6 +118,23 @@ pub struct Status {
     /// When a password file was last made for the kept key, if the vault says.
     #[serde(default, deserialize_with = "file_made")]
     pub password_file_made_at_ms: FileMade,
+    /// The ids of the recovery keys that open this computer's backup of the
+    /// vault. A vault can lock it for the account's recovery key without
+    /// having that key, so this can name one that isn't kept here.
+    // A vault from before that leaves this out. Only the kept key opens its
+    // backup, which `opened_by` reads instead.
+    #[serde(default)]
+    pub recovery_opens_with: Option<Vec<String>>,
+}
+
+impl Status {
+    /// Whether the recovery key `id` opens this computer's backup of the vault.
+    pub fn opened_by(&self, id: &str) -> bool {
+        match &self.recovery_opens_with {
+            Some(keys) => keys.iter().any(|key| key == id),
+            None => !self.recovery_key_unreadable && self.recovery_key_id.as_deref() == Some(id),
+        }
+    }
 }
 
 /// What the vault says of the newest file of one kind for the kept key. Its

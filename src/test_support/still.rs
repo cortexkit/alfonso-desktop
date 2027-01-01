@@ -330,6 +330,16 @@ pub(crate) fn take_in_hand(rt: &mut Runtime<App>) {
         .last()
         .map_or([page[0], page[1], 8., 8.], |one| one.1);
     rt.pointer_move(over[0] + over[2] / 2., over[1] + over[3] / 2.);
+    // A “?” opens its panel where the pointer rests. It is open before the
+    // page is looked at. Elsewhere no time passes, as a running chat counts it.
+    if controls
+        .last()
+        .is_some_and(|(key, _)| key.ends_with("-sign"))
+    {
+        for _ in 0..10 {
+            rt.frame(0.05);
+        }
+    }
 }
 
 /// Where the shown page's panes are, or the whole window over a dialog.

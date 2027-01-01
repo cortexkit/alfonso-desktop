@@ -68,6 +68,11 @@ impl SecretWords {
         RecoveryWords::from_fields(self.fields.iter().map(|edit| edit.text.as_str()))
     }
 
+    /// Find a field to mark without returning its words to the page.
+    pub(crate) fn first_marked(&self, marked: impl Fn(&str) -> bool) -> Option<usize> {
+        self.fields.iter().position(|field| marked(&field.text))
+    }
+
     /// The field for word `at`, as its editor changes it.
     pub(crate) fn field(&mut self, at: usize) -> &mut TextEdit {
         if at >= self.fields.len() {

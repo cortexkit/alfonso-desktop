@@ -15,6 +15,7 @@ restore-words.workspace = true
 alfonso-settings = { path = "../settings" }
 alfonso-wire = { path = "../wire" }
 card-words.workspace = true
+new-fonso.workspace = true
 chrono.workspace = true
 dirs.workspace = true
 cortexkit-usage-steps.workspace = true

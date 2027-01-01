@@ -270,6 +270,27 @@ fn locate_folder_cannot_use_another_windows_review_or_a_press_on_an_old_listing(
 }
 
 #[test]
+fn locate_folder_refuses_git_internals_and_lets_the_person_choose_again() {
+    let calls = Calls::default();
+    let mut rt = start(&calls, &listed(), 1200., |_| {
+        panic!("a Git directory cannot be registered")
+    });
+    let open = button(&mut rt, "open");
+    press(&mut rt, &open);
+    rt.resolve_file_dialog(Some("/other/Atlas/.git/objects".into()))
+        .unwrap();
+    let again = button(&mut rt, "pick");
+    assert!(top_of(&rt, "This is Git’s own folder.").is_some());
+    assert!(id(&rt, "Approve").is_none());
+    assert!(calls.writes().is_empty());
+    tab_to(&mut rt, &again);
+    key(&mut rt, Key::Enter);
+    rt.resolve_file_dialog(Some(NEW.into())).unwrap();
+    button(&mut rt, "Approve");
+    assert!(calls.writes().is_empty());
+}
+
+#[test]
 fn locate_folder_stops_at_another_projects_exact_path_before_confirmation() {
     let calls = Calls::default();
     let rows = listed();
@@ -311,7 +332,6 @@ fn locate_folder_explains_the_chat_blocker_and_retries_only_on_a_press() {
     )))
     .unwrap();
     for (case, heading) in [
-        ("folder-check-runner-too-old", "Update Model Runner first"),
         (
             "folder-check-work-running",
             "Wait for the project’s work to finish",
@@ -341,6 +361,110 @@ fn locate_folder_explains_the_chat_blocker_and_retries_only_on_a_press() {
         assert_eq!(writes.len(), 2);
         assert_eq!(writes[0], writes[1]);
     }
+}
+
+fn runner_too_old() -> Value {
+    let rows: Vec<Value> = serde_json::from_str(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/fixtures/project-relocate-v1/chats-cannot-follow.json"
+    )))
+    .unwrap();
+    rows.iter()
+        .find(|r| r["case"] == "folder-check-runner-too-old")
+        .unwrap()["reply"]
+        .clone()
+}
+
+#[test]
+fn locate_folder_version_block_uses_updates_only_when_the_part_has_one() {
+    let reply = runner_too_old();
+    for update in [None, Some("another-part"), Some("broca")] {
+        let calls = Calls::default();
+        let reply = reply.clone();
+        let mut rt = start(&calls, &listed(), 1200., move |_| reply.clone());
+        if let Some(id) = update {
+            rt.update(move |s, _| locate::model_runner_update(s, id));
+        }
+        choose(&mut rt);
+        let approve = button(&mut rt, "Approve");
+        press(&mut rt, &approve);
+        if update == Some("broca") {
+            let updates = button(&mut rt, "Updates");
+            assert!(top_of(&rt, "Update Model Runner first").is_some());
+            assert!(id(&rt, "Check").is_none());
+            tab_to(&mut rt, &updates);
+            key(&mut rt, Key::Enter);
+            until(&mut rt, |rt| top_of(rt, "This computer").is_some());
+        } else {
+            let check = button(&mut rt, "Check");
+            assert!(
+                top_of(
+                    &rt,
+                    "Model Runner can’t take its chats to another folder yet."
+                )
+                .is_some()
+            );
+            assert!(
+                top_of(
+                    &rt,
+                    "Move the folder back to /fixture/atlas and press Check again."
+                )
+                .is_some()
+            );
+            assert!(id(&rt, "Updates").is_none());
+            let before = lists(&calls);
+            press(&mut rt, &check);
+            until(&mut rt, |_| lists(&calls) > before);
+        }
+        assert!(id(&rt, "Retry").is_none());
+        assert_eq!(calls.writes().len(), 1);
+    }
+}
+
+#[test]
+fn locate_folder_check_again_keeps_the_review_and_focus_until_its_read_answers() {
+    use crate::test_support::waiting::observe;
+
+    let rows = listed();
+    let calls = Calls::default();
+    let reply = runner_too_old();
+    let mut rt = start(&calls, &rows, 1200., move |_| reply.clone());
+    choose(&mut rt);
+    let approve = button(&mut rt, "Approve");
+    press(&mut rt, &approve);
+    let check = button(&mut rt, "Check");
+    tab_to(&mut rt, &check);
+    rt.update(|s, _| s.data.projects.delayed_refresh = Some(Vec::new()));
+    {
+        let root = &mut rows.lock().unwrap()["result"]["projects"][0]["rootRecords"][0];
+        root["identity"] = json!("bound");
+        root["approval"] = json!({"state":"approved"});
+    }
+    let before = lists(&calls);
+    let seen = observe(
+        &mut rt,
+        &check,
+        |_| lists(&calls) > before,
+        |rt| {
+            rt.update(|s, _| {
+                let replies = s.data.projects.delayed_refresh.take().unwrap();
+                assert_eq!(replies.len(), 1);
+                s.data.projects.events.extend(replies);
+                s.wake_for_poll();
+            })
+        },
+        |rt| {
+            id(rt, "Check").is_none()
+                && id(rt, "open").is_none()
+                && rect_of(rt, ATLAS).is_some()
+                && !atlas_is_drawn(rt)
+        },
+    );
+    let moved = seen.while_waiting();
+    assert!(moved.is_empty(), "{moved:?}");
+    assert!(seen.waits_with_focus(), "{:?}", seen.focus_problem());
+    assert_eq!(lists(&calls), before + 1);
+    assert_eq!(calls.writes().len(), 1);
 }
 
 #[test]

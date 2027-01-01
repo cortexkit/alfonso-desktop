@@ -154,7 +154,11 @@ impl Proofs {
 
 /// What the pass watches for the windows as they stand.
 pub(super) fn watched(s: &App) -> Vec<ShownChat> {
-    shown(s)
+    let mut watching = shown(s);
+    // A delete review must notice when the list stops confirming which
+    // chat belongs to the row, even if no window has opened that chat.
+    watching.extend(super::deletes::listed_sheets(s).map(|(_, asked)| asked.shown.clone()));
+    watching
 }
 
 /// The computers of the sessions the windows show now, leaving out the window

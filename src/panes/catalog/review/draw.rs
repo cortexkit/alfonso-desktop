@@ -594,17 +594,24 @@ fn new_access(s: &InWindow, id: u64, access: &NewAccess, allowed: bool) -> El {
                 .grow(1.)
                 .gap(S4)
                 .child(words(s, &title, TITLE, p.ask_ink))
-                .children(access.lines.iter().map(|line| {
-                    let exact = line.exact.as_deref();
-                    col()
-                        .min_w(0.)
-                        .child(words(s, &line.words, BODY, p.ink))
-                        .children(exact.map(|exact| words(s, exact, TEXT, p.ink_3)))
-                }))
+                .children(access_lines(s, access))
                 .a11y_hidden(),
         );
     crate::ui::pressable(line, move |s: &mut App, tx: &mut Tx| {
         super::allow(s, id, &package, tx)
+    })
+}
+
+fn access_lines<'a>(s: &'a App, access: &'a NewAccess) -> impl Iterator<Item = El> + 'a {
+    access.lines.iter().map(|line| {
+        col()
+            .min_w(0.)
+            .child(words(s, &line.words, BODY, s.palette.ink))
+            .children(
+                line.exact
+                    .as_deref()
+                    .map(|exact| words(s, exact, TEXT, s.palette.ink_3)),
+            )
     })
 }
 

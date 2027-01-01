@@ -751,10 +751,12 @@ fn the_apps_own_request_is_approved_here_in_one_press_through_the_gate() {
         "one press, no question"
     );
     assert!(rect_of(&rt, "device-answer-code").is_none());
-    assert!(
-        shows(&rt, "Sending…") && button(&rt, approve_here()).is_none(),
-        "nothing is left to press again while the answer is on its way"
-    );
+    // The button keeps its place while the answer is on its way, and takes
+    // no second press.
+    assert_eq!(button(&rt, approve_here()), Some(approve));
+    click(&mut rt, approve);
+    assert_eq!(answers(&rt).len(), 1);
+    assert!(crate::gate::take_authorized().is_empty());
 
     // The other join is below the pane's visible area, so the keyboard
     // reaches it rather than a click.

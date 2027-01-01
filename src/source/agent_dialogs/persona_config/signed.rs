@@ -97,11 +97,15 @@ pub(crate) fn grant_signed(s: &mut App, agent: &str, switches: Vec<Switch>, open
         let mut answers = Vec::new();
         for call in calls {
             let request = call.request(agent);
-            let sent = record(request.op(), request.params().clone());
-            answers.push(call.answer(sent, request.op()));
+            let op = request.op();
+            let sent = record(op, request.params().clone());
+            answers.push((op, reply(opening, call.answer(sent, op))));
         }
-        let replies = answers.into_iter().map(|answer| reply(opening, answer));
-        s.data.agent_dialogs.replies.extend(replies);
+        for (op, answer) in answers {
+            super::configuration_answer_for_test(&mut s.data, op, |data| {
+                data.agent_dialogs.replies.push(answer);
+            });
+        }
         return;
     }
     let consumer = s

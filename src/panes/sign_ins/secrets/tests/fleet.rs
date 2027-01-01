@@ -62,6 +62,16 @@ fn opened(reply: &Value, control: &str) -> Runtime<App> {
     rt
 }
 
+/// `control` stands in its place and can't be pressed.
+fn waits(rt: &Runtime<App>, control: &str) {
+    let found = rt
+        .elements()
+        .into_iter()
+        .find(|e| !e.exiting && e.key.as_deref() == Some(control))
+        .unwrap_or_else(|| panic!("{control} went away"));
+    assert!(found.disabled, "{control} can still be pressed");
+}
+
 fn assert_words(rt: &Runtime<App>, case: &str, shown: &[&str], hidden: &[&str]) {
     for words in shown {
         assert!(has_words(rt, words), "{case}: “{words}” is not drawn");
@@ -89,7 +99,7 @@ fn a_local_list_without_permissions_cannot_rule_out_another_computer() {
             &rt,
             "local snapshot",
             &[
-                "Allowed on Travel",
+                "Travel",
                 "No active Fonso permissions listed for this computer.",
             ],
             &[
@@ -118,7 +128,7 @@ fn every_recorded_fleet_case_draws_its_words() {
             "A Fonso may use it",
             "WHO MAY USE IT",
             "A Fonso",
-            "Until you revoke it · Not used yet",
+            "Not used yet",
         ],
         &fleet_words,
     );
@@ -137,7 +147,7 @@ fn every_recorded_fleet_case_draws_its_words() {
             "Once · Ends in 5 min · Not used yet",
             "For a day · Ends in 1 hour · Last used just now",
             "For an hour · Ends in 30 min · Not used yet",
-            "The automation nightly-deploy may use it",
+            "The automation nightly-deploy",
             "Version 3 · GET, POST only · Last used 2 min ago",
         ],
         &fleet_words,
@@ -161,8 +171,14 @@ fn every_recorded_fleet_case_draws_its_words() {
     assert_words(
         &rt,
         "copy_live",
-        &["Travel", "Allowed on Travel"],
-        &[MAY_DIFFER, REMOVING],
+        &["Travel"],
+        &[
+            // Its heading says where it counts.
+            "Allowed on Travel",
+            "Not confirmed by Travel",
+            MAY_DIFFER,
+            REMOVING,
+        ],
     );
     let rt = opened(&case("copy_unconfirmed"), DEPLOY);
     assert_words(
@@ -189,10 +205,7 @@ fn every_recorded_fleet_case_draws_its_words() {
         &["Travel", REMOVING, MAY_DIFFER],
         &["Allowed on Travel"],
     );
-    assert!(
-        rect_of(&rt, COPY_REVOKE).is_none(),
-        "a copy the vault marks removing offers no Revoke"
-    );
+    waits(&rt, COPY_REVOKE);
     let rt = opened(&case("two_digests"), DEPLOY);
     assert_words(
         &rt,
@@ -400,9 +413,10 @@ fn a_copys_revoke_sends_the_recorded_request_once_and_shows_its_removal() {
     wait(&mut rt, "the copy shows its removal", |rt| {
         has_words(rt, REMOVING)
     });
-    assert!(!has_words(&rt, "Allowed on Travel"));
     after_commits(&mut rt);
-    assert!(rect_of(&rt, COPY_REVOKE).is_none());
+    waits(&rt, COPY_REVOKE);
+    press(&mut rt, COPY_REVOKE);
+    assert!(!has_words(&rt, "Revoke access to deploy-key?"));
     quiet("Revoke is never resent");
 }
 
@@ -430,46 +444,28 @@ fn subtree_says(node: &Value, words: &str) -> bool {
 
 /// A copy the vault lists with `removing: true` (removed by somebody on any
 /// device, not yet confirmed by that computer) draws "Removing…" quietly in
-/// place of its state's words, keeps the rest of the row, offers no Revoke and
-/// is read with the row by a screen reader.
+/// place of its state's words, keeps the rest of the row, with a Revoke that
+/// can't be pressed, and is read with the row by a screen reader.
 #[test]
 fn a_removing_copy_row_says_removing_quietly_and_a_screen_reader_hears_it() {
     let mut rt = opened(&case("copy_removal_pending"), DEPLOY);
     assert_words(
         &rt,
         "copy_removal_pending",
-        &[
-            "Travel",
-            REMOVING,
-            "A Fonso",
-            "Until you revoke it",
-            MAY_DIFFER,
-        ],
+        &["Travel", REMOVING, "A Fonso", MAY_DIFFER],
         &["Allowed on Travel"],
     );
-    assert!(rect_of(&rt, COPY_REVOKE).is_none(), "no second Revoke");
+    waits(&rt, COPY_REVOKE);
 
-    let (removing_color, timing_color) = {
-        let elements = rt.elements();
-        let find = |words: &str| {
-            elements
-                .iter()
-                .find(|e| !e.exiting && e.text.as_deref() == Some(words))
-                .unwrap_or_else(|| panic!("“{words}” is drawn"))
-        };
-        let removing = find(REMOVING);
-        let timing = find("Until you revoke it");
-        assert_eq!(removing.role, timing.role, "drawn as an ordinary text note");
-        (removing.text_color, timing.text_color)
-    };
+    let removing = rt
+        .elements()
+        .into_iter()
+        .find(|e| !e.exiting && e.text.as_deref() == Some(REMOVING))
+        .expect("Removing… is drawn");
     assert_eq!(
-        removing_color,
-        Some(rt.state.palette.ink_3),
-        "Removing… is drawn in the quiet ink"
-    );
-    assert_eq!(
-        removing_color, timing_color,
-        "Removing… is drawn in the quiet ink of the row's other notes"
+        removing.text_color,
+        Some(rt.state.palette.ink_2),
+        "a removal under way isn't a warning"
     );
 
     rt.frame(0.);
@@ -492,7 +488,7 @@ fn a_removing_copy_row_says_removing_quietly_and_a_screen_reader_hears_it() {
             .is_some_and(|key| key.starts_with("secrets-access-deploy-key-")),
         "the description sits on the permission row itself: {row}"
     );
-    for words in ["A Fonso", "Until you revoke it", REMOVING] {
+    for words in ["A Fonso", REMOVING] {
         assert!(
             subtree_says(row, words),
             "the screen reader hears “{words}” with the row: {row}"
@@ -592,7 +588,7 @@ fn a_window_that_only_looks_sends_no_revoke() {
 }
 
 #[test]
-fn a_narrow_pane_puts_revoke_under_each_rows_words() {
+fn a_narrow_pane_keeps_revoke_beside_each_rows_words() {
     let mut rt = scene("secrets-fleet-copies-narrow", (980., 640.));
     wait(&mut rt, "the copy's Revoke is drawn", |rt| {
         rect_of(rt, UNCONFIRMED_REVOKE).is_some()
@@ -607,8 +603,8 @@ fn a_narrow_pane_puts_revoke_under_each_rows_words() {
     let state = text(&rt, "Not confirmed by Travel");
     let revoke = rect_of(&rt, UNCONFIRMED_REVOKE).unwrap();
     assert!(
-        revoke[1] >= state[1] + state[3] - 0.5,
-        "Revoke {revoke:?} stands under the copy's words {state:?}"
+        revoke[0] >= state[0] + state[2],
+        "Revoke {revoke:?} stands beside the copy's words {state:?}"
     );
     press(&mut rt, DEPLOY);
     wait(&mut rt, "the closed key's destination is drawn", |rt| {

@@ -185,6 +185,17 @@ impl Reading {
         Self::listed(self.inventory.clone())
     }
 
+    /// This list with the states of `before`, where both are of the same
+    /// processes: a list says nothing new about what macOS allows them.
+    #[must_use]
+    pub fn or_checked(self, before: &Self) -> Self {
+        if self.answers.is_none() && self.inventory == before.inventory {
+            before.clone()
+        } else {
+            self
+        }
+    }
+
     pub fn was_checked(&self) -> bool {
         self.answers.is_some()
     }
@@ -411,6 +422,15 @@ impl VerifiedRow {
             program: row.program,
             install: row.install_id.clone()?,
         })
+    }
+
+    /// Whether both rows are about one installed file. Mail and Messages, for
+    /// example, share a program, so what is wrong with it counts for both.
+    pub fn same_file(&self, other: &Self) -> bool {
+        self.module == other.module
+            && self.target == other.target
+            && self.program == other.program
+            && self.install == other.install
     }
 
     /// What the card beside System Settings is given for this row.

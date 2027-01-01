@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use alfonso_core::gate::Gate;
 use alfonso_core::sign_ins::rows::RowAction;
-use alfonso_core::sign_ins::state::{Effect, InventoryWatch, Read, WriteBody, WriteKind};
+use alfonso_core::sign_ins::state::{Effect, InventoryWatch, Read, WriteBody, WriteId, WriteKind};
 use alfonso_core::sign_ins::uses::{Listing, Section};
 use rune::{Key, KeyEvent, Runtime, TextEdit};
 use serde_json::{Value, json};
@@ -29,6 +29,7 @@ struct Recorded {
     overview: Value,
     /// Every write the place sent, with its body when it holds no secret.
     writes: Vec<(WriteKind, Option<Value>)>,
+    last_write: Option<WriteId>,
     /// The vault's reads the place asked for, and its watch of the list.
     reads: Vec<Read>,
     watch: Option<InventoryWatch>,
@@ -53,7 +54,8 @@ fn answer(request: &alfonso_core::wire::Request) -> Option<Result<Vec<u8>, CallE
 
 fn record(effect: Effect) {
     RECORDED.with_borrow_mut(|recorded| match effect {
-        Effect::Write { kind, body, .. } => {
+        Effect::Write { id, kind, body } => {
+            recorded.last_write = Some(id);
             let body = match body {
                 WriteBody::Plain((_, _, body)) => Some(serde_json::from_slice(&body).unwrap()),
                 WriteBody::Secret(_) | WriteBody::Key(_) => None,
@@ -474,6 +476,12 @@ fn a_new_key_started_from_one_listing_shows_its_steps_there_and_holds_the_other_
     wait(&mut rt, "one start was sent", |_| writes().len() == 1);
     assert_eq!(writes()[0].0, WriteKind::Start);
     assert_eq!(opened(&rt), Some(search()));
+    // The row stays as it was pressed until the vault has answered.
+    let id = RECORDED.with_borrow(|recorded| recorded.last_write.unwrap());
+    rt.update(move |s, tx| {
+        let session = br#"{"session":"one","mode":"key"}"#.to_vec();
+        route::apply(s, Arrival::Write(id, WriteKind::Start, Ok(session)), tx);
+    });
     wait(
         &mut rt,
         "the replacement says where the new key goes",

@@ -176,7 +176,7 @@ fn a_row_shows_only_counts_that_are_known() {
     assert_eq!(row.sub, "Come with its chats");
     assert_eq!(
         row.spoken,
-        "Its memories and notes, billing-api, picked. Come with its chats"
+        "Memories and notes, billing-api, picked. Come with its chats"
     );
 
     // An old store that isn't there, or can't be read, brings nothing.
@@ -728,6 +728,7 @@ fn shown(run: &Run, counts: bool) -> run::View {
             seen: &BTreeMap::new(),
             installable: &|_| false,
             counts,
+            model_name: &|_, model| model.model.clone(),
         },
     )
 }

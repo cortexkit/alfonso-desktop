@@ -53,11 +53,25 @@ fn reads(rt: &Runtime<App>) -> Vec<Call> {
     rt.state.data.settings_browser.calls.clone().unwrap()
 }
 
+fn checked_when(rt: &Runtime<App>, pane: u64) -> String {
+    let key = browser::checked_key(pane);
+    rt.elements()
+        .into_iter()
+        .find(|e| !e.exiting && e.key.as_deref() == Some(&key))
+        .and_then(|e| e.text)
+        .expect("the result says when it was checked")
+}
+
 /// Answers the latest read with `bytes`, or with no answer.
 fn answer(rt: &mut Runtime<App>, bytes: Result<&'static [u8], &'static str>) {
+    deliver(rt, bytes);
+    settle(rt, 3);
+}
+
+fn deliver(rt: &mut Runtime<App>, bytes: Result<&'static [u8], &'static str>) {
     let call = *reads(rt).last().expect("a read");
     rt.update(move |s, _| reads::answer(&mut s.data, call, bytes));
-    settle(rt, 3);
+    rt.frame(0.);
 }
 
 #[track_caller]
@@ -67,6 +81,27 @@ fn read_count(rt: &mut Runtime<App>, count: usize) {
         "expected {count} reads, saw {}",
         reads(rt).len()
     );
+}
+
+pub(super) fn observe_check_again() -> crate::test_support::waiting::Observation {
+    let mut rt = browser_page("automatic");
+    let check = browser::check_key(pane_id(&rt.state));
+    read_count(&mut rt, 1);
+    answer(&mut rt, Ok(reply!("not_installed")));
+    rt.update(|_, tx| crate::ui::focus(tx, check.clone()));
+    settle(&mut rt, 2);
+    let observed = crate::test_support::waiting::observe(
+        &mut rt,
+        &check,
+        |rt| reads(rt).len() == 2,
+        |rt| {
+            let call = reads(rt)[1];
+            rt.update(|s, _| reads::answer(&mut s.data, call, Ok(reply!("not_installed"))));
+        },
+        |rt| text_of(rt, &check).as_deref() == Some(rules::CHECK_AGAIN),
+    );
+    assert_eq!(reads(&rt).len(), 2);
+    observed
 }
 
 /// Opening the page reads once, and nothing shows until the read answers;
@@ -113,9 +148,9 @@ fn the_page_reads_once_when_shown_and_says_what_each_answer_means() {
     }
 }
 
-/// Check again sends one read per press. While it is out the button says
-/// Checking… and a second press sends nothing; once answered it reads
-/// again on the next press.
+/// A quick check only dims the button. A longer one changes its words after
+/// half a second and keeps them long enough to read when the answer is the
+/// same. Neither kind takes another press while the button is dimmed.
 #[test]
 fn check_again_sends_one_read_per_press() {
     let mut rt = browser_page("automatic");
@@ -123,8 +158,23 @@ fn check_again_sends_one_read_per_press() {
     read_count(&mut rt, 1);
     answer(&mut rt, Ok(reply!("not_installed")));
     let check = browser::check_key(pane);
-    click_on(&mut rt, &check);
+    let press = |rt: &mut Runtime<App>| {
+        let rect = rect_of(rt, &check).unwrap();
+        click(rt, rect);
+    };
+    press(&mut rt);
     read_count(&mut rt, 2);
+    assert_eq!(text_of(&rt, &check).as_deref(), Some(rules::CHECK_AGAIN));
+    deliver(&mut rt, Ok(reply!("not_installed")));
+    rt.frame(0.39);
+    crate::screen_tests::physical_return(&mut rt);
+    assert_eq!(reads(&rt).len(), 2);
+    rt.frame(0.02);
+    press(&mut rt);
+    read_count(&mut rt, 3);
+    rt.frame(0.49);
+    assert_eq!(text_of(&rt, &check).as_deref(), Some(rules::CHECK_AGAIN));
+    rt.frame(0.02);
     assert!(eventually(&mut rt, |rt| text_of(rt, &check).as_deref()
         == Some(rules::CHECKING)));
     // The line keeps saying what the last answer said while it reads.
@@ -132,22 +182,24 @@ fn check_again_sends_one_read_per_press() {
         text_of(&rt, &browser::line_key(pane)).as_deref(),
         Some(rules::MISSING)
     );
-    click_on(&mut rt, &check);
-    settle(&mut rt, 6);
-    assert_eq!(reads(&rt).len(), 2);
-    answer(&mut rt, Ok(reply!("not_installed")));
+    crate::screen_tests::physical_return(&mut rt);
+    assert_eq!(reads(&rt).len(), 3);
+    deliver(&mut rt, Ok(reply!("not_installed")));
+    rt.frame(0.39);
+    assert_eq!(text_of(&rt, &check).as_deref(), Some(rules::CHECKING));
+    rt.frame(0.02);
     assert!(eventually(&mut rt, |rt| text_of(rt, &check).as_deref()
         == Some(rules::CHECK_AGAIN)));
-    click_on(&mut rt, &check);
-    read_count(&mut rt, 3);
-    settle(&mut rt, 6);
-    assert_eq!(reads(&rt).len(), 3);
+    press(&mut rt);
+    read_count(&mut rt, 4);
+    rt.frame(0.51);
+    deliver(&mut rt, Ok(reply!("detected")));
+    assert!(shows(&rt, rules::FOUND));
+    assert!(rect_of(&rt, &check).is_none());
 }
 
-/// A read that gets no answer replaces the one before it: the page never
-/// shows an earlier answer as current. Check again after it reads afresh.
 #[test]
-fn a_failed_read_never_shows_the_last_good_answer() {
+fn a_failed_recheck_keeps_the_dated_answer_and_says_why_it_could_not_check() {
     let mut rt = browser_page("automatic");
     let pane = pane_id(&rt.state);
     let line = browser::line_key(pane);
@@ -155,40 +207,54 @@ fn a_failed_read_never_shows_the_last_good_answer() {
     answer(&mut rt, Ok(reply!("not_installed")));
     assert!(eventually(&mut rt, |rt| text_of(rt, &line).as_deref()
         == Some(rules::MISSING)));
-    click_on(&mut rt, &browser::check_key(pane));
+    let check = browser::check_key(pane);
+    let checked = browser::checked_key(pane);
+    let before = checked_when(&rt, pane);
+    assert!(before.starts_with("· Checked "));
+    let geometry =
+        |rt: &Runtime<App>| [&line, &checked, &check].map(|key| rect_of(rt, key).unwrap());
+    let rects = geometry(&rt);
+    click_on(&mut rt, &check);
     read_count(&mut rt, 2);
+    rt.frame(0.25);
+    assert_eq!(geometry(&rt), rects);
     answer(&mut rt, Err("the module isn't running"));
-    assert!(eventually(&mut rt, |rt| text_of(rt, &line).as_deref()
-        == Some(rules::FAILED)));
-    assert!(!shows(&rt, rules::MISSING));
-    click_on(&mut rt, &browser::check_key(pane));
+    assert!(eventually(&mut rt, |rt| shows(rt, browser::CHECK_FAILED)));
+    assert_eq!(geometry(&rt), rects);
+    assert_eq!(text_of(&rt, &line).as_deref(), Some(rules::MISSING));
+    assert_eq!(checked_when(&rt, pane), before);
+    click_on(&mut rt, &check);
     read_count(&mut rt, 3);
+    assert!(shows(&rt, browser::CHECK_FAILED));
     answer(&mut rt, Ok(reply!("detected")));
     assert!(eventually(&mut rt, |rt| text_of(rt, &line).as_deref()
         == Some(rules::FOUND)));
-    assert!(!shows(&rt, rules::FAILED));
+    assert!(!shows(&rt, browser::CHECK_FAILED));
 }
 
-/// Leaving the page takes the answer with it; coming back reads again and
-/// shows nothing until that read answers. An answer to the earlier visit
-/// is dropped.
 #[test]
-fn coming_back_to_the_page_reads_again_and_drops_the_old_answer() {
+fn coming_back_shows_the_same_check_without_a_read_and_ignores_a_departed_request() {
     let mut rt = browser_page("automatic");
     let pane = pane_id(&rt.state);
     read_count(&mut rt, 1);
-    let first = reads(&rt)[0];
-    answer(&mut rt, Ok(reply!("detected")));
-    assert!(eventually(&mut rt, |rt| shows(rt, rules::FOUND)));
+    answer(&mut rt, Ok(reply!("not_installed")));
+    assert!(eventually(&mut rt, |rt| shows(rt, rules::MISSING)));
+    let old_stamp = checked_when(&rt, pane);
+    click_on(&mut rt, &browser::check_key(pane));
+    read_count(&mut rt, 2);
+    let left = reads(&rt)[1];
     rt.update(|s, tx| go(s, pane_id(s), Page::Appearance, tx));
     settle(&mut rt, 4);
     rt.update(|s, tx| go(s, pane_id(s), Page::Module(rules::MODULE.into()), tx));
-    read_count(&mut rt, 2);
+    rt.frame(0.);
+    assert!(shows(&rt, rules::MISSING));
+    assert_eq!(checked_when(&rt, pane), old_stamp);
+    assert_eq!(reads(&rt).len(), 2);
+    rt.update(move |s, _| reads::answer(&mut s.data, left, Ok(reply!("detected"))));
     settle(&mut rt, 4);
-    assert!(rect_of(&rt, &browser::line_key(pane)).is_none());
-    rt.update(move |s, _| reads::answer(&mut s.data, first, Ok(reply!("detected"))));
-    settle(&mut rt, 4);
-    assert!(rect_of(&rt, &browser::line_key(pane)).is_none());
+    assert!(shows(&rt, rules::MISSING));
+    assert_eq!(checked_when(&rt, pane), old_stamp);
+    assert_eq!(reads(&rt).len(), 2);
 }
 
 /// A window a script drives never reads.
@@ -281,6 +347,7 @@ fn the_keyboard_reaches_and_presses_check_again() {
         assert!(focused(&rt, &check), "{pressed:?}");
         push(&mut rt, pressed.clone());
         read_count(&mut rt, reads_after);
+        rt.frame(0.51);
         assert!(
             eventually(&mut rt, |rt| text_of(rt, &check).as_deref()
                 == Some(rules::CHECKING)),
@@ -289,6 +356,7 @@ fn the_keyboard_reaches_and_presses_check_again() {
         // While the read is out the link takes no press; the pointer test
         // above shows a second press sends nothing.
         answer(&mut rt, Ok(reply!("unverified")));
+        rt.frame(0.41);
         assert!(
             eventually(&mut rt, |rt| text_of(rt, &check).as_deref()
                 == Some(rules::CHECK_AGAIN)),

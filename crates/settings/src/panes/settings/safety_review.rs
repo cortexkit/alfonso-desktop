@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 
 use serde::Deserialize;
 
-use super::{Check, PlanView, SafetyLevel};
+use super::{Check, Entry, PlanView, SafetyLevel};
 use crate::wire::settings::digest;
 
 #[derive(Clone, Debug, Deserialize)]
@@ -25,10 +25,18 @@ pub struct ReviewField {
 }
 
 #[derive(Clone, Debug)]
+pub struct RefusedPart {
+    pub module_id: String,
+    pub display_name: Option<String>,
+    pub sentences: Vec<String>,
+}
+
+#[derive(Clone, Debug)]
 pub struct Review {
     pub(super) plans: Vec<PlanView>,
     pub changes: Vec<ReviewField>,
     pub written: Vec<ReviewField>,
+    pub refused: Vec<RefusedPart>,
     pub check: Check,
 }
 
@@ -37,20 +45,58 @@ impl Review {
     /// new values mean the service saves a setting without changing what it
     /// does; the service's descriptions are only for display.
     /// The service leaves out policy-fixed values before it makes these plans.
-    pub(super) fn new(level: SafetyLevel, plans: Vec<PlanView>) -> Option<Self> {
+    pub(super) fn new(
+        level: SafetyLevel,
+        entries: &[Entry],
+        mut plans: Vec<PlanView>,
+    ) -> Option<Self> {
         let mut changes = Vec::new();
         let mut written = Vec::new();
+        let mut refused: Vec<RefusedPart> = Vec::new();
         let mut digests = BTreeSet::new();
         let mut fields = BTreeSet::new();
         let mut looser = 0;
         let mut all_tighten = true;
         for plan in &plans {
-            if !plan.can_apply()
-                || plan.nothing_to_approve
+            if !digests.insert(&plan.digest) {
+                return None;
+            }
+            if !plan.can_apply() {
+                // A separate view can explain what's left out, but a view
+                // that both changes and refuses fields can't be applied.
+                if !plan.fields.is_empty() || !refused.is_empty() {
+                    return None;
+                }
+                for refusal in &plan.refusals {
+                    if let Some(part) = refused
+                        .iter_mut()
+                        .find(|p| p.module_id == refusal.module_id)
+                    {
+                        if !part.sentences.contains(&refusal.message) {
+                            part.sentences.push(refusal.message.clone());
+                        }
+                    } else {
+                        let display_name = entries
+                            .iter()
+                            .find(|entry| {
+                                entry.module_id == refusal.module_id
+                                    && !entry.display_name.trim().is_empty()
+                                    && entry.display_name != entry.module_id
+                            })
+                            .map(|entry| entry.display_name.clone());
+                        refused.push(RefusedPart {
+                            module_id: refusal.module_id.clone(),
+                            display_name,
+                            sentences: vec![refusal.message.clone()],
+                        });
+                    }
+                }
+                continue;
+            }
+            if plan.nothing_to_approve
                 || !plan.waiting_modules.is_empty()
                 || plan.fields.is_empty()
                 || digest(&plan.digest).is_err()
-                || !digests.insert(&plan.digest)
                 || plan
                     .raw
                     .pointer("/plan/changeset/apply_plan/level_plan")?
@@ -100,6 +146,7 @@ impl Review {
                 }
             }
         }
+        plans.retain(PlanView::can_apply);
         let check = if looser > 0 {
             Check::Asks(looser)
         } else if all_tighten && !plans.iter().any(PlanView::asks) {
@@ -111,6 +158,7 @@ impl Review {
             plans,
             changes,
             written,
+            refused,
             check,
         })
     }

@@ -24,7 +24,8 @@ use super::runner_of;
 use super::setup::Setup;
 
 /// Under the lines about chats that can't come, when no other chat is left.
-pub const REMEMBERED: &str = "What your agents remembered stays in Magic Context until then.";
+pub const REMEMBERED: &str =
+    "What your agents remembered stays in Legacy Magic Context until then.";
 pub const NOTHING_IMPORTED: &str = "Nothing was imported.";
 /// In the foot while the programs are looked at for the first time.
 pub const CHECKING: &str = "Checking…";

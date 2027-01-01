@@ -30,6 +30,15 @@ pub(super) fn body(s: &App, pane: u64) -> El {
         Ok(table) => fee_table(s, pane, table),
         Err(reason) => read_notice(s, pane, &reason),
     };
+    let plans = col()
+        .w_full()
+        .min_w(0.)
+        .gap(S12)
+        .children(
+            held.plan_refresh_failure()
+                .map(|reason| super::figure_note(reason, p.page_warning)),
+        )
+        .child(plans);
     let today = at(s).date_naive();
     let note = held.plan_range_note(today);
     let plans = if note.is_some() || held.can_show_newest(today) {
@@ -42,28 +51,14 @@ pub(super) fn body(s: &App, pane: u64) -> El {
         let action = action::button(p, words, Weight::Plain, Size::Compact, true)
             .on_press(move |s: &mut App, tx: &mut Tx| change_span(s, pane, newest, tx))
             .key(format!("analytics-{pane}-plan-span"));
-        if let Some(note) = note {
-            col()
-                .gap(S6)
-                .child(
-                    row()
-                        .w_full()
-                        .min_w(0.)
-                        .center_y()
-                        .gap(S8)
-                        .flex_wrap()
-                        .child(line(note, 11.5, REGULAR, p.ink_3).min_w(0.).shrink().wrap())
-                        .child(action),
-                )
-                .child(plans)
-        } else {
-            col().gap(S6).child(plans).child(row().child(action))
-        }
+        col().gap(S12).child(row().child(action)).child(plans)
     } else {
         plans
     };
+    let mut since = None;
     let quotas = match rules::quota_plots(held, s.sample(), &names, &s.data.machines(), s.zone()) {
         Ok(model) => {
+            since = model.since;
             let grid = format!("analytics-{pane}-quota-grid");
             // The grid measures the space inside the scroll view and gutter;
             // the pane's width is only an estimate before its first layout.
@@ -107,24 +102,25 @@ pub(super) fn body(s: &App, pane: u64) -> El {
                                 .map(|(i, chart)| quota_card(pane, i, chart, card_w, p)),
                         ),
                 )
-                .children(
-                    model
-                        .since
-                        .map(|words| line(words, 11.5, REGULAR, p.ink_3).wrap()),
-                )
         }
         Err(reason) => read_notice(s, pane, &reason),
     };
+    let notes = super::figure_notes(
+        rules::quota_computers(held, &s.data.machines())
+            .map(|note| super::computer_note(note, p))
+            .into_iter()
+            .chain(
+                note.into_iter()
+                    .chain(since)
+                    .map(|words| super::figure_note(words, p.ink_3)),
+            ),
+    );
     col()
         .w_full()
         .min_w(0.)
-        .gap(18.)
-        .child(plans)
-        .children(
-            rules::quota_computers(held, &s.data.machines())
-                .map(|line| overview::computers(line, p)),
-        )
-        .child(quotas)
+        .gap(S12)
+        .child(col().w_full().min_w(0.).gap(18.).child(plans).child(quotas))
+        .children(notes)
 }
 
 pub(super) fn change_span(s: &mut App, pane: u64, newest: bool, tx: &mut Tx) {

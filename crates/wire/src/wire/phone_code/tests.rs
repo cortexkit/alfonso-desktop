@@ -21,6 +21,56 @@ fn module(code: &str, message: &str, detail: Option<Value>) -> CallError {
     CallError::Module(body)
 }
 
+#[test]
+fn the_recorded_open_refusals_choose_their_own_remedies() {
+    let vectors = cases(fixture!("pairing-qr-open-refusals-v1-pretag/cases.json"));
+    assert_eq!(vectors.len(), 5);
+    for case in vectors {
+        let id = case["id"].as_str().unwrap();
+        let write = Write::Open(Purpose::Add);
+        assert_eq!(case["request"]["method"], write.op().name());
+        assert_eq!(case["request"]["params"], write.params());
+        let error =
+            CallError::Module(serde_json::from_value(case["outcome"]["error"].clone()).unwrap());
+        let expected = match id {
+            "not-in-account" => OpenRefusal::NotInAccount,
+            "device-list-missing" => OpenRefusal::DeviceListMissing,
+            "nobody-can-connect" => OpenRefusal::NobodyCanConnect,
+            "any-other-failure" => OpenRefusal::Failed(None),
+            "still-starting" => OpenRefusal::NotReady,
+            _ => panic!("a sample nobody reads: {id}"),
+        };
+        assert_eq!(
+            Refusal::of(&error, write.op()),
+            Refusal::Open(expected),
+            "{id}"
+        );
+    }
+}
+
+#[test]
+fn an_unrecognized_first_cause_never_repeats_a_write() {
+    let vectors = cases(fixture!("pairing-qr-open-refusals-v1-pretag/cases.json"));
+    let mut error = vectors[0]["outcome"]["error"].clone();
+    let causes = error["detail"]["causes"].as_array_mut().unwrap();
+    let mut first = causes[0].clone();
+    first["code"] = "a-new-cause".into();
+    causes.insert(0, first);
+    for code in ["fed_target_unavailable", "fed_not_ready"] {
+        error["code"] = code.into();
+        let refusal = Refusal::of(
+            &CallError::Module(serde_json::from_value(error.clone()).unwrap()),
+            Op::CallosumPhoneCodeOpen,
+        );
+        assert_eq!(
+            refusal,
+            Refusal::Open(OpenRefusal::Failed(
+                error["message"].as_str().map(str::to_owned),
+            ))
+        );
+    }
+}
+
 fn words() -> Write {
     Write::Confirm {
         window: 42,
@@ -63,9 +113,10 @@ async fn each_recorded_open_and_cancel_is_what_the_app_sends_and_reads() {
             })),
             "cancel-open" | "cancel-pending" => Ok(Reply::Cancelled),
             "cancel-already-ended" | "cancel-unknown-window" => Err(Refusal::Ended),
-            "unknown-group" | "cancel-unknown-field" | "cancel-non-direct-caller" => {
-                Err(Refusal::Refused)
-            }
+            "unknown-group" => Err(Refusal::Open(OpenRefusal::Failed(Some(
+                "unknown expose profile \"missing\"".into(),
+            )))),
+            "cancel-unknown-field" | "cancel-non-direct-caller" => Err(Refusal::Refused),
             other => panic!("a sample nobody reads: {other}"),
         };
         assert_eq!(answer(&write, recorded).await, expected, "{id}");

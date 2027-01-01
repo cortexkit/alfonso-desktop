@@ -55,8 +55,8 @@ pub use readiness::{Here, InstalledList, InstalledRow, PendingError, readiness};
 pub use refusal::{Code, Named, Refusal};
 pub use request::{
     Change, SOURCE_LENGTH, accepting_changelog, accepting_growth_text, accepting_shared_lists,
-    accepting_signed_picks, apply, compare, get, picked_grants, prepare, shared_lists_served,
-    signed_picks_served, source, status, with_grants,
+    accepting_signed_picks, accepting_template_text, apply, compare, get, picked_grants, prepare,
+    shared_lists_served, signed_picks_served, source, status, with_grants,
 };
 pub use source::{CHUNK_MAX, Chunk, ENCODED_CHUNK_MAX, SOURCE_REPLY_MAX};
 

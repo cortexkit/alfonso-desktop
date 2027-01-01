@@ -258,9 +258,14 @@ fn only_the_check_confirms_a_press() {
                 continue;
             }
             let source = std::fs::read_to_string(&path).unwrap();
-            // Tests written into the same file come last in it.
-            let source = source.split("\n#[cfg(test)]\nmod tests {").next().unwrap();
-            let source = source.split("\n#[cfg(test)]\n#[test]\n").next().unwrap();
+            // A module of tests in the same file comes last in it. A single
+            // test can stand anywhere, and the code below it still counts.
+            let code = source.split("\n#[cfg(test)]\nmod tests {").next().unwrap();
+            let mut parts = code.split("\n#[cfg(test)]\n#[test]\n");
+            let mut source = parts.next().unwrap().to_owned();
+            for part in parts {
+                source.push_str(part.split_once("\n}\n").map_or("", |(_, rest)| rest));
+            }
             if source.contains(".confirm_assistive(") {
                 let caller = path.strip_prefix(root).unwrap().display().to_string();
                 callers.push(caller.replace('\\', "/"));

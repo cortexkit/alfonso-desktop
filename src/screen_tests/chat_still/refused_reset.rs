@@ -9,7 +9,7 @@ const RESET: i64 = AT + 300_000;
 const SOON: &str = "Next account reset in under a minute.";
 const PAST: &str = "Next account reset was at";
 const KNOWN: &str =
-    include_str!("../../../fixtures/chat-list-pool-reset-v1/first_known_reset.json");
+    include_str!("../../../fixtures/chat-list-pool-reset-v2/first_known_reset.json");
 
 pub(super) fn opened(page: &Value) -> Played {
     let answer: Answer = serde_json::from_value(page.clone()).unwrap();
@@ -137,16 +137,16 @@ fn refused_reset_comes_from_the_message_and_not_the_next_retry() {
         (KNOWN, true),
         (
             include_str!(
-                "../../../fixtures/chat-list-pool-reset-v1/multiple_accounts_no_time.json"
+                "../../../fixtures/chat-list-pool-reset-v2/multiple_accounts_no_time.json"
             ),
             false,
         ),
         (
-            include_str!("../../../fixtures/chat-list-pool-reset-v1/one_account_no_time.json"),
+            include_str!("../../../fixtures/chat-list-pool-reset-v2/one_account_no_time.json"),
             false,
         ),
         (
-            include_str!("../../../fixtures/chat-list-pool-reset-v1/no_snapshot.json"),
+            include_str!("../../../fixtures/chat-list-pool-reset-v2/no_snapshot.json"),
             false,
         ),
     ] {

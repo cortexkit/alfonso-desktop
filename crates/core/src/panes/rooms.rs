@@ -2,6 +2,7 @@
 
 use crate::clock::Zone;
 use std::collections::HashMap;
+use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 
 use crate::gate::Operation;
 use crate::model::{Agent, Model, last_activity};
@@ -21,6 +22,8 @@ pub const NEW_ROOM: &str = "New room";
 pub const NEW_ROOM_HINT: &str = "New room (n)";
 /// The command list's row that opens the new room dialog.
 pub const NEW_ROOM_COMMAND: &str = "New room…";
+/// Words shared by the search field and its keyboard shortcut.
+pub const SEARCH_ROOMS: &str = "Search rooms";
 /// The screen-reader label for the button that opens the invitation dialog.
 pub const INVITE_LABEL: &str = "Add a Fonso to this room";
 /// The visible words for that button.
@@ -59,6 +62,44 @@ fn sections(rooms: &Rooms) -> [(&'static str, Vec<&Room>); 3] {
         ("Meetings", meetings),
         ("Ended", over),
     ]
+}
+
+fn search_text(text: &str) -> String {
+    text.trim()
+        .trim_start_matches('#')
+        .nfd()
+        .filter(|ch| !is_combining_mark(*ch))
+        .collect()
+}
+
+/// Whitespace and a leading channel sign don't narrow the list.
+pub fn searching(query: &str) -> bool {
+    !search_text(query).trim().is_empty()
+}
+
+fn matched_sections<'a>(rooms: &'a Rooms, query: &str) -> [(&'static str, Vec<&'a Room>); 3] {
+    let query = search_text(query);
+    let mut groups = sections(rooms);
+    if query.trim().is_empty() {
+        return groups;
+    }
+    for (_, rooms) in &mut groups {
+        let names: Vec<_> = rooms.iter().map(|room| search_text(&room.title)).collect();
+        let mut hits = vec![true; names.len()];
+        for word in query.split_whitespace() {
+            let mut matching = vec![false; names.len()];
+            for index in crate::picker::matches(&names, word) {
+                matching[index] = true;
+            }
+            for (hit, matched) in hits.iter_mut().zip(matching) {
+                *hit &= matched;
+            }
+        }
+        // The picker ranks matches, but rooms keep their order by activity.
+        let mut hits = hits.into_iter();
+        rooms.retain(|_| hits.next().unwrap_or(false));
+    }
+    groups
 }
 
 /// The sequence of the newest event this computer showed in each room.
@@ -100,9 +141,14 @@ impl SeenRooms {
 
 /// The rooms in card order, including ended rooms only when their section is open.
 pub fn ordered(rooms: &Rooms, show_ended: bool) -> Vec<&Room> {
-    let [(_, mut channels), (_, meetings), (_, over)] = sections(rooms);
+    ordered_matches(rooms, show_ended, "")
+}
+
+/// The cards that the query leaves visible, in the same order as the list.
+pub fn ordered_matches<'a>(rooms: &'a Rooms, show_ended: bool, query: &str) -> Vec<&'a Room> {
+    let [(_, mut channels), (_, meetings), (_, over)] = matched_sections(rooms, query);
     channels.extend(meetings);
-    if show_ended {
+    if show_ended || searching(query) {
         channels.extend(over);
     }
     channels
@@ -129,6 +175,20 @@ pub fn step_room<'a>(
     step_index(list.len(), current, by).map(|at| list[at])
 }
 
+/// A keyboard step from a result, without changing the open room. No cursor
+/// means Down starts at the top and Up starts at the bottom.
+pub fn step_match<'a>(
+    rooms: &'a Rooms,
+    show_ended: bool,
+    query: &str,
+    cursor: Option<&str>,
+    by: isize,
+) -> Option<&'a Room> {
+    let list = ordered_matches(rooms, show_ended, query);
+    let current = cursor.and_then(|id| list.iter().position(|room| room.id == id));
+    step_index(list.len(), current, by).map(|at| list[at])
+}
+
 fn step_index(count: usize, current: Option<usize>, by: isize) -> Option<usize> {
     let last = count.checked_sub(1)? as isize;
     Some(match (by, current) {
@@ -147,6 +207,8 @@ pub enum ListKey {
     New,
     /// Open or fold the ended rooms section.
     ToggleEnded,
+    /// Move the keyboard to the search field, if shown.
+    Search,
 }
 
 /// Resolves the Rooms list's letter shortcuts.
@@ -154,6 +216,7 @@ pub fn list_key(key: &str) -> Option<ListKey> {
     match key {
         "n" => Some(ListKey::New),
         "e" => Some(ListKey::ToggleEnded),
+        "/" => Some(ListKey::Search),
         _ => None,
     }
 }
@@ -188,6 +251,8 @@ pub enum List {
     Notice(String),
     /// A short strip showing the number of live rooms and rooms with new activity.
     Strip(String),
+    /// A search that found no rooms by that name.
+    NoMatch(String),
     /// The full card list, or the empty sentence after a successful read.
     Cards {
         /// Only nonempty sections, in the order the person sees them.
@@ -206,6 +271,7 @@ pub struct Section {
 }
 
 /// What the ended section's switch shows and says in its current state.
+#[derive(Hash)]
 pub struct EndedSwitch {
     /// The ended rooms are listed under the heading now.
     pub expanded: bool,
@@ -214,6 +280,7 @@ pub struct EndedSwitch {
 }
 
 /// What a room card draws and which room a press picks.
+#[derive(Clone, Hash)]
 pub struct Card {
     /// The room's id, which is also the stable basis of its badge colour.
     pub id: String,
@@ -231,6 +298,7 @@ pub struct Card {
 }
 
 /// The mark drawn alongside a room's detail line when it has unseen activity.
+#[derive(Clone, Hash)]
 pub enum UnreadMark {
     /// The desktop knows that something changed, but has no count to show.
     Dot,
@@ -269,11 +337,24 @@ pub fn list(
     now: i64,
     zone: Zone,
 ) -> List {
+    list_matching(rooms, seen, held, (show_ended, ""), [w, h], now, zone)
+}
+
+/// Decides what the room list shows with a search in progress.
+pub fn list_matching(
+    rooms: &Rooms,
+    seen: &SeenRooms,
+    held: Option<&str>,
+    (show_ended, query): (bool, &str),
+    [w, h]: [f32; 2],
+    now: i64,
+    zone: Zone,
+) -> List {
     if !rooms.read {
         return List::Notice(rooms.failed.as_deref().unwrap_or(READING).to_owned());
     }
-    let sections = sections(rooms);
     if h < STRIP_BELOW {
+        let sections = sections(rooms);
         let live = sections[0].1.len() + sections[1].1.len();
         let fresh = sections
             .iter()
@@ -286,15 +367,16 @@ pub fn list(
         }
         return List::Strip(summary);
     }
+    let searching = searching(query);
     let selected = picked(rooms, held).map(|room| room.id.as_str());
-    let sections: Vec<_> = sections
+    let sections: Vec<_> = matched_sections(rooms, query)
         .into_iter()
         .enumerate()
         .filter_map(|(i, (title, rooms))| {
             if rooms.is_empty() {
                 return None;
             }
-            let toggle = (i == 2).then_some(EndedSwitch {
+            let toggle = (i == 2 && !searching).then_some(EndedSwitch {
                 expanded: show_ended,
                 label: if show_ended {
                     "Hide ended rooms"
@@ -316,6 +398,9 @@ pub fn list(
             })
         })
         .collect();
+    if searching && sections.is_empty() {
+        return List::NoMatch(format!("No rooms match “{}”.", query.trim()));
+    }
     List::Cards {
         empty: sections.is_empty().then(no_rooms),
         sections,

@@ -99,6 +99,8 @@ pub(crate) struct Held {
     /// Delay a recorded reply until another dialog covers the removal review.
     #[cfg(test)]
     pub delayed_removals: Option<Vec<Event>>,
+    #[cfg(test)]
+    pub delayed_refresh: Option<Vec<Event>>,
 }
 
 pub(crate) enum Event {
@@ -317,6 +319,12 @@ pub(crate) fn read(s: &mut App, read: Read) {
         let held = Shown::quiet(&mut s.data.projects);
         if matches!(reply, Event::RemovalPreview(..))
             && let Some(delayed) = &mut held.delayed_removals
+        {
+            delayed.push(reply);
+            return;
+        }
+        if matches!(reply, Event::List(ListRead::Refresh, _))
+            && let Some(delayed) = &mut held.delayed_refresh
         {
             delayed.push(reply);
             return;

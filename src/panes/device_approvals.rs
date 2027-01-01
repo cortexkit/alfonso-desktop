@@ -35,6 +35,14 @@ pub(crate) fn own_request(s: &App) -> Option<OwnRequest> {
 #[derive(Default)]
 pub struct State {
     cursor: HashMap<u64, Option<usize>>,
+    check: Option<CheckFeedback>,
+}
+
+const CHECK_WAKE: rune::WakeKey = rune::WakeKey::new(0x4445_5649_4345_4348);
+
+struct CheckFeedback {
+    wait: action::Waiting,
+    was_stale: bool,
 }
 
 /// Draws the account's pending requests, not of any one Alfonso.
@@ -117,32 +125,49 @@ pub fn pane(s: &InWindow, pane: u64) -> Option<Drawn> {
     })
 }
 
-fn card(
-    s: &crate::state::App,
-    item: CardView,
-    target: Option<&Card>,
-    pane: u64,
-    p: &Palette,
-) -> El {
+fn card(s: &InWindow, item: CardView, target: Option<&Card>, pane: u64, p: &Palette) -> El {
     let index = item.index;
     let own = item.own;
+    let sending = matches!(&item.actions, Actions::Sending(_));
     let actions = match item.actions {
-        Actions::Sending(line) => note(line, p),
-        Actions::CheckAgain { reason, label } => col()
-            .gap(S6)
-            .child(words(reason, 12., REGULAR, p.page_warning).wrap_anywhere())
-            .child(
-                row().child(
-                    button(format!("device-check-{pane}-{index}"), label, false, p)
-                        .label(spoken::about(
-                            label,
-                            &item.name,
-                            sentences::Language::English,
-                        ))
-                        .on_press(check_again),
-                ),
-            ),
-        Actions::Decide(controls) => {
+        Actions::CheckAgain { reason, label } => {
+            let key = format!("device-check-{pane}-{index}");
+            let check = s.window().panes.device_approvals.check.as_ref();
+            let title = check.map_or(label, |check| check.wait.words(label, "Checking…"));
+            let control = if check.is_some() || s.data.device_approvals.checking_again() {
+                action::waiting_face(
+                    p,
+                    label,
+                    title,
+                    Weight::Plain,
+                    Size::Compact,
+                    crate::ui::scale::ACTION_MAX_WIDTH,
+                )
+                .0
+            } else {
+                button(key.clone(), label, false, p)
+                    .focusable(true)
+                    .keyboard_focus_only()
+                    .press_on_return()
+                    .on_press(check_again)
+            };
+            col()
+                .gap(S6)
+                .child(words(reason, 12., REGULAR, p.page_warning).wrap_anywhere())
+                .child(
+                    row().child(
+                        control
+                            .key(key)
+                            .label(spoken::about(
+                                title,
+                                &item.name,
+                                sentences::Language::English,
+                            ))
+                            .preserve_focus_on_press(true),
+                    ),
+                )
+        }
+        Actions::Decide(controls) | Actions::Sending(controls) => {
             row()
                 .w_full()
                 .min_w(0.)
@@ -156,23 +181,25 @@ fn card(
                     let target = target.cloned();
                     let key = format!("device-{suffix}-{pane}-{index}");
                     let control_key = key.clone();
-                    button(key, control.label, primary, p)
-                        .label(spoken::about(
-                            control.label,
-                            &item.name,
-                            sentences::Language::English,
-                        ))
-                        .on_press(move |s: &mut App, tx: &mut Tx| {
-                            let Some(card) = &target else {
-                                return;
-                            };
-                            if own && primary {
-                                approve_own(s, card, &control_key, tx);
-                            } else {
-                                tx.instant();
-                                dialog::open(s, By::Press(tx), card.clone(), control.decision);
-                            }
-                        })
+                    let button = button(key, control.label, primary, p).label(spoken::about(
+                        control.label,
+                        &item.name,
+                        sentences::Language::English,
+                    ));
+                    if sending {
+                        return action::dim_waiting(button);
+                    }
+                    button.on_press(move |s: &mut App, tx: &mut Tx| {
+                        let Some(card) = &target else {
+                            return;
+                        };
+                        if own && primary {
+                            approve_own(s, card, &control_key, tx);
+                        } else {
+                            tx.instant();
+                            dialog::open(s, By::Press(tx), card.clone(), control.decision);
+                        }
+                    })
                 }))
         }
     };
@@ -313,11 +340,64 @@ pub(super) fn button_face(label: &str, primary: bool, p: &Palette) -> El {
     }
 }
 
-fn check_again(s: &mut App) {
+fn check_again(s: &mut App, tx: &mut Tx) {
+    if s.data.device_approvals.checking_again()
+        || s.windows
+            .get(tx.window_key())
+            .panes
+            .device_approvals
+            .check
+            .is_some()
+    {
+        return;
+    }
+    let now = crate::gate::now(s);
+    let wait = action::Waiting::start(now);
+    let was_stale = s.data.device_approvals.failed.is_some();
+    s.windows
+        .get_mut(tx.window_key())
+        .panes
+        .device_approvals
+        .check = Some(CheckFeedback { wait, was_stale });
+    wait.wake(now, CHECK_WAKE, tx);
     let held = &mut s.data.device_approvals;
     held.want_recheck();
     held.ask_now();
     s.wake_for_poll();
+}
+
+pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
+    let changed = dialog::poll(s, tx);
+    let now = crate::gate::now(s);
+    let Some(check) = &s.windows.get(tx.window_key()).panes.device_approvals.check else {
+        action::Waiting::Ready.wake(now, CHECK_WAKE, tx);
+        return changed;
+    };
+    let old = check.wait;
+    let next = if s.data.device_approvals.checking_again()
+        || matches!(old, action::Waiting::Finishing { .. })
+    {
+        old.advance(now)
+    } else {
+        let failed = s.data.device_approvals.failed.is_some();
+        old.answered(now, failed && check.was_stale, failed)
+    };
+    next.wake(now, CHECK_WAKE, tx);
+    if next == old {
+        return changed;
+    }
+    let check = &mut s
+        .windows
+        .get_mut(tx.window_key())
+        .panes
+        .device_approvals
+        .check;
+    if next.busy() {
+        check.as_mut().unwrap().wait = next;
+    } else {
+        *check = None;
+    }
+    true
 }
 
 /// Handles a key while Device approvals holds the keyboard.
@@ -354,7 +434,7 @@ pub fn key(s: &mut App, pane: u64, ev: &KeyEvent, tx: &mut Tx) -> bool {
             true
         }
         Some(Shortcut::CheckAgain) => {
-            check_again(s);
+            check_again(s, tx);
             true
         }
         None => false,

@@ -48,6 +48,7 @@ pub(super) struct Page {
     add: Option<form::Form>,
     edit: Option<edit::Form>,
     question: Option<Question>,
+    delete_face: Option<detail::DeleteFace>,
     notice: Option<String>,
     /// The secret whose change to being kept on this computer alone the
     /// vault refused, and the sentence under its row.
@@ -106,12 +107,18 @@ enum Question {
 /// it at once when the person comes back, and is read again then.
 pub(super) fn leave(s: &mut App) {
     let page = &Shown::peek(&s.panes.sign_ins).secrets;
-    if page.driver.shown || page.fills_in() || page.question.is_some() || page.notice.is_some() {
+    if page.driver.shown
+        || page.fills_in()
+        || page.question.is_some()
+        || page.notice.is_some()
+        || page.delete_face.is_some()
+    {
         let page = &mut s.panes.sign_ins.secrets;
         page.driver.leave();
         page.add = None;
         page.edit = None;
         page.question = None;
+        page.delete_face = None;
         page.busy = false;
         page.book.leave();
         page.notice = None;

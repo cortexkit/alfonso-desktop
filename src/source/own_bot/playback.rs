@@ -20,10 +20,18 @@ pub(crate) fn starts(s: &App) -> &[(String, Vec<String>)] {
 }
 
 pub(crate) fn output(s: &mut App, agent: &str, value: &Value) {
+    output_for(s, agent, run_number(s, agent), value);
+}
+
+pub(crate) fn run_number(s: &App, agent: &str) -> u64 {
+    s.own_bot.runs[agent].number
+}
+
+pub(crate) fn output_for(s: &mut App, agent: &str, number: u64, value: &Value) {
     let Line::Event(event) = bot_setup::line(&serde_json::to_vec(value).unwrap()) else {
         panic!("the stand-in output did not decode");
     };
-    send(s, agent, Change::Event(event));
+    send_at(s, agent, number, Change::Event(event));
 }
 
 pub(crate) fn finish(s: &mut App, agent: &str, terminal: &Value) {
@@ -61,7 +69,10 @@ pub(crate) fn reply(s: &mut App, agent: &str, value: Value) {
 }
 
 fn send(s: &mut App, agent: &str, change: Change) {
-    let number = s.own_bot.runs[agent].number;
+    send_at(s, agent, run_number(s, agent), change);
+}
+
+fn send_at(s: &mut App, agent: &str, number: u64, change: Change) {
     s.own_bot
         .send
         .send(Arrived {

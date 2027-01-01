@@ -5,7 +5,9 @@
 //! `source::settings_safety`.
 
 use alfonso_core::model::ago_phrase;
-use alfonso_core::panes::settings::safety::{self as rules, Read, ReviewField, Safety};
+use alfonso_core::panes::settings::safety::{
+    self as rules, Read, RefusedPart, ReviewField, Safety,
+};
 use alfonso_core::wire::settings::safety::{Direction, Entry, Levels, SafetyLevel};
 use rune::{Color, El, col, el, row, text};
 
@@ -156,6 +158,16 @@ pub(super) fn page(s: &InWindow, _pane: u64) -> El {
                     same_line(p, &field.title)
                 }));
             }
+        }
+        if !review.refused.is_empty() {
+            if !review.has_writes() {
+                column = column.child(
+                    col()
+                        .pt(S24)
+                        .child(note(&rules::nothing_can_change(picked), p)),
+                );
+            }
+            column = column.child(refused_group(s, &review.refused));
         }
     }
     let never_open = page.never_open;
@@ -374,6 +386,28 @@ fn review_groups(
         module_card(s, &first.module_id, &name, n, group.into_iter().map(&draw))
     });
     col().w_full().min_w(0.).gap(S12).children(cards)
+}
+
+fn refused_group(s: &App, parts: &[RefusedPart]) -> El {
+    let p = &s.palette;
+    let cards = parts.iter().map(|part| {
+        let name = rules::refused_part_name(&s.data.settings, &s.data.module_names, part);
+        let sentences = col()
+            .w_full()
+            .min_w(0.)
+            .px(S16)
+            .py(S10)
+            .gap(S4)
+            .children(part.sentences.iter().map(|words| caption(words, p)));
+        module_card(s, &part.module_id, &name, 1, std::iter::once(sentences))
+    });
+    col()
+        .w_full()
+        .min_w(0.)
+        .role("group")
+        .label(rules::STAYS_SPOKEN)
+        .child(section(rules::STAYS_AS_IT_IS, p))
+        .child(col().w_full().min_w(0.).gap(S12).children(cards))
 }
 
 fn module_card(s: &App, module: &str, name: &str, n: usize, rows: impl Iterator<Item = El>) -> El {

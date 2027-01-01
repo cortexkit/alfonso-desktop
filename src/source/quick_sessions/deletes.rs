@@ -1,10 +1,10 @@
 //! Deleting a quick session, from the sheet that asks to what each window
 //! does once the session is gone.
 //!
-//! A sheet belongs to the visit it was opened in ([`Asked`]), as a message
-//! and a hold on Stop do. Once the window shows something else, or takes the
-//! visit's panes from another part of its page, the sheet closes and its
-//! button deletes nothing, though the window come back to the session.
+//! A sheet opened from the chat belongs to that visit and its panes. A sheet
+//! opened from the list instead belongs to the listed row on the computer's
+//! current connection. When either attachment is lost, the sheet closes and
+//! its button deletes nothing ([`Asked`]).
 //!
 //! A delete is reviewed when its sheet shows ([`standing`]): core names the
 //! very row on the very link it would go over, and the sheet's button acts
@@ -56,26 +56,86 @@ use super::area::{self, visit::At};
 use super::chats::{Outcome, ShownChat};
 use super::{App, Host, Shown, Which, proof};
 use crate::dialog::Dialog;
-use crate::source::reach::QuickReached;
+use crate::rail::{quick_delete, sessions};
+use crate::source::reach::{QuickReached, reach_quick_chat};
 use crate::state::WindowId;
 
 /// The input gate's name for the sheet's deleting button, and its key.
 pub(crate) const CONFIRM: &str = "quick-delete-confirm";
 
-/// The session a window's actions menu or delete sheet is about, and the
-/// visit and panes it was opened from.
+/// The session a delete sheet is about, and where the person asked for it.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Asked {
     pub(crate) shown: ShownChat,
-    pub(crate) at: At,
+    from: From,
+}
+
+#[derive(Clone)]
+enum From {
+    Visit(At),
+    List(QuickReached),
+}
+
+impl std::fmt::Debug for From {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Visit(at) => f.debug_tuple("Visit").field(at).finish(),
+            Self::List(route) => f.debug_tuple("List").field(&route.model_scope()).finish(),
+        }
+    }
+}
+
+impl PartialEq for From {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Visit(a), Self::Visit(b)) => a == b,
+            (Self::List(a), Self::List(b)) => a.same_route(b),
+            _ => false,
+        }
+    }
 }
 
 impl Asked {
-    /// Whether window `which` still shows the visit this was asked in, with
-    /// its panes from the same part of the page.
+    pub(crate) fn visit(shown: ShownChat, at: At) -> Self {
+        Self {
+            shown,
+            from: From::Visit(at),
+        }
+    }
+
+    pub(crate) fn visit_at(&self) -> Option<At> {
+        match self.from {
+            From::Visit(at) => Some(at),
+            From::List(_) => None,
+        }
+    }
+
+    /// Where this row can be deleted, remember its current route so a sheet
+    /// can't move to a new connection while it is open.
+    pub(crate) fn listed(s: &App, row: &RowKey) -> Option<Self> {
+        let shown = shown(s, row)?;
+        let route = proof::route(s, &shown)?;
+        Some(Self {
+            shown,
+            from: From::List(route),
+        })
+    }
+
+    /// Whether the sheet still belongs to the place it was opened from.
     pub(crate) fn stands(&self, s: &App, which: impl Which) -> bool {
-        area::visit(s, which)
-            .is_some_and(|visit| visit.shown == self.shown && visit.at().same_source(self.at))
+        match &self.from {
+            From::Visit(at) => area::visit(s, which)
+                .is_some_and(|visit| visit.shown == self.shown && visit.at().same_source(*at)),
+            From::List(route) => {
+                proof::named(&s.data.quick_sessions.engine, &self.shown)
+                    && reach_quick_chat(s, &self.shown.chat)
+                        .is_some_and(|now| now.same_route(route))
+            }
+        }
+    }
+
+    pub(crate) fn is_list_request(&self) -> bool {
+        matches!(&self.from, From::List(_))
     }
 }
 
@@ -119,6 +179,7 @@ pub(super) type BoxState = (u64, Option<Outcome>);
 struct Pressed {
     window: u64,
     chat: QuickChatKey,
+    from_list: bool,
     /// The window's box over the chat when it pressed. The person saw those
     /// words as they deleted the session, so they go with it; words written
     /// since are kept.
@@ -155,6 +216,8 @@ pub(crate) struct Deletes {
     closed: BTreeSet<u64>,
     /// Windows whose sheet changed, to draw again in their own frame.
     redraw: BTreeSet<u64>,
+    /// Where the keyboard can go when a list sheet's row is removed.
+    rail_focus: HashMap<u64, (RowKey, Option<RowKey>)>,
     /// The keys a test's requests go out under, in order, in place of fresh
     /// ones, so what goes out can be compared with a recording.
     #[cfg(test)]
@@ -177,6 +240,7 @@ impl Deletes {
             .retain(|leaving| leaving.pressed.window != window);
         self.redraw.remove(&window);
         self.closed.remove(&window);
+        self.rail_focus.remove(&window);
     }
 }
 
@@ -195,6 +259,40 @@ pub(crate) fn operation(row: &RowKey) -> Operation {
 /// reached for quick-session interactions.
 pub(crate) fn offered(s: &App, which: impl Which, shown: &ShownChat) -> bool {
     area::visit(s, which).is_some_and(|visit| &visit.shown == shown) && proof::proved(s, shown)
+}
+
+fn shown(s: &App, key: &RowKey) -> Option<ShownChat> {
+    let row = s.data.quick_sessions.engine.row(key)?;
+    Some(ShownChat {
+        row: key.clone(),
+        chat: QuickChatKey::of_row(row),
+    })
+}
+
+pub(crate) fn last_used(s: &App, key: &RowKey) -> Option<String> {
+    let row = s.data.quick_sessions.engine.row(key)?;
+    let at =
+        i64::try_from(row.last_activity_at_ms.unwrap_or(row.created_at_ms)).unwrap_or(i64::MAX);
+    Some(alfonso_core::model::written_at(at, s.model.now, s.zone()))
+}
+
+/// Why the list can show Delete but can't open its confirmation now.
+pub(crate) fn blocked(s: &App, row: &RowKey) -> Option<&'static str> {
+    let Some(shown) = shown(s, row) else {
+        return Some("Alfonso can’t confirm this session right now.");
+    };
+    if reach_quick_chat(s, &shown.chat).is_none() {
+        Some("This session’s computer can’t be reached.")
+    } else if matches!(
+        s.data.quick_sessions.engine.delete_state(row),
+        Some(DeleteState::Sending | DeleteState::Continues)
+    ) {
+        Some("This session is already being deleted.")
+    } else if !proof::listed(&s.data.quick_sessions.engine, &shown) {
+        Some("Alfonso can’t confirm this session right now.")
+    } else {
+        None
+    }
 }
 
 /// Where the delete of the session `shown` names stands, with the review a
@@ -253,10 +351,18 @@ pub(crate) fn standing(s: &mut App, shown: &ShownChat) -> (Stage, Option<u64>) {
 
 /// A press on the deleting button of the sheet open in the window `tx` runs
 /// in, opened for `asked` and drawn for review `review`. Taken only while the
-/// window still shows that visit and the row was proved ever since the
-/// review. It passes the input gate once and hands off one `session.delete`,
+/// sheet still belongs to that visit or row, and the list has confirmed the
+/// row's chat without interruption since the review. The press hands off one `session.delete`,
 /// over the very link that was reviewed. Returns whether it went.
 pub(crate) fn press(s: &mut App, asked: &Asked, review: u64, tx: &mut Tx) -> bool {
+    if asked.is_list_request()
+        && !Shown::peek(&s.windows.get(tx.window_key()).dialog)
+            .as_ref()
+            .and_then(crate::rail::quick_delete::opened)
+            .is_some_and(|opened| &opened.asked == asked && opened.review == Some(review))
+    {
+        return false;
+    }
     let shown = &asked.shown;
     let row = &shown.row;
     let now = asked
@@ -296,6 +402,7 @@ pub(crate) fn press(s: &mut App, asked: &Asked, review: u64, tx: &mut Tx) -> boo
         Pressed {
             window,
             chat: shown.chat.clone(),
+            from_list: asked.is_list_request(),
             seen,
             continues: false,
         },
@@ -380,6 +487,62 @@ fn sheets(s: &App) -> Vec<(u64, WindowId)> {
         .collect()
 }
 
+pub(super) fn listed_sheets(s: &App) -> impl Iterator<Item = (u64, &Asked)> {
+    s.windows.numbered().flat_map(|(number, window)| {
+        Shown::peek(&window.dialog)
+            .iter()
+            .chain(
+                Shown::peek(&window.covered_dialogs)
+                    .iter()
+                    .map(|(dialog, _)| dialog),
+            )
+            .filter_map(quick_delete::opened)
+            .filter(|opened| opened.asked.is_list_request())
+            .map(move |opened| (number, &opened.asked))
+    })
+}
+
+/// Find the neighbor in the order the window had before the row goes, not
+/// after the remaining rows have moved into their new places.
+pub(super) fn before_rail_removes(s: &mut App, retired: &[Retired]) {
+    let gone = |row: &RowKey| retired.iter().any(|retired| &retired.key == row);
+    let mut focus = Vec::new();
+    if retired.is_empty() {
+        return;
+    }
+    for window in s.windows.ids() {
+        let number = s.windows.number(window);
+        let own = s.windows.get(window);
+        let asked = Shown::peek(&own.dialog)
+            .as_ref()
+            .and_then(quick_delete::opened)
+            .filter(|opened| opened.asked.is_list_request())
+            .map(|opened| &opened.asked.shown.row);
+        let row = asked.filter(|row| gone(row)).or_else(|| {
+            retired.iter().map(|retired| &retired.key).find(|row| {
+                s.data
+                    .quick_sessions
+                    .deletes
+                    .pressed
+                    .get(*row)
+                    .is_some_and(|press| press.from_list && press.window == number)
+            })
+        });
+        if let Some(row) = row {
+            let rows = sessions::rows_in_order(s, window);
+            if let Some(at) = rows.iter().position(|key| key == row) {
+                let next = rows[at + 1..]
+                    .iter()
+                    .chain(rows[..at].iter().rev())
+                    .find(|row| !gone(row))
+                    .cloned();
+                focus.push((number, (row.clone(), next)));
+            }
+        }
+    }
+    s.data.quick_sessions.deletes.rail_focus.extend(focus);
+}
+
 /// Puts `stage` and `review` in window `window`'s sheet, where they differ
 /// from what it shows. Returns whether they did.
 fn show(s: &mut App, number: u64, window: WindowId, stage: Stage, review: Option<u64>) -> bool {
@@ -415,6 +578,9 @@ pub(super) fn sync(s: &mut App) -> bool {
         else {
             continue;
         };
+        if asked.is_list_request() && !asked.stands(s, window) {
+            continue;
+        }
         let (stage, review) = standing(s, &asked.shown);
         let review = review.filter(|_| asked.stands(s, window));
         changed |= show(s, number, window, stage, review);
@@ -497,24 +663,45 @@ pub(super) fn follow(s: &mut App, tx: &mut Tx) -> bool {
     let number = s.windows.number(window);
     let mut changed = s.data.quick_sessions.deletes.redraw.remove(&number);
     let closed = s.data.quick_sessions.deletes.closed.remove(&number);
+    let rail_focus = s.data.quick_sessions.deletes.rail_focus.remove(&number);
+    let covered = Shown::peek(&s.windows.get(window).covered_dialogs)
+        .iter()
+        .filter_map(|(dialog, _)| quick_delete::opened(dialog))
+        .filter(|opened| opened.asked.is_list_request() && !opened.asked.stands(s, window))
+        .map(|opened| opened.asked.clone())
+        .collect::<Vec<_>>();
+    for asked in covered {
+        s.close_dialog_that(window, |dialog| {
+            quick_delete::opened(dialog).is_some_and(|opened| opened.asked == asked)
+        });
+        changed = true;
+    }
     let sheet_over = Shown::peek(&s.windows.get(window).dialog)
         .as_ref()
-        .and_then(crate::rail::quick_delete::opened)
-        .is_some_and(|opened| {
-            let gone = !s
-                .data
-                .quick_sessions
-                .chats
-                .sendable(&opened.asked.shown.chat);
-            gone || !opened.asked.stands(s, window)
-        });
-    if sheet_over {
+        .and_then(quick_delete::opened)
+        .filter(|opened| {
+            let chat_gone = !opened.asked.is_list_request()
+                && !s
+                    .data
+                    .quick_sessions
+                    .chats
+                    .sendable(&opened.asked.shown.chat);
+            chat_gone || !opened.asked.stands(s, window)
+        })
+        .map(|opened| opened.asked.is_list_request());
+    let focus_rail = rail_focus.as_ref().is_some_and(|(row, _)| {
+        sheet_over == Some(true)
+            || tx
+                .focused()
+                .is_some_and(|key| key == sessions::row_key(row))
+    });
+    if sheet_over.is_some() {
         crate::dialog::close(s, tx);
         changed = true;
     }
     // The button that opened the menu or the sheet acts on nothing any more,
     // so the chat's rows take the keyboard, where the window still shows one.
-    if (closed || sheet_over)
+    if (closed || sheet_over == Some(false))
         && let Some(visit) = area::visit(s, window)
     {
         crate::ui::focus(tx, crate::holder::pane_key(visit.chat_pane()));
@@ -528,6 +715,10 @@ pub(super) fn follow(s: &mut App, tx: &mut Tx) -> bool {
     let mine: Vec<Leaving> = mine;
     for leaving in mine {
         changed |= leave(s, window, leaving, tx);
+    }
+    if focus_rail && let Some((_, next)) = rail_focus {
+        sessions::focus_after_delete(s, window, next.as_ref(), tx);
+        changed = true;
     }
     changed
 }

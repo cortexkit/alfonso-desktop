@@ -169,6 +169,7 @@ fn reads_and_changes_go_to_the_holder_the_hub_or_nowhere() {
         Op::CoreSessionList,
         Op::CoreSessionWatch,
         Op::CoreSessionDelete,
+        Op::CoreSessionRename,
         Op::CoreSessionSetModel,
         Op::CoreSessionModelChangeCosts,
         Op::CoreSessionPersonas,

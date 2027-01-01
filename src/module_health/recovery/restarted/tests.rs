@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 
 use super::*;
 use crate::module_health::recovery::{DOCTOR, PRIMARY};
+use crate::placement::foreground::HANDED_ON;
 use crate::screen_tests::{click, let_pass, rect_of, settle, top_of, window_of};
 use crate::source::app_update::{Answer, Runner};
 use crate::voice::VoiceBox;
@@ -235,6 +236,37 @@ fn a_copy_opened_while_no_service_ran_opens_itself_again_once_only() {
     assert!(super::super::shows(&rt.state).is_some());
 }
 
+/// The person opens Alfonso and at once starts an update of CortexKit, or its
+/// service crashes each time it has opened Alfonso: the first copy opens
+/// itself again, the next one leaves it to the person.
+#[test]
+fn a_copy_recognised_for_only_a_moment_opens_itself_again_once_only() {
+    let folder = Folder::new("moment");
+    let restarted = || {
+        let mut rt = window();
+        keeps_record(&mut rt, &folder);
+        let mut asked = None;
+        rt.update(|s, _| {
+            asked = Some(Asked::stand_in(s));
+            s.data.recognised = true;
+        });
+        settle(&mut rt, 1);
+        let_pass(&mut rt, 10.);
+        forgets(&mut rt);
+        rests(&mut rt);
+        (rt, asked.unwrap())
+    };
+    let (mut rt, asked) = restarted();
+    assert_eq!(asked.count(), 1);
+    asked.answer(Some(&state("nothing")));
+    settle(&mut rt, 3);
+    assert!(quits(&rt));
+
+    let (rt, asked) = restarted();
+    assert_eq!((asked.count(), quits(&rt)), (0, false));
+    assert!(says(&rt, "CortexKit was restarted"));
+}
+
 /// Has `rt` keep its record in `folder`, as the person's own copy does.
 fn keeps_record(rt: &mut Runtime<App>, folder: &Folder) {
     rt.update(|s, _| {
@@ -272,11 +304,14 @@ fn a_copy_that_closes_by_itself_notes_whether_the_person_was_in_it() {
         keeps_record(&mut rt, &folder);
         let asked = restart(&mut rt);
         rests(&mut rt);
+        let before = HANDED_ON.get();
         assert_eq!(closes(&mut rt, &asked, &folder), Some(active));
+        assert_eq!(HANDED_ON.get() - before, u32::from(active));
     }
 
     let folder = Folder::new("left-pressed");
     let mut rt = window();
+    rt.window_focus(true);
     keeps_record(&mut rt, &folder);
     let mut asked = None;
     rt.update(|s, _| {
@@ -286,7 +321,14 @@ fn a_copy_that_closes_by_itself_notes_whether_the_person_was_in_it() {
         for_a_press(s);
     });
     settle(&mut rt, 3);
+    let before = HANDED_ON.get();
     assert_eq!(closes(&mut rt, &asked.unwrap(), &folder), None);
+    assert_eq!(HANDED_ON.get() - before, 1);
+
+    // Nothing opens after an ordinary quit.
+    let mut rt = window();
+    by_hand(&mut rt);
+    assert_eq!(HANDED_ON.get() - before, 1);
 }
 
 /// Only the system decides there which window gets the keyboard, and gives it
@@ -740,7 +782,8 @@ fn a_press_on_a_list_that_has_changed_does_nothing() {
     assert_eq!((asked.count(), quits(&rt)), (0, false));
 }
 
-/// Never recognised, or not for a whole minute: the page, with its button.
+/// Never recognised, or not for a whole minute by a copy that keeps no record:
+/// the page, with its button.
 #[test]
 fn a_copy_not_recognised_for_a_minute_gets_the_page() {
     for (name, recognised, seconds) in [

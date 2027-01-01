@@ -8,7 +8,7 @@ use super::{Opened, ability_place, ability_read, opened, opening_mut, source};
 use crate::state::{App, WindowId};
 
 pub(super) const CHECK_AGAIN: &str = "Check again";
-const UNKNOWN: &str = "Couldn\u{2019}t tell whether the changes were saved.";
+pub(super) const UNKNOWN: &str = "Couldn\u{2019}t tell whether the changes were saved.";
 
 pub(super) enum Progress {
     Sending(BatchBefore),
@@ -186,6 +186,7 @@ pub(super) fn check_again(s: &mut App, tx: &mut Tx) {
     if let Some(page) = opening_mut(s, here, &opening) {
         page.grant = Some(Progress::Checking(before));
         check(s, here, &opening);
+        super::check_wait::begin(s, super::check_wait::For::Grant, tx);
         tx.instant();
     }
 }

@@ -263,6 +263,68 @@ fn a_task_the_list_lacks_is_never_replaced_and_an_empty_list_says_so() {
 
 /// A list or a check that fails says which, never that no model meets the
 /// requirements, and Try again reads exactly once more.
+pub(super) fn observe_routing_list_retry() -> crate::test_support::waiting::Observation {
+    let mut rt = served_page();
+    let pane = pane_id(&rt.state);
+    open_check(&mut rt);
+    answer_last(&mut rt, Err("no route to the provider"));
+    wait_for(&mut rt, |rt| shows(rt, rules::LIST_FAILED));
+    let key = check::retry_key(pane);
+    rt.update(|_, tx| crate::ui::focus(tx, key.clone()));
+    settle(&mut rt, 2);
+    let seen = crate::test_support::waiting::observe(
+        &mut rt,
+        &key,
+        |rt| reads(rt).len() == 2,
+        |rt| {
+            let call = last(rt);
+            rt.update(|s, _| reads::answer(&mut s.data, &call, Err("no route to the provider")));
+        },
+        |rt| {
+            shows(rt, rules::LIST_FAILED)
+                && rt
+                    .elements()
+                    .iter()
+                    .any(|e| !e.exiting && !e.disabled && e.key.as_deref() == Some(&key))
+        },
+    );
+    assert_eq!(reads(&rt).len(), 2);
+    seen
+}
+
+pub(super) fn observe_routing_model_check(
+    retry: bool,
+) -> crate::test_support::waiting::Observation {
+    let mut rt = served_page();
+    let pane = pane_id(&rt.state);
+    open_check(&mut rt);
+    answer_last(&mut rt, Ok(named_tasks()));
+    let key = if retry {
+        answer_last(&mut rt, Err("the provider stopped"));
+        wait_for(&mut rt, |rt| shows(rt, rules::CHECK_FAILED));
+        check::retry_key(pane)
+    } else {
+        answer_last(&mut rt, Ok(recorded("what-if-mason-70.json")));
+        wait_for(&mut rt, |rt| shows(rt, rules::MODEL_CHOICE));
+        check::check_key(pane)
+    };
+    rt.update(|_, tx| crate::ui::focus(tx, key.clone()));
+    settle(&mut rt, 3);
+    let seen = crate::test_support::waiting::observe(
+        &mut rt,
+        &key,
+        |rt| reads(rt).len() == 3 && matches!(last(rt), Call::Check { .. }),
+        |rt| {
+            let call = last(rt);
+            let reply = ruled(2);
+            rt.update(|s, _| reads::answer(&mut s.data, &call, Ok(&reply)));
+        },
+        |rt| shows(rt, "fixture-subscription/standard"),
+    );
+    assert_eq!(reads(&rt).len(), 3);
+    seen
+}
+
 #[test]
 fn a_failed_read_offers_try_again_and_is_not_a_refusal() {
     let mut rt = served_page();
@@ -425,9 +487,10 @@ fn a_late_answer_or_a_stale_view_rule_press_never_replaces_the_newer_result() {
     assert_eq!(query_of(&first), query_of(&second), "identical inputs");
     assert_ne!(first, second);
     answer(&mut rt, &first, Ok(ruled(1)));
+    // The page keeps what it said before this check until its own answer.
     assert_eq!(
         own(&rt).showing(),
-        rules::CHECKING,
+        rules::CHANGED,
         "the older answer is dropped"
     );
     answer(&mut rt, &second, Ok(ruled(1)));

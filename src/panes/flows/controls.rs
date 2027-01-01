@@ -17,6 +17,7 @@ pub(super) fn scope_key(pane: u64) -> String {
 
 pub(super) fn pick_tab(s: &mut App, pane: u64, tab: Tab, tx: &mut Tx) {
     if s.data.flows.tab != tab {
+        super::scope::cancel(s);
         s.data.flows.tab = tab;
         s.data.disarm_flows();
         clear_end(s);
@@ -209,7 +210,7 @@ pub(super) fn open_scope(s: &mut App, pane: u64, tx: &mut Tx) {
 /// The Alfonso picker of pane `pane`, as it opens: every Alfonso, then
 /// each Alfonso in the rail's order, the current pick checked.
 pub(super) fn scope_picker(s: &App, pane: u64) -> picker::Opened {
-    let scope = &s.data.flows.scope;
+    let scope = super::chosen_scope(s);
     let order = crate::rail::order(&s.model, None);
     let choices = rules::scope_choices(&order, scope, &s.model);
     let picked = choices.iter().position(|choice| &choice.scope == scope);
@@ -240,16 +241,11 @@ pub(super) fn scope_picker(s: &App, pane: u64) -> picker::Opened {
 
 /// Reads the list for `scope`, unless it is read for it already.
 fn pick_scope(s: &mut App, pane: u64, scope: Scope, tx: &mut Tx) {
-    if s.data.flows.scope != scope {
-        s.data.disarm_flows();
-        rules::change_scope(&mut s.data.flows, scope);
-        clear_end(s);
-        tx.scroll_to_y(list_key(pane), 0.);
-    }
+    super::scope::choose(s, pane, scope, tx);
 }
 
 fn scope_button(s: &InWindow, pane: u64) -> El {
-    let scope = &s.data.flows.scope;
+    let scope = super::chosen_scope(s);
     let key = scope_key(pane);
     let open = picker::open_from(s, s.id(), &key);
     picker::button(

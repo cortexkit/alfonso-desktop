@@ -2,6 +2,28 @@ use super::*;
 use crate::state::{App, Options};
 use rune::{Cx, Env, Runtime, Tx};
 
+#[test]
+fn waiting_labels_start_late_and_keep_the_same_actions_feedback() {
+    let start = Instant::now();
+    let at = |ms| start + Duration::from_millis(ms);
+    let label = |waiting: Waiting| waiting.words("Check again", "Checking…");
+    let press = Waiting::start(start);
+    assert!(press.busy());
+    assert_eq!(label(press.advance(at(499))), "Check again");
+    let named = press.advance(at(500));
+    assert_eq!(label(named), "Checking…");
+    let same_action = named.answered(at(501), false, true);
+    assert_eq!(label(same_action.advance(at(899))), "Checking…");
+    assert!(!same_action.advance(at(900)).busy());
+    assert!(!named.answered(at(501), false, false).busy());
+
+    let equal = press.answered(at(16), true, true);
+    assert!(equal.advance(at(399)).busy());
+    assert_eq!(label(equal.advance(at(399))), "Check again");
+    assert!(!equal.advance(at(400)).busy());
+    assert!(!press.answered(at(16), false, true).busy());
+}
+
 fn commands(s: &App, _: &mut Cx<App>) -> El {
     let p = &s.palette;
     row()

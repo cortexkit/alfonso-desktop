@@ -9,11 +9,12 @@
 //! through the list.
 
 use std::borrow::Cow;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use alfonso_core::artifacts_list::{
-    self, Card, Facts, FilterChip, Joined, ListRow, More, PlaceFilter, compatible,
+    self, Card, Facts, FilterChip, Joined, More, PlaceFilter, compatible,
 };
 use alfonso_core::panes::empty::Quiet;
 use alfonso_core::panes::rail::Choice;
@@ -32,9 +33,12 @@ use crate::ui::scale::{CONTROL_REGULAR, S2, S6, S8, S10, S12};
 use crate::ui::{MEDIUM, REGULAR, SEMIBOLD, icon, key_cap};
 use crate::views::Component;
 
+mod filter_wait;
 #[cfg(test)]
 mod tests;
 pub(super) mod tile;
+
+pub(crate) use filter_wait::poll as poll_filter;
 
 // The list uses the same cards at every size. Only the scroll window
 // changes; there is no short form that hides the header or detail line.
@@ -44,6 +48,8 @@ const FADE: f32 = 18.;
 /// one line, and a caption under other cards.
 const CARD_HEIGHT: f32 = 63.;
 const CAPTION_HEIGHT: f32 = 25.;
+const PAGE_PAUSE: Duration = Duration::from_secs(3);
+const PAGE_WAKE: rune::WakeKey = rune::WakeKey::new(0x4152_5449_5041_4745);
 
 /// Requests for the place lists' next pages, shared by every window. The
 /// row picked in each list, and what the place is narrowed to, are each
@@ -54,6 +60,8 @@ pub struct State {
     /// needs at most one read for its next page, even if both windows asked.
     /// Held by the key of each list read, never by a union's key.
     more: HashSet<String>,
+    /// What each place shows while its next pages land on different computers.
+    paging: HashMap<String, Paging>,
     /// Whether some window showed the place for the No workspace bucket at
     /// the last poll ([`registry_entered`]).
     registry_shown: bool,
@@ -64,6 +72,13 @@ pub struct State {
     pub(crate) waiting: Vec<artifacts::Start>,
 }
 
+struct Paging {
+    scopes: Vec<String>,
+    shown: Joined<'static>,
+    /// At most one intermediate update, even if several computers are slow.
+    show_at: Option<Instant>,
+}
+
 /// What one window's Artifacts lists show, kept in the window's
 /// `PaneViews`: the row picked in each list, so the reader beside a list
 /// shows the row its own window picked, and what the window's Artifacts
@@ -72,6 +87,7 @@ pub struct State {
 pub struct Views {
     picked: Picked,
     filter: PlaceFilter,
+    pending: Option<filter_wait::Pending>,
 }
 
 impl Views {
@@ -86,7 +102,7 @@ impl Views {
 
     /// What the window's Artifacts place is narrowed to.
     pub(crate) fn filter(&self) -> &PlaceFilter {
-        &self.filter
+        filter_wait::chosen(self)
     }
 }
 
@@ -101,6 +117,15 @@ impl State {
 /// choices, narrowed by the place's own filter.
 pub fn place_key(s: &App, which: impl Which) -> String {
     place_key_for(s, which, s.windows.get(which).panes.artifacts.filter())
+}
+
+/// The scope the list and the reader beside it still draw.
+pub(crate) fn drawn_place_key(s: &App, which: impl Which) -> String {
+    let views = &s.windows.get(which).panes.artifacts;
+    views.pending.as_ref().map_or_else(
+        || place_key_for(s, which, &views.filter),
+        |wait| wait.previous_key.clone(),
+    )
 }
 
 /// The window's place key for `filter` within the window's rail filter.
@@ -161,7 +186,8 @@ pub(crate) fn registry_entered(s: &mut App) -> bool {
 pub(crate) fn refine(s: &mut App, which: impl Which, filter: PlaceFilter) {
     let fits = compatible(&s.windows.get(which).rail_list.choices, &filter, &facts(s));
     if fits && *s.windows.get(which).panes.artifacts.filter() != filter {
-        s.windows.get_mut(which).panes.artifacts.filter = filter;
+        let window = s.windows.id_of(which);
+        filter_wait::choose(s, window, filter);
     }
 }
 
@@ -185,7 +211,9 @@ pub(crate) fn settle_filters(s: &mut App) {
             .collect()
     };
     for window in stale {
-        s.windows.get_mut(window).panes.artifacts.filter = PlaceFilter::Everything;
+        let own = &mut s.windows.get_mut(window).panes.artifacts;
+        own.pending = None;
+        own.filter = PlaceFilter::Everything;
     }
 }
 
@@ -194,7 +222,7 @@ pub(crate) fn settle_filters(s: &mut App) {
 pub fn list_key(s: &App, which: impl Which, agent: Option<&str>) -> String {
     match agent {
         Some(agent) => agent.to_owned(),
-        None => place_key(s, which),
+        None => drawn_place_key(s, which),
     }
 }
 
@@ -216,6 +244,17 @@ pub(crate) fn listing<'a>(s: &'a App, key: &str, sample: &'a Listing) -> Option<
 /// reader beside it shows and reads ahead, and what a reader opened from it
 /// steps through are all one list.
 pub(crate) fn held<'a>(s: &'a App, key: &str) -> Option<Joined<'a>> {
+    if let Some(paging) = s.panes.artifacts.paging.get(key) {
+        return Some(Joined {
+            rows: Cow::Borrowed(&paging.shown.rows),
+            failed: paging.shown.failed.clone(),
+            ..paging.shown
+        });
+    }
+    joined_now(s, key)
+}
+
+fn joined_now<'a>(s: &'a App, key: &str) -> Option<Joined<'a>> {
     if artifacts_list::is_place(key) {
         let facts = facts(s);
         let plan = artifacts_list::plan_of_key(key, &facts)?;
@@ -281,15 +320,24 @@ pub(super) fn card_key(pane: u64, id: &str) -> String {
 pub fn pane(s: &InWindow, pane: u64, key: &str) -> Option<Drawn> {
     let mut sample = Listing::default();
     sample.read = true;
-    let held = listing(s, key, &sample);
     let views = &s.window().panes.artifacts;
-    let shown = match artifacts_list::list(
-        key,
-        held.as_ref(),
-        &s.data.seen_reviews,
-        views.held(key),
-        views.filter(),
-        s.placed_model(),
+    let waiting = views
+        .pending
+        .as_ref()
+        .filter(|wait| wait.previous_key == key);
+    let shown = match waiting.map_or_else(
+        || {
+            artifacts_list::list(
+                key,
+                listing(s, key, &sample).as_ref(),
+                &s.data.seen_reviews,
+                views.held(key),
+                &views.filter,
+                s.placed_model(),
+            )
+            .map(Rc::new)
+        },
+        |wait| Ok(wait.listed.clone()),
     ) {
         Ok(shown) => shown,
         // Keep the recessed sheet visible under notices too.
@@ -320,28 +368,36 @@ pub fn pane(s: &InWindow, pane: u64, key: &str) -> Option<Drawn> {
         + beside("failed", shown.failed.is_some());
     let space = super::empty_room(pane, &viewport(pane, key), [2. * GUTTER, spent]);
     let mut cards = col().w_full().px(GUTTER).pb(END).gap(S8);
-    if let Some(chip) = shown.filter {
+    if shown.filter.is_some() {
         let filtered = *views.filter() != PlaceFilter::Everything;
+        let chip = artifacts_list::filter_chip(views.filter(), s.placed_model());
         cards = cards.child(filter_chip(pane, chip, filtered, p));
     }
-    match shown.empty {
+    let mut list = col().w_full().gap(S8);
+    match &shown.empty {
         Some(Quiet::Empty(empty)) => {
             let glyph = &icons::FILE_TEXT;
-            cards = cards.child(super::empty(p, glyph, &empty, space, |short| {
-                note(short, p)
-            }));
+            list = list.child(super::empty(p, glyph, empty, space, |short| note(short, p)));
         }
-        Some(Quiet::Line(words)) => cards = cards.child(note(words, p)),
+        Some(Quiet::Line(words)) => list = list.child(note(words, p)),
         None => {}
     }
     if !shown.rows.is_empty() {
-        cards = cards.child(rows(pane, key, shown.rows));
+        list = list.child(rows(pane, key, shown.clone()));
     }
-    if let Some(more) = shown.more {
-        cards = cards.child(more_control(pane, key, more, p));
+    if let Some(more) = &shown.more {
+        let pending = s.panes.artifacts.paging.contains_key(key);
+        list = list.child(more_control(pane, key, more, pending, p));
     }
     if let Some(failed) = shown.failed {
-        cards = cards.child(note(failed, p).key(format!("artifacts-{pane}-failed")));
+        list = list.child(note(failed, p).key(format!("artifacts-{pane}-failed")));
+    }
+    let mut list = list.key(format!("artifacts-{pane}-content"));
+    if let Some(wait) = waiting {
+        list = list
+            .role("group")
+            .label("Artifacts, busy")
+            .opacity(wait.opacity());
     }
     let fade = room(pane).map_or(FADE, |[_, h]| FADE.min((h - HEAD).max(0.) / 2.));
     Some(Drawn {
@@ -357,7 +413,7 @@ pub fn pane(s: &InWindow, pane: u64, key: &str) -> Option<Drawn> {
                 .scroll(ScrollSpec::default()),
             fade,
         )
-        .child(cards),
+        .child(cards.child(list)),
         count: Some(count),
         bare: false,
         trailing: None,
@@ -366,9 +422,10 @@ pub fn pane(s: &InWindow, pane: u64, key: &str) -> Option<Drawn> {
 
 /// The cards and the captions between them. Only those near sight are built,
 /// and the text on a card is made as the card is built.
-fn rows(pane: u64, key: &str, rows: Vec<ListRow>) -> El {
+fn rows(pane: u64, key: &str, shown: Rc<artifacts_list::List>) -> El {
     // Each row by its place in the list, a caption above its card.
-    let entries: Rc<[(usize, bool)]> = rows
+    let entries: Rc<[(usize, bool)]> = shown
+        .rows
         .iter()
         .enumerate()
         .flat_map(|(at, row)| {
@@ -376,13 +433,12 @@ fn rows(pane: u64, key: &str, rows: Vec<ListRow>) -> El {
             caption.into_iter().chain([(at, false)])
         })
         .collect();
-    let rows = Rc::new(rows);
     let order: Vec<_> = entries
         .iter()
-        .map(|&(at, caption)| (rows[at].id(), caption))
+        .map(|&(at, caption)| (shown.rows[at].id(), caption))
         .collect();
-    let (keyed, named, heights) = (rows.clone(), entries.clone(), entries.clone());
-    let (built, list) = (rows.clone(), key.to_owned());
+    let (keyed, named, heights) = (shown.clone(), entries.clone(), entries.clone());
+    let (built, list) = (shown.clone(), key.to_owned());
     col()
         .key(format!("artifacts-{pane}-rows"))
         .w_full()
@@ -393,7 +449,7 @@ fn rows(pane: u64, key: &str, rows: Vec<ListRow>) -> El {
             CARD_HEIGHT,
             move |_: &App, i| {
                 let (at, caption) = named[i];
-                let id = keyed[at].id();
+                let id = keyed.rows[at].id();
                 if caption {
                     format!("artifacts-{pane}-caption-{id}").into()
                 } else {
@@ -403,7 +459,7 @@ fn rows(pane: u64, key: &str, rows: Vec<ListRow>) -> El {
             move |s: &App, i| {
                 let (at, caption) = entries[i];
                 let p = &s.palette;
-                let row = &built[at];
+                let row = &built.rows[at];
                 match &row.caption {
                     Some(title) if caption => words(title.to_uppercase(), 10.5, SEMIBOLD, p.ink_3)
                         .min_w(0.)
@@ -483,29 +539,34 @@ fn filter_chip(pane: u64, chip: FilterChip, filtered: bool, p: &Palette) -> El {
 }
 
 /// The control that reads the place list's next page.
-fn more_control(pane: u64, key: &str, more: More, p: &Palette) -> El {
+fn more_control(pane: u64, key: &str, more: &More, pending: bool, p: &Palette) -> El {
     let key = key.to_owned();
-    row()
+    let button = row()
         .key(format!("artifacts-{pane}-more"))
         .role("button")
         .label(more.label)
-        .focusable(false)
+        .focusable(true)
+        .focus_on_press()
         .cursor(Cursor::Pointer)
         .w_full()
         .py(S6)
         .gap(S6)
         .center()
         .child(words(more.title, 12., REGULAR, p.ink_2).nowrap())
-        .child(key_cap("m", p))
-        .on_press(move |s: &mut App, tx: &mut Tx| {
-            ask_more(s, &key, tx);
-            crate::ui::focus(tx, crate::holder::pane_key(pane));
-        })
+        .child(key_cap("m", p));
+    if pending {
+        crate::ui::action::dim_waiting(button)
+    } else {
+        crate::ui::pressable(button, move |s, tx| ask_more(s, &key, tx))
+    }
 }
 
 /// Asks for the next page of each list behind the list `key` that still
 /// continues on any computer, once until the poll reads it.
 fn ask_more(s: &mut App, key: &str, tx: &mut Tx) {
+    if s.panes.artifacts.paging.contains_key(key) || filter_wait::blocks(s, key, tx) {
+        return;
+    }
     let continuing: Vec<String> = read_keys(s, key)
         .into_iter()
         .filter(|read| {
@@ -519,14 +580,95 @@ fn ask_more(s: &mut App, key: &str, tx: &mut Tx) {
         .filter(|read| !s.panes.artifacts.more.contains(*read))
         .count();
     if asked > 0 {
+        let tracks_pages = s.live.is_some();
+        #[cfg(test)]
+        let tracks_pages = tracks_pages || s.panes.artifacts.place_calls.is_some();
+        if tracks_pages && let Some(shown) = page_picture(s, key) {
+            let show_at = crate::gate::now(s) + PAGE_PAUSE;
+            s.panes.artifacts.paging.insert(
+                key.to_owned(),
+                Paging {
+                    scopes: continuing.clone(),
+                    shown,
+                    show_at: Some(show_at),
+                },
+            );
+        }
         Shown::quiet(&mut s.panes.artifacts).more.extend(continuing);
         tx.wake_after(std::time::Duration::ZERO);
     }
 }
 
+fn page_picture(s: &App, key: &str) -> Option<Joined<'static>> {
+    let joined = joined_now(s, key)?;
+    Some(Joined {
+        rows: Cow::Owned(joined.rows.into_owned()),
+        // An early page can use up its cursor, but the control stays in sight
+        // for the other pages that are still out.
+        continues: true,
+        ..joined
+    })
+}
+
+/// Once the readers have taken their turns, either let all of their replies
+/// show together, or show the partial set once if a computer is slow.
+pub(crate) fn settle_pages(s: &mut App, tx: &mut Tx) {
+    if Shown::peek(&s.panes.artifacts).paging.is_empty() {
+        tx.cancel_wake(PAGE_WAKE);
+        return;
+    }
+    let visible: HashSet<_> = s
+        .windows
+        .ids()
+        .into_iter()
+        .filter_map(|window| crate::source::artifact_reads::place_shown(s, window))
+        .collect();
+    let now = crate::gate::now(s);
+    let mut due = None;
+    let changes: Vec<_> = Shown::peek(&s.panes.artifacts)
+        .paging
+        .iter()
+        .filter_map(|(key, page)| {
+            let owes_page = page.scopes.iter().any(|scope| {
+                Shown::peek(&s.panes.artifacts).more.contains(scope)
+                    || std::iter::once(&*s.data.artifacts)
+                        .chain(s.data.remote_artifacts.values())
+                        .any(|list| list.place_more_pending(scope))
+            });
+            if !visible.contains(key) || !owes_page {
+                Some((key.clone(), None))
+            } else if let Some(at) = page.show_at {
+                if at <= now {
+                    Some((key.clone(), page_picture(s, key)))
+                } else {
+                    due = Some(due.map_or(at, |was: Instant| was.min(at)));
+                    None
+                }
+            } else {
+                None
+            }
+        })
+        .collect();
+    if let Some(at) = due {
+        tx.wake_after_key(PAGE_WAKE, at.saturating_duration_since(now));
+    } else {
+        tx.cancel_wake(PAGE_WAKE);
+    }
+    for (key, picture) in changes {
+        if let Some(shown) = picture {
+            if let Some(page) = s.panes.artifacts.paging.get_mut(&key) {
+                page.shown = shown;
+                page.show_at = None;
+            }
+        } else {
+            s.panes.artifacts.paging.remove(&key);
+        }
+    }
+}
+
 /// Return on the list `key`, which pane `pane` draws: opens the row picked.
 fn open_picked(s: &mut App, pane: u64, key: &str, tx: &mut Tx) {
-    if s.sample() {
+    if s.sample() || filter_wait::blocks(s, key, tx) {
         return;
     }
     let unread = Listing::default();
@@ -550,6 +692,9 @@ fn open_picked(s: &mut App, pane: u64, key: &str, tx: &mut Tx) {
 /// reader: from an Alfonso's list the place opens on that row, and in the
 /// place, whose reader shows it already, nothing happens.
 fn open_row(s: &mut App, pane: u64, key: &str, id: &str, tx: &mut Tx) {
+    if filter_wait::blocks(s, key, tx) {
+        return;
+    }
     let document = (!s.sample())
         .then(|| held(s, key))
         .flatten()
@@ -590,7 +735,9 @@ fn show_in_place(s: &mut App, key: &str, id: &str, tx: &mut Tx) {
         return;
     }
     if *s.windows.get(window).panes.artifacts.filter() != filter {
-        s.windows.get_mut(window).panes.artifacts.filter = filter;
+        let own = &mut s.windows.get_mut(window).panes.artifacts;
+        own.pending = None;
+        own.filter = filter;
     }
     let place = place_key(s, window);
     s.windows.get_mut(window).panes.artifacts.pick(&place, id);
@@ -635,6 +782,9 @@ fn card(pane: u64, key: &str, id: &str, card: Card<'_>, p: &Palette) -> El {
         .on_press(move |s: &mut App, tx: &mut Tx| {
             // The press picks the row, which the reader beside the list
             // shows, and leaves the pane's navigation keys on the list.
+            if filter_wait::blocks(s, &key, tx) {
+                return;
+            }
             let own = &mut s.windows.get_mut(tx.window_key()).panes.artifacts;
             own.pick(&key, &id);
             crate::ui::focus(tx, crate::holder::pane_key(pane));
@@ -651,6 +801,7 @@ fn card(pane: u64, key: &str, id: &str, card: Card<'_>, p: &Palette) -> El {
                 let inside = (0. ..=at.w).contains(&at.x) && (0. ..=at.h).contains(&at.y);
                 if button == rune::PointerButton::Primary
                     && inside
+                    && !filter_wait::blocks(s, &list, tx)
                     && crate::panes::reader::pressed(s, &list, &pressed)
                 {
                     tx.request_poll();
@@ -713,7 +864,7 @@ pub fn key(s: &mut App, pane: u64, key: &str, ev: &KeyEvent, tx: &mut Tx) -> boo
         }
         _ => return false,
     };
-    if s.sample() {
+    if s.sample() || filter_wait::blocks(s, key, tx) {
         return true;
     }
     let unread = Listing::default();

@@ -38,6 +38,7 @@ pub(crate) mod scenes;
 #[cfg(test)]
 tests_in! { sign_ins: mod tests; }
 
+use alfonso_core::sign_ins::key_import::Target;
 use alfonso_core::sign_ins::recovery::{self as rules, Action, Known, manage, words};
 use rune::{El, Tx, col, row, text};
 
@@ -50,6 +51,8 @@ use crate::ui::action::{Size, Weight};
 use crate::ui::icon;
 use crate::ui::scale::{RADIUS_CARD, S2, S8, S12, TEXT, TITLE};
 
+#[cfg(feature = "test-support")]
+pub(crate) use driver::receive as receive_for_test;
 pub(crate) use driver::{
     Answer, Call, Purpose, can_send, check_notice, check_ready, known, make_passkey, next_attempt,
     now, poll, read, reveal, send, send_after, shown_now,
@@ -312,6 +315,25 @@ fn show_transfer(s: &mut App, tx: &mut Tx) {
 }
 
 fn open(s: &mut App, action: Action, tx: &mut Tx) {
+    if action == Action::Import {
+        if transfer::visible(s)
+            .is_some_and(|held| held.status.as_ref().is_some_and(|status| status.conflict))
+        {
+            return;
+        }
+        if let Some(target) = s
+            .panes
+            .sign_ins
+            .recovery
+            .known
+            .status
+            .as_ref()
+            .and_then(alfonso_core::sign_ins::key_import::offered)
+        {
+            open_import(s, target, tx);
+        }
+        return;
+    }
     if tx.key_repeat() || s.forward_to_holder(&Held::RecoveryKey, tx) {
         return;
     }
@@ -320,20 +342,20 @@ fn open(s: &mut App, action: Action, tx: &mut Tx) {
     let step = match action {
         Action::Finish => rules::Step::finish(),
         Action::Create | Action::Replace => rules::opening(status),
-        Action::Import => {
-            if transfer::visible(s)
-                .is_some_and(|held| held.status.as_ref().is_some_and(|status| status.conflict))
-            {
-                return;
-            }
-            if let Some(target) = status.and_then(alfonso_core::sign_ins::key_import::offered) {
-                crate::dialog::recovery_import::open(s, tx.window_key(), target);
-                tx.instant();
-            }
-            return;
-        }
+        Action::Import => unreachable!("import opens its own dialog"),
     };
     recovery_key::open(s, tx.window_key(), step);
+    tx.instant();
+}
+
+/// Opens the existing import flow. Backup can name the account's key even
+/// when no paired computer has advertised it to the vault.
+pub(crate) fn open_import(s: &mut App, target: Target, tx: &mut Tx) {
+    if tx.key_repeat() || s.forward_to_holder(&Held::RecoveryKey, tx) {
+        return;
+    }
+    asks_anew(s);
+    crate::dialog::recovery_import::open(s, tx.window_key(), target);
     tx.instant();
 }
 

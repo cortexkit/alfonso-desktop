@@ -81,7 +81,13 @@ pub(in super::super) fn draw(s: &crate::state::InWindow, pane: u64) -> El {
     let page = &s.panes.sign_ins.secrets;
     let p = &s.palette;
     let computer = computer(s);
-    let add = page.book.writable().then(|| {
+    let held = page.driver.retry.as_ref();
+    let deleting = page
+        .delete_face
+        .as_ref()
+        .is_some_and(|face| face.confirmation.is_some());
+    let home_retry = held.filter(|retry| retry.home_failed);
+    let add = (held.is_none() && page.book.writable()).then(|| {
         add_button(
             s,
             rules::ADD,
@@ -95,6 +101,14 @@ pub(in super::super) fn draw(s: &crate::state::InWindow, pane: u64) -> El {
     if page.preview == Some(super::scenes::Preview::FleetNarrow) {
         // The picture of a narrow pane, drawn in a wide window.
         body = body.max_w(560.);
+    }
+    if let Some(retry_face) = home_retry {
+        return crate::ui::sight::scroller(viewport(pane, viewport_key(pane)))
+            .items_center()
+            .child(
+                body.child(note(s, &retry_face.note).opacity(0.55))
+                    .child(retry(s)),
+            );
     }
     match &page.book.home {
         HomeState::Looking => {
@@ -131,6 +145,7 @@ pub(in super::super) fn draw(s: &crate::state::InWindow, pane: u64) -> El {
         }
         HomeState::Local(_) => {
             if page.add.is_none()
+                && !deleting
                 && !matches!(
                     page.question,
                     Some(Question::Delete { .. } | Question::DeleteThere { .. })
@@ -156,7 +171,13 @@ pub(in super::super) fn draw(s: &crate::state::InWindow, pane: u64) -> El {
                     },
                 ));
             }
-            if page.busy && page.asks_person && page.edit.is_none() {
+            if let Some(face) = &page.delete_face {
+                body = body.children(
+                    face.previous_note
+                        .as_deref()
+                        .map(|words| note(s, words).opacity(0.55)),
+                );
+            } else if page.busy && page.asks_person && page.edit.is_none() {
                 body = body.child(note(s, alfonso_core::panes::computer_check::WAITING));
             } else if let Some(notice) = &page.notice {
                 body = body.child(note(s, notice));
@@ -164,13 +185,12 @@ pub(in super::super) fn draw(s: &crate::state::InWindow, pane: u64) -> El {
             if page.book.catching_up() {
                 body = body.child(note(s, rules::fleet::CATCHING_UP));
             }
-            if page.book.list_error.is_some() {
-                let words = if page.book.rows.is_some() {
-                    "Couldn’t refresh. Showing the last list.".into()
-                } else {
-                    format!("Couldn’t reach {computer}.")
-                };
-                body = body.child(note(s, &words)).child(retry(s));
+            if let Some(retry_face) = held {
+                body = body
+                    .child(note(s, &retry_face.note).opacity(0.55))
+                    .child(retry(s));
+            } else if page.book.list_error.is_some() {
+                body = body.child(note(s, &list_refusal(s))).child(retry(s));
             }
             let elsewhere = page.book.lists_there()
                 || page.book.has_reports()
@@ -196,7 +216,7 @@ pub(in super::super) fn draw(s: &crate::state::InWindow, pane: u64) -> El {
                     .child(note(s, rules::EMPTY))
                     .child(inventory(s, pane, &[])),
                 Some(rows) => inventory(s, pane, rows),
-                None if page.book.list_error.is_none() => {
+                None if page.book.list_error.is_none() && held.is_none() => {
                     note(s, &format!("Reading the secrets on {computer}…"))
                 }
                 None => el(),
@@ -228,16 +248,37 @@ pub(super) fn show_question(s: &App, tx: &mut Tx) {
     }
 }
 
+pub(super) fn list_refusal(s: &App) -> String {
+    if s.panes.sign_ins.secrets.book.rows.is_some() {
+        "Couldn’t refresh. Showing the last list.".into()
+    } else {
+        format!("Couldn’t reach {}.", computer(s))
+    }
+}
+
 fn retry(s: &App) -> El {
-    command(
-        s,
-        "Try again",
-        Weight::Plain,
-        Size::Compact,
-        !s.panes.sign_ins.secrets.driver.is_reading(),
-        driver::refresh,
-    )
-    .key("secrets-retry")
+    use crate::ui::action::{longer_label, waiting_face, width};
+    let driver = &s.panes.sign_ins.secrets.driver;
+    let (rest, waiting) = ("Try again", "Checking…");
+    let (weight, size) = (Weight::Plain, Size::Compact);
+    let reserve = longer_label(rest, waiting, weight, size);
+    let face = if let Some(retry) = &driver.retry {
+        waiting_face(
+            &s.palette,
+            reserve,
+            retry.waiting.words(rest, waiting),
+            weight,
+            size,
+            240.,
+        )
+        .0
+        .label(rest)
+    } else {
+        command(s, rest, weight, size, !driver.is_reading(), driver::retry)
+            .w(width(reserve, weight, size, false))
+            .focus_on_press()
+    };
+    face.key("secrets-retry")
 }
 
 fn search(s: &App) -> El {
@@ -850,7 +891,18 @@ pub(super) fn confirm_panel(
 }
 
 pub(super) fn question_panel(s: &App, title: &str, detail: Option<&str>, control: El) -> El {
+    question_feedback(s, title, detail, control, Default::default())
+}
+
+pub(super) fn question_feedback(
+    s: &App,
+    title: &str,
+    detail: Option<&str>,
+    control: El,
+    waiting: crate::ui::action::Waiting,
+) -> El {
     let p = &s.palette;
+    let opacity = if waiting.busy() { 0.55 } else { 1. };
     col()
         .key(QUESTION_KEY)
         .min_w(0.)
@@ -860,8 +912,12 @@ pub(super) fn question_panel(s: &App, title: &str, detail: Option<&str>, control
         .py(S10)
         .radius(8.)
         .fill(p.sheet_2)
-        .child(line(title, 13., SEMIBOLD, p.ink).wrap_anywhere())
-        .children(detail.map(|sentence| note(s, sentence)))
+        .child(
+            line(title, 13., SEMIBOLD, p.ink)
+                .wrap_anywhere()
+                .opacity(opacity),
+        )
+        .children(detail.map(|sentence| note(s, sentence).opacity(opacity)))
         .child(
             row()
                 .min_w(0.)
@@ -875,7 +931,7 @@ pub(super) fn question_panel(s: &App, title: &str, detail: Option<&str>, control
                     "secrets-cancel-question",
                     DISMISSES,
                     Some("Esc"),
-                    false,
+                    waiting.busy(),
                     cancel,
                 )),
         )

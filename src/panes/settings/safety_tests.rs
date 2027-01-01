@@ -137,6 +137,80 @@ fn safety_level_all_offers_apply_for_matching_defaults_with_the_reviewed_digest(
 }
 
 #[test]
+fn safety_level_all_applies_only_the_good_digest_and_has_no_apply_for_refusals_alone() {
+    let mut rt = review_window();
+    let supply = |rt: &mut Runtime<App>, plans| {
+        rt.update(|s, _| crate::source::settings_safety::pick(s, SafetyLevel::Locked));
+        wait_for(rt, |rt| review_serial(rt, SafetyLevel::Locked).is_some());
+        let serial = review_serial(rt, SafetyLevel::Locked).unwrap();
+        rt.update(|s, _| {
+            crate::source::settings_safety::take_review(&mut s.data, serial, Planned::Plans(plans));
+        });
+        wait_for(rt, |rt| has(rt, rules::STAYS_AS_IT_IS));
+        assert!(has(rt, "the module refused this field"));
+    };
+
+    let mut plans = crate::panes::settings::scenes::left_out_plans(false);
+    let good = plans[0].digest.clone();
+    // The refused view can also come first; its position cannot make it writable.
+    plans.reverse();
+    supply(&mut rt, plans);
+    assert!(shows(&rt, APPLY));
+    rt.update(|s, _| *s.windows.first_mut().gate = Gate::settled(crate::gate::now(s)));
+    let _ = crate::gate::take_authorized();
+    tab_to(&mut rt, FOLD_NEVER);
+    assert!(rt.accessibility_tree().nodes.iter().any(|(_, node)| {
+        node.role() == rune::accesskit::Role::Group && node.label() == Some(rules::STAYS_SPOKEN)
+    }));
+    push(&mut rt, Key::Tab);
+    assert!(focused(&rt, APPLY));
+    push(&mut rt, Key::Enter);
+    let authorized = crate::gate::take_authorized();
+    assert_eq!(authorized.len(), 1);
+    assert_eq!(authorized[0].kind, APPLY_ALL_KIND);
+    assert_eq!(authorized[0].target, format!("locked:{good}"));
+    let applies = |rt: &Runtime<App>| {
+        sent(rt)
+            .into_iter()
+            .filter_map(|call| match call {
+                Call::Apply { press, digest } => Some((press, digest)),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let [(press, digest)] = applies(&rt).try_into().unwrap();
+    assert_eq!(digest, good);
+    rt.update(|s, _| {
+        crate::source::settings_safety::take_applied(
+            &mut s.data,
+            press,
+            &good,
+            rules::Answer::Applied(3),
+        );
+    });
+    wait_for(&mut rt, |rt| {
+        sent(rt)
+            .iter()
+            .any(|call| matches!(call, Call::Shows { .. }))
+    });
+    assert_eq!(applies(&rt), [(press, good)]);
+    assert!(
+        !sent(&rt)
+            .iter()
+            .any(|call| matches!(call, Call::Plan { .. }))
+    );
+
+    let mut rt = review_window();
+    supply(
+        &mut rt,
+        crate::panes::settings::scenes::left_out_plans(true),
+    );
+    assert!(has(&rt, "Nothing can be changed to Locked right now."));
+    assert!(!shows(&rt, APPLY));
+    assert!(applies(&rt).is_empty());
+}
+
+#[test]
 fn safety_level_all_folds_matching_names_separately_from_seven_changes() {
     let mut rt = review_window();
     rt.update(|s, _| crate::source::settings_safety::pick(s, SafetyLevel::Locked));

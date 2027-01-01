@@ -102,7 +102,7 @@ pub enum Action {
     Settings,
     /// Open the page that installs an MCP server.
     InstallServer,
-    /// Open the import from Magic Context 0.49.
+    /// Open the import from Legacy Magic Context.
     Import049,
     /// Choose or download a speech model on the computer running the app.
     SpeechModel,
@@ -133,6 +133,7 @@ impl Action {
                 ..
             } => Some("sleep wake hold"),
             Self::View(place) => place_words(place),
+            Self::Import049 => Some("0.49 old plugin"),
             Self::SpeechModel => {
                 Some("voice messages dictation microphone transcribe Parakeet Qwen")
             }

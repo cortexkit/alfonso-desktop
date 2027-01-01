@@ -28,6 +28,7 @@ use crate::source::settings_check::{self as reads, Answer, Call, Reply};
 use crate::source::settings_reads::Driver;
 use crate::state::{App, InWindow, WindowId};
 use crate::ui::action::{Size, Weight};
+use crate::ui::action::{Waiting as ButtonWait, longer_label, waiting_face, width};
 use crate::ui::picker::{self, Lead, Opened, Words};
 use crate::ui::scale::{
     HEADING, LABEL, S2, S4, S6, S8, S10, S12, S16, SETTINGS_ROW_MIN, SETTINGS_SCOPE_WIDTH, TEXT,
@@ -40,6 +41,8 @@ const GLYPH: f32 = 14.;
 const LINE_GUESS: f32 = 62.;
 /// How faint a control looks while it can't be used.
 const DIMMED: f32 = 0.5;
+const RETRY_WAKE: rune::WakeKey = rune::WakeKey::new(0x524f_5554_4552_5459);
+const CHECK_WAKE: rune::WakeKey = rune::WakeKey::new(0x524f_5554_4543_484b);
 
 /// What one window keeps of Check a task.
 #[derive(Default)]
@@ -69,10 +72,20 @@ struct Visit {
     read: Read,
     /// The read the visit waits for, if any.
     waiting: Option<Waiting>,
+    list_retry: ButtonWait,
+    model_check: Option<ModelCheck>,
     /// The task and levels the result shown answers.
     answered: Option<Query>,
     /// Counts results, so View rule acts only on the result it was drawn on.
     evaluation: u64,
+}
+
+/// A report or refusal stays visible until this check answers. Only the
+/// current result can open a setting for the rule that excluded a model.
+struct ModelCheck {
+    previous: ResultState,
+    from_retry: bool,
+    feedback: ButtonWait,
 }
 
 /// A read that is out.
@@ -90,6 +103,8 @@ impl Visit {
     fn drop_all(&mut self) {
         self.read = Read::ListFailed;
         self.waiting = None;
+        self.list_retry = ButtonWait::Ready;
+        self.model_check = None;
         self.answered = None;
     }
 
@@ -99,11 +114,13 @@ impl Visit {
 
     /// The read out can't be trusted any more: it fails as a read with no
     /// answer does.
-    fn refuse(&mut self) {
+    fn refuse(&mut self, now: std::time::Instant) {
         self.waiting = None;
-        if matches!(self.read, Read::ReadingTasks) {
+        if matches!(self.read, Read::ReadingTasks | Read::ListFailed) {
             self.read = Read::ListFailed;
+            self.list_retry = self.list_retry.answered(now, true, true);
         } else {
+            self.model_check = None;
             self.read.finish(Err(()));
         }
     }
@@ -153,6 +170,41 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
     for answer in Shown::quiet(&mut s.data.settings_check).take() {
         changed |= land(s, answer);
     }
+    let window = s.windows.id_of(tx.window_key());
+    let now = crate::gate::now(s);
+    let mut feedback = ButtonWait::Ready;
+    if let Some(visit) = &views(s, window).check.visit {
+        feedback = visit.list_retry.advance(now);
+        if feedback != visit.list_retry {
+            views_mut(s, window)
+                .check
+                .visit
+                .as_mut()
+                .unwrap()
+                .list_retry = feedback;
+            changed = true;
+        }
+    }
+    feedback.wake(now, RETRY_WAKE, tx);
+    let check = views(s, window)
+        .check
+        .visit
+        .as_ref()
+        .and_then(|visit| visit.model_check.as_ref());
+    let old = check.map_or(ButtonWait::Ready, |check| check.feedback);
+    let next = old.advance(now);
+    if next != old {
+        if let Some(check) = views_mut(s, window)
+            .check
+            .visit
+            .as_mut()
+            .and_then(|visit| visit.model_check.as_mut())
+        {
+            check.feedback = next;
+        }
+        changed = true;
+    }
+    next.wake(now, CHECK_WAKE, tx);
     reveal(s, tx);
     changed
 }
@@ -202,6 +254,8 @@ fn start(s: &mut App, window: WindowId, module: String) {
             names: now.names,
             query: None,
         }),
+        list_retry: ButtonWait::Ready,
+        model_check: None,
         answered: None,
         evaluation: 0,
     });
@@ -243,6 +297,7 @@ fn verify(s: &mut App, window: WindowId) -> bool {
             visit.confirmed = now.catalogs;
         }
     }
+    let feedback_time = crate::gate::now(s);
     let Some(visit) = ((lost && !dropped) || stale)
         .then(|| views_mut(s, window).check.visit.as_mut())
         .flatten()
@@ -252,7 +307,7 @@ fn verify(s: &mut App, window: WindowId) -> bool {
     if lost {
         visit.drop_all();
     } else {
-        visit.refuse();
+        visit.refuse(feedback_time);
     }
     true
 }
@@ -285,9 +340,12 @@ fn land(s: &mut App, answer: Answer) -> bool {
     match (reply, asked) {
         (Reply::Tasks(tasks), None) => {
             let (read, query) = Read::listed(tasks.map_err(drop), &selection);
+            let failed = matches!(read, Read::ListFailed);
+            let now = crate::gate::now(s);
             let next = query.map(|query| (Shown::quiet(&mut s.data.settings_check).next(), query));
             let held = views_mut(s, window).check.visit.as_mut();
             if let Some(held) = held {
+                held.list_retry = held.list_retry.answered(now, failed, failed);
                 held.read = read;
                 held.waiting = next.as_ref().map(|(request, query)| Waiting {
                     request: *request,
@@ -312,6 +370,7 @@ fn land(s: &mut App, answer: Answer) -> bool {
             let check = &mut views_mut(s, window).check;
             if let Some(held) = check.visit.as_mut() {
                 held.waiting = None;
+                held.model_check = None;
                 if held.read.finish(decision.map(Report::from).map_err(drop)) && ok {
                     held.answered = Some(asked);
                     held.evaluation += 1;
@@ -365,6 +424,16 @@ fn current(own: &Check) -> Option<&Report> {
     (visit.answered.is_some() && visit.answered == own.selection.query(tasks)).then_some(report)
 }
 
+fn displayed(own: &Check) -> Option<&Report> {
+    match own.visit.as_ref()?.model_check.as_ref() {
+        Some(ModelCheck {
+            previous: ResultState::Ready(report),
+            ..
+        }) => Some(report),
+        _ => current(own),
+    }
+}
+
 /// Whether window `window` may read for the page of `module` now: that
 /// module is the running provider, and the window is one the person uses,
 /// with a connection to read over.
@@ -376,18 +445,25 @@ fn may_read(s: &App, window: WindowId, module: &str) -> bool {
 /// window's task is on it and no check is out; or the list couldn't be
 /// read, when it starts the visit again.
 fn checkable(own: &Check) -> bool {
-    match own.visit.as_ref().map(|visit| &visit.read) {
-        Some(Read::ListFailed) => true,
-        Some(Read::Listed { tasks, result }) => {
+    let Some(visit) = &own.visit else {
+        return false;
+    };
+    if visit.waiting.is_some() || visit.list_retry.busy() {
+        return false;
+    }
+    match &visit.read {
+        Read::ListFailed => true,
+        Read::Listed { tasks, result } => {
             !matches!(result, ResultState::Checking) && own.selection.query(tasks).is_some()
         }
-        Some(Read::ReadingTasks) | None => false,
+        Read::ReadingTasks => false,
     }
 }
 
-/// Check again, or Try again: a list that couldn't be read is read again
-/// in a new visit; otherwise the window's task and levels are checked.
-fn check_again(s: &mut App, tx: &mut Tx) {
+/// Try again leaves the reason the list couldn't be read in sight until
+/// there's a new answer. Otherwise it checks the selected task at the
+/// selected reasoning and judgment levels.
+fn check_again(s: &mut App, from_retry: bool, tx: &mut Tx) {
     let Some(window) = s.windows.id(tx.window_key()) else {
         return;
     };
@@ -397,24 +473,40 @@ fn check_again(s: &mut App, tx: &mut Tx) {
     if !may_read(s, window, &module) || !checkable(&views(s, window).check) {
         return;
     }
-    let own = &views(s, window).check;
-    if own
+    if views(s, window)
+        .check
         .visit
         .as_ref()
-        .is_none_or(|visit| matches!(visit.read, Read::ListFailed))
+        .is_some_and(|visit| matches!(visit.read, Read::ListFailed))
     {
         start(s, window, module);
+        let now = crate::gate::now(s);
+        if let Some(visit) = views_mut(s, window).check.visit.as_mut()
+            && visit.waiting.is_some()
+        {
+            visit.read = Read::ListFailed;
+            visit.list_retry = ButtonWait::start(now);
+            visit.list_retry.wake(now, RETRY_WAKE, tx);
+        }
         return;
     }
     let names = Shown::version(&s.data.module_names);
     let request = Shown::quiet(&mut s.data.settings_check).next();
+    let now = crate::gate::now(s);
     let check = &mut views_mut(s, window).check;
     let Some(visit) = check.visit.as_mut() else {
         return;
     };
-    let Some(query) = visit.read.check(&check.selection) else {
+    let Some((query, previous)) = visit.read.check_with_previous(&check.selection) else {
         return;
     };
+    let feedback = ButtonWait::start(now);
+    feedback.wake(now, CHECK_WAKE, tx);
+    visit.model_check = Some(ModelCheck {
+        previous,
+        from_retry,
+        feedback,
+    });
     visit.waiting = Some(Waiting {
         request,
         names,
@@ -459,6 +551,7 @@ fn choose(s: &mut App, tx: &mut Tx, change: impl FnOnce(&mut Selection)) {
             visit.waiting = None;
         }
         visit.read.changed(&check.selection);
+        visit.model_check = None;
         visit.answered = None;
     }
 }
@@ -573,7 +666,7 @@ enum Line {
 
 fn lines(own: &Check) -> Vec<Line> {
     let mut lines = vec![Line::About, Line::Menus];
-    let Some(report) = current(own) else {
+    let Some(report) = displayed(own) else {
         lines.push(Line::Status);
         return lines;
     };
@@ -639,7 +732,7 @@ fn draw(s: &App, window: WindowId, pane: u64, module: &str, line: Line) -> El {
     let p = &s.palette;
     let own = &views(s, window).check;
     let models = Driver::models(&s.data).unwrap_or_default();
-    match line {
+    let face = match line {
         Line::About => styled(rules::EXPLANATION, TEXT, p.ink_2)
             .min_w(0.)
             .wrap()
@@ -653,7 +746,7 @@ fn draw(s: &App, window: WindowId, pane: u64, module: &str, line: Line) -> El {
             .wrap_anywhere()
             .pt(super::pages::SECTION_GAP)
             .pb(S10),
-        Line::Choice => current(own)
+        Line::Choice => displayed(own)
             .and_then(|report| report.choice(models))
             .map_or_else(rune::el, |choice| {
                 frame(
@@ -703,6 +796,16 @@ fn draw(s: &App, window: WindowId, pane: u64, module: &str, line: Line) -> El {
                     .shrink()
                     .wrap(),
             ),
+    };
+    if !matches!(line, Line::About | Line::Menus | Line::Status)
+        && own
+            .visit
+            .as_ref()
+            .is_some_and(|visit| visit.model_check.is_some())
+    {
+        face.opacity(0.55)
+    } else {
+        face
     }
 }
 
@@ -744,7 +847,7 @@ fn end_words(words: &str, s: &App) -> Option<El> {
 fn other(s: &App, window: WindowId, pane: u64, module: &str, at: usize) -> El {
     let own = &views(s, window).check;
     let models = Driver::models(&s.data).unwrap_or_default();
-    let (Some(visit), Some(report)) = (own.visit.as_ref(), current(own)) else {
+    let (Some(visit), Some(report)) = (own.visit.as_ref(), displayed(own)) else {
         return rune::el();
     };
     let Some(shown) = report.other(at, models) else {
@@ -892,6 +995,7 @@ fn menus(s: &App, window: WindowId, pane: u64, module: &str) -> El {
         )
     });
     let enabled = may_read(s, window, module) && checkable(own);
+    let waiting = model_feedback(own, false);
     row()
         .w_full()
         .min_w(0.)
@@ -908,7 +1012,14 @@ fn menus(s: &App, window: WindowId, pane: u64, module: &str) -> El {
                 .child(task)
                 .children(levels),
         )
-        .child(button(s, check_key(pane), rules::CHECK_AGAIN, enabled))
+        .child(button(
+            s,
+            check_key(pane),
+            rules::CHECK_AGAIN,
+            enabled,
+            false,
+            waiting,
+        ))
 }
 
 /// A menu's button, which takes no press while it has nothing to offer.
@@ -935,20 +1046,70 @@ fn menu(
 
 /// Check again, or Try again beside a failure: both check, or read the
 /// list again, and take no press while they can't.
-fn button(s: &App, key: String, words: &'static str, enabled: bool) -> El {
-    let face = fields::command(&s.palette, words, Weight::Plain, Size::Compact, enabled);
+fn button(
+    s: &App,
+    key: String,
+    words: &'static str,
+    enabled: bool,
+    from_retry: bool,
+    waiting: ButtonWait,
+) -> El {
+    let (weight, size) = (Weight::Plain, Size::Compact);
+    let reserve = longer_label(words, rules::CHECKING, weight, size);
+    if waiting.busy() {
+        return waiting_face(
+            &s.palette,
+            reserve,
+            waiting.words(words, rules::CHECKING),
+            weight,
+            size,
+            240.,
+        )
+        .0
+        .label(words)
+        .focus_on_press()
+        .min_w(0.)
+        .shrink()
+        .key(key);
+    }
+    let face = fields::command(&s.palette, words, weight, size, enabled)
+        .w(width(reserve, weight, size, false));
     if enabled {
-        fields::activate(face, key, check_again)
+        fields::activate(face, key, move |s, tx| check_again(s, from_retry, tx))
     } else {
         face.key(key)
     }
 }
 
+fn model_feedback(own: &Check, from_retry: bool) -> ButtonWait {
+    own.visit
+        .as_ref()
+        .and_then(|visit| visit.model_check.as_ref())
+        .filter(|check| check.from_retry == from_retry)
+        .map_or(ButtonWait::Ready, |check| check.feedback)
+}
+
 /// What the page says while it has no result to show.
 fn status(s: &App, window: WindowId, pane: u64, module: &str) -> El {
     let p = &s.palette;
-    let (words, retry) = said(&views(s, window).check);
-    let enabled = retry && may_read(s, window, module);
+    let own = &views(s, window).check;
+    let (words, retry) = said(own);
+    let enabled = retry && may_read(s, window, module) && checkable(own);
+    let list_wait = own
+        .visit
+        .as_ref()
+        .map_or_else(ButtonWait::default, |visit| visit.list_retry);
+    let model_wait = model_feedback(own, true);
+    let wait = if list_wait.busy() {
+        list_wait
+    } else {
+        model_wait
+    };
+    let held = own
+        .visit
+        .as_ref()
+        .is_some_and(|visit| visit.model_check.is_some())
+        || list_wait.busy();
     row()
         .w_full()
         .min_w(0.)
@@ -962,13 +1123,25 @@ fn status(s: &App, window: WindowId, pane: u64, module: &str) -> El {
                 .label(words)
                 .min_w(0.)
                 .shrink()
+                .opacity(if held { 0.55 } else { 1. })
                 .wrap(),
         )
-        .children(retry.then(|| button(s, retry_key(pane), rules::TRY_AGAIN, enabled)))
+        .children(retry.then(|| button(s, retry_key(pane), rules::TRY_AGAIN, enabled, true, wait)))
 }
 
 /// The words in place of a result, and whether Try again goes with them.
 fn said(own: &Check) -> (&'static str, bool) {
+    if let Some(check) = own
+        .visit
+        .as_ref()
+        .and_then(|visit| visit.model_check.as_ref())
+    {
+        return match check.previous {
+            ResultState::Failed => (rules::CHECK_FAILED, true),
+            ResultState::Changed => (rules::CHANGED, false),
+            _ => (rules::CHECKING, false),
+        };
+    }
     match own.visit.as_ref().map(|visit| &visit.read) {
         None | Some(Read::ReadingTasks) => (rules::CHECKING, false),
         Some(Read::ListFailed) => (rules::LIST_FAILED, true),
@@ -1092,6 +1265,8 @@ pub(super) fn sample(
             confirmed: now.catalogs,
             read,
             waiting: None,
+            list_retry: ButtonWait::Ready,
+            model_check: None,
             answered,
             evaluation: 1,
         }),

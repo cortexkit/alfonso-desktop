@@ -2,8 +2,8 @@
 
 use alfonso_core::panes::details_dialog::mail::{
     AccessLimit, Address, Addresses, Agent, Assignments, Availability, Change, Check, Computer,
-    Direction, Gap, Limit, Limits, Mailbox, Owner, PermissionState, Prepare, Prepared, Review,
-    ReviewKey, Revision, Rule, SavedAssignment, SignIn, Source, SourceRead, Status, Target,
+    Direction, Gap, Limit, Limits, Mailbox, Owner, PermissionState, Prepare, Prepared, Refusal,
+    Review, ReviewKey, Revision, Rule, SavedAssignment, SignIn, Source, SourceRead, Status, Target,
     Unreachable, Waiting, WaitingFor,
 };
 use alfonso_core::panes::details_dialog::window::Part;
@@ -41,6 +41,10 @@ pub(in crate::dialog::details) const SCENES: &[Scene] = &[
     ("mail-picker-automation-turn-on", |s| show(s, 23)),
     ("mail-picker-automation-settings", |s| show(s, 24)),
     ("mail-picker-automation-allow", |s| show(s, 25)),
+    ("mail-change-too-old", |s| show(s, 26)),
+    ("mail-change-try-again", |s| show(s, 27)),
+    ("mail-closed-list", |s| show(s, 28)),
+    ("mail-closed-address", |s| show(s, 29)),
 ];
 
 pub(super) const BILLING: &str = "billing@example.com";
@@ -58,7 +62,7 @@ const fn at(day: i64, hour: i64, minute: i64) -> i64 {
 }
 
 fn show(s: &mut App, picture: u8) {
-    if matches!(picture, 21..=25) {
+    if matches!(picture, 21..=29) {
         s.pick_theme(alfonso_core::appearance::Theme::Light);
     }
     s.pin_sample_time(NOW);
@@ -97,7 +101,7 @@ fn show(s: &mut App, picture: u8) {
             *s.windows.scene_mut().picker =
                 picker::Window::scene(picker, if picture == 3 { "bil" } else { "" });
         }
-        4..=10 | 13..=16 => {
+        4..=10 | 13..=16 | 26 | 27 | 29 => {
             let editor = editor(s, &id, picture);
             if picture == 7 {
                 *s.windows.scene_mut().menu = Some(rule_box::menu(&editor));
@@ -201,7 +205,9 @@ pub(super) fn fill(s: &mut App, id: &str, cedar: &str, picture: u8) {
 pub(super) fn editor(s: &App, agent: &str, picture: u8) -> Editor {
     let inbox = s.data.mail.inbox(agent).expect("the sample read answered");
     let overview = inbox.overview.as_ref().unwrap();
-    let target = if matches!(picture, 13 | 14 | 16) {
+    let target = if picture == 29 {
+        Target::Existing(Box::new(overview.assignment("repairs").unwrap().clone()))
+    } else if matches!(picture, 13 | 14 | 16) {
         Target::Existing(Box::new(overview.assignment("billing").unwrap().clone()))
     } else {
         let id = match picture {
@@ -228,6 +234,18 @@ pub(super) fn editor(s: &App, agent: &str, picture: u8) -> Editor {
         let prepared = prepare(request.clone(), &editor.change.target, picture);
         editor.attempt = Some((1, inbox.facts, request.clone()));
         editor.review = Review::take(prepared, &request, &editor.change.target, inbox.facts, 1);
+    }
+    let refusal = match picture {
+        26 => Some(Refusal::TooOld(computer(
+            "Northwind’s front office computer",
+            false,
+        ))),
+        27 => Some(Refusal::Other),
+        _ => None,
+    };
+    if let Some(refusal) = refusal {
+        editor.invalidate();
+        editor.refusal = Some(refusal);
     }
     editor
 }
@@ -350,6 +368,7 @@ pub(super) fn replies(
                 ),
             ],
             incomplete: vec![],
+            not_yet: false,
         },
         checks: vec![billing_check],
     };
@@ -381,6 +400,7 @@ pub(super) fn replies(
                 ),
             ],
             incomplete: vec![],
+            not_yet: false,
         },
         checks: vec![repairs_check],
     };
@@ -394,6 +414,9 @@ pub(super) fn replies(
         if picture == 22 {
             assignments.rows[0].mailbox.address = UNCHECKED.into();
         }
+    }
+    if matches!(picture, 28 | 29) {
+        apple.checks[0].problems = vec![Status::MailClosed];
     }
     if picture == 17 {
         for (id, address, source, status, last_checked) in [

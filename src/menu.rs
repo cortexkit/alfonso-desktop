@@ -78,6 +78,7 @@ pub struct Opened {
     descriptions: Vec<(usize, String)>,
     back: Option<Pick>,
     pub(crate) rail_rows: Option<(String, Vec<Row<WindowRailAction>>, Option<RailGroup>)>,
+    pub(crate) session_row: Option<crate::rail::sessions::menu::Commands>,
     /// The page, and the pane or group on it, the menu's rows act on. An
     /// edit from any window that takes either away closes the menu.
     pub(crate) bound: Option<(String, Option<u64>)>,
@@ -116,6 +117,7 @@ impl Opened {
             descriptions: Vec::new(),
             back: None,
             rail_rows: None,
+            session_row: None,
             bound: None,
             quick: None,
             checked: None,
@@ -584,7 +586,7 @@ pub fn draw(s: &App, which: impl Which, layer: &mut Vec<El>) {
         }
         // The rail can replace its commands while the pointer is down.
         // A release at the same row must not activate a new command.
-        let key = if menu.rail_rows.is_some() {
+        let key = if menu.rail_rows.is_some() || menu.session_row.is_some() {
             let version = crate::shown::Shown::version(&s.windows.get(which).menu);
             format!("rail-menu-{version}-{at}")
         } else {

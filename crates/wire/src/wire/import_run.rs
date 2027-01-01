@@ -227,13 +227,22 @@ pub fn start_reply(result: Result<Vec<u8>, CallError>) -> Result<Started, StartF
 /// Starting row `row` of run `import` again from its failed step, which one
 /// press on its Try again authorises. Only include the replacements the
 /// sheet allows for the stop.
-pub fn retry(import: &str, row: &str, name: Option<&str>, tag: Option<&str>) -> Request {
+pub fn retry(
+    import: &str,
+    row: &str,
+    name: Option<&str>,
+    tag: Option<&str>,
+    model: Option<&RetryModel>,
+) -> Request {
     let mut params = json!({"importId": import, "rowId": row});
     if let Some(name) = name {
         params["name"] = json!(name);
     }
     if let Some(tag) = tag {
         params["tag"] = json!(tag);
+    }
+    if let Some(model) = model {
+        params["model"] = json!(model);
     }
     Request::new(Op::CoreImportRetry, row, params)
 }
@@ -427,9 +436,48 @@ pub struct Stopped {
     /// Whether Try again can help; a stop that doesn't say offers it.
     #[serde(default)]
     pub retryable: Option<bool>,
+    #[serde(
+        default,
+        rename = "retryWith",
+        deserialize_with = "retry_model_offered"
+    )]
+    pub retry_model: bool,
     /// What the stop names, when it names anything (null otherwise).
     #[serde(default)]
     pub detail: Option<StopDetail>,
+    /// Why it stopped, the nearest cause first. An older Prefrontal sends none.
+    #[serde(default)]
+    pub causes: Vec<StopCause>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Deserialize)]
+pub struct StopCause {
+    pub code: String,
+}
+
+fn retry_model_offered<'de, D: Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+    Ok(Value::deserialize(d)?
+        .as_array()
+        .is_some_and(|choices| choices.iter().any(|choice| choice == "model")))
+}
+
+/// A stopped import can replace the model and effort, but not the service tier.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Deserialize, serde::Serialize)]
+pub struct RetryModel {
+    pub provider: String,
+    pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub variant: Option<String>,
+}
+
+impl From<&Selection> for RetryModel {
+    fn from(selection: &Selection) -> Self {
+        Self {
+            provider: selection.provider.clone(),
+            model: selection.model.clone(),
+            variant: selection.variant.clone(),
+        }
+    }
 }
 
 /// The members of a stop's detail this app reads; others are passed over.
@@ -453,6 +501,14 @@ pub struct StopDetail {
     /// installed, without its version.
     #[serde(default, deserialize_with = "optional_string")]
     pub package: Option<String>,
+    /// The model the service couldn't start, which can be absent even when
+    /// the row offers another model.
+    #[serde(default, deserialize_with = "optional_model")]
+    pub model: Option<RetryModel>,
+}
+
+fn optional_model<'de, D: Deserializer<'de>>(d: D) -> Result<Option<RetryModel>, D::Error> {
+    Ok(serde_json::from_value(Value::deserialize(d)?).ok())
 }
 
 fn subject_harness<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {

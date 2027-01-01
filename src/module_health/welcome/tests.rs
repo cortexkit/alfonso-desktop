@@ -5,6 +5,7 @@ use alfonso_core::wire::reconnect::{CONNECTING, NO_LINK};
 use rune::{Key, KeyEvent, Mods, Runtime};
 
 use super::*;
+pub(super) mod machine;
 use crate::dialog::setup::scenes;
 use crate::screen_tests::{click, rect_of, settle, window_of, window_starting};
 

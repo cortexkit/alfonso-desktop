@@ -8,8 +8,12 @@
 //! Nothing is sent until that form's own Add press.
 
 use alfonso_core::commands::{Lead, Section};
-use alfonso_core::panes::new_alfonso::{self as steps, Choices};
+use alfonso_core::panes::new_alfonso::{
+    self as steps,
+    picker::{self, Abilities, List, Lists, Pick, Step, Workspace},
+};
 use rune::Tx;
+use sentences::{Language, text};
 
 use super::{Choice, Content, Opened, Pending, opened, opened_mut};
 use crate::dialog::Dialog;
@@ -38,7 +42,7 @@ pub(crate) enum Picked {
 
 /// What the box offers, as the registry said when the window last looked.
 pub(crate) struct Chooser {
-    choices: Choices,
+    choices: List<Workspace>,
     /// What the search held when the workspace the keyboard was on left the
     /// registry, while the keyboard has been on no row since; none
     /// otherwise.
@@ -48,7 +52,7 @@ pub(crate) struct Chooser {
 impl Chooser {
     /// What the box says in place of rows while it has none to offer yet.
     pub(super) fn waiting(&self) -> Option<&'static str> {
-        matches!(self.choices, Choices::Reading).then_some(steps::READING)
+        matches!(self.choices, List::Reading).then_some(steps::READING)
     }
 }
 
@@ -58,21 +62,21 @@ impl Chooser {
 /// failed it offers to read the registry again, even with an older list
 /// still held, as it does for an answer without the workspaces. Neither
 /// is ever shown as a registry with no workspaces, nor as the older list.
-fn choices(s: &App) -> Choices {
+fn choices(s: &App) -> List<Workspace> {
     let held = &s.data.projects;
     match held.registry.as_ref() {
         Some(list) if !held.failed && list.workspaces.is_some() => {
-            Choices::Workspaces(steps::workspaces(list, &s.data.fleet))
+            picker::workspaces(Some(list), false, &s.data.fleet)
         }
         _ if held.list_pending.is_some() || (held.registry.is_none() && !held.failed) => {
-            Choices::Reading
+            List::Reading
         }
-        _ => Choices::Unread,
+        _ => List::Unread,
     }
 }
 
 /// The rows for `choices`, in one section: the box's search ranks them.
-fn sections(choices: &Choices) -> Vec<Section<Choice>> {
+fn sections(choices: &List<Workspace>) -> Vec<Section<Choice>> {
     let row = |label: &str, lead, detail: String, picked| Choice {
         lead,
         label: label.to_owned(),
@@ -82,30 +86,43 @@ fn sections(choices: &Choices) -> Vec<Section<Choice>> {
         action: Pending::NewProject(picked),
     };
     let rows: Vec<Choice> = match choices {
-        Choices::Workspaces(listed) => listed
-            .iter()
-            .filter_map(|space| {
-                Some(row(
-                    &space.name,
-                    Lead::Workspace,
-                    steps::counts(space.projects, space.alfonsos),
-                    Picked::Workspace(space.id.clone()?),
-                ))
-            })
-            .chain([row(
-                steps::NEW_WORKSPACE,
-                Lead::Blank,
-                steps::FIRST_PROJECT.into(),
-                Picked::NewWorkspace,
-            )])
-            .collect(),
-        Choices::Unread => vec![row(
+        List::Read(_) => picker::rows(
+            &Lists {
+                workspaces: choices.clone(),
+                ..Lists::default()
+            },
+            Abilities::default(),
+            &Step::Workspace,
+            "",
+            Language::English,
+        )
+        .into_iter()
+        .flat_map(|section| section.rows)
+        .filter_map(|space| {
+            let Pick::Space(steps::Space::Listed { id, .. }) = space.pick else {
+                return None;
+            };
+            Some(row(
+                &text(&space.title),
+                Lead::Workspace,
+                space.detail.as_ref().map(text).unwrap_or_default(),
+                Picked::Workspace(id),
+            ))
+        })
+        .chain([row(
+            steps::NEW_WORKSPACE,
+            Lead::Blank,
+            steps::FIRST_PROJECT.into(),
+            Picked::NewWorkspace,
+        )])
+        .collect(),
+        List::Unread => vec![row(
             READ_AGAIN,
             Lead::Blank,
             steps::UNREAD.into(),
             Picked::ReadAgain,
         )],
-        Choices::Reading | Choices::Projects { .. } => Vec::new(),
+        List::Reading => Vec::new(),
     };
     if rows.is_empty() {
         Vec::new()

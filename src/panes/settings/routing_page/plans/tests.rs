@@ -161,6 +161,213 @@ fn focus(rt: &mut Runtime<App>, name: &str) {
 /* What stands on the tab. */
 
 #[test]
+fn more_info_words_cover_every_approved_place() {
+    use crate::dialog::details::questions;
+    use alfonso_core::panes::settings::approval;
+    use alfonso_core::panes::{backup, catalog, persona_config};
+
+    let tools = persona_config::tools_about("Mae");
+    let sticky = words::strategy(&Strategy::Sticky).unwrap().1;
+    let hybrid = words::strategy(&Strategy::Hybrid).unwrap().1;
+    let spread = words::strategy(&Strategy::RoundRobin).unwrap().1;
+    let ordered = words::strategy(&Strategy::Ordered).unwrap().1;
+    let after_plans = words::paid_key(&PaidKey::AfterPlans).unwrap().1;
+    let by_price = words::paid_key(&PaidKey::ByPrice).unwrap().1;
+    /// The place, its line and its details as drawn, and both as approved.
+    type Row<'a> = (&'a str, String, Vec<String>, &'a str, Vec<&'a str>);
+    let rows: Vec<Row> = vec![
+        (
+            "backup intro",
+            backup::setup::INTRO[0].into(),
+            backup::setup::INTRO_DETAILS
+                .iter()
+                .map(|s| (*s).into())
+                .collect(),
+            "Your Fonsos, chats, memories, settings and saved keys, all encrypted.",
+            vec![
+                "Of a project’s files, only those you list in its .engram file.",
+                "Everything is encrypted before it leaves this computer. Only your own computers and your recovery key can open it.",
+            ],
+        ),
+        (
+            "project files",
+            backup::setup::INTRO[1].into(),
+            vec![],
+            "Project files come along only if you list them.",
+            vec![],
+        ),
+        (
+            "backup account",
+            backup::setup::NEEDS_ACCOUNT.into(),
+            vec![backup::setup::ENROLLMENT_DETAILS.into()],
+            "Sign in to see whether your account is invited to cloud backup.",
+            vec!["Cloud backup is by invitation for now."],
+        ),
+        (
+            "old code",
+            backup::recovery::READY.into(),
+            vec![backup::recovery::READY_DETAILS.into()],
+            "Move these backups to your recovery key. The old code then stops working.",
+            vec![
+                "They’re still protected by the old Backup and Restore code. After the move, you keep only the recovery key.",
+            ],
+        ),
+        (
+            "account without key",
+            backup::recovery::NO_KEY.into(),
+            vec![backup::recovery::NO_KEY_DETAILS.into()],
+            "Create a recovery key in Sign-ins & keys first, then press Move here.",
+            vec!["One recovery key then protects the vault and these backups."],
+        ),
+        (
+            "local without key",
+            backup::recovery::NO_KEY_LOCAL.into(),
+            vec![],
+            "Create a recovery key in Sign-ins & keys. It protects your vault.",
+            vec![],
+        ),
+        (
+            "key recovery",
+            backup::recovery::sealed(),
+            vec![],
+            "Keep your recovery key safe. It brings these backups back if you lose all your computers, with a later version of CortexKit.",
+            vec![],
+        ),
+        (
+            "storage",
+            backup::limit::SAYS.into(),
+            vec![],
+            "A lower limit asks you to verify it’s you.",
+            vec![],
+        ),
+        (
+            "directory",
+            catalog::MORE_NOTE.into(),
+            catalog::MORE_DETAILS.iter().map(|s| (*s).into()).collect(),
+            "CortexKit hasn’t reviewed these. Some of their tools run without asking.",
+            vec![
+                "The server itself marks tools as read-only, and those run without asking.",
+                "For the others, your settings decide whether you’re asked first.",
+            ],
+        ),
+        (
+            "unanswered",
+            questions::DESCRIPTION.into(),
+            vec![questions::DETAILS.into()],
+            "0 means: always wait. Potentially damaging actions always wait for you.",
+            vec![
+                "Higher values let the Fonso use the default sooner, for decisions that are easy to undo.",
+            ],
+        ),
+        (
+            "tools",
+            tools.words,
+            tools.details,
+            "How Mae finds each tool. This gives no permission.",
+            vec![
+                "Direct lists a tool in the prompt.",
+                "Pinned adds a short note, so Mae can call it from code.",
+                "Search lets Mae find it when it’s needed. What workers can use doesn’t change.",
+            ],
+        ),
+        (
+            "workers",
+            persona_config::workers::WORKERS_ABOUT.into(),
+            vec![],
+            "The persona decides first, then this computer’s Catalog, then the built-in role.",
+            vec![],
+        ),
+        (
+            "quota",
+            words::PLANS_ABOUT.into(),
+            vec![words::PLANS_AUTOMATIC.into(), words::PLANS_SHORTER.into()],
+            "Drag a handle to keep part of the week for your own chats. Shorter limits aren’t kept free.",
+            vec![
+                "Automatic work stops at the handle.",
+                "Shorter limits, such as the five hours, can still run out before that.",
+            ],
+        ),
+        (
+            "sticky",
+            sticky.into(),
+            vec![tile_details("way-sticky", sticky).unwrap().1.into()],
+            "Best for long chats.",
+            vec!["New chats start where unused quota would expire first."],
+        ),
+        (
+            "hybrid",
+            hybrid.into(),
+            vec![],
+            "Running chats stay. New ones go to the least busy sign-in.",
+            vec![],
+        ),
+        (
+            "spread",
+            spread.into(),
+            vec![tile_details("way-round-robin", spread).unwrap().1.into()],
+            "Long chats cost more quota this way.",
+            vec!["Every run goes to the least busy sign-in."],
+        ),
+        (
+            "order",
+            ordered.into(),
+            vec![],
+            "Uses the first sign-in until it’s full, then the next.",
+            vec![],
+        ),
+        (
+            "order keeping account",
+            words::FIXED_ORDER_KEEPS_ACCOUNT.into(),
+            vec![
+                tile_details("way-ordered", words::FIXED_ORDER_KEEPS_ACCOUNT)
+                    .unwrap()
+                    .1
+                    .into(),
+            ],
+            "New chats follow the order.",
+            vec!["A chat that’s already running keeps its sign-in while it’s available."],
+        ),
+        (
+            "paid after plans",
+            after_plans.into(),
+            vec![],
+            "Costs money only when none of your plans can do the job.",
+            vec![],
+        ),
+        (
+            "paid by price",
+            by_price.into(),
+            vec![
+                tile_details("paid-key-by-price", by_price)
+                    .unwrap()
+                    .1
+                    .into(),
+            ],
+            "Can cost money even when a plan could do the job.",
+            vec!["A key you pay by use takes a job when it costs less than your plans."],
+        ),
+        (
+            "protection",
+            approval::ON_ABOUT.into(),
+            vec![approval::ON_DETAILS.into()],
+            "Changed settings and replaced programs wait for your approval.",
+            vec!["That’s so whoever changes them: a program, a command or a Fonso."],
+        ),
+    ];
+    for (place, actual_line, actual_details, expected_line, expected_details) in rows {
+        assert_eq!(actual_line, expected_line, "{place}");
+        assert_eq!(actual_details, expected_details, "{place}");
+    }
+    for (part, about) in [
+        ("way-hybrid", hybrid),
+        ("way-ordered", ordered),
+        ("paid-key-after-plans", after_plans),
+    ] {
+        assert!(tile_details(part, about).is_none(), "{part}");
+    }
+}
+
+#[test]
 fn each_plan_has_one_card_with_its_sign_ins() {
     let rt = tab();
     for plan in [CLAUDE, OPENAI, "xai", KEY] {
@@ -412,6 +619,51 @@ fn a_plan_paid_by_the_call_can_be_let_in_and_leads_to_spending() {
 }
 
 /* Several sign-ins. */
+
+#[test]
+fn more_info_on_a_routing_tile_does_not_choose_it() {
+    let mut rt = tab();
+    let pane = pane(&rt, FIRST);
+    let sign = format!("routing-{pane}-way-round-robin-about-sign");
+    let panel =
+        rune_kit::headless::hover_card_key(&format!("routing-{pane}-way-round-robin-about"));
+    click_on(&mut rt, &sign);
+    assert!(rect_of(&rt, &panel).is_some());
+    assert_eq!(chosen(&rt), ["way-sticky"]);
+    assert_eq!(changes(&mut rt), Vec::<Value>::new());
+    push(&mut rt, Key::Escape);
+    let tile = part(&rt, "way-round-robin");
+    click_on(&mut rt, &tile);
+    assert_eq!(changes(&mut rt), [strategy("round_robin")]);
+
+    let mut rt = tab();
+    focus(&mut rt, "way-round-robin");
+    push(&mut rt, Key::Tab);
+    assert_eq!(focused(&rt), Some(sign.clone()));
+    push(&mut rt, Key::Enter);
+    assert_eq!(changes(&mut rt), Vec::<Value>::new());
+    push(&mut rt, Key::Escape);
+    focus(&mut rt, "way-round-robin");
+    push(&mut rt, Key::Enter);
+    assert_eq!(changes(&mut rt), [strategy("round_robin")]);
+}
+
+#[test]
+fn more_info_in_a_narrow_routing_column_stays_in_the_window() {
+    let mut rt = tab();
+    rt.set_viewport((820., 900.), 1.);
+    settle(&mut rt, 3);
+    let pane = pane(&rt, FIRST);
+    let id = format!("routing-{pane}-quota-about");
+    let sign = format!("{id}-sign");
+    let panel = rune_kit::headless::hover_card_key(&id);
+    let line = format!("{id}-line");
+    let before = rect_of(&rt, &line).expect("quota explanation");
+    click_on(&mut rt, &sign);
+    assert_eq!(rect_of(&rt, &line), Some(before));
+    let [x, y, w, h] = rect_of(&rt, &panel).expect("open explanation");
+    assert!(x >= 0. && y >= 0. && x + w <= 820. && y + h <= 900.);
+}
 
 #[test]
 fn a_picture_sends_the_general_way_once_and_for_no_plan() {
@@ -747,7 +999,7 @@ fn fixed_order_describes_only_the_account_rule_that_routing_serves() {
         let tab = tabs::tab_key(pane(&rt, FIRST), Tab::Plans);
         click_on(&mut rt, &tab);
         let way = part(&rt, "way-ordered");
-        assert!(described(&rt, &way).starts_with("New chats try sign-ins in order. Existing chats keep their sign-in while it’s available."));
+        assert!(described(&rt, &way).starts_with("New chats follow the order."));
         let link = part(&rt, CHANGE_ORDER);
         click_on(&mut rt, &link);
         let words = format!(
@@ -780,7 +1032,7 @@ fn the_fixed_order_waits_for_its_direction_and_links_to_its_setting() {
         push(rt, Key::Enter);
     };
     let by_pointer: fn(&mut Runtime<App>, &str) = |rt, link| click_on(rt, link);
-    let about = "Uses the first sign-in until it is full, then the next.";
+    let about = "Uses the first sign-in until it’s full, then the next.";
     for (from, line, press) in [
         ("main-first", "1.\u{a0}Work · 2.\u{a0}Personal", by_key),
         (

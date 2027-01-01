@@ -37,7 +37,7 @@ use crate::dialog::{Chrome, Ground};
 use crate::icons;
 use crate::palette::Palette;
 use crate::state::{App, InWindow};
-use crate::ui::scale::{RADIUS_CONTROL, S4, S6, S8, S10, S12};
+use crate::ui::scale::{RADIUS_CONTROL, S4, S6, S8, S10, S12, S16};
 use crate::ui::{MEDIUM, REGULAR, SEMIBOLD, avatar, icon, label};
 use alfonso_core::wire::consent::{ACCESS_ADDED, ALLOWED_HERE, Card};
 
@@ -420,7 +420,13 @@ fn folds_choices(s: &App, opened: &Opened) -> bool {
         })
 }
 
-pub(super) fn draw(s: &InWindow, opened: &Opened, window: [f32; 2]) -> crate::dialog::Drawing {
+pub(super) fn draw(
+    s: &InWindow,
+    opened: &Opened,
+    mut window: [f32; 2],
+    width_for: impl FnOnce(f32) -> f32,
+    exact_room: Option<f32>,
+) -> crate::dialog::Drawing {
     let which = s.id();
     let settings = &s.data.approval_keys.settings;
     if s.data.approvals.computer_of(&opened.id).is_none() && settings.current_list() {
@@ -432,6 +438,10 @@ pub(super) fn draw(s: &InWindow, opened: &Opened, window: [f32; 2]) -> crate::di
         }
     }
     let (q, _, note, gone) = shown(s, opened);
+    let withdrawn =
+        opened.vault_retry_wait.busy() && !s.data.approvals.cards.contains_key(&opened.id);
+    let gone = gone || withdrawn;
+    let note = note.or_else(|| withdrawn.then(|| super::left_words(s, opened).into()));
     // A permission review keeps the exact card it opened on: a replacement
     // closes the dialog instead (`permission::replaced`), so only an
     // ordinary card follows its changes here.
@@ -482,6 +492,12 @@ pub(super) fn draw(s: &InWindow, opened: &Opened, window: [f32; 2]) -> crate::di
     }
     if let Some(card) = held.as_ref().filter(|card| card.sandbox_escape.is_some()) {
         return sandbox::draw(s, opened, window, card, gone);
+    }
+    if let Some(room) = exact_room {
+        // Let the card's middle scroll rather than moving the words above
+        // an opening disclosure. The ordinary sheet subtracts its margin
+        // from the height before allocating the space inside it.
+        window[1] = window[1].min(room + 2. * SheetSize::STANDARD_MARGIN);
     }
     // Keep the filing computer even if a withdrawn card is still on screen.
     let local_sign_in =
@@ -739,6 +755,7 @@ pub(super) fn draw(s: &InWindow, opened: &Opened, window: [f32; 2]) -> crate::di
             alfonso_core::wire::vault_answer::Stopped::ConfirmationRefused(_)
         )
     });
+    let section_width = width_for(sheet_width(s, WIDTH, window[0])) - 2. * INSET;
     let recording = spoken::Scope::begin(s, opened, sheet.question.prompt, &sheet.asker);
     if quote.is_none()
         && let Some(path) = only_request(s, &sheet)
@@ -780,7 +797,9 @@ pub(super) fn draw(s: &InWindow, opened: &Opened, window: [f32; 2]) -> crate::di
                     .sections
                     .into_iter()
                     .enumerate()
-                    .map(|(index, section)| sections::draw(s, opened, index, section)),
+                    .map(|(index, section)| {
+                        sections::draw(s, opened, index, section, section_width)
+                    }),
             )
             .children(sheet.question.explanation.map(|line| secret::kept(s, line)))
             .children(sheet.details.map(|details| sections::details(s, details)));
@@ -877,7 +896,7 @@ pub(super) fn draw(s: &InWindow, opened: &Opened, window: [f32; 2]) -> crate::di
         .sections
         .into_iter()
         .enumerate()
-        .map(|(index, section)| sections::draw(s, opened, index, section))
+        .map(|(index, section)| sections::draw(s, opened, index, section, section_width))
         .collect();
     #[cfg(test)]
     let parts = flow_key_study::placed(parts, pictured);
@@ -1018,11 +1037,13 @@ struct SheetSize {
 }
 
 impl SheetSize {
+    const STANDARD_MARGIN: f32 = 2. * S16;
+
     fn standard(width: f32, header_height: f32) -> Self {
         Self {
             width,
             header_height,
-            margin: 32.,
+            margin: Self::STANDARD_MARGIN,
             edge: 0.,
         }
     }
@@ -1101,22 +1122,10 @@ fn fitted_surface(
     .max_h(available);
     // `width` is the sheet's own width, which a width the person chose may
     // widen. The width keys step from what this window drew.
-    let width = s
-        .panes
-        .ask_dialog
-        .layout
-        .approval_width_in(width, wide)
-        .min((wide - 48.).max(0.));
+    let width = sheet_width(s, width, wide);
     s.window().boxes.ask_width.set(width);
-    let reason = opened
-        .approval_check_refusal
-        .or(opened.exchange.failure.as_deref())
-        .or(opened.exchange.over.as_deref())
-        .or_else(|| permission::answer_refusal(s, s.id(), opened));
-    let description = match reason {
-        Some(reason) => spoken::describe(title, [reason.to_owned(), description]),
-        None => description,
-    };
+    // The answer's announcement and status text are separate from the
+    // request. Changing its description would make Orca read the card again.
     crate::dialog::Drawing::described(
         crate::dialog::Surface {
             width,
@@ -1131,6 +1140,14 @@ fn fitted_surface(
         },
         description,
     )
+}
+
+fn sheet_width(s: &App, width: f32, wide: f32) -> f32 {
+    s.panes
+        .ask_dialog
+        .layout
+        .approval_width_in(width, wide)
+        .min((wide - 48.).max(0.))
 }
 
 /// The height the card's scrolling middle may take in a window `high`

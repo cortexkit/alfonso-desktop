@@ -42,6 +42,8 @@ use crate::views::Component;
 #[cfg(test)]
 tests_in! { source: mod attempt_tests; }
 mod extra;
+#[cfg(test)]
+pub(crate) use extra::HeldOverride;
 pub(crate) use extra::override_persona;
 #[cfg(test)]
 tests_in! { source: mod freshness_tests; }
@@ -184,6 +186,13 @@ impl Demand {
                         list = true;
                         demand.overviews.insert(scope);
                         continue;
+                    }
+                    if let Some(chosen) = group
+                        .is_none()
+                        .then(|| crate::panes::flows::pending_scope(s))
+                        .flatten()
+                    {
+                        list |= demand.add_list(s, chosen, None);
                     }
                     list |= demand.add_list(s, &scope, removed);
                     if group.is_none() && s.view_of(which).id == rules::SAVED_PLACE_ID {

@@ -8,6 +8,7 @@ use alfonso_core::panes::details_dialog::elsewhere::Control;
 use alfonso_core::panes::details_dialog::folder_browser::View;
 use alfonso_core::panes::details_dialog::folders::browse::{self as rules, Picker, Standing};
 use alfonso_core::panes::details_dialog::{self as details_rules};
+use alfonso_core::panes::projects::project_folder::check_listed;
 use rune::{El, col, el, row};
 
 use super::super::Opened;
@@ -17,7 +18,9 @@ use super::{
     ADD, AGAIN, CANCEL, InDetails, add, add_control, can_retry, close, registry, retry, seen_of,
     standing,
 };
-use crate::dialog::folder_browser::{self as shared, DETAIL_SIZE, HINTS, NAME_SIZE, Status};
+use crate::dialog::folder_browser::{
+    self as shared, DETAIL_SIZE, HINTS, Host, Move, NAME_SIZE, Status,
+};
 use crate::dialog::{Foot, Weight};
 use crate::state::{App, InWindow};
 use crate::ui::scale::{S12, S16};
@@ -52,24 +55,52 @@ pub(in crate::dialog::details) fn content(
         },
     ));
     let standing = standing(s, opened, picker);
+    let feedback = opened
+        .browse_feedback
+        .0
+        .as_ref()
+        .filter(|face| standing.current() && picker.visit() == face.visit);
+    let visible = feedback.map_or(picker, |face| &face.before);
     let drawn = super::super::remote::review(s, s.id());
     let addable = picker
         .addable(registry(opened).and_then(|registry| registry.project(&picker.origin.project)))
         .map(|(path, visit)| (path.to_owned(), visit));
     let enabled = add_control(s, opened, None) == Some(Control::Button { enabled: true });
-    let label = if standing.current() {
-        picker.add_label()
+    let git_folder = picker
+        .complete()
+        .filter(|folder| check_listed(&folder.path).is_err());
+    let label = if git_folder.is_some() && standing.current() {
+        "Choose another…".into()
+    } else if standing.current() {
+        visible.add_label()
     } else {
         rules::ADD_FOLDER.into()
     };
-    foot.actions.push(button(
+    let wait = feedback
+        .filter(|face| face.kind == super::Pressed::Add)
+        .map(|face| face.wait)
+        .unwrap_or_default();
+    let parent = git_folder.map(|folder| {
+        folder
+            .parents
+            .iter()
+            .rposition(|parent| check_listed(&parent.path).is_ok())
+    });
+    foot.actions.push(super::super::draw::feedback_action(
         s,
         ADD,
-        &label,
+        (&label, "Adding…"),
         Weight::Primary,
-        enabled,
+        enabled || git_folder.is_some() && standing.current(),
+        wait,
         move |s, tx| {
-            if let (Some(drawn), Some((path, visit))) = (&drawn, &addable) {
+            if let Some(parent) = parent {
+                let which = s.windows.id_of(tx.window_key());
+                if InDetails::current(s, which) && InDetails::act(s, which, Move::Crumb(parent)) {
+                    s.wake_for_poll();
+                    tx.instant();
+                }
+            } else if let (Some(drawn), Some((path, visit))) = (&drawn, &addable) {
                 add(s, tx, drawn, path, *visit);
             }
         },
@@ -84,7 +115,7 @@ pub(in crate::dialog::details) fn content(
         ended: standing.words(held_by, computer),
     };
     let again = || try_again(s, opened);
-    let browser = picker.browser();
+    let browser = visible.browser();
     let body = col()
         .key("details-browse")
         .min_w(0.)
@@ -96,13 +127,21 @@ pub(in crate::dialog::details) fn content(
         .child(rule(s))
         .child(shared::list::<InDetails>(
             s,
-            &seen_of(opened, picker),
+            &seen_of(opened, visible),
             computer,
             &status,
             &again,
         ))
         .child(rule(s))
-        .children(under(s, opened, picker, &status, project, &again));
+        .children(under(
+            s,
+            opened,
+            visible,
+            &status,
+            project,
+            &again,
+            wait.busy(),
+        ));
     Content {
         title: rules::title(computer),
         subtitle: None,
@@ -117,13 +156,21 @@ fn rule(s: &App) -> El {
 
 /// Try again under a read that failed.
 fn try_again(s: &App, opened: &Opened) -> El {
+    let wait = opened
+        .browse_feedback
+        .0
+        .as_ref()
+        .filter(|face| face.kind == super::Pressed::Retry)
+        .map(|face| face.wait)
+        .unwrap_or_default();
     row().child(
-        button(
+        super::super::draw::feedback_action(
             s,
             AGAIN,
-            details_rules::TRY_AGAIN,
+            (details_rules::TRY_AGAIN, "Reading…"),
             Weight::Plain,
             can_retry(s, opened),
+            wait,
             retry,
         )
         .control,
@@ -139,6 +186,7 @@ fn under(
     status: &Status,
     project: &str,
     again: &dyn Fn() -> El,
+    dim_refusal: bool,
 ) -> Vec<El> {
     let p = &s.palette;
     let computer = picker.origin.computer.as_str();
@@ -150,11 +198,19 @@ fn under(
     lines.extend(shared::folder_lines::<InDetails>(
         s, browser, computer, status, again,
     ));
+    if let Some(words) = picker
+        .complete()
+        .filter(|_| status.current)
+        .and_then(|folder| check_listed(&folder.path).err())
+    {
+        lines.push(wrap(words, DETAIL_SIZE, p.danger).role("status"));
+    }
     if let Some(failure) = picker.refused().filter(|_| status.current) {
         let words = rules::refusal(failure, registry(opened), project, computer);
         lines.push(
             wrap(words, DETAIL_SIZE, p.danger)
                 .key("details-browse-refused")
+                .opacity(if dim_refusal { 0.55 } else { 1. })
                 .role("alert"),
         );
     }

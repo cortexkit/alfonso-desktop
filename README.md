@@ -25,7 +25,7 @@ To look around without it, run the app with its [sample fleet](#running).
 
 ## What it shows
 
-<img src="assets/readme/focus.png" alt="The Focus page with one Fonso: its board on the left, its chat in the middle, and its notes, context, questions and timeline on the right. The names and texts are made up." width="1440">
+<img src="assets/readme/focus.png" alt="Alfonso with one Fonso: its board on the left, the chat in the middle, and its notes, context, questions and timeline on the right. All names and texts are made up." width="1440">
 
 The rail lists your Fonsos, first the ones that need you. Below them are places such as
 Rooms, Artifacts, Automations, Computers, Usage, Analytics and Settings.

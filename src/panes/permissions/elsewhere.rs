@@ -19,7 +19,7 @@ use crate::state::App;
 
 /// The paired computers whose permissions the page lists, each with its
 /// name.
-pub(crate) struct Others<'a>(Vec<(Held<'a>, String)>, Option<&'a str>);
+pub(crate) struct Others<'a>(Vec<(Held<'a>, String)>);
 
 /// What the page calls the paired computer `held`. The one place on this
 /// page that names another computer.
@@ -39,7 +39,6 @@ impl<'a> Others<'a> {
                     (held, name)
                 })
                 .collect(),
-            s.data.this_label(),
         )
     }
 
@@ -77,7 +76,7 @@ pub(crate) fn with_source<T>(
     let others = if in_details {
         let held = s.data.permission_computer(machine)?;
         let name = name(s, &held);
-        Others(vec![(held, name)], s.data.this_label())
+        Others(vec![(held, name)])
     } else {
         Others::of(s)
     };
@@ -179,10 +178,10 @@ impl Row {
         }
     }
 
-    pub(super) fn key(&self, pane: u64, held: &Permissions) -> String {
+    pub(super) fn key(&self, pane: u64) -> String {
         match &self.machine {
             Some(machine) => row_key(pane, machine, &self.grant),
-            None => super::row_key(pane, self.index, &self.grant, held),
+            None => super::row_key(pane, &self.grant),
         }
     }
 }
@@ -203,16 +202,17 @@ impl<'a> Order<'a> {
         state: &State,
         alfonso: Option<&str>,
         pane: u64,
+        visible: Option<&std::collections::BTreeSet<(Option<String>, usize)>>,
     ) -> Self {
         let there = others.there();
         let mut listed = rules::listed(held, &there, alfonso, state.workers);
-        if let Some(query) = state.filter(pane) {
-            alfonso_core::panes::permissions::filter(&mut listed, query, |source| {
-                if source == 0 {
-                    others.1.unwrap_or("This computer").to_owned()
-                } else {
-                    there[source - 1].name.to_owned()
-                }
+        if let Some(visible) = visible {
+            listed.retain(|one| {
+                let machine = one
+                    .source
+                    .checked_sub(1)
+                    .map(|at| there[at].machine.to_owned());
+                visible.contains(&(machine, one.index))
             });
         }
         let on = state.there.get(&pane);
@@ -229,19 +229,24 @@ impl<'a> Order<'a> {
         self.listed.get(at).map(|row| Row::of(row, &self.there))
     }
 
-    /// Visual filtering and keyboard selection use the same source indices.
-    /// Never renumber a filtered row: its index is checked again on Revoke.
-    pub(super) fn visible(&self) -> std::collections::BTreeSet<(Option<String>, usize)> {
-        self.listed
-            .iter()
-            .map(|one| {
-                let machine = one
-                    .source
-                    .checked_sub(1)
-                    .map(|i| self.there[i].machine.to_owned());
-                (machine, one.index)
+    /// Ask the virtual list to mount the whole card when an arrow reaches
+    /// an extra, whose own line is not a virtual row.
+    pub(super) fn scroll_key(&self, at: usize, pane: u64) -> Option<String> {
+        let line = self.listed.get(at)?;
+        let first = line
+            .grant
+            .ends_with_row
+            .as_ref()
+            .and_then(|parent| {
+                self.listed[..at].iter().rposition(|one| {
+                    one.source == line.source
+                        && one.grant.module == line.grant.module
+                        && &one.grant.id == parent
+                        && !one.grant.dependents.is_empty()
+                })
             })
-            .collect()
+            .unwrap_or(at);
+        self.row(first).map(|head| head.key(pane))
     }
 
     pub(super) fn step(&self, by: isize) -> Option<usize> {
@@ -325,16 +330,14 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
         let others = Others::of(s);
         let alfonso = super::allowed_fonso(s, window, pane);
         let held = &s.data.permissions;
-        let order = Order::of(held, &others, state, alfonso, pane);
-        let keys = (0..order.listed.len())
-            .filter_map(|at| order.row(at))
-            .map(|row| row.key(pane, held));
+        let visible = super::matches_in(s, window, pane);
+        let order = Order::of(held, &others, state, alfonso, pane, visible.as_ref());
+        let keys = (0..order.listed.len()).filter_map(|at| order.scroll_key(at, pane));
         let under_pointer = keys.into_iter().find(|key| tx.is_hovered(key));
         let row = under_pointer.or_else(|| {
             tx.focus_within(&crate::holder::pane_key(pane))
-                .then(|| order.row(order.at?))
+                .then(|| order.scroll_key(order.at?, pane))
                 .flatten()
-                .map(|row| row.key(pane, held))
         });
         keep.extend(row.map(|key| (pane, key)));
     }

@@ -48,6 +48,12 @@ fn an_empty_filtered_result_explains_how_to_get_the_runs_back() {
             after.filter(),
             &alfonso_core::wire::runs::v2::Filter::default()
         );
+        // The page stands as it was until the runs have been read.
+        assert!(in_sight(&rt, "No runs match these filters"));
+        let first = rt.state.windows.first_id();
+        let day = runs_scenes::day_page(&rt.state);
+        rt.update(move |s, _| runs_tab::notice_with_page(s, first, &day));
+        settle(&mut rt, 3);
         assert!(!in_sight(&rt, "No runs match these filters"));
         assert!(rect_of(&rt, &key).is_none());
     }
@@ -681,18 +687,14 @@ fn an_unreachable_daemon_keeps_what_was_read_and_reads_again_only_when_asked() {
     assert!(!shows(&rt, live::UPDATE_FAILED), "the fresh page answered");
     assert!(shows(&rt, "12 runs"));
 
-    // New filters are a new query: the rows read for the old one are not
-    // shown as its answer while it is read.
+    // New filters are a new query. The rows read for the old one stay where
+    // they are until its answer replaces them.
     let running = Filter {
         status: vec![alfonso_core::wire::runs::v2::Status::Running],
         ..Filter::default()
     };
     rt.update(move |s, _| runs_tab::edit(s, first, |runs| runs.apply(running)));
     settle(&mut rt, 2);
-    assert!(
-        !shows(&rt, "12 runs"),
-        "the old rows stand for the new query"
-    );
-    assert!(shows(&rt, live::READING));
+    assert!(shows(&rt, "12 runs"), "the page was emptied for the read");
     assert!(page_due(&mut rt), "the new filters are read");
 }

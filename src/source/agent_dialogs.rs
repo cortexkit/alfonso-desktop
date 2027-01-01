@@ -36,6 +36,9 @@ pub(crate) struct Inbox {
     /// runs these, so that a frame drawn during the read can be looked at.
     #[cfg(test)]
     pub held_choices: Option<Vec<HeldAnswer>>,
+    /// Lets a test draw the window after dispatch and before one method answers.
+    #[cfg(test)]
+    pub held_configuration_replies: Option<(Op, Vec<HeldAnswer>)>,
     #[cfg(test)]
     pub held_details_replies: Option<Vec<Reply>>,
     /// A test's stand-in for this computer's registry, which a paired

@@ -2,10 +2,14 @@
 //! programs that wait for a permission, and the press on one permission.
 //!
 //! The page reads when a window comes to it, when the person comes back to
-//! a window that shows it, and on Check again; never while no window shows
-//! it, and by itself only while its last check found nothing to list. Only the list of what needs a permission is
-//! also read when Settings or the command list comes into sight, and when a
-//! hint appears, since the page is listed only while there is one.
+//! a window that shows it, and on Check again, and by itself only while its
+//! last check found nothing to list. It also reads once when Settings comes
+//! into sight, so that the page is whole when the person gets there. The
+//! last states stay until the next ones are in, also while the page is
+//! closed: a page that starts empty each time moves under the pointer. Only
+//! the list of what needs a permission is read when the command list comes
+//! into sight, and when a hint appears, since the page is listed only while
+//! there is one.
 //!
 //! Only macOS keeps such permissions, so on any other system the app asks
 //! nothing here. A check only reads. A press can ask macOS to show its own
@@ -49,6 +53,7 @@ pub(crate) struct Held {
     still_empty: bool,
     /// Whether a check is on its way. The last states stay meanwhile.
     pub(crate) checking: bool,
+    check_feedback: crate::ui::action::Waiting,
     presses: Presses,
     /// Whether a press waits for its answer.
     waiting: bool,
@@ -101,7 +106,11 @@ impl Held {
 
     /// Whether Check again can do something now.
     pub(crate) fn can_check(&self) -> bool {
-        !self.checking && !self.has_no_link()
+        !self.checking && !self.check_feedback.busy() && !self.has_no_link()
+    }
+
+    pub(crate) fn check_feedback(&self) -> crate::ui::action::Waiting {
+        self.check_feedback
     }
 
     /// Whether the page has no rows because the link is down.
@@ -205,6 +214,8 @@ pub(crate) enum To {
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 struct Sight {
     settings: bool,
+    /// The command list has a row for the page.
+    commands: bool,
     page: bool,
     mail: bool,
     active: bool,
@@ -391,6 +402,7 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
     follow_watch(s);
     let returned = follow_windows(s, tx);
     take_answers(s, tx);
+    show_check_feedback(s, tx);
     request::returned(s, &returned);
     crate::shown::write_stamp() != before
 }
@@ -417,10 +429,12 @@ fn follow_connection(s: &mut App) {
         change(s, |held| {
             let had = held.found.is_some()
                 || held.checking
+                || held.check_feedback.busy()
                 || held.waiting
                 || held.request_epoch != epoch;
             held.found = None;
             held.checking = false;
+            held.check_feedback = Default::default();
             held.waiting = false;
             held.request_epoch = epoch;
             held.presses = Presses {
@@ -493,9 +507,8 @@ fn follow_windows(s: &mut App, tx: &mut Tx) -> Vec<WindowId> {
         .into_iter()
         .map(|window| {
             let sight = Sight {
-                // The command list has a row for the page, too.
-                settings: page::settings_in_sight(s, window)
-                    || crate::panes::commands::is_open(s, window),
+                settings: page::settings_in_sight(s, window),
+                commands: crate::panes::commands::is_open(s, window),
                 page: page::in_sight(s, window),
                 mail: mail_access::visible(s, window),
                 active: *Shown::peek(&s.windows.get(window).window_active),
@@ -543,6 +556,7 @@ fn follow_windows(s: &mut App, tx: &mut Tx) -> Vec<WindowId> {
         (now.page && (!was.page || now.active && !was.active)) || now.mail && !was.mail
     });
     let to_settings = came(|was, now| now.settings && !was.settings);
+    let to_commands = came(|was, now| now.commands && !was.commands);
     let page = reads.seen.iter().any(|(_, now)| now.page || now.mail);
     let left = !page && was.iter().any(|(_, was)| was.page || was.mail);
     // Both Full Disk Access rows say unknown even when access works. Read
@@ -571,7 +585,9 @@ fn follow_windows(s: &mut App, tx: &mut Tx) -> Vec<WindowId> {
     }
     if to_page {
         check(s);
-    } else if !page && (to_settings || hint_came) {
+    } else if !page && to_settings {
+        start(s, true);
+    } else if !page && (to_commands || hint_came) {
         start(s, false);
     } else if page {
         check_later(s, tx);
@@ -591,23 +607,18 @@ fn check_later(s: &mut App, tx: &mut Tx) {
     }
 }
 
-/// The last window left the page. A state is only as good as the moment it
-/// was read, so none waits there for the next visit; an answer still on its
-/// way does nothing.
+/// The last window left the page. Its states stay, so the next visit starts
+/// with them and moves only where something changed; that visit reads them
+/// afresh. Nothing that a press left on the page stays.
 fn leave(s: &mut App) {
     let reads = &mut s.data.permission_setup_reads;
-    if matches!(reads.reading, Some((_, true))) {
-        reads.reading = None;
-    }
     reads.again = false;
     reads.retry.0.clear();
     reads.press = None;
     reads.followup = request::Followup::default();
     change(s, |held| {
-        if let Some(Ok(reading)) = &mut held.found {
-            *reading = reading.without_states();
-        }
         held.checking = false;
+        held.check_feedback = Default::default();
         held.waiting = false;
         held.presses.failed = None;
         held.presses.unverified.clear();
@@ -636,8 +647,29 @@ pub(crate) fn check_again(s: &mut App, tx: &mut Tx) {
     {
         s.data.permission_setup_reads.followup = request::Followup::default();
         check(s);
+        let now = crate::gate::now(s);
+        change(s, |held| {
+            if held.checking {
+                held.check_feedback = crate::ui::action::Waiting::start(now);
+            }
+            held.checking
+        });
         s.wake_for_poll();
     }
+}
+
+fn show_check_feedback(s: &mut App, tx: &mut Tx) {
+    const WAKE: rune::WakeKey = rune::WakeKey::new(0x4d41_4350_4552_4d43);
+    let now = crate::gate::now(s);
+    let previous = Shown::peek(&s.data.permission_setup).check_feedback;
+    let next = previous.advance(now);
+    if next != previous {
+        change(s, |held| {
+            held.check_feedback = next;
+            true
+        });
+    }
+    next.wake(now, WAKE, tx);
 }
 
 fn start(s: &mut App, whole: bool) {
@@ -759,9 +791,10 @@ fn take_read(s: &mut App, serial: u64, found: Result<Reading, Gone>) {
     if let Ok(reading) = &found {
         close_card_once_allowed(s, reading);
     }
+    let now = crate::gate::now(s);
     change(s, |held| {
-        let mut new = std::mem::replace(&mut held.checking, again) != again;
-        new |= held.presses.failed.take().is_some() || !held.presses.unverified.is_empty();
+        let checking_changed = std::mem::replace(&mut held.checking, again) != again;
+        let mut new = held.presses.failed.take().is_some() || !held.presses.unverified.is_empty();
         held.presses.unverified.clear();
         if let Ok(reading) = &found {
             let before = held.presses.requested.len();
@@ -773,10 +806,18 @@ fn take_read(s: &mut App, serial: u64, found: Result<Reading, Gone>) {
         }
         new |= held.remember_listing(&found);
         new |= std::mem::replace(&mut held.still_empty, still_empty) != still_empty;
-        let found = Some(found);
+        let found = Some(match (&held.found, found) {
+            (Some(Ok(before)), Ok(reading)) => Ok(reading.or_checked(before)),
+            (_, found) => found,
+        });
         new |= held.found != found;
         held.found = found;
-        new
+        if whole && !again && held.check_feedback.busy() {
+            let next = held.check_feedback.answered(now, !new, !held.has_no_link());
+            new |= next != held.check_feedback;
+            held.check_feedback = next;
+        }
+        new || checking_changed
     });
     if again {
         start(s, true);

@@ -517,6 +517,94 @@ fn the_filter_uses_core_order_and_words_narrows_the_list_and_can_clear_it() {
 }
 
 #[test]
+fn the_artifacts_filter_keeps_the_old_list_and_reader_until_the_new_list_answers() {
+    let mut rt = window_of((1728., 1080.));
+    rt.update(|s, tx| {
+        s.model.agents.truncate(2);
+        crate::artifact_scenes::filter_readings(s, false);
+        tx.focus(crate::holder::pane_key(PLACE_LIST), false);
+    });
+    settle(&mut rt, 3);
+    let all = place_key(&rt.state, crate::state::FIRST);
+    assert!(top_of(&rt, "Document 2").is_some());
+    let cards = |rt: &Runtime<App>| {
+        let rows = format!("artifacts-{PLACE_LIST}-rows");
+        rt.elements()
+            .into_iter()
+            .filter(|e| {
+                !e.exiting && e.path.contains(&rows) && (e.key.is_some() || e.text.is_some())
+            })
+            .map(|e| (e.path, e.rect, e.text))
+            .collect::<Vec<_>>()
+    };
+    let before = cards(&rt);
+    assert!(!before.is_empty());
+    let reader = |rt: &Runtime<App>| {
+        rt.elements()
+            .into_iter()
+            .filter(|e| {
+                !e.exiting && e.path.contains("reader-") && (e.key.is_some() || e.text.is_some())
+            })
+            .map(|e| (e.path, e.rect, e.text))
+            .collect::<Vec<_>>()
+    };
+    let side = reader(&rt);
+    assert!(!side.is_empty());
+    let opacity = |rt: &Runtime<App>| {
+        let content = format!("artifacts-{PLACE_LIST}-content");
+        rt.elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some(&content))
+            .unwrap()
+            .opacity
+    };
+    rt.key(KeyEvent {
+        key: Key::Text("f".into()),
+        mods: Mods::default(),
+    });
+    rt.frame(0.);
+    let b = rt
+        .elements()
+        .into_iter()
+        .find(|e| !e.exiting && e.role == "option" && e.label.as_deref() == Some("B"))
+        .unwrap();
+    click(&mut rt, b.rect);
+    settle(&mut rt, 3);
+    let chosen = place_key(&rt.state, crate::state::FIRST);
+    assert_ne!(chosen, all);
+    assert_eq!(super::drawn_place_key(&rt.state, crate::state::FIRST), all);
+    assert_eq!(cards(&rt), before);
+    assert_eq!(opacity(&rt), 1.);
+    rt.frame(0.13);
+    settle(&mut rt, 3);
+    assert_eq!(cards(&rt), before);
+    assert_eq!(reader(&rt), side);
+    assert_eq!(opacity(&rt), 0.55);
+
+    rt.update(|s, _| {
+        let body = serde_json::to_vec(&crate::pinned_reply(include_str!(
+            "../../../fixtures/content-list-for-user-v1/artifact-project-filter.json"
+        )))
+        .unwrap();
+        let (files, _) = alfonso_core::wire::artifacts::decode_artifact_list(&body).unwrap();
+        s.data.artifacts.apply_page(&chosen, true, Ok(files), &[]);
+        let body = serde_json::to_vec(&crate::pinned_reply(include_str!(
+            "../../../fixtures/content-list-for-user-v1/review-project-filter.json"
+        )))
+        .unwrap();
+        let (reviews, _) = alfonso_core::wire::artifacts::decode_review_list(&body).unwrap();
+        s.data.artifacts.apply_page(&chosen, true, Ok(reviews), &[]);
+    });
+    settle(&mut rt, 3);
+    assert_eq!(
+        super::drawn_place_key(&rt.state, crate::state::FIRST),
+        chosen
+    );
+    assert_eq!(opacity(&rt), 1.);
+    assert_ne!(cards(&rt), before);
+}
+
+#[test]
 fn m_requests_one_older_page_with_the_held_cursors_and_never_without_a_page() {
     let (mut rt, scope) = place_window((1728., 1080.));
     let requests = Rc::new(RefCell::new(Vec::new()));

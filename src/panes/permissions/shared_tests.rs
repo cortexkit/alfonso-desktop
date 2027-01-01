@@ -1,4 +1,4 @@
-//! Shared permissions in the pane: the disclosure and its computers, the
+//! Shared permissions in the pane: the named computer warnings, the
 //! notice a removal leaves, one record of removals for every window, and
 //! the reads and the connection under them.
 
@@ -34,9 +34,6 @@ fn applied() -> Value {
     ))
     .unwrap()
 }
-
-/// Juniper's machine id in [`applied`].
-const JUNIPER: &str = "0000000000000000000000000000000b";
 
 /// The pane alone, holding the keyboard, over `reply`, with requests
 /// recorded and an open gate.
@@ -86,18 +83,6 @@ fn sent(s: &mut App, outcome: Scoped) {
         .answer(&identity, outcome, sequence);
 }
 
-/// The control's words, then which permission it is about, then its state.
-fn says(control: &ElementInfo, words: &str, state: &str) {
-    let label = control.label.as_deref().unwrap_or_default();
-    let about = label
-        .strip_prefix(words)
-        .and_then(|label| label.strip_suffix(state));
-    assert!(
-        about.is_some_and(|about| about.contains(" for ")),
-        "{label:?}"
-    );
-}
-
 #[test]
 fn remote_waiting_signer_names_the_remote_computer() {
     let fixture = applied();
@@ -114,105 +99,41 @@ fn remote_waiting_signer_names_the_remote_computer() {
         assert!(std::time::Instant::now() < until, "waiting for {sentence}");
         rt.frame(0.);
     }
-    assert!(top_of(&rt, "Waiting").is_some());
+    assert!(top_of(&rt, "Juniper hasn’t answered yet").is_some());
     assert!(top_of(&rt, "1 of 2 computers confirmed").is_none());
 }
 
 #[test]
-fn a_shared_row_unfolds_its_computers_by_enter_space_or_pointer_and_says_so() {
+fn permission_card_shows_named_computer_warnings_without_a_fold_or_ordinary_answers() {
     let fixture = applied();
     let mut rt = shared_pane(&fixture["reply"]);
     let id = first(&rt);
-    let disclosure = shared::disclosure_key(2, &id);
-    let folded = element(&rt, &disclosure).expect("the disclosure is drawn");
-    assert_eq!(folded.role, "button");
-    assert!(folded.focusable, "a key reaches it");
-    assert_eq!(folded.expanded, Some(false));
-    says(&folded, "1 of 2 computers confirmed, ", ", collapsed");
-    assert!(
-        !rt.elements().iter().any(|e| e
-            .key
+    assert!(element(&rt, &shared::disclosure_key(2, &id)).is_none());
+    assert!(top_of(&rt, "This computer hasn’t answered yet").is_some());
+    assert!(top_of(&rt, "Applied").is_none());
+    assert!(!rt.elements().iter().any(|e| {
+        e.key
             .as_deref()
-            .is_some_and(|key| key.starts_with("permission-revoke-"))),
-        "a shared row has no single-target Revoke"
-    );
-    let juniper = shared::computer_key(2, &id, JUNIPER);
-    assert!(
-        element(&rt, &juniper).is_none(),
-        "its computers start folded"
-    );
-
-    press(&mut rt, Key::Down);
-    press(&mut rt, Key::Enter);
-    let open = element(&rt, &disclosure).unwrap();
-    assert_eq!(open.expanded, Some(true));
-    says(&open, "1 of 2 computers confirmed, ", ", expanded");
-    let line = element(&rt, &juniper).expect("each computer is a row of the list");
-    assert_eq!(line.role, "listitem");
-    for words in [
-        "My Computer \u{b7} This computer",
-        "Juniper",
-        "No confirmation yet",
-        "Applied",
-    ] {
-        assert!(top_of(&rt, words).is_some(), "{words} is drawn");
-    }
-    assert!(
-        rt.state.windows.first().panes.permissions.open[&2].contains(&id),
-        "the fold is this window's and this pane's"
-    );
-
-    press(&mut rt, Key::Text(" ".into()));
-    assert_eq!(element(&rt, &disclosure).unwrap().expanded, Some(false));
-    assert!(element(&rt, &juniper).is_none());
-
-    let rect = element(&rt, &disclosure).unwrap().rect;
-    click(&mut rt, rect);
-    assert_eq!(element(&rt, &disclosure).unwrap().expanded, Some(true));
-    assert!(
-        element(&rt, &juniper).is_some(),
-        "the pointer unfolds it too"
-    );
-
-    for key in [Key::Text("x".into()), Key::Delete, Key::Backspace] {
-        press(&mut rt, key);
-    }
-    assert!(requests(&rt).is_empty(), "no key removes a shared row");
-}
-
-/// The disclosure holds the keyboard itself too: Enter and Space on it
-/// unfold and fold it.
-#[test]
-fn the_focused_disclosure_takes_enter_and_space() {
-    let fixture = applied();
-    let mut rt = shared_pane(&fixture["reply"]);
-    let disclosure = shared::disclosure_key(2, &first(&rt));
-    let key = disclosure.clone();
-    rt.update(move |_, tx| tx.focus(key, false));
-    rt.frame(0.);
-    assert!(element(&rt, &disclosure).unwrap().focused);
-    press(&mut rt, Key::Enter);
-    assert_eq!(element(&rt, &disclosure).unwrap().expanded, Some(true));
-    press(&mut rt, Key::Text(" ".into()));
-    assert_eq!(element(&rt, &disclosure).unwrap().expanded, Some(false));
-}
-
-/// A row with the same provider row under another approved grant is
-/// another permission: it starts folded, the cursor doesn't stand on it,
-/// and Enter unfolds nothing until the arrows reach it.
-#[test]
-fn a_replacement_row_inherits_neither_the_fold_nor_the_cursor() {
-    let fixture = applied();
-    let mut rt = shared_pane(&fixture["reply"]);
-    let id = first(&rt);
+            .is_some_and(|key| key.starts_with("permission-revoke-"))
+    }));
+    let card = shared::card_key(2, &id);
+    let at = rect_of(&rt, &card).expect("the shared card");
     press(&mut rt, Key::Down);
     press(&mut rt, Key::Enter);
     assert_eq!(
-        element(&rt, &shared::disclosure_key(2, &id))
-            .unwrap()
-            .expanded,
-        Some(true)
+        rect_of(&rt, &card),
+        Some(at),
+        "Return cannot move a card that has no disclosure"
     );
+    assert!(requests(&rt).is_empty());
+}
+
+#[test]
+fn permission_card_replacement_does_not_inherit_the_keyboard_cursor() {
+    let fixture = applied();
+    let mut rt = shared_pane(&fixture["reply"]);
+    let id = first(&rt);
+    press(&mut rt, Key::Down);
     let mut replaced = fixture["reply"].clone();
     replaced["version"] = "replaced".into();
     replaced["modules"][0]["grants"][0]["fleet"]["record_digest"] = json!("f".repeat(64));
@@ -220,17 +141,10 @@ fn a_replacement_row_inherits_neither_the_fold_nor_the_cursor() {
     rt.frame(0.);
     let new = first(&rt);
     assert_ne!(new, id);
-    let disclosure = shared::disclosure_key(2, &new);
-    assert_eq!(element(&rt, &disclosure).unwrap().expanded, Some(false));
-    let unreached = Some(rt.state.palette.rule);
-    let card = shared::card_key(2, &new);
-    assert_eq!(element(&rt, &card).unwrap().border_color, unreached);
+    assert!(element(&rt, &shared::card_key(2, &id)).is_none());
+    assert!(element(&rt, &shared::card_key(2, &new)).is_some());
     press(&mut rt, Key::Enter);
-    assert_eq!(element(&rt, &disclosure).unwrap().expanded, Some(false));
-    press(&mut rt, Key::Down);
-    assert_ne!(element(&rt, &card).unwrap().border_color, unreached);
-    press(&mut rt, Key::Enter);
-    assert_eq!(element(&rt, &disclosure).unwrap().expanded, Some(true));
+    assert!(requests(&rt).is_empty());
 }
 
 /// A removal the service took whose row then left the list stays in its
@@ -327,10 +241,9 @@ fn a_shared_removals_own_words_are_a_notice_until_it_is_complete() {
     }
 }
 
-/// Each window folds its own rows, both read one record of removals, and
-/// closing a window drops none of it.
+/// Closing a window leaves the removal state that both windows can read.
 #[test]
-fn each_window_folds_its_own_rows_over_one_record_that_outlives_a_window() {
+fn permission_card_removal_status_is_shared_and_outlives_each_window() {
     let (mut rt, b) = two_windows();
     let reply = applied()["reply"].clone();
     rt.update(move |s, _| {
@@ -341,20 +254,6 @@ fn each_window_folds_its_own_rows_over_one_record_that_outlives_a_window() {
     in_window(&mut rt, &b, |s, tx| s.open_view(&page, tx));
     settle(&mut rt, 3);
     let id = first(&rt);
-    let disclosure = shared::disclosure_key(2, &id);
-    rt.with_window(&b, |window| {
-        settle(window, 3);
-        let rect = rect_of(window, &disclosure).expect("B draws the row");
-        click(window, rect);
-        settle(window, 3);
-    })
-    .expect("window B is open");
-    let open = |rt: &Runtime<App>, which: Option<&str>| {
-        let state = &rt.state.windows.get(which).panes.permissions;
-        state.open.get(&2).is_some_and(|open| open.contains(&id))
-    };
-    assert!(open(&rt, Some(b.as_str())), "B unfolded it");
-    assert!(!open(&rt, None), "A keeps its own fold");
 
     rt.update(|s, _| sent(s, Scoped::Unknown));
     settle(&mut rt, 3);
@@ -429,7 +328,11 @@ fn a_dropped_connection_ends_a_revoke_unknown_and_reads_on_the_next_one() {
         json!({"method":"permissions.revoke", "params":{"id":"grt_02","module":"cerebellum"}}),
     );
     assert_eq!(requests(&rt), std::slice::from_ref(&revoke));
-    assert!(top_of(&rt, "Revoking\u{2026}").is_some());
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|e| e.description.as_deref() == Some("Revoking…"))
+    );
     connection(&mut rt, ConnectionState::Dropped);
     assert!(top_of(&rt, "Revoking\u{2026}").is_none());
     assert!(top_of(&rt, UNKNOWN).is_some());

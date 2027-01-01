@@ -310,6 +310,46 @@ fn a_lost_ability_batch_is_checked_once_and_never_resent() {
     }
 }
 
+#[test]
+fn waiting_controls_ability_check_after_unknown_save() {
+    use crate::test_support::waiting::observe;
+
+    let (mut rt, _, calls, answers) = window_with(pretag("list.none").into(), answer("accepted"));
+    open_page(&mut rt);
+    turn_on_three(&mut rt);
+    {
+        let mut answers = answers.borrow_mut();
+        answers.lose_grant = true;
+        answers.list = "bad list".into();
+    }
+    press(&mut rt, SAVE);
+    let key = "persona-config-check-grant";
+    wait_for(&mut rt, "that nobody knows what Save did", |rt| {
+        text(rt, "Couldn’t tell whether the changes were saved.")
+            && element(rt, |e| e.key.as_deref() == Some(key) && !e.disabled).is_some()
+    });
+    let reads = sent(&calls, Op::AbilityAccessList).len();
+    answers.borrow_mut().list = pretag("list.none").into();
+    let release = super::super::hold_configuration(&mut rt, Op::AbilityAccessList);
+    rt.update(|_, tx| crate::ui::focus(tx, key));
+    settle(&mut rt, 3);
+    let seen = observe(
+        &mut rt,
+        key,
+        |_| sent(&calls, Op::AbilityAccessList).len() == reads + 1,
+        release,
+        |rt| text(rt, "Nothing was saved."),
+    );
+    let moved = seen.while_waiting_at(&[key, "persona-config-note", "details-discard"]);
+    assert!(moved.is_empty(), "{moved:?}");
+    assert!(seen.waits_with_focus(), "{:?}", seen.focus_problem());
+    assert_eq!(
+        seen.first_and_last_waiting_labels(),
+        (Some("Check again"), Some("Checking…"))
+    );
+    assert_eq!(sent(&calls, Op::AbilityAccessGrant).len(), 1);
+}
+
 /// Calendar, Contacts and Reminders ticked on, each with its option.
 fn turn_on_three(rt: &mut Runtime<App>) {
     turn_on(rt, CALENDAR, WORK_1);

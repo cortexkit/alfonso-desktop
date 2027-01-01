@@ -35,6 +35,9 @@ const ALL_FONSOS: &str = "All Fonsos";
 
 pub(crate) mod delete;
 pub(crate) mod scenes;
+mod waiting;
+
+pub(crate) use waiting::poll_filters;
 
 #[derive(Default)]
 pub(super) struct State {
@@ -60,6 +63,7 @@ struct Pick {
     fonso: Option<rules::Whose>,
     open: Option<rules::Key>,
     reached: Option<rules::Key>,
+    waiting: Option<waiting::Filter>,
 }
 
 fn state(s: &App, window: WindowId) -> &State {
@@ -177,6 +181,27 @@ fn disclosure_key(pane: u64, key: &rules::Key) -> String {
 fn select(s: &mut App, pane: u64, history: bool, tx: &mut Tx) {
     let pick = picks(s, pane, tx);
     pick.history = history;
+    if !history && pick.waiting.take().is_some() {
+        pick.open = None;
+        pick.reached = None;
+    }
+}
+
+fn history_view(s: &App, pick: &Pick, query: &Query) -> rules::View {
+    let held = &s.data.answer_history;
+    rules::view(
+        held.lists.list(query),
+        &rules::Shown {
+            query,
+            narrowed: pick.fonso.is_some() || pick.answers == Answers::YourFonsos,
+            open: pick.open.as_ref(),
+            computers: &held.computers,
+            this_device: held.this_device.as_deref(),
+            fonso: &|id| s.agent(id).map(|agent| agent.name.clone()),
+            now: s.fleet_model().now,
+            zone: s.zone(),
+        },
+    )
 }
 
 pub(super) fn pane(s: &InWindow, pane: u64) -> Option<Drawn> {
@@ -188,20 +213,10 @@ pub(super) fn pane(s: &InWindow, pane: u64) -> Option<Drawn> {
         .unwrap_or_default();
     let group = group_alfonso(&s.view().root, pane);
     let query = query_of(&pick, group);
-    let held = &s.data.answer_history;
     let view = (offered(s) && pick.history).then(|| {
-        rules::view(
-            held.lists.list(&query),
-            &rules::Shown {
-                query: &query,
-                narrowed: pick.fonso.is_some() || pick.answers == Answers::YourFonsos,
-                open: pick.open.as_ref(),
-                computers: &held.computers,
-                this_device: held.this_device.as_deref(),
-                fonso: &|id| s.agent(id).map(|agent| agent.name.clone()),
-                now: s.fleet_model().now,
-                zone: s.zone(),
-            },
+        pick.waiting.as_ref().map_or_else(
+            || Rc::new(history_view(s, &pick, &query)),
+            |filter| filter.view.clone(),
         )
     });
     let bar = offered(s).then(|| bar(s, pane, &pick));
@@ -431,19 +446,46 @@ fn filters(
     fonso: Option<Option<rules::Whose>>,
     tx: &mut Tx,
 ) {
-    let pick = picks(s, pane, tx);
-    let answers = answers.unwrap_or(pick.answers);
-    let fonso = fonso.unwrap_or_else(|| pick.fonso.clone());
-    if pick.fonso != fonso {
+    let window = s.windows.get(tx.window_key());
+    let old = window
+        .panes
+        .permissions
+        .history
+        .panes
+        .get(&pane)
+        .cloned()
+        .unwrap_or_default();
+    let mut pick = Pick {
+        answers: answers.unwrap_or(old.answers),
+        fonso: fonso.unwrap_or_else(|| old.fonso.clone()),
+        ..old.clone()
+    };
+    if (pick.answers, &pick.fonso) == (old.answers, &old.fonso) {
+        return;
+    }
+    if old.fonso != pick.fonso {
         tx.scroll_to_instant(super::viewport(pane), 0., 0.);
     }
-    if (answers, &fonso) != (pick.answers, &pick.fonso) {
-        pick.answers = answers;
-        pick.fonso = fonso;
+    let group = group_alfonso(&s.view_of(tx.window_key()).root, pane);
+    let chosen = query_of(&pick, group);
+    let drawn = old
+        .waiting
+        .as_ref()
+        .map_or_else(|| query_of(&old, group), |wait| wait.query.clone());
+    pick.waiting = if pick.history && drawn != chosen && !waiting::ready(s, &chosen) {
+        old.waiting
+            .clone()
+            .or_else(|| waiting::Filter::new(s, &old, drawn.clone(), tx))
+    } else {
+        None
+    };
+    if pick.waiting.is_none() && drawn != chosen {
         pick.open = None;
         pick.reached = None;
         tx.scroll_to_instant(part(pane, "scroll"), 0., 0.);
     }
+    *picks(s, pane, tx) = pick;
+    s.wake_for_poll();
 }
 
 fn menu_button(
@@ -495,7 +537,7 @@ fn history_list(
     s: &InWindow,
     pane: u64,
     h: f32,
-    view: rules::View,
+    view: Rc<rules::View>,
     pick: &Pick,
     query: Query,
 ) -> El {
@@ -504,28 +546,27 @@ fn history_list(
         Content::Rows(rows) => rows.len(),
         _ => 0,
     };
-    let this_list_read = s
-        .data
-        .answer_history
-        .lists
-        .list(&query)
-        .is_some_and(|list| {
-            list.computers()
-                .any(|(at, held)| at.is_none() && held.answered())
-        });
+    let this_list_read = pick.waiting.as_ref().map_or_else(
+        || waiting::local_answered(s, &query),
+        |filter| filter.local_answered,
+    );
     let unpaired = this_list_read
         .then(|| super::unpaired::line(s, pane, super::rules::unpaired::Entries::Answers))
         .flatten();
     let retried = query.clone();
-    let content = match view.content {
-        Content::Rows(rows) => list(s, pane, rows, pick.reached.as_ref()),
+    let content = match &view.content {
+        Content::Rows(_) => list(s, pane, view.clone(), pick.reached.as_ref()),
         Content::Reading => skeleton(p),
         Content::Empty => empty_line(p, rules::EMPTY),
         Content::NoMatches => empty_line(p, rules::NO_MATCHES).child(ui::pressable(
             action::button(p, "Show all", Weight::Plain, Size::Compact, true),
-            move |s, tx| filters(s, pane, Some(Answers::Everybody), Some(None), tx),
+            move |s, tx| {
+                if !waiting::blocks(s, pane, tx) {
+                    filters(s, pane, Some(Answers::Everybody), Some(None), tx);
+                }
+            },
         )),
-        Content::Failed(reason) => empty_line(p, &reason).child(ui::pressable(
+        Content::Failed(reason) => empty_line(p, reason).child(ui::pressable(
             action::button(p, "Try again", Weight::Plain, Size::Compact, true)
                 .key(part(pane, "retry")),
             move |s, _| {
@@ -551,7 +592,14 @@ fn history_list(
             .children(view.reading_older.then(|| quiet(p, rules::OLDER).pt(S12)))
             .children(view.cut.then(|| quiet(p, rules::CUT).pt(S12))),
     );
-    note_end(s, pane, viewport, Near { query, shown })
+    if let Some(wait) = &pick.waiting {
+        viewport
+            .role("group")
+            .label("Answer history, busy")
+            .opacity(wait.opacity())
+    } else {
+        note_end(s, pane, viewport, Near { query, shown })
+    }
 }
 
 /// Has `viewport` note when the end of its list is within a screen of its
@@ -642,13 +690,19 @@ fn skeleton(p: &Palette) -> El {
         }))
 }
 
-fn list(s: &InWindow, pane: u64, rows: Vec<Row>, reached: Option<&rules::Key>) -> El {
+fn history_rows(view: &rules::View) -> &[Row] {
+    match &view.content {
+        Content::Rows(rows) => rows,
+        _ => &[],
+    }
+}
+
+fn list(s: &InWindow, pane: u64, view: Rc<rules::View>, reached: Option<&rules::Key>) -> El {
     let ring = super::super::ringed(s, pane, reached).cloned();
     let selected = super::super::selected(s, pane, reached).cloned();
-    let rows = Rc::new(rows);
-    let keys = rows.clone();
-    let for_keyboard = rows.clone();
-    let len = rows.len();
+    let keys = view.clone();
+    let for_keyboard = view.clone();
+    let len = history_rows(&view).len();
     let window = s.id();
     let mut list = col()
         .key(part(pane, "list"))
@@ -662,12 +716,13 @@ fn list(s: &InWindow, pane: u64, rows: Vec<Row>, reached: Option<&rules::Key>) -
     if let Some(key) = &selected {
         list = list.active_descendant(disclosure_key(pane, key));
     }
-    list.on_key(move |s, ev, tx| key(s, pane, &for_keyboard, ev, tx))
+    list.on_key(move |s, ev, tx| key(s, pane, history_rows(&for_keyboard), ev, tx))
         .virtual_rows(
             len,
             ROW,
-            move |_: &App, at| row_key(pane, &keys[at].key).into(),
+            move |_: &App, at| row_key(pane, &history_rows(&keys)[at].key).into(),
             move |s, at| {
+                let rows = history_rows(&view);
                 let entry = &rows[at];
                 let last = rows.get(at + 1).is_none_or(|next| next.day.is_some());
                 let mut item = col()
@@ -701,12 +756,15 @@ fn list(s: &InWindow, pane: u64, rows: Vec<Row>, reached: Option<&rules::Key>) -
 
 fn toggle(s: &mut App, pane: u64, key: rules::Key, tx: &mut Tx) {
     let pick = picks(s, pane, tx);
+    if pick.waiting.is_some() {
+        return;
+    }
     pick.open = (pick.open.as_ref() != Some(&key)).then(|| key.clone());
     pick.reached = Some(key);
 }
 
 fn key(s: &mut App, pane: u64, rows: &[Row], ev: &KeyEvent, tx: &mut Tx) -> bool {
-    if ev.mods != Mods::default() {
+    if ev.mods != Mods::default() || waiting::blocks(s, pane, tx) {
         return false;
     }
     if ev.key == Key::Escape {
@@ -1010,6 +1068,9 @@ fn details(p: &Palette, pane: u64, opened: &Opened) -> El {
                 action::button(p, &whose.button(), Weight::Plain, Size::Compact, true)
                     .key(part(pane, "allowed")),
                 move |s, tx| {
+                    if waiting::blocks(s, pane, tx) {
+                        return;
+                    }
                     filters(s, pane, None, Some(Some(fonso.clone())), tx);
                     select(s, pane, false, tx);
                     ui::focus(tx, crate::holder::pane_key(pane));

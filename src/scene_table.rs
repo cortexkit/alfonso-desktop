@@ -11,6 +11,7 @@ use crate::{
 pub fn picture_scenes() -> &'static [Scene] {
     let before = [
         SCENES,
+        crate::module_health::machine::scenes::SCENES,
         crate::stopped_error_scenes::SCENES,
         approvals_panel::scenes::SCENES,
         dialog::usage_account::scenes::SCENES,

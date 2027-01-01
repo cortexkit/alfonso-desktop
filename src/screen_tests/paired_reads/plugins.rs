@@ -758,6 +758,10 @@ fn a_press_from_before_the_workshops_new_session_sends_nothing_over_it() {
         asked(&workshop).is_empty(),
         "it was not held to the session it was reviewed on"
     );
+    // Save shows for a moment that the press was taken.
+    for _ in 0..10 {
+        w.rt.frame(0.05);
+    }
     w.until("Save after that read", save_on);
     assert_eq!(
         w.rt.state.data.binding_number(&agent),

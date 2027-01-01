@@ -564,11 +564,7 @@ fn draw_part(
                 .shrink()
                 .items_start()
                 .px(S12)
-                .py(if controls.followed_output.is_some() {
-                    S8
-                } else {
-                    7.
-                })
+                .py(S8)
                 .gap(if controls.followed_output.is_some() {
                     S6
                 } else {

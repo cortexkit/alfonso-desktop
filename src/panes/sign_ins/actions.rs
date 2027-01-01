@@ -2,7 +2,7 @@ use alfonso_core::gate::Press;
 use alfonso_core::hold::TICK;
 use alfonso_core::sign_ins::rows::RowAction;
 use alfonso_core::sign_ins::state::{
-    Close, CopyFace, Effect, HomeCall, Input, RowKey, RowWrite, home_buttons,
+    Close, CopyFace, Effect, HomeCall, Input, RowKey, RowWrite, WriteKind, home_buttons,
 };
 use alfonso_core::sign_ins::uses::{self, Listing, Section};
 use rune::{Key, KeyEvent, Mods, TextEdit, Tx};
@@ -334,7 +334,8 @@ pub(super) fn action(
         return;
     }
     select(s, at);
-    let open_here = opened(&s.panes.sign_ins).as_ref() == Some(at);
+    let prior_opening = opened(&s.panes.sign_ins);
+    let open_here = prior_opening.as_ref() == Some(at);
     match action {
         RowAction::Remove if open_here && s.panes.sign_ins.vault.takes_change(row) => {
             if s.panes.sign_ins.remove.as_ref() != Some(row) {
@@ -369,7 +370,25 @@ pub(super) fn action(
                 }
                 RowAction::TurnBackOn => state.vault.press_row(row, RowWrite::Reactivate, input),
                 RowAction::SignInAgain | RowAction::ReplaceKey => {
-                    state.vault.start_row(row, action.clone(), input)
+                    let now = input.now;
+                    let effect = state.vault.start_row(row, action.clone(), input);
+                    if let Some(Effect::Write {
+                        id,
+                        kind: WriteKind::Start,
+                        ..
+                    }) = &effect
+                        && pane != super::connect::CARD_PANE
+                    {
+                        super::row_feedback::started(
+                            state,
+                            at.clone(),
+                            *id,
+                            prior_opening,
+                            super::row_feedback::From::Row(action.clone()),
+                            now,
+                        );
+                    }
+                    effect
                 }
                 RowAction::SignOut => state.vault.press_row(row, RowWrite::SignOut, input),
                 RowAction::SetPlan | RowAction::Remove => None,
@@ -533,7 +552,13 @@ pub(super) fn begin_hold(
     let old = s.panes.sign_ins.vault.hold_timer();
     with_input(s, press, tx, |state, input| match &target.grant {
         Some(grant) => state.vault.press_take_away(&target.row, grant, input),
-        None => state.vault.press_row(&target.row, RowWrite::Remove, input),
+        None => {
+            let now = input.now;
+            let note = state.vault.row_notice(target.row.id()).map(str::to_owned);
+            let effect = state.vault.press_row(&target.row, RowWrite::Remove, input);
+            super::row_feedback::removed(state, &effect, note, now);
+            effect
+        }
     });
     if let Some(timer) = s
         .panes
@@ -669,11 +694,17 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
     }
     let timer = hold.timer;
     let gate_now = crate::gate::now(s);
+    let note = view
+        .remove
+        .as_ref()
+        .and_then(|row| view.vault.row_notice(row.id()))
+        .map(str::to_owned);
     let effect = s.panes.sign_ins.vault.hold_tick(
         timer,
         &mut s.windows.get_mut(tx.window_key()).gate,
         gate_now,
     );
+    super::row_feedback::removed(&mut s.panes.sign_ins, &effect, note, gate_now);
     if s.panes.sign_ins.vault.hold_timer() == Some(timer) {
         if let Some(hold) = Shown::quiet(&mut s.panes.sign_ins).hold.as_mut() {
             hold.next = now + TICK.as_secs_f64();

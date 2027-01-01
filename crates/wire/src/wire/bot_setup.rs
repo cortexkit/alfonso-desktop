@@ -376,7 +376,7 @@ fn event(raw: Raw) -> Option<Event> {
             }
             Some(Event::Refused(Refusal {
                 code,
-                message: raw.message?,
+                message: raw.message.unwrap_or_default(),
                 slug: raw.slug,
             }))
         }

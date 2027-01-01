@@ -27,6 +27,32 @@ pub(crate) fn drawn(s: &App) -> Option<(bool, u64)> {
     Some((switch.drawn()?.on(), switch.serial()))
 }
 
+/// A picture has no connection to read from. Set the value and optional answer
+/// to paint, without installing a route that could be used to change it.
+pub(in crate::source::catalog_reads) fn stand_in_value(
+    held: &mut Held,
+    setting: &alfonso_core::wire::projects::automatic::Setting,
+    answer: Option<Answer>,
+) {
+    use alfonso_core::panes::catalog::update::auto_updates::{NoticeSerial, RouteFacts};
+    let route = RouteFacts {
+        connection: 1,
+        epoch: 1,
+        service: None,
+        notice_pending: false,
+        notices: NoticeSerial { visit: 1, seen: 0 },
+    };
+    let issue = held.auto_updates.issue();
+    held.auto_updates.accepted(issue, &route, Some(setting));
+    held.switch_note = answer.and_then(|answer| {
+        feedback(&answer, None).map(|text| Feedback {
+            generation: held.discovery.generation(),
+            text,
+            cannot_ask: false,
+        })
+    });
+}
+
 /// What stands in the switch's place while a change is out, or while the
 /// read sent after its answer has not come back.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

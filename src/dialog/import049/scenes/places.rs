@@ -135,6 +135,47 @@ pub(super) fn worktree(s: &mut App) {
     choose(s, GONE, Choice::Into(folder("billing-api")));
 }
 
+pub(super) fn calm(s: &mut App) {
+    page(s, &[("Hotfix for the tax rate", DEAD_TREE)]);
+    let held = Shown::quiet(&mut s.data.import049);
+    if let Some(Ok(scan)) = &mut held.scan
+        && let Some(chat) = scan
+            .chats
+            .iter_mut()
+            .find(|chat| chat.title == "Load tests")
+    {
+        chat.harness = "oh-my-pi".into();
+        let scan = scan.clone();
+        let window = s.windows.first_id();
+        if let Some(sheet) = opened_mut(s, window) {
+            sheet.picks.seed(&scan);
+        }
+    }
+}
+
+pub(super) fn calm_found(s: &mut App) {
+    calm(s);
+    let window = s.windows.first_id();
+    let sheet = opened_mut(s, window).expect("the sheet");
+    sheet.finding = Some("sample".into());
+    super::super::places::take_find(
+        s,
+        window,
+        "sample",
+        Ok(vec![(folder(GONE), "/Work/bakery/old-website".into())]),
+    );
+}
+
+pub(super) fn calm_no_missing(s: &mut App) {
+    prepare_page(s, GONE, &[], None);
+    s.windows.scene_mut().gate.look_only();
+}
+
+pub(super) fn calm_dark(s: &mut App) {
+    calm(s);
+    s.pick_theme(alfonso_core::appearance::Theme::Dark);
+}
+
 pub(super) fn worktree_own(s: &mut App) {
     worktree(s);
     choose(s, TREE, Choice::Own);

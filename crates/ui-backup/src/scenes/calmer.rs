@@ -14,7 +14,7 @@ pub(super) fn enrollment(s: &mut App, needs_account: bool) {
         json!({"state": "off", "invitation": "not_invited"})
     };
     overview(s, &json!({"state": "off", "setup": setup}));
-    s.data.backup.points = Some(Vec::new());
+    outside_a_backup(&mut s.data.backup);
 }
 
 pub(super) fn folder_not_saved(s: &mut App) {

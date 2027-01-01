@@ -25,6 +25,11 @@ use crate::source::catalog_reads::reviews::HERE;
 use crate::source::catalog_reads::{local_scene, review_facts, scene_settle};
 use crate::state::App;
 
+mod mock;
+pub(crate) use mock::packages as mock_packages;
+#[cfg(test)]
+pub(crate) use mock::scrolls as scrolling_packages;
+
 pub(crate) const UPDATE_ALL_SCENES: &[crate::Scene] = &[
     ("settings-updates-all", page),
     ("settings-updates-all-checking", |s| {
@@ -44,6 +49,15 @@ pub(crate) const UPDATE_ALL_SCENES: &[crate::Scene] = &[
     }),
     ("settings-updates-all-long", |s| {
         dialog(s, &long(), Then::Reviewed)
+    }),
+    ("settings-updates-all-mock", |s| {
+        light_dialog(s, &mock_packages(), Then::Reviewed)
+    }),
+    ("settings-updates-all-open", |s| {
+        light_dialog(s, &mock_packages(), Then::Unticked)
+    }),
+    ("settings-updates-all-scroll", |s| {
+        light_dialog(s, &mock::scrolls(), Then::Reviewed)
     }),
 ];
 
@@ -311,7 +325,9 @@ pub(crate) fn answer(packages: &[Package], id: &str, body: &[u8]) -> Vec<u8> {
                 .expect("a listed package")
         })
         .collect();
-    serde_json::to_vec(&made_up::review(id, &chosen, &[])).expect("a review")
+    let mut review = made_up::review(id, &chosen, &[]);
+    mock::add_notes(&mut review);
+    serde_json::to_vec(&review).expect("a review")
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -319,6 +335,12 @@ enum Then {
     Checking,
     Reviewed,
     Saved,
+    Unticked,
+}
+
+fn light_dialog(s: &mut App, packages: &[Package], then: Then) {
+    dialog(s, packages, then);
+    s.pick_theme(alfonso_core::appearance::Theme::Light);
 }
 
 fn dialog(s: &mut App, packages: &[Package], then: Then) {
@@ -345,19 +367,13 @@ fn dialog(s: &mut App, packages: &[Package], then: Then) {
     let (mut dialog, mut asked): (Together, Option<Asked>) =
         Together::open(HERE, id, offers, &attempts);
     let mut count = 0;
-    while then != Then::Checking
-        && let Some(one) = asked.take()
-    {
-        count += 1;
-        let review = answer(packages, &format!("made-up-{count}"), &one.request.body());
-        let (reply, named) = wire::updates_reply(Op::CatalogReviewPrepare, Ok(review));
-        let answered = Answered {
-            route: HERE.into(),
-            opening: id,
-        };
-        asked = dialog.prepared(&answered, one.ticket, reply, &named, &mut || {
-            "scene-key".to_owned()
-        });
+    if then != Then::Checking {
+        prepare(packages, id, &mut dialog, asked.take(), &mut count);
+    }
+    if then == Then::Unticked {
+        dialog.disclose(mock::FAILURES);
+        let subset = dialog.toggle(mock::WEEKLY);
+        prepare(packages, id, &mut dialog, subset, &mut count);
     }
     if then == Then::Saved {
         let (connection, current, revision) = review_facts(&s.data.cloud_catalog);
@@ -388,4 +404,25 @@ fn dialog(s: &mut App, packages: &[Package], then: Then) {
     }
     Shown::quiet(&mut s.data.cloud_catalog).reviews.attempts = attempts;
     *s.windows.scene_mut().dialog = Some(Dialog::UpdateAll(Box::new(Opened::scene(dialog))));
+}
+
+fn prepare(
+    packages: &[Package],
+    id: u64,
+    dialog: &mut Together,
+    mut asked: Option<Asked>,
+    count: &mut usize,
+) {
+    while let Some(one) = asked.take() {
+        *count += 1;
+        let review = answer(packages, &format!("made-up-{count}"), &one.request.body());
+        let (reply, named) = wire::updates_reply(Op::CatalogReviewPrepare, Ok(review));
+        let answered = Answered {
+            route: HERE.into(),
+            opening: id,
+        };
+        asked = dialog.prepared(&answered, one.ticket, reply, &named, &mut || {
+            "scene-key".to_owned()
+        });
+    }
 }

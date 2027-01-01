@@ -374,27 +374,7 @@ fn show(s: &mut App, reply: &Value, look: Look) {
         pane_key(s, Key::Down, &mut tx);
     }
     match look {
-        Look::ReachedUnfolded => pane_key(s, Key::Enter, &mut tx),
-        Look::Unfolded => {
-            let identity = first_identity(s);
-            let starts_unfolded = s
-                .data
-                .permissions
-                .inventory
-                .as_ref()
-                .and_then(|inventory| inventory.grants.first())
-                .is_some_and(|grant| {
-                    alfonso_core::panes::permissions::starts_unfolded(
-                        &s.data.permission_removals,
-                        grant,
-                    )
-                });
-            s.windows
-                .scene_mut()
-                .panes
-                .permissions
-                .toggle(PANE, identity, starts_unfolded);
-        }
+        Look::ReachedUnfolded | Look::Unfolded => {}
         Look::Review | Look::ReviewHere => {
             let identity = first_identity(s);
             crate::dialog::permission_review::open(s, PANE, None, &identity, &mut tx);
@@ -480,7 +460,7 @@ fn linked_group(s: &mut App, review: bool) {
     if !s.sample() {
         return;
     }
-    s.pin_sample_time(1_600_000);
+    s.pin_sample_time(crate::dialog::details::PERMISSION_SAMPLE_NOW);
     name_modules(s);
     let agent = s.model.agents[0].id.clone();
     land(
@@ -641,7 +621,7 @@ fn complete(s: &mut App) {
 }
 
 /// How many computers the large scene's permission was sent to.
-pub(crate) const MANY: usize = 64;
+const MANY: usize = 64;
 
 /// The machine id of computer `n` (from 1) of the large scene. The first
 /// half share their first 14 characters and the second half their first

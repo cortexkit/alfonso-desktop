@@ -230,6 +230,8 @@ fn tools_and_plugins_tab_through_the_rows_before_discard_and_save() {
         assert!(draft.toggle_tool("code.read/v1", "outline"));
     });
     let tool_stops = [
+        // What the page is about, before its first row.
+        "persona-config-tools-about-sign".into(),
         control_key(&tool, "check"),
         control_key(&tool, "delivery"),
         control_key(&tool, "open"),

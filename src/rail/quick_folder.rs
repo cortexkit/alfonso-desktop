@@ -232,6 +232,7 @@ pub(crate) fn draw(s: &InWindow, opened: &Opened) -> Frame {
         computer: &opened.computer,
         purpose: PURPOSE.to_owned(),
         current: stands(s, s.id(), opened),
+        refusal: None,
     };
     let buttons = Buttons {
         cancel: (CANCEL, crate::dialog::close_pressed),

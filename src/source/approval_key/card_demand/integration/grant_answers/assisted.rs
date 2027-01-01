@@ -44,6 +44,36 @@ pub(super) fn assisted(w: &mut Window, key: &str) {
     w.rt.frame(0.);
 }
 
+/// A shortcut without a physical key cannot use the exception for a screen
+/// reader activating the decline button itself.
+pub(super) fn unproved_decline_key(w: &mut Window) {
+    w.rt.key(rune::KeyEvent::from(rune::Key::Text("2".into())));
+    w.rt.frame(0.);
+}
+
+/// Extra served detail on the decline makes its effect unproved, even when
+/// the permission review is otherwise valid and offers both answers.
+fn reviewing_with_checked_decline() -> (Window, Arc<super::Recorder>) {
+    let (mut w, a, _) = Window::paired(false);
+    let mut record = card(ID);
+    let decline = record["options"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|option| option["id"] == "decline")
+        .unwrap();
+    decline["detail"] = json!("The service records this decision.");
+    w.rt.update(|s, _| {
+        served::apply_list(s, Some(A), &served::list_of(&record));
+    });
+    w.open(ID);
+    w.until("both answers offered", |s| {
+        drawn(s).is_some_and(|d| d.allow.is_some() && d.decline.is_some())
+    });
+    settle_gate(&mut w);
+    (w, a)
+}
+
 pub(super) fn recorder(w: &Window) -> &Recorder {
     w.state().screen_reader.recorded.as_ref().unwrap()
 }
@@ -95,7 +125,7 @@ fn fresh_decline(w: &mut Window, before: &Drawn) {
 
 #[test]
 fn an_assisted_decline_asks_one_check_and_sends_once_it_is_confirmed() {
-    let (mut w, a) = reviewing();
+    let (mut w, a) = reviewing_with_checked_decline();
     checking(&mut w, None);
     a.reply_when(ANSWER, json!({}), declined_here());
     let before = drawn(w.state()).unwrap();
@@ -139,7 +169,7 @@ fn a_number_key_with_no_physical_key_behind_it_asks_the_check_too() {
 
 #[test]
 fn a_second_activation_while_checking_changes_nothing_and_the_first_answers_once() {
-    let (mut w, a) = reviewing();
+    let (mut w, a) = reviewing_with_checked_decline();
     checking(&mut w, None);
     a.reply_when(ANSWER, json!({}), declined_here());
     let before = drawn(w.state()).unwrap();
@@ -161,7 +191,7 @@ fn a_second_activation_while_checking_changes_nothing_and_the_first_answers_once
 
 #[test]
 fn a_declined_check_sends_nothing_and_a_fresh_press_then_answers() {
-    let (mut w, a) = reviewing();
+    let (mut w, a) = reviewing_with_checked_decline();
     checking(&mut w, None);
     a.reply_when(ANSWER, json!({}), declined_here());
     let before = drawn(w.state()).unwrap();
@@ -192,7 +222,7 @@ fn a_declined_check_sends_nothing_and_a_fresh_press_then_answers() {
 
 #[test]
 fn a_check_that_cannot_be_asked_sends_nothing_and_offers_a_new_binding() {
-    let (mut w, a) = reviewing();
+    let (mut w, a) = reviewing_with_checked_decline();
     // The connection is on another epoch than the app's sign-ins.
     checking(&mut w, Some(999));
     let before = drawn(w.state()).unwrap();
@@ -206,7 +236,7 @@ fn a_check_that_cannot_be_asked_sends_nothing_and_offers_a_new_binding() {
 
 #[test]
 fn a_direct_press_overtaking_the_check_answers_once_and_the_late_confirmation_does_nothing() {
-    let (mut w, a) = reviewing();
+    let (mut w, a) = reviewing_with_checked_decline();
     checking(&mut w, None);
     a.reply_when(ANSWER, json!({}), declined_here());
     let before = drawn(w.state()).unwrap();
@@ -227,7 +257,7 @@ fn a_direct_press_overtaking_the_check_answers_once_and_the_late_confirmation_do
 
 #[test]
 fn a_card_changed_and_changed_back_while_checking_ends_the_check_unsent() {
-    let (mut w, a) = reviewing();
+    let (mut w, a) = reviewing_with_checked_decline();
     checking(&mut w, None);
     a.reply_when(ANSWER, json!({}), declined_here());
     let before = drawn(w.state()).unwrap();
@@ -258,7 +288,7 @@ fn a_card_changed_and_changed_back_while_checking_ends_the_check_unsent() {
 
 #[test]
 fn a_change_to_the_approval_key_never_ends_an_assisted_decline() {
-    let (mut w, a) = reviewing();
+    let (mut w, a) = reviewing_with_checked_decline();
     checking(&mut w, None);
     a.reply_when(ANSWER, json!({}), declined_here());
     let before = drawn(w.state()).unwrap();

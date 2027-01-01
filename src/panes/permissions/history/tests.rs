@@ -98,7 +98,7 @@ fn searching_for_one_action_keeps_all_four_targets_and_escape_clears_the_search(
         top_of(rt, "Set labels on other people's issues").is_some()
     });
     assert!(top_of(&rt, "Delete harmful comments from strangers").is_some());
-    assert!(top_of(&rt, "Revoke access…").is_some());
+    assert!(top_of(&rt, "Revoke all…").is_some());
     assert_eq!(
         rt.elements()
             .iter()
@@ -111,10 +111,10 @@ fn searching_for_one_action_keeps_all_four_targets_and_escape_clears_the_search(
     wait(&mut rt, "no matches", |rt| {
         top_of(rt, "No permissions match this search.").is_some()
     });
-    assert!(top_of(&rt, "Revoke access…").is_none());
+    assert!(top_of(&rt, "Revoke all…").is_none());
     press(&mut rt, Key::Escape);
     wait(&mut rt, "cleared search", |rt| {
-        top_of(rt, "Revoke access…").is_some()
+        top_of(rt, "Revoke all…").is_some()
     });
     assert!(rt.state.windows.first().dialog.is_none());
 }
@@ -272,7 +272,7 @@ fn permissions_title_aligns_with_the_tabs_and_cards() {
                 .filter(|e| !e.exiting)
                 .find_map(|e| {
                     let key = e.key.as_deref()?.strip_suffix("-mark")?;
-                    rect_of(rt, key)
+                    rect_of(rt, &format!("{key}-group"))
                 })
         };
         wait(&mut now, "a standing permission", |rt| {
@@ -347,22 +347,55 @@ fn history_stands_only_where_approvals_keeps_one() {
 }
 
 #[test]
-fn history_filters_start_with_you_and_the_list_follows_them() {
+fn history_filters_keep_the_answered_list_until_the_chosen_one_lands() {
+    use crate::source::answer_history;
+
     let mut rt = scene((980., 640.), "permission-history-you");
+    let old = row_key(PANE, &lasting());
+    let opacity = |rt: &Runtime<App>| {
+        let scroll = part(PANE, "scroll");
+        rt.elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some(&scroll))
+            .unwrap()
+            .opacity
+    };
     wait(&mut rt, "a person's answer", |rt| {
-        labelled(rt, "Answered by: You").is_some()
-            && rect_of(rt, &row_key(PANE, &lasting())).is_some()
+        labelled(rt, "Answered by: You").is_some() && rect_of(rt, &old).is_some()
     });
+    let before = rect_of(&rt, &old).unwrap();
     click_key(&mut rt, &part(PANE, ANSWERED_BY));
     wait(&mut rt, "Everybody in the filter menu", |rt| {
         labelled(rt, "Everybody").is_some()
     });
     let option = labelled(&rt, "Everybody").unwrap();
     click(&mut rt, option);
-    wait(&mut rt, "another list, not read yet", |rt| {
+    wait(&mut rt, "the chosen filter", |rt| {
         labelled(rt, "Answered by: Everybody").is_some()
-            && rect_of(rt, &row_key(PANE, &lasting())).is_none()
     });
+    assert_eq!(rect_of(&rt, &old), Some(before));
+    rt.frame(0.13);
+    wait(&mut rt, "the old list, dimmed", |rt| opacity(rt) == 0.55);
+    assert_eq!(rect_of(&rt, &old), Some(before));
+    click_key(&mut rt, &disclosure_key(PANE, &lasting()));
+    assert!(rect_of(&rt, &part(PANE, "allowed")).is_none());
+
+    rt.update(|s, _| {
+        let query = Query {
+            answered_by: Answers::Everybody.by(),
+            agent: None,
+        };
+        answer_history::scene(
+            &mut s.data,
+            &query,
+            vec![(None, "Desk", REACHED, vec![many(1)])],
+        );
+    });
+    wait(&mut rt, "the new history", |rt| {
+        top_of(rt, "Do something").is_some()
+    });
+    assert_eq!(opacity(&rt), 1.);
+    assert!(rect_of(&rt, &old).is_none());
 }
 
 #[test]

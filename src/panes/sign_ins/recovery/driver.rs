@@ -29,6 +29,7 @@ use crate::dialog::recovery_one_key::{self, Asked};
 use crate::dialog::{Dialog, passkey_file, recovery_choice, recovery_import, recovery_key};
 use crate::shown::Shown;
 use crate::state::{App, WindowId};
+use crate::views::Component;
 
 /// What goes out.
 pub(crate) enum Call {
@@ -104,11 +105,17 @@ pub(crate) struct Driver {
     inbox: Option<Inbox>,
     /// Whether a window showed the page at the last poll.
     showing: bool,
+    /// The last model minute when Backup & Restore wanted a comparison.
+    backup_minute: Option<i64>,
     /// A read of the key's state is on its way…
-    reading: bool,
+    pub(crate) reading: bool,
+    /// An import or another change answered while that read was on its way.
+    superseded: bool,
     /// …and another is due once it answers, because something changed
     /// after it went.
     again: bool,
+    #[cfg(feature = "test-support")]
+    pub(crate) hold_status: bool,
     /// Distinguishes replies for a closed dialog or an earlier try.
     choice_attempt: u64,
     check_until_ms: Option<i64>,
@@ -132,6 +139,10 @@ pub(crate) struct Driver {
 /// The vault's connection as the page uses it, or none while there is no
 /// daemon. A test that plays calls back has one of its own.
 fn epoch(s: &App) -> Option<u64> {
+    #[cfg(feature = "test-support")]
+    if Shown::peek(&s.panes.sign_ins).recovery.driver.hold_status {
+        return Some(0);
+    }
     #[cfg(test)]
     {
         let driver = &Shown::peek(&s.panes.sign_ins).recovery.driver;
@@ -193,31 +204,52 @@ pub(crate) fn now(s: &App) -> i64 {
     crate::state::now_ms()
 }
 
+fn backup_needs_key(s: &App) -> bool {
+    s.data.backup.overview.as_ref().is_some_and(|overview| {
+        overview.recovery_key.as_ref().is_some_and(|key| key.set)
+            && s.windows.ids().into_iter().any(|window| {
+                s.shown_panes(window)
+                    .iter()
+                    .any(|(_, component)| *component == Component::Backup)
+            })
+    })
+}
+
 /// Reads the key's state when the page opens or the daemon's connection
-/// opens again, and takes the answers that came back. `showing` says
-/// whether a window shows the page's list.
+/// opens again, and takes the answers that came back. Backup also rereads on
+/// the model's existing minute tick so it can see a key installed outside
+/// Alfonso, without opening a second reader or starting a timer of its own.
 pub(crate) fn poll(s: &mut App, showing: bool, tx: &mut Tx) -> bool {
     let epoch = epoch(s);
+    let backup = backup_needs_key(s);
+    let backup_minute = backup.then(|| shown_now(s).div_euclid(60_000));
     let driver = &Shown::peek(&s.panes.sign_ins).recovery.driver;
     let opened = showing && !driver.showing;
+    let backup_due = backup && driver.backup_minute != backup_minute;
     let reconnected = driver.epoch != epoch;
     let disconnected = reconnected && driver.epoch.is_some();
-    if driver.showing != showing || reconnected {
+    if driver.showing != showing || driver.backup_minute != backup_minute || reconnected {
         let driver = &mut Shown::quiet(&mut s.panes.sign_ins).recovery.driver;
         driver.showing = showing;
+        driver.backup_minute = backup_minute;
         if reconnected {
             driver.epoch = epoch;
             driver.inbox = None;
             driver.reading = false;
+            driver.superseded = false;
             driver.again = false;
         }
     }
     let mut changed = recovery_choice::update(s, disconnected);
     changed |= crate::dialog::recovery_manage::update(s);
     changed |= recovery_one_key::update(s);
-    let mut refresh_page = showing && (opened || reconnected) && epoch.is_some();
+    let mut refresh_page =
+        (opened || backup_due || (showing || backup) && reconnected) && epoch.is_some();
     if disconnected {
         changed |= link_lost(s, epoch.is_some(), &mut refresh_page, tx);
+        if backup && epoch.is_none() {
+            known(s, Err(Failure::NotSent));
+        }
     }
     if reconnected {
         super::transfer::link_changed(s);
@@ -303,8 +335,10 @@ pub(crate) fn receive(s: &mut App, purpose: Purpose, answer: Answer, tx: &mut Tx
             let driver = &mut Shown::quiet(&mut s.panes.sign_ins).recovery.driver;
             driver.reading = false;
             let again = std::mem::take(&mut driver.again);
-            let reply = vault(answer);
-            known(s, wire::decode_status(reply.as_deref()));
+            if !std::mem::take(&mut driver.superseded) {
+                let reply = vault(answer);
+                known(s, wire::decode_status(reply.as_deref()));
+            }
             if again {
                 read(s, tx);
             }
@@ -633,6 +667,10 @@ fn settle_read(s: &mut App, window: WindowId, left: u32, tx: &mut Tx) {
 /// whether the key it opened for is still plainly kept.
 pub(crate) fn known(s: &mut App, answer: Result<Status, Failure>) {
     if let Ok(status) = &answer {
+        // A read already on its way may still name the key a successful
+        // import just replaced. Keep the status that came from the import.
+        let driver = &mut Shown::quiet(&mut s.panes.sign_ins).recovery.driver;
+        driver.superseded |= driver.reading;
         let lost = s.windows.ids().into_iter().filter(|&window| {
             matches!(
                 s.windows.get(window).dialog.as_ref(),
@@ -708,7 +746,13 @@ pub(crate) fn send_after(s: &mut App, call: Call, purpose: Purpose, pause: Durat
         return;
     }
     if purpose == Purpose::Status {
-        Shown::quiet(&mut s.panes.sign_ins).recovery.driver.reading = true;
+        let driver = &mut Shown::quiet(&mut s.panes.sign_ins).recovery.driver;
+        driver.reading = true;
+        driver.superseded = false;
+        #[cfg(feature = "test-support")]
+        if driver.hold_status {
+            return;
+        }
     }
     #[cfg(test)]
     if let Some(run) = Shown::peek(&s.panes.sign_ins).recovery.driver.run {

@@ -255,9 +255,9 @@ fn the_current_sender_must_explicitly_offer_a_retry() {
 
 #[test]
 fn withdrawing_a_retry_is_not_the_same_as_an_older_chat_service() {
-    let opening = serde_json::from_str(fixture!("chat-list-retry-unsent-v2/opening.json")).unwrap();
-    let notice = serde_json::from_str(fixture!("chat-list-retry-unsent-v2/changed.json")).unwrap();
-    let older = serde_json::from_str(fixture!("chat-list-retry-unsent-v2/older.json")).unwrap();
+    let opening = serde_json::from_str(fixture!("chat-list-retry-unsent-v3/opening.json")).unwrap();
+    let notice = serde_json::from_str(fixture!("chat-list-retry-unsent-v3/changed.json")).unwrap();
+    let older = serde_json::from_str(fixture!("chat-list-retry-unsent-v3/older.json")).unwrap();
     let mut chat = Held::new();
     assert!(!QuotaRetry::older_sender(&chat));
     assert_eq!(chat.opened(&opening), Taken::Done);

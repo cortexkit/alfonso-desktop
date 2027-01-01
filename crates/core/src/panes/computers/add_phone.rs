@@ -11,7 +11,7 @@ use crate::panes::projects::removal::served::serves;
 use crate::phrases::capitalized;
 use crate::wire::Op;
 use crate::wire::computers::{Device, Proof};
-use crate::wire::phone_code::{Purpose, Refusal, Write};
+use crate::wire::phone_code::{OpenRefusal, Purpose, Refusal, Write};
 
 pub mod attempt;
 
@@ -31,6 +31,119 @@ const ADD: &str = "Add phone";
 const CHECK: &str = "Check phone";
 pub const NEW_CODE: &str = "New code";
 pub const PAIR_AGAIN: &str = "Pair again";
+pub const TRY_AGAIN: &str = "Try again";
+pub const SIGN_IN: &str = "Sign in or create an account";
+pub const SIGN_IN_COMMAND: &str = "Sign in to add a phone";
+pub const SIGN_IN_TITLE: &str = "Sign in to add your phone and your other computers";
+pub const SIGN_IN_WORDS: &str =
+    "You then see all your Fonsos in one place and can back up your chats.";
+pub const READING_ACCOUNT: &str = "Reading your account…";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Availability {
+    Unknown,
+    SignIn,
+    Reading,
+    Add,
+}
+
+/// A computer can offer a code only after its account list is ready.
+pub fn availability(
+    standing: Option<&crate::account_login::Standing>,
+    listed: bool,
+) -> Availability {
+    use crate::account_login::Standing;
+    match standing {
+        Some(Standing::NotIn) => Availability::SignIn,
+        Some(Standing::In(_)) if listed => Availability::Add,
+        Some(Standing::In(_)) => Availability::Reading,
+        _ => Availability::Unknown,
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Remedy {
+    SignIn,
+    Retry,
+}
+
+/// The words and the available next step after an unsuccessful open.
+pub fn cannot_open(why: &OpenRefusal) -> (&'static str, &'static str, Option<Remedy>) {
+    match why {
+        OpenRefusal::NotInAccount => (
+            "Sign in first",
+            "A phone can be added once this computer is in your account.",
+            Some(Remedy::SignIn),
+        ),
+        OpenRefusal::DeviceListMissing | OpenRefusal::NotReady => (
+            "Not ready yet",
+            "This computer hasn’t read your account’s devices yet. That takes a moment.",
+            Some(Remedy::Retry),
+        ),
+        OpenRefusal::NobodyCanConnect => (
+            "No connection",
+            "No other device can reach this computer right now. Check its network.",
+            Some(Remedy::Retry),
+        ),
+        OpenRefusal::Failed(_) => (
+            "No code right now",
+            "This computer couldn’t make a code.",
+            None,
+        ),
+        OpenRefusal::Unanswered => (
+            "No code right now",
+            "CortexKit didn’t answer.",
+            Some(Remedy::Retry),
+        ),
+    }
+}
+
+#[test]
+fn the_phone_offer_requires_both_account_standing_and_a_synced_list() {
+    use crate::account_login::Standing;
+
+    assert_eq!(availability(None, false), Availability::Unknown);
+    assert_eq!(availability(None, true), Availability::Unknown);
+    assert_eq!(
+        availability(Some(&Standing::NotIn), true),
+        Availability::SignIn
+    );
+    let here = Standing::In("account".into());
+    assert_eq!(availability(Some(&here), false), Availability::Reading);
+    assert_eq!(availability(Some(&here), true), Availability::Add);
+}
+
+#[test]
+fn a_code_that_cannot_open_shows_only_a_remedy_that_can_help() {
+    for (why, title, action) in [
+        (
+            OpenRefusal::NotInAccount,
+            "Sign in first",
+            Some(Remedy::SignIn),
+        ),
+        (
+            OpenRefusal::DeviceListMissing,
+            "Not ready yet",
+            Some(Remedy::Retry),
+        ),
+        (OpenRefusal::NotReady, "Not ready yet", Some(Remedy::Retry)),
+        (
+            OpenRefusal::NobodyCanConnect,
+            "No connection",
+            Some(Remedy::Retry),
+        ),
+        (OpenRefusal::Failed(None), "No code right now", None),
+        (
+            OpenRefusal::Unanswered,
+            "No code right now",
+            Some(Remedy::Retry),
+        ),
+    ] {
+        let (shown, sentence, remedy) = cannot_open(&why);
+        assert_eq!((shown, remedy), (title, action));
+        assert!(sentence.ends_with('.'));
+    }
+}
 
 pub const SCAN: &str = "Open Alfonso on the phone, sign in to the same account and scan this code.";
 /// They find each other over the account, wherever they are. An Alfonso on the
@@ -174,6 +287,10 @@ pub enum Over {
 }
 
 impl Over {
+    pub fn new_code(self) -> bool {
+        self != Self::NoCode
+    }
+
     pub fn title(self, purpose: &Purpose) -> &'static str {
         match (self, purpose) {
             (Self::CodeRanOut, _) => "The code ran out",
@@ -196,10 +313,7 @@ impl Over {
                  another device may have used the code."
             }
             Self::Declined => "The phone ended it. Nothing was added.",
-            Self::NoCode => {
-                "This computer can\u{2019}t make a code just now. Check that it\u{2019}s on a \
-                 network and signed in to your account, then try again."
-            }
+            Self::NoCode => "This computer couldn’t make a code.",
             Self::Gone => match purpose {
                 Purpose::Add => concat!(
                     "Alfonso lost touch with ",
@@ -245,7 +359,7 @@ pub(crate) fn refused(refusal: &Refusal) -> Option<String> {
         Refusal::Refused => "This computer couldn\u{2019}t check it just now. Nothing was added \
                              yet. Try again."
             .into(),
-        Refusal::Ended | Refusal::Unanswered => return None,
+        Refusal::Ended | Refusal::Unanswered | Refusal::Open(_) => return None,
     })
 }
 

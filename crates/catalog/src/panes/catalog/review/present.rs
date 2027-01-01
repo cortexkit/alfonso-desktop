@@ -26,6 +26,7 @@ use crate::wire::projects::review::{DiffChange, Need, PackageRef, Pick, ReviewUs
 
 mod plugin_view;
 pub mod update;
+pub mod update_all;
 
 use plugin_view::plugin;
 pub use plugin_view::{
@@ -523,46 +524,23 @@ pub fn access_changes<'a>(together: &'a Together, package: &str) -> Vec<AccessSh
         .plugins()
         .filter(|card| names.contains(&card.package.as_str()))
         .filter_map(|card| {
-            let Some(PluginAccess::Changes(moves)) = &card.access else {
-                return None;
+            let warning = match &card.access {
+                Some(PluginAccess::Changes(moves)) => !moves.is_empty(),
+                Some(PluginAccess::Kept)
+                    if card.update.as_ref().is_some_and(|u| !u.rows.is_empty()) =>
+                {
+                    false
+                }
+                _ => return None,
             };
             let mut plugin = plugin(card, false, false);
             plugin.show_publisher = card.package != package;
             Some(AccessShown {
-                warning: (!moves.is_empty()).then(address_changes),
+                warning: warning.then(address_changes),
                 plugin,
             })
         })
         .collect()
-}
-
-/// Whether two reviews show the same changes in the access of `package`, at
-/// the same versions: what the person read for one then holds for the other.
-/// The handles a review gives its sign-ins are its own and don't count.
-pub fn same_access(a: &Together, b: &Together, package: &str) -> bool {
-    let shown = |together: &Together| {
-        access_changes(together, package)
-            .into_iter()
-            .map(|shown| {
-                let PluginView {
-                    card,
-                    title,
-                    facts,
-                    warnings,
-                    groups,
-                    fonso_access,
-                    ..
-                } = shown.plugin;
-                let card = (card.package.clone(), card.version.clone());
-                let words = (title.to_owned(), facts, warnings, fonso_access);
-                (shown.warning, card, words, groups)
-            })
-            .collect::<Vec<_>>()
-    };
-    a.moved_from(package) == b.moved_from(package)
-        && a.assessment.line(package).map(|line| &line.version)
-            == b.assessment.line(package).map(|line| &line.version)
-        && shown(a) == shown(b)
 }
 
 /// A package that an update brings with it, as its own review says it.

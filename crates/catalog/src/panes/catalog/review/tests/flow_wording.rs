@@ -7,7 +7,7 @@
 use super::*;
 use crate::times::trigger_words;
 
-const SAMPLES: [&str; 15] = [
+const SAMPLES: [&str; 17] = [
     fixture!("catalog-flow-growth-text-v1/with-text.json"),
     fixture!("catalog-flow-growth-text-v1/without-text.json"),
     fixture!("catalog-flow-view-v2.5/added-provider-need.json"),
@@ -23,6 +23,8 @@ const SAMPLES: [&str; 15] = [
     fixture!("catalog-flow-update-access-v1.1/sinks.json"),
     fixture!("catalog-flow-update-access-v1.1/spend-events-templates.json"),
     fixture!("catalog-flow-update-access-v1.1/web-keys.json"),
+    fixture!("catalog-flow-template-text-v1-pretag2/growth-text-only.json"),
+    fixture!("catalog-flow-template-text-v1-pretag2/with-template-text.json"),
 ];
 
 /// The recorded update review with Automations' words and its comparison of
@@ -124,6 +126,44 @@ fn a_new_operation_is_said_in_its_own_services_words() {
     for (words, exact) in without {
         assert!(words.starts_with("Can use a new operation of example-forge."));
         assert_eq!(exact, None);
+    }
+}
+
+/// A template can come to allow more copies or wider settings. The sentence
+/// says which, and without one this app says only that the template changed.
+#[test]
+fn a_changed_template_is_said_in_automations_words() {
+    let lines = |sample: &str, name: &str| {
+        let sample: Value = serde_json::from_str(sample).unwrap();
+        let rows = sample["flows"].as_array().unwrap();
+        let row = rows.iter().find(|row| row["name"] == name).unwrap();
+        let reviewed = reworded(&row["flow"], Some(&sample["card_facts"][name]["update"]));
+        let assessment = reviewed.assessment();
+        match &assessment.cards().next().unwrap().access {
+            Some(Access::Wider(lines)) => {
+                assert!(lines.iter().all(|line| line.exact.is_none()));
+                lines.iter().map(|line| line.words.clone()).collect()
+            }
+            _ => Vec::new(),
+        }
+    };
+    let (plain, worded) = (SAMPLES[15], SAMPLES[16]);
+    assert_eq!(
+        lines(worded, "@example/both-limits"),
+        [
+            "The setting \"Count\" allows more than before.",
+            "A Fonso can have up to 5 copies, before 2."
+        ]
+    );
+    assert_eq!(
+        lines(plain, "@example/both-limits"),
+        [
+            "The template settings changed.",
+            "The automation template changed."
+        ]
+    );
+    for sample in [plain, worded] {
+        assert!(lines(sample, "@example/longer-running").is_empty());
     }
 }
 

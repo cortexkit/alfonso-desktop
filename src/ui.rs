@@ -31,6 +31,7 @@ pub(crate) mod links;
 #[cfg(test)]
 mod markdown_tests;
 pub(crate) mod menu_field;
+pub mod more_info;
 pub mod number_edit;
 pub mod open_failure;
 pub(crate) mod picker;

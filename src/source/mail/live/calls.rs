@@ -417,17 +417,24 @@ where
     use wire::permission_setup::mail::Answer as Permission;
 
     let first = addresses().await;
-    if look_up_permission
-        && matches!(&first, Err(mail::Error::Refused(error)) if error.code == mail::RefusalCode::PermissionMissing)
-    {
-        match permission().await {
+    // Whatever keeps the source from reading, the code is the same; the detail
+    // names it.
+    let reason = match &first {
+        Err(mail::Error::Refused(error)) if look_up_permission => error
+            .detail
+            .as_ref()
+            .and_then(|detail| detail.reason.as_ref()),
+        _ => None,
+    };
+    match reason {
+        Some(mail::Reason::PermissionMissing) => match permission().await {
             // Permission may have changed between the two reads. If the second
             // read still fails, report it without starting the lookup over.
             Permission::Granted => (addresses().await, None),
             answer => (first, Some(answer)),
-        }
-    } else {
-        (first, None)
+        },
+        Some(mail::Reason::MailClosed) => (first, Some(Permission::MailClosed)),
+        _ => (first, None),
     }
 }
 
@@ -454,6 +461,7 @@ impl SourceBatch {
                 page::Addresses {
                     rows: Vec::new(),
                     incomplete: vec![computer.clone()],
+                    not_yet: false,
                 }
             }
             _ => page::Addresses {
@@ -466,6 +474,7 @@ impl SourceBatch {
                         row
                     })
                     .collect(),
+                not_yet: held.is_some_and(|read| read.addresses.not_yet),
                 incomplete: vec![computer.clone()],
             },
         };
@@ -560,11 +569,15 @@ async fn mail_picker_checks_status_only_for_local_permission_and_retries_a_grant
     use std::cell::Cell;
     use wire::permission_setup::mail::Answer as Permission;
 
-    for (local_apple, code, granted, reads, statuses) in [
-        (true, "permission_missing", true, 2, 1),
-        (true, "permission_missing", false, 1, 1),
-        (true, "source_unavailable", true, 1, 0),
-        (false, "permission_missing", true, 1, 0),
+    let denied = Some(Permission::Denied);
+    let closed = Some(Permission::MailClosed);
+    for (local_apple, reason, granted, reads, statuses, expected) in [
+        (true, "permission_missing", true, 2, 1, None),
+        (true, "permission_missing", false, 1, 1, denied),
+        (true, "mail_closed", true, 1, 0, closed),
+        (true, "not_readable", true, 1, 0, None),
+        (false, "permission_missing", true, 1, 0, None),
+        (false, "mail_closed", true, 1, 0, None),
     ] {
         let address_calls = Cell::new(0);
         let status_calls = Cell::new(0);
@@ -574,7 +587,10 @@ async fn mail_picker_checks_status_only_for_local_permission_and_retries_a_grant
             || async {
                 address_calls.set(address_calls.get() + 1);
                 mail::decode(
-                    format!(r#"{{"error":{{"code":"{code}","message":"refused"}}}}"#).as_bytes(),
+                    format!(
+                        r#"{{"error":{{"code":"source_unavailable","message":"refused","detail":{{"retryable":true,"reason":"{reason}"}}}}}}"#
+                    )
+                    .as_bytes(),
                 )
             },
             || async {
@@ -588,13 +604,10 @@ async fn mail_picker_checks_status_only_for_local_permission_and_retries_a_grant
         )
         .await;
         assert!(
-            matches!(reply, Err(mail::Error::Refused(error)) if error.code == mail::RefusalCode::from(code.to_owned()))
+            matches!(reply, Err(mail::Error::Refused(error)) if error.code == mail::RefusalCode::SourceUnavailable)
         );
         assert_eq!(address_calls.get(), reads);
         assert_eq!(status_calls.get(), statuses);
-        assert_eq!(
-            permission,
-            (statuses == 1 && !granted).then_some(Permission::Denied)
-        );
+        assert_eq!(permission, expected, "{local_apple} {reason} {granted}");
     }
 }

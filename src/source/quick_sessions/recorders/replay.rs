@@ -10,6 +10,7 @@ use super::{PairedError, asked, recording, rehome_row};
 #[derive(Clone, Copy)]
 pub(crate) enum Archive {
     QuickSessions,
+    Rename,
     Personas,
     ChatV1,
     ChatV2,
@@ -24,15 +25,20 @@ impl Archive {
         assert!(stem.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'));
         let archive = match self {
             Self::QuickSessions => "quick-sessions-v1.4",
+            Self::Rename => "quick-session-rename-v1",
             Self::Personas => "session-personas-v1.3",
             Self::ChatV1 => "phone-reader-quick-session-v1",
             Self::ChatV2 => "phone-reader-quick-session-v2",
             Self::NotDelivered => "phone-reader-send-not-delivered-v1",
             Self::MagicContext => "mc-app-read-samples-v41",
         };
-        let frame = recording(archive, &format!("{stem}.json"));
+        let frame = if matches!(self, Self::Rename) {
+            recording(archive, "rename.json")[stem.replace('-', "_")].clone()
+        } else {
+            recording(archive, &format!("{stem}.json"))
+        };
         match self {
-            Self::QuickSessions | Self::Personas => {
+            Self::QuickSessions | Self::Rename | Self::Personas => {
                 assert!(frame["request"].is_object() && frame["reply"].is_object());
                 (
                     frame["request"].clone(),

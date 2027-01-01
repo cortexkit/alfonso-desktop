@@ -175,6 +175,7 @@ pub struct Around<'a> {
     /// The query each resumed web search row names in place of its own
     /// title, by the row's id ([`super::pane::Titles`]).
     pub titles: &'a super::pane::Titles,
+    pub(super) standing: (&'a super::pane::standing::Standing, f32),
     pub(super) ring: Option<super::ring::RingRow<'a>>,
 }
 
@@ -397,7 +398,7 @@ pub fn chat_row(rows: &List, at: usize, above: f32, a: &Around, pane: u64) -> El
         return el();
     };
     let inside = match &one.row.what {
-        What::Item(item) => item_el(item, a, pane, one.row.show_standing),
+        What::Item(item) => item_el(item, a, pane, &one.name, one.row.show_standing),
         What::Entry(entry) => block_entry(entry, one, rows.came(at), a),
         What::Line { summary, open } => stretch_line(&one.row.key, summary, *open, a),
         What::Now(now) => now_line(now, a),
@@ -533,9 +534,9 @@ fn message_words(item: &Item, a: &Around) -> Option<MenuText> {
     Some(MenuText::Plain(words))
 }
 
-fn item_el(item: &Item, a: &Around, pane: u64, show_standing: bool) -> El {
+fn item_el(item: &Item, a: &Around, pane: u64, name: &Arc<str>, show_standing: bool) -> El {
     match item {
-        Item::User(user) => user_message(user, a, show_standing),
+        Item::User(user) => user_message(user, a, name, show_standing),
         Item::Said(said) => said_message(said, a.view.bubbles, a),
         Item::Reply(said) => said_message(said, false, a),
         Item::Commentary { id, text: words } => commentary(id, words, a),
@@ -552,7 +553,7 @@ fn item_el(item: &Item, a: &Around, pane: u64, show_standing: bool) -> El {
         Item::Media { id, items } => el().w_full().px(S4).child(media(id, items, a)),
         Item::Line(line) => run_line(line, a),
         Item::Prompt(one) => prompt::entry(one, a),
-        Item::HandOff { line, .. } => item_el(line, a, pane, show_standing),
+        Item::HandOff { line, .. } => item_el(line, a, pane, name, show_standing),
         Item::Caption { text: words, .. } => col().w_full().px(S4).pt(S12).child(
             text(words.to_uppercase())
                 .font(TextStyle::new(10.5, SEMIBOLD).lh(14.).tracking(0.63))
@@ -1360,7 +1361,7 @@ fn sender(arrival: &Arrival, a: &Around) -> Vec<El> {
     }
 }
 
-/// An arrival's words, at most two lines. What they start with is set
+/// An arrival's words. What they start with is set
 /// heavier: who wrote a room's post, how many posts there are.
 fn arrival_words(arrival: &Arrival, c: &Tones) -> El {
     let words = match &arrival.lead {
@@ -1370,7 +1371,7 @@ fn arrival_words(arrival: &Arrival, c: &Tones) -> El {
         ),
         None => text(arrival.text.clone()),
     };
-    words.font(BODY).color(c.ink).wrap().max_lines(2)
+    words.font(BODY).color(c.ink)
 }
 
 /// How an arrival stands, at its right: urgent, or how a command ended.
@@ -1432,6 +1433,37 @@ fn arrival_brief(mut brief: El, arrival: &Arrival, how: Option<&'static Icon>, a
 /// One thing that reached the Fonso or left it, in full.
 fn arrival_full(full: El, arrival: &Arrival, a: &Around) -> El {
     let c = a.c;
+    if matches!(arrival.from, Party::Mark(Mark::Notice | Mark::Command, _)) {
+        // A module notice can become a command card once its record arrives.
+        // Keep the title, badge and summary in the same room in either form.
+        const LINE: f32 = 18.;
+        let title = row()
+            .h(LINE)
+            .min_w(0.)
+            .gap(S6)
+            .center_y()
+            .children(sender(arrival, a))
+            .children(arrival.subject.as_ref().map(|subject| {
+                text(subject.clone())
+                    .font(MICRO)
+                    .color(c.ink_3)
+                    .min_w(0.)
+                    .shrink()
+                    .truncate()
+            }))
+            .child(el().grow(1.))
+            .children(arrival_above(arrival, c))
+            .children(arrival_status(arrival, c));
+        return full.h(2. * LINE + S2 + 2. * S8).px(S16).py(S8).child(
+            col()
+                .grow(1.)
+                .shrink()
+                .min_w(0.)
+                .gap(S2)
+                .child(title)
+                .child(arrival_words(arrival, c).min_w(0.).truncate()),
+        );
+    }
     if a.narrow {
         // No room for the fixed place beside two lines of words: who it is
         // from and what it is about are a small line over the words, which
@@ -1456,7 +1488,7 @@ fn arrival_full(full: El, arrival: &Arrival, a: &Around) -> El {
                 .shrink()
                 .gap(S4)
                 .child(over)
-                .child(arrival_words(arrival, c)),
+                .child(arrival_words(arrival, c).wrap().max_lines(2)),
         );
     }
     let between = matches!(
@@ -1475,7 +1507,7 @@ fn arrival_full(full: El, arrival: &Arrival, a: &Around) -> El {
                 .color(c.ink)
                 .truncate()
         }))
-        .child(arrival_words(arrival, c));
+        .child(arrival_words(arrival, c).wrap().max_lines(2));
     let above = arrival_above(arrival, c);
     let status = arrival_status(arrival, c);
     let trailing = (above.is_some() || status.is_some()).then(|| {
@@ -2575,7 +2607,7 @@ fn passages(written: &str) -> Vec<Passage> {
 /// The person's message, and under it how its sending stands while that is
 /// anything but delivered. A message not yet in the chat floats a little
 /// over the page; it settles when the chat takes it.
-fn user_message(user: &User, a: &Around, show_standing: bool) -> El {
+fn user_message(user: &User, a: &Around, name: &Arc<str>, show_standing: bool) -> El {
     let c = a.c;
     let mut whole = col()
         .key(format!("user-{}", user.id))
@@ -2654,7 +2686,11 @@ fn user_message(user: &User, a: &Around, show_standing: bool) -> El {
                         .wrap_anywhere()
                         .min_w(0.)
                         .selectable(true);
-                    if let Some(sending) = user.sending.as_ref().filter(|_| at == last) {
+                    if let Some(sending) = user
+                        .sending
+                        .as_ref()
+                        .filter(|sending| at == last && !sending.text.is_empty())
+                    {
                         words = words.label(if written.is_empty() {
                             sending.text.clone()
                         } else {
@@ -2666,11 +2702,17 @@ fn user_message(user: &User, a: &Around, show_standing: bool) -> El {
             });
         }
         whole = whole.child(a.ring(bubble, format!("user-{}", user.id)));
-    } else if let Some(sending) = &user.sending {
+    } else if let Some(sending) = user
+        .sending
+        .as_ref()
+        .filter(|sending| !sending.text.is_empty())
+    {
         // A message carrying only files has no text bubble to label.
         whole = whole.role("group").label(sending.text.clone());
     }
-    if let Some(Sending {
+    if a.standing.1 > 0. {
+        whole = whole.child(el().key("sending-room").h(a.standing.1).a11y_hidden());
+    } else if let Some(Sending {
         kind,
         text: says,
         reason,
@@ -2688,7 +2730,7 @@ fn user_message(user: &User, a: &Around, show_standing: bool) -> El {
             SendingKind::Unconfirmed | SendingKind::TemporaryRefusal => c.warn_ink,
             SendingKind::Failed => c.danger,
         };
-        if show_standing {
+        if show_standing && (!says.is_empty() || reason.is_some() || !actions.is_empty()) {
             let width = (a.width - 16.).max(0.);
             let measure = |words, font| rune::text::measure(words, &[], font, None).0;
             let words = text(says.clone())
@@ -2727,14 +2769,16 @@ fn user_message(user: &User, a: &Around, show_standing: bool) -> El {
                 && actions
                     .iter()
                     .any(|choice| choice.does == Some(Does::CallDoctor));
-            whole = whole.child(if !separate && needed <= width {
+            let one_line = !separate && needed <= width;
+            let pinned = one_line && actions.is_empty() && reason.is_none();
+            let status = if one_line {
                 let status = row()
                     .gap(S8)
                     .center_y()
                     .px(S8)
                     .child(words)
                     .children(choices);
-                if actions.is_empty() && reason.is_none() {
+                if pinned {
                     // The one-line status fits in the gap below the message.
                     status.h(14.).pin(None, None, Some(0.), Some(-18.))
                 } else {
@@ -2765,21 +2809,30 @@ fn user_message(user: &User, a: &Around, show_standing: bool) -> El {
                             .justify_end()
                             .children(choices),
                     )
-            });
-        }
-        if let Some(why) = reason.as_ref().filter(|_| show_standing) {
-            whole = whole.child(
-                text(why.clone())
-                    .key(format!("sent-reason-{}", entry_of(&user.id)))
-                    .font(MICRO)
-                    .color(c.ink_2)
-                    .max_w(a.width)
-                    .min_w(0.)
-                    .wrap_anywhere()
-                    .align(rune::Align::End)
-                    .selectable(true)
-                    .px(S8),
-            );
+            };
+            if pinned {
+                whole = whole.child(a.standing.0.measure(status, name, false));
+            } else {
+                let why = reason.as_ref().map(|why| {
+                    text(why.clone())
+                        .key(format!("sent-reason-{}", entry_of(&user.id)))
+                        .font(MICRO)
+                        .color(c.ink_2)
+                        .max_w(a.width)
+                        .min_w(0.)
+                        .wrap_anywhere()
+                        .align(rune::Align::End)
+                        .selectable(true)
+                        .px(S8)
+                });
+                let lane = col()
+                    .key("sending-room")
+                    .items_end()
+                    .gap(S4)
+                    .child(status)
+                    .children(why);
+                whole = whole.child(a.standing.0.measure(lane, name, true));
+            }
         }
     }
     whole = whole.children(changed_by(user, a));

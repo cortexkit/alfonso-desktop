@@ -48,6 +48,22 @@ pub const ROOM_LIST: Hints = &[
     ("e", "Ended rooms"),
 ];
 
+const SEARCH_ROOMS: Hint = ("/", crate::panes::rooms::SEARCH_ROOMS);
+
+/// The room list's shortcuts when its search is available.
+pub const ROOM_LIST_WITH_SEARCH: Hints = &[ROOM_LIST[0], ROOM_LIST[1], ROOM_LIST[2], SEARCH_ROOMS];
+
+/// Filtered rooms can be reached without opening one.
+pub const ROOM_SEARCH_RESULTS: Hints =
+    &[ROOM_LIST[0], ("Return", "Open"), SEARCH_ROOMS, ROOM_LIST[1]];
+
+/// Typing in the room search takes precedence over list shortcuts.
+pub const ROOM_SEARCH_FIELD: Hints = &[
+    ("↓", "First room"),
+    ("Return", "Open"),
+    ("Esc", "Clear or leave search"),
+];
+
 /// The keys for Computers.
 pub const COMPUTERS: Hints = &[
     ("\u{2191}\u{2193}", "Computer"),

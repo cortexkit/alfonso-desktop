@@ -89,8 +89,6 @@ pub const NEEDS_CARD: &str = "This choice needs an approval card.";
 /// What an update says when what it changes in access couldn't be checked.
 /// Such an update is never shown as changing nothing.
 pub const ACCESS_UNCHECKED: &str = "We couldn\u{2019}t check what access changes in this version.";
-/// Why a flow that gets more access isn't in an update of several packages.
-pub const MORE_ACCESS: &str = "Needs more access, which you allow in its own review.";
 /// What a review says when a package couldn't be checked in full.
 pub const NOT_CHECKED: &str = "Some packages couldn\u{2019}t be checked.";
 /// What a review says when one of its parts is larger than the app reads.

@@ -70,7 +70,12 @@ pub(super) fn draw(s: &App, pane: u64, d: Detail<'_>) -> (El, bool) {
             false,
         );
     }
-    if !vault.unrecognised() && view.remove.as_ref() == Some(&key) {
+    let removing = view
+        .row_feedback
+        .remove
+        .as_ref()
+        .is_some_and(|remove| remove.at == *at);
+    if !vault.unrecognised() && (view.remove.as_ref() == Some(&key) || removing) {
         return (
             content.child(remove_panel(
                 s,
@@ -531,18 +536,29 @@ pub(super) fn row_button_on(
     } else {
         Weight::Plain
     };
-    let control = command(
-        s,
-        label,
-        weight,
-        Size::Compact,
-        target.is_some(),
-        move |s: &mut App, tx: &mut rune::Tx| {
-            if let Some(target) = &target {
-                actions::action(s, pane, &listing, target, &action, &control_key, tx);
-            }
-        },
-    )
+    let wait = s.panes.sign_ins.row_feedback.row_start(at).filter(|start| {
+        matches!(&start.from, super::row_feedback::From::Row(started) if started == &action)
+    }).map(|start| start.wait).unwrap_or_default();
+    let starts = matches!(action, RowAction::SignInAgain | RowAction::ReplaceKey);
+    let pending = "Opening…";
+    let enabled = target.is_some();
+    let press = move |s: &mut App, tx: &mut rune::Tx| {
+        if let Some(target) = &target {
+            actions::action(s, pane, &listing, target, &action, &control_key, tx);
+        }
+    };
+    let control = if starts {
+        super::list::waiting_command(
+            s,
+            (label, pending),
+            (weight, Size::Compact),
+            enabled,
+            wait,
+            press,
+        )
+    } else {
+        command(s, label, weight, Size::Compact, enabled, press)
+    }
     .key(key);
     let vault = &s.panes.sign_ins.vault;
     let connector = vault
@@ -550,7 +566,7 @@ pub(super) fn row_button_on(
         .and_then(|rows| rows.iter().find(|row| row.id == at.id));
     let control = match connector {
         Some(connector) => control.label(spoken::about(
-            label,
+            wait.words(label, pending),
             &super::list::called(s, connector, at),
             sentences::Language::English,
         )),
@@ -810,9 +826,16 @@ pub(super) fn remove_panel(
     question: RemoveQuestion,
     narrow: bool,
 ) -> El {
+    let busy = s
+        .panes
+        .sign_ins
+        .row_feedback
+        .remove
+        .as_ref()
+        .is_some_and(|remove| remove.at == *at);
     panel(s, &question.title)
         .key(QUESTION_KEY)
-        .child(note(s, &question.explanation))
+        .child(note(s, &question.explanation).opacity(if busy { 0.55 } else { 1. }))
         // An entry listed under several sections goes from all of them.
         .children(uses::remove_scope(r).map(|scope| note(s, &scope)))
         .child(super::losers::sentence(s, r))
@@ -870,6 +893,41 @@ fn hold_control(s: &App, pane: u64, at: &Listing, target: HoldTarget, of: Option
     let row_id = target.row.id();
     let p = &s.palette;
     let view = &s.panes.sign_ins;
+    let waiting = view
+        .row_feedback
+        .remove
+        .as_ref()
+        .filter(|remove| remove.at == *at && target.grant.is_none());
+    let rest = "Hold to remove";
+    let pending = "Removing…";
+    if let Some(waiting) = waiting {
+        let label = waiting.wait.words(rest, pending);
+        return crate::ui::action::dim_waiting(
+            row()
+                .key(key)
+                .role("button")
+                .label(label)
+                .focusable(true)
+                .h(CONTROL_REGULAR)
+                .radius(RADIUS_CONTROL)
+                .px(S10)
+                .center_y()
+                .clip_rounded(6.)
+                .fill(p.danger)
+                .border(1., p.danger)
+                .border_layout()
+                .child(
+                    line(
+                        label,
+                        crate::ui::scale::ACTION_LABEL.size,
+                        SEMIBOLD,
+                        p.sheet,
+                    )
+                    .nowrap(),
+                )
+                .w(hold_room()),
+        );
+    }
     let progress = actions::progress(view, &key);
     let armed = view.vault.armed().is_some_and(|(id, op)| {
         id == row_id
@@ -894,7 +952,7 @@ fn hold_control(s: &App, pane: u64, at: &Listing, target: HoldTarget, of: Option
         Some(of) => spoken::about(label, of, sentences::Language::English),
         None => label.to_owned(),
     };
-    row().key(key).role("button").label(spoken).focusable(true).cursor(Cursor::Pointer)
+    let control = row().key(key).role("button").label(spoken).focusable(true).cursor(Cursor::Pointer)
         .h(CONTROL_REGULAR).radius(RADIUS_CONTROL).px(S10).center_y().clip_rounded(6.)
         .fill(if grant { p.sheet } else { p.danger })
         .border(1., if grant { p.control_rule } else { p.danger }).border_layout()
@@ -928,5 +986,15 @@ fn hold_control(s: &App, pane: u64, at: &Listing, target: HoldTarget, of: Option
         .on_physical_input(|s: &mut App, event, _| {
             if matches!(event, PhysicalInput::FocusLost) { actions::cancel_hold(s); }
             false
-        })
+        });
+    if grant {
+        control
+    } else {
+        control.w(hold_room())
+    }
+}
+
+fn hold_room() -> f32 {
+    use crate::ui::action::{Size, Weight, width};
+    width("Press again to remove", Weight::Danger, Size::Form, false)
 }

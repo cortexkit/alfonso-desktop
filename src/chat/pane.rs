@@ -53,6 +53,7 @@ pub(crate) mod listed;
 pub(crate) mod place;
 mod shared;
 mod shown_rows;
+pub(super) mod standing;
 
 use listed::Listed;
 use place::Stands;
@@ -151,6 +152,7 @@ pub struct PaneChat {
     forgotten: Vec<Arc<str>>,
     /// The same rows as the list on screen has them.
     list: List,
+    standing: standing::Standing,
     /// Another number whenever something changes that every row can draw: the
     /// settings, the width, the titles of resumed searches. No two panes ever
     /// have the same. What only some rows draw goes to those rows.
@@ -533,6 +535,7 @@ impl PaneChat {
             anew: None,
             forgotten: Vec::new(),
             list: List::default(),
+            standing: standing::Standing::default(),
             look: next_look(),
             born: next_look(),
             arrivals: 0,
@@ -565,6 +568,7 @@ impl PaneChat {
     /// Updates only the projection or drawing settings that changed, while
     /// keeping the pane's toggles and read position for the same subject.
     pub(crate) fn sync(&mut self, chat: &Chat, detail: ResolvedDetail, view: View) -> Synced {
+        let closed_standing = self.close_unseen_standing();
         let different_controls = self.controls != chat.controls;
         if different_controls {
             self.set_controls(chat.controls.clone());
@@ -590,8 +594,12 @@ impl PaneChat {
             self.doing.clone_from(&chat.doing);
             different_lines = true;
         }
-        let pane =
-            different_items || different_controls || different_live || changed.0 || changed.1;
+        let pane = closed_standing
+            || different_items
+            || different_controls
+            || different_live
+            || changed.0
+            || changed.1;
         Synced {
             pane,
             any: pane || different_lines,
@@ -718,6 +726,11 @@ impl PaneChat {
     #[cfg(test)]
     pub(crate) fn drawn_rows(&self) -> impl Iterator<Item = &Row> {
         self.list.rows().iter().map(|held| &held.row)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn row_names(&self) -> impl Iterator<Item = &str> {
+        self.list.rows().iter().map(|held| &*held.name)
     }
 
     #[cfg(test)]
@@ -1235,6 +1248,14 @@ fn start_notice(s: &InWindow, pane: u64, agent: &Agent, start: &StartStatus, com
         })
         .key(format!("chat-start-card-{pane}"))
     });
+    let open_import = crate::dialog::import049::chat_action(s, &agent.id).map(|(target, label)| {
+        let target = target.clone();
+        let id = agent.id.clone();
+        crate::ui::action::compact(s, label, None, true, move |s, tx| {
+            crate::dialog::import049::open_chat_row(s, &id, &target, tx);
+        })
+        .key(format!("chat-start-import-{pane}"))
+    });
     let words = col()
         .min_w(0.)
         .shrink()
@@ -1252,6 +1273,7 @@ fn start_notice(s: &InWindow, pane: u64, agent: &Agent, start: &StartStatus, com
             .fill(p.sheet_2)
             .child(words.grow(1.))
             .children(open_card)
+            .children(open_import)
             .children(retire)
             .children(again)
     } else {
@@ -1263,6 +1285,7 @@ fn start_notice(s: &InWindow, pane: u64, agent: &Agent, start: &StartStatus, com
             .items_center()
             .child(words.items_center())
             .children(open_card)
+            .children(open_import)
             .child(
                 row()
                     .flex_wrap()
@@ -1550,6 +1573,7 @@ fn reader_viewport(
                     .as_ref()
                     .filter(|marked| marked.row == *one.name)
                     .map(|marked| marked.words.clone());
+                let room = chat.standing.room(&one.name);
                 rune::memo::region_with(
                     kept.clone(),
                     (
@@ -1559,7 +1583,7 @@ fn reader_viewport(
                         narrow,
                         column.to_bits(),
                         (chat.look, one.revision),
-                        &line,
+                        (&line, room.to_bits()),
                     ),
                     || {
                         // Rune must not record this read: every change of the
@@ -1616,6 +1640,7 @@ fn reader_viewport(
                             unfolded: &chat.unfolded,
                             said_toggles: &chat.said_toggles,
                             titles: &chat.titles,
+                            standing: (&chat.standing, room),
                             ring: (!row_of.read_only()).then(|| {
                                 chat.ring
                                     .row(&one.row, row_of.viewport(pane))
@@ -2990,7 +3015,8 @@ fn model(
     use alfonso_core::panes::model_dialog as rules;
     let (named, hosted) = named_model(s, agent)?;
     // The model of an Alfonso read from another computer is chosen there.
-    let opens = hosted && !s.data.says_no_link(&agent.id);
+    let import = crate::dialog::import049::chat_action(s, &agent.id);
+    let opens = import.is_some() || hosted && !s.data.says_no_link(&agent.id);
     if let Some(fallback) = fallback {
         return Some(super::fallback::line(pane, agent, fallback, opens, c));
     }
@@ -3006,11 +3032,17 @@ fn model(
     if compact {
         return Some(compact_model_label(pane, agent, named, opens, c));
     }
-    let line = model_label(named, c).help(rules::chat_hint(hosted));
+    let line = model_label(named, c)
+        .help(import.map_or_else(|| rules::chat_hint(hosted), |(_, label)| label));
     // The model of an Alfonso read from another computer is chosen there.
     Some(if opens {
         let id = agent.id.clone();
-        model_button(line, c, move |s, tx| crate::dialog::model::open(s, &id, tx))
+        let button = model_button(line, c, move |s, tx| crate::dialog::model::open(s, &id, tx));
+        if let Some((_, label)) = import {
+            button.label(label)
+        } else {
+            button
+        }
     } else {
         line
     })
@@ -3294,14 +3326,15 @@ pub(super) fn named_model(
 }
 
 pub(super) fn model_picker(s: &App, which: impl Which, pane: u64, agent: &str) -> bool {
-    !s.data.out_of_hand(agent)
-        && s.has_chat_composer(agent)
-        && s.chat_reader(which, pane, agent)
-            .is_some_and(|chat| chat.any)
-        && s.data
-            .details_of(agent)
-            .and_then(|details| details.head.as_ref())
-            .is_some_and(|(_, selection)| !selection.model.is_empty())
+    crate::dialog::import049::chat_action(s, agent).is_some()
+        || !s.data.out_of_hand(agent)
+            && s.has_chat_composer(agent)
+            && s.chat_reader(which, pane, agent)
+                .is_some_and(|chat| chat.any)
+            && s.data
+                .details_of(agent)
+                .and_then(|details| details.head.as_ref())
+                .is_some_and(|(_, selection)| !selection.model.is_empty())
 }
 
 pub(super) fn model_mark(mark: alfonso_core::panes::model_dialog::ProviderMark, ink: Color) -> El {

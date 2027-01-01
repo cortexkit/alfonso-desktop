@@ -176,20 +176,21 @@ impl Data {
     pub(crate) fn hear_chat_list(&mut self, chat: &Key, answer: &Answer) {
         let lists = ShownBy::quiet(&mut self.chat_lists);
         let follow = lists.chats.of(chat).expect("the chat is held");
+        let view = answer.view;
         // A screen at the top of what is held asks for what is above that.
-        let runs = follow.held().runs(View::Full);
+        let runs = follow.held().runs(view);
         let end = runs.last().expect("the chat's end is held");
         let first = end.entries.first().map(|entry| entry.id.clone());
         let top = first.map(|first| (first.clone(), first));
         let is_read = answer.after.is_none();
         let sees = Sees {
-            view: View::Full,
+            view,
             at_end: !is_read,
             between: top.filter(|_| is_read),
         };
-        let stands = follow.held().resume(View::Full);
+        let stands = follow.held().resume(view);
         let (log, as_of) = stands.expect("the chat's end is held");
-        let nothing_new = Answer::told(log, View::Full, as_of, as_of);
+        let nothing_new = Answer::told(log, view, as_of, as_of);
         let watch = lists.samples.get(chat).copied();
         let now = lists.clock.now();
         let shown = lists.chats.show(SCREEN, chat, sees, || None, now);

@@ -263,12 +263,7 @@ fn the_card_goes_once_the_reader_no_longer_asks_for_system_settings() {
     std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
 }
 
-/// The person allowed Mail in System Settings, and the reader still can't read
-/// it. The row goes on asking for System Settings, so its button stays, too; and
-/// "Check again" keeps its place while it checks. Had it gone, the next row
-/// would come under the pointer, and a second click would press that one.
-#[test]
-fn a_reader_that_still_refuses_keeps_its_buttons_in_their_place() {
+fn mail_reader_controls() -> (Runtime<App>, Calls, [String; 3]) {
     use crate::panes::settings::computer_permissions::scenes::{reading, usual};
     use crate::source::permission_setup::{Answer, Call, tests as mac};
     use crate::test_support::rect_of;
@@ -327,12 +322,54 @@ fn a_reader_that_still_refuses_keeps_its_buttons_in_their_place() {
         unavailable::shows(rt, &settings) && unavailable::shows(rt, &again)
     });
     settle(&mut rt, 10);
-    let next = ability_key("@cortexkit/ability-contacts", "row");
+    assert_eq!(early_places(&rt), waiting, "the answer moves nothing");
+    (rt, calls, early)
+}
+
+/// A pointer press on Check again keeps keyboard focus without moving the
+/// nearby controls, even when the reader still refuses after the check.
+#[test]
+fn waiting_controls_keep_the_mail_reader_retry_in_place() {
+    let (mut rt, calls, [settings, again, next]) = mail_reader_controls();
+    let reads = sent(&calls, Op::AbilityAccessChoices).len();
+    rt.update(|s, _| s.data.agent_dialogs.held_choices = Some(Vec::new()));
+    let seen = crate::test_support::waiting::observe(
+        &mut rt,
+        &again,
+        |_| sent(&calls, Op::AbilityAccessChoices).len() == reads + 1,
+        |rt| {
+            rt.update(|s, _| {
+                for apply in s.data.agent_dialogs.held_choices.take().unwrap() {
+                    apply(&mut s.data);
+                }
+            })
+        },
+        |rt| element(rt, |e| e.key.as_deref() == Some(&again) && !e.disabled).is_some(),
+    );
+    let keys = [settings.as_str(), again.as_str(), next.as_str()];
+    assert!(
+        seen.while_waiting_at(&keys).is_empty(),
+        "{:?}",
+        seen.while_waiting()
+    );
+    assert!(seen.waits_with_focus(), "{:?}", seen.focus_problem());
+    assert!(seen.after_reply().is_empty(), "{:?}", seen.after_reply());
+    assert_eq!(sent(&calls, Op::AbilityAccessChoices).len(), reads + 1);
+}
+
+/// The person allowed Mail in System Settings, and the reader still can't read
+/// it. The row goes on asking for System Settings, so its button stays, too; and
+/// "Check again" keeps its place while it checks. Had it gone, the next row
+/// would come under the pointer, and a second click would press that one.
+#[test]
+fn a_reader_that_still_refuses_keeps_its_buttons_in_their_place() {
+    use crate::source::permission_setup::{Answer, Call, tests as mac};
+    use crate::test_support::rect_of;
+    let (mut rt, calls, [settings, again, next]) = mail_reader_controls();
     let places = |rt: &Runtime<App>| {
         [&settings, &again, &next].map(|key| rect_of(rt, key).map(|rect| [rect[0], rect[1]]))
     };
     let before = places(&rt);
-    assert_eq!(before, waiting, "the answer moves nothing");
     let reads = sent(&calls, Op::AbilityAccessChoices).len();
     let pressed = again.clone();
     rt.update(move |s, tx| {
@@ -365,6 +402,24 @@ fn a_reader_that_still_refuses_keeps_its_buttons_in_their_place() {
     }
     assert_eq!(sent(&calls, Op::AbilityAccessChoices).len(), reads + 1);
     assert!(element(&rt, |e| e.key.as_deref() == Some(&again) && !e.disabled).is_some());
+
+    // The app itself is gone or changed: nothing can be offered for the list.
+    // The pressed button stays where it was, and the row says why.
+    let pressed = settings.clone();
+    rt.update(move |_, tx| crate::ui::focus(tx, pressed));
+    settle(&mut rt, 2);
+    mac::calls(&mut rt);
+    crate::screen_tests::physical_return(&mut rt);
+    let (resolve, n) = mac::only(&mut rt);
+    assert!(matches!(resolve, Call::Resolve(..)), "{resolve:?}");
+    let gone = alfonso_core::wire::permission_setup::NoFile::Unverified;
+    mac::answer(&mut rt, Answer::File(n, Err(gone)));
+    wait_for(&mut rt, "why no app can be offered", |rt| {
+        let why = alfonso_core::panes::settings::computer_permissions::UNVERIFIED;
+        element(rt, |e| e.text.as_deref() == Some(why)).is_some()
+    });
+    assert_eq!(places(&rt)[..2], before[..2], "the buttons stay in place");
+    assert!(element(&rt, |e| e.key.as_deref() == Some(&settings) && e.disabled).is_some());
 }
 
 /// The details of the sample Alfonso, open, with Browser and Computer Use

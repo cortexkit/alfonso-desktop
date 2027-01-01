@@ -266,7 +266,7 @@ fn entered(s: &mut App, named: &(String, String), drawn: &AccessAt, tx: &mut Tx)
         .abilities
         .enter(&list, &named.0, &choices, &named.1, &typed)
     {
-        page.changed_since = true;
+        page.draft_changed();
         page.grant.take_if(|grant| grant.over());
         tx.instant();
     }

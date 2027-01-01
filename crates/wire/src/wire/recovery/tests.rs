@@ -210,6 +210,7 @@ fn every_status_sample_decodes_to_what_it_records() {
             passkey_file_made_at_ms: FileMade::None,
             passkey_file_older_key: false,
             password_file_made_at_ms: FileMade::None,
+            recovery_opens_with: None,
         }
     );
     let kept = decode("status.kept.json").unwrap();

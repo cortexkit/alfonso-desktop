@@ -27,10 +27,13 @@ use crate::icons;
 use crate::shown::{Shown, ShownBy};
 use crate::source::quick_sessions::activity::{self, Input};
 use crate::source::quick_sessions::chats::UNTITLED;
+use crate::source::quick_sessions::rename::{self, Look};
 use crate::source::quick_sessions::{Line, Rail, Sort};
 use crate::state::{App, InWindow, Which, WindowId};
 use crate::ui::scale::{GROUP_ABOVE, GROUP_BELOW, S2, S4, S6, S8, S10, S12, S16, TEXT};
 use crate::ui::{self, SEMIBOLD, icon, label};
+
+pub(crate) mod menu;
 
 /// The list, open or showing why it has no rows.
 pub(crate) const LIST: &str = "rail-sessions";
@@ -331,6 +334,12 @@ pub(crate) fn list(s: &InWindow) -> El {
         .map(|(owner, _)| owner.clone())
         .collect();
     let selection = choice.selection.clone();
+    let menu_row = s
+        .window()
+        .menu
+        .as_ref()
+        .and_then(|menu| menu.session_row.as_ref())
+        .map(|commands| commands.row.clone());
     // The rows in the order the arrows step through them.
     let order: Rc<Vec<RowKey>> = Rc::new(
         items
@@ -347,12 +356,14 @@ pub(crate) fn list(s: &InWindow) -> El {
         // The rows name their computers, which a rename changes.
         s.data.computer_names_stamp(),
         s.session_failure_seen_version(),
+        rename::looks_version(s),
+        super::session_name::rail_version(s),
         choice.sort == Sort::Folder,
         &selection,
         s.model.now,
     )
         .hash(&mut version);
-    (&order, &fresh).hash(&mut version);
+    (&order, &fresh, &menu_row).hash(&mut version);
     let keys = items.clone();
     let key_rows = rows.clone();
     let built = Drawn {
@@ -360,6 +371,7 @@ pub(crate) fn list(s: &InWindow) -> El {
         rows,
         items: items.clone(),
         selection,
+        menu_row,
         fresh,
     };
     let stack = col()
@@ -395,6 +407,7 @@ struct Drawn {
     rows: Arc<Vec<Line>>,
     items: Rc<Vec<Item>>,
     selection: Option<RowKey>,
+    menu_row: Option<RowKey>,
     /// The computers whose list was read whole and is still followed. Only
     /// their sessions are known to be working.
     fresh: BTreeSet<OwnerKey>,
@@ -414,6 +427,7 @@ impl Drawn {
                     line,
                     self.selection.as_ref() == Some(&line.key),
                     self.fresh.contains(&line.key.owner),
+                    self.menu_row.as_ref() == Some(&line.key),
                 )
             }
             None => el(),
@@ -459,7 +473,7 @@ fn under_untitled(s: &InWindow, line: &Line) -> String {
 /// with no title, [`under_untitled`]. A session without a project has No
 /// project there, with no folder's icon. The selected row has the sheet
 /// behind it and a bar in the accent at the rail's edge.
-fn session(s: &InWindow, line: &Line, on: bool, fresh: bool) -> El {
+fn session(s: &InWindow, line: &Line, on: bool, fresh: bool, menu_open: bool) -> El {
     #[cfg(test)]
     counts::built_row();
     let p = &s.palette;
@@ -486,6 +500,11 @@ fn session(s: &InWindow, line: &Line, on: bool, fresh: bool) -> El {
         }
     };
     let age_from = line.last_activity_at_ms.unwrap_or(line.created_at_ms);
+    let look = rename::look(s, &line.key);
+    let (title, title_ink) = match look {
+        Some(Look::Saving(name)) => (name.clone(), p.ink_3),
+        _ => (title, p.ink),
+    };
     let age = alfonso_core::model::ago(s.model.now, i64::try_from(age_from).unwrap_or(i64::MAX));
     let working = fresh && line.activity == Some(Activity::Working);
     let stopped = s.session_stopped_by_error(&line.key, line.last_turn_failed.as_ref(), working);
@@ -514,6 +533,7 @@ fn session(s: &InWindow, line: &Line, on: bool, fresh: bool) -> El {
         }));
     let key = line.key.clone();
     let enter = line.key.clone();
+    let menu_key = line.key.clone();
     // The bar is always there, clear unless the row is selected, and it is
     // the row's last child, so the row holds the same parts in the same
     // order whatever its state, as a Fonso's row does.
@@ -527,21 +547,19 @@ fn session(s: &InWindow, line: &Line, on: bool, fresh: bool) -> El {
         } else {
             rune::Color::TRANSPARENT
         });
+    let weight = if on { SEMIBOLD } else { ui::REGULAR };
+    let field =
+        super::session_name::field(s, &line.key, true, rune::TextStyle::new(TITLE_SIZE, weight));
     let first = row()
         .gap(S6)
         .min_w(0.)
         .center_y()
         .child(
-            label(
-                title,
-                TITLE_SIZE,
-                if on { SEMIBOLD } else { ui::REGULAR },
-                p.ink,
-            )
-            .min_w(0.)
-            .grow(1.)
-            .shrink()
-            .truncate(),
+            field
+                .unwrap_or_else(|| label(title, TITLE_SIZE, weight, title_ink).truncate())
+                .min_w(0.)
+                .grow(1.)
+                .shrink(),
         )
         .child(trailing);
     let second = row()
@@ -551,7 +569,15 @@ fn session(s: &InWindow, line: &Line, on: bool, fresh: bool) -> El {
         .min_w(0.)
         .shrink()
         .center_y();
-    let second = if let Some(mark) = stopped {
+    let second = if let Some(reason) = look.and_then(Look::failure) {
+        second.child(
+            label(reason, LINE_SIZE, ui::REGULAR, p.danger)
+                .min_w(0.)
+                .shrink()
+                .truncate()
+                .help(reason),
+        )
+    } else if let Some(mark) = stopped {
         second.child(
             label(stopped_by_error::WORDS, LINE_SIZE, ui::REGULAR, p.danger)
                 .key("stopped-by-error")
@@ -589,12 +615,20 @@ fn session(s: &InWindow, line: &Line, on: bool, fresh: bool) -> El {
         // The border is always there, clear unless selected.
         .border(1., if on { p.rule } else { rune::Color::TRANSPARENT })
         .border_layout()
-        .fill(if on {
+        .fill(if menu_open {
+            p.rail_pressed()
+        } else if on {
             p.sheet
         } else {
             rune::Color::TRANSPARENT
         })
-        .hover(if on { p.sheet } else { p.sheet_2 })
+        .hover(if menu_open {
+            p.rail_pressed()
+        } else if on {
+            p.sheet
+        } else {
+            p.sheet_2
+        })
         .w_full()
         .h(ROW_HEIGHT)
         .px(S6)
@@ -608,6 +642,9 @@ fn session(s: &InWindow, line: &Line, on: bool, fresh: bool) -> El {
         .child(col().grow(1.).shrink().min_w(0.).child(first).child(second))
         .child(bar)
         .on_press(move |s: &mut App, tx: &mut Tx| activate(s, &key, tx))
+        .on_secondary_press(move |s: &mut App, point, tx| {
+            menu::show(s, &menu_key, [point.x, point.y], tx);
+        })
         .on_key(move |s: &mut App, ev: &KeyEvent, tx: &mut Tx| {
             // Return selects, as Space and a press do. A held key selects once.
             if ev.key != Key::Enter || ev.mods != Mods::default() {
@@ -618,6 +655,7 @@ fn session(s: &InWindow, line: &Line, on: bool, fresh: bool) -> El {
             }
             true
         });
+    let cell = crate::menu::trigger(cell, menu_open);
     let cell = match path {
         Some(path) => cell.help(path),
         None => cell,
@@ -677,10 +715,7 @@ pub(super) fn give_keyboard(key: &RowKey, tx: &mut Tx) {
 /// The first row of window `which`'s list as the window draws it, if the list
 /// shows rows.
 pub(super) fn first_row(s: &App, which: impl Which) -> Option<RowKey> {
-    let rail = ShownBy::peek(&s.data.quick_session_rails).get(&s.windows.number(which))?;
-    if shows(Some(rail), &s.data.link) != Shows::Rows {
-        return None;
-    }
+    let rail = rail_rows(s, which)?;
     let choice = Shown::peek(&s.windows.get(which).quick_sessions);
     let order = activity::order(&rail.rows, &choice.activity_hold);
     items(&rail.rows, choice.sort, &order)
@@ -689,6 +724,52 @@ pub(super) fn first_row(s: &App, which: impl Which) -> Option<RowKey> {
             Item::Row(at) => Some(rail.rows[at].key.clone()),
             Item::Heading(_) => None,
         })
+}
+
+fn listed(s: &App, which: impl Which) -> Option<&Rail> {
+    let window = s.windows.get(which);
+    if !*Shown::peek(&window.rail_open) || !Shown::peek(&window.quick_sessions).sessions {
+        return None;
+    }
+    rail_rows(s, which)
+}
+
+fn rail_rows(s: &App, which: impl Which) -> Option<&Rail> {
+    let rail = ShownBy::peek(&s.data.quick_session_rails).get(&s.windows.number(which))?;
+    if shows(Some(rail), &s.data.link) != Shows::Rows {
+        return None;
+    }
+    Some(rail)
+}
+
+pub(crate) fn is_listed(s: &App, which: impl Which, row: &RowKey) -> bool {
+    listed(s, which).is_some_and(|rail| rail.rows.iter().any(|line| &line.key == row))
+}
+
+pub(crate) fn rows_in_order(s: &App, which: impl Which) -> Vec<RowKey> {
+    let Some(rail) = listed(s, which) else {
+        return Vec::new();
+    };
+    let choice = Shown::peek(&s.windows.get(which).quick_sessions);
+    let order = activity::order(&rail.rows, &choice.activity_hold);
+    items(&rail.rows, choice.sort, &order)
+        .into_iter()
+        .filter_map(|item| match item {
+            Item::Row(at) => Some(rail.rows[at].key.clone()),
+            Item::Heading(_) => None,
+        })
+        .collect()
+}
+
+/// Brings back the keyboard after a list confirmation whose row went away.
+pub(crate) fn focus_after_delete(s: &App, which: WindowId, next: Option<&RowKey>, tx: &mut Tx) {
+    if let Some(row) = next.filter(|row| is_listed(s, which, row)) {
+        give_keyboard(row, tx);
+    } else if let Some(row) = first_row(s, which) {
+        give_keyboard(&row, tx);
+    } else {
+        crate::ui::focus_when_shown(tx, super::head::SESSIONS);
+    }
 }
 
 /// How many times the list and its rows were built, for tests that check

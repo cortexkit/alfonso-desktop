@@ -311,6 +311,7 @@ pub(crate) fn view(s: &App, cx: &mut Cx<App>) -> El {
     panes::analytics::runs_filters::draw(s, window, &mut layer);
     magic_context::draw_projects(s, window, cx, &mut layer);
     dialog::draw(s, cx, &mut layer);
+    ui::more_info::draw(s, cx, &mut layer);
     ui::picker::draw(s, window, cx, &mut layer);
     panes::step_log::preview::draw(s, window, cx, &mut layer);
     magic_context::notes::preview::draw(s, window, cx, &mut layer);
@@ -331,7 +332,10 @@ fn root(s: &state::InWindow, body: El, layer: Vec<El>) -> El {
             .selection_color_within(s.palette.text_selection)
             .instant_changes()
             // Any press, wherever it lands, hides the keyboard's rings.
-            .on_any_press(|s: &mut App, _, _, tx| typing::pressed(s, tx)),
+            .on_any_press(|s: &mut App, _, _, tx| {
+                typing::pressed(s, tx);
+                source::quick_sessions::rename::dismiss_failures(s);
+            }),
     );
     // Forced help wins over every other tooltip. Listen for just the first
     // pointer move after an arrow key reaches a timed card, even outside chat.
@@ -452,6 +456,10 @@ fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
 /// Then window navigation takes its keys before the global shortcuts.
 fn preview_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     log_chord("preview", ev, tx);
+    source::quick_sessions::rename::dismiss_failures(s);
+    if rail::session_name::key(s, ev, tx) {
+        return true;
+    }
     // Escape puts away the explanation over a chat's model line before
     // anything else takes it.
     if chat::fallback::escape_key(s, ev, tx) {
@@ -2584,6 +2592,16 @@ const SCENES: &[Scene] = &[
     ("projects-replaced-folder", |s| {
         panes::projects::scene(s, "replaced-folder")
     }),
+    ("projects-locate-has-update", |s| {
+        panes::projects::locate_version_scene(s, true)
+    }),
+    ("projects-locate-no-update", |s| {
+        panes::projects::locate_version_scene(s, false)
+    }),
+    (
+        "projects-locate-git-folder",
+        panes::projects::locate_git_folder_scene,
+    ),
     ("projects-missing-list", |s| {
         panes::projects::scene(s, "missing-list")
     }),
@@ -2717,6 +2735,8 @@ const SCENES: &[Scene] = &[
     // The chat of the Alfonso in focus at each level of detail.
     ("chat-not-readable", chat::scenes::not_readable),
     ("chat-conversation", |s| at_level(s, Level::Conversation)),
+    #[cfg(any(test, feature = "tooling"))]
+    ("readme", chat::scenes::readme::show),
     ("chat-activity", |s| at_level(s, Level::Activity)),
     ("chat-work", |s| at_level(s, Level::Work)),
     ("chat-everything", |s| at_level(s, Level::Everything)),
@@ -3003,6 +3023,13 @@ const SCENES: &[Scene] = &[
     ("pane-room_list-live", |s| {
         live_rooms_readings(s);
         pane_alone(s, Component::RoomList);
+    }),
+    ("pane-room_list-search", |s| room_search_scene(s, "")),
+    ("pane-room_list-search-hits", |s| {
+        room_search_scene(s, "Fleet")
+    }),
+    ("pane-room_list-search-no-hit", |s| {
+        room_search_scene(s, "Fleet Release planning")
     }),
     ("pane-room_members", |s| {
         pane_alone(s, Component::RoomMembers)

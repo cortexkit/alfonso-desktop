@@ -277,18 +277,19 @@ pub(super) fn foot(s: &InWindow, pane: u64, key: &DraftKey) -> Option<El> {
                 super::pinned_button(s, pinned, DISCARD, control)
             }))
             .children(has_changes.then(|| {
-                // The button stays in its place under the review's dialog,
-                // which holds the keyboard while the plan is made and hands
-                // it to Apply once the plan comes. While the plan is made it
-                // shows as waiting, even where a press would bring the
-                // review's dialog back.
-                let (label, weight) = if planning {
-                    (words::MAKING_THE_PLAN, Weight::Preparing)
-                } else {
-                    ("Review…", Weight::Primary)
-                };
+                // The review opens a separate dialog. Its plan must not
+                // resize the Review button on the page behind it.
+                if planning && !reopen {
+                    let face = button(REVIEW, "Review…", Weight::Primary, Size::Form, false, p);
+                    return super::pinned_review_button(
+                        s,
+                        pinned,
+                        REVIEW,
+                        crate::ui::action::dim_waiting(face),
+                    );
+                }
                 let control = fields::activate(
-                    button(REVIEW, label, weight, Size::Form, !editable, p),
+                    button(REVIEW, "Review…", Weight::Primary, Size::Form, !editable, p),
                     REVIEW,
                     move |s, tx| {
                         // The press counts only while this window still

@@ -68,11 +68,15 @@ fn sandbox_accessibility_answer_sends_once_and_announces_the_service_result() {
         played::begin(&mut rt);
         read_card(&mut rt);
         played::activate(&mut rt, control);
-        assert_eq!(played::questions(&rt).len(), 1);
-        assert!(wire.borrow().is_empty());
-        played::answer(&mut rt, true);
-        assert_eq!(played::questions(&rt).len(), 1);
+        let asks = usize::from(control != DECLINE);
+        assert_eq!(played::questions(&rt).len(), asks);
+        if asks == 1 {
+            assert!(wire.borrow().is_empty());
+            played::answer(&mut rt, true);
+        }
+        assert_eq!(played::questions(&rt).len(), asks);
         assert!(!played::says_to_press_again(&rt));
+        wait(&mut rt, |_| wire.borrow().len() == 1);
         assert_eq!(wire.borrow().len(), 1);
         let request = wire.borrow()[0].clone();
         const REFUSAL: &str = "The computer stopped accepting this request.";
@@ -133,7 +137,7 @@ fn sandbox_approval_reports_the_key_and_pointer_answers_after_the_dialog_closes(
 }
 
 #[test]
-fn sandbox_approval_does_not_refocus_before_the_check_result_but_rereads_a_refusal() {
+fn sandbox_approval_waits_to_refocus_and_announces_only_the_check_refusal() {
     use crate::source::screen_reader::{feedback, played};
     use rune::accesskit::Role;
     let (mut rt, wire) = window(false);
@@ -148,7 +152,7 @@ fn sandbox_approval_does_not_refocus_before_the_check_result_but_rereads_a_refus
                     .flatten()
             })
     };
-    assert!(described(&rt).is_some());
+    let original = described(&rt).expect("the open command has a description");
     run(&mut rt);
     wait(&mut rt, |_| wire.borrow().len() == 1);
     rt.window_focus(false);
@@ -171,9 +175,18 @@ fn sandbox_approval_does_not_refocus_before_the_check_result_but_rereads_a_refus
             result: AnswerDelivery::CommandCheckRefused,
         });
     });
-    wait(&mut rt, |rt| {
-        described(rt).is_some_and(|words| words.starts_with(REFUSED))
-    });
+    wait(&mut rt, |rt| played::announced(rt, REFUSED));
+    assert_eq!(described(&rt).as_deref(), Some(original.as_str()));
+    assert!(top_of(&rt, REFUSED).is_some());
+    rt.frame(0.2);
+    let spoken = &rt.state.screen_reader.recorded.as_ref().unwrap().announced;
+    assert_eq!(
+        spoken
+            .iter()
+            .filter(|words| words.as_str() == REFUSED)
+            .count(),
+        1
+    );
     let tree = rt.accessibility_tree();
     assert!(
         tree.nodes
@@ -336,6 +349,11 @@ fn sandbox_escape_one_press_sends_run_once_with_the_long_deadline() {
 }
 
 fn assert_answer(request: &AnswerRequest, choice: &str, label: &str) {
+    assert_answer_body(request, choice);
+    assert_gate_operation(&super::approval::operation(request.id(), label));
+}
+
+fn assert_answer_body(request: &AnswerRequest, choice: &str) {
     let body: Value = serde_json::from_slice(request.body()).unwrap();
     assert_eq!(
         body,
@@ -348,12 +366,17 @@ fn assert_answer(request: &AnswerRequest, choice: &str, label: &str) {
             },
         })
     );
-    let operation = super::approval::operation(request.id(), label);
+}
+
+fn assert_gate_operation(operation: &alfonso_core::gate::Operation) {
     assert_eq!(
         crate::gate::take_attempted(),
-        std::slice::from_ref(&operation)
+        std::slice::from_ref(operation)
     );
-    assert_eq!(crate::gate::take_authorized(), [operation]);
+    assert_eq!(
+        crate::gate::take_authorized(),
+        std::slice::from_ref(operation)
+    );
 }
 
 #[test]
@@ -444,18 +467,52 @@ fn sandbox_escape_a_failed_computer_check_leaves_both_answers_available() {
 }
 
 #[test]
-fn sandbox_escape_a_peer_build_refusal_still_makes_the_card_read_only() {
-    let (mut rt, wire) = window(false);
-    run(&mut rt);
-    deliver(&mut rt, &wire, AnswerDelivery::CommandNotHere);
-    wait(&mut rt, |rt| top_of(rt, escape::NOT_HERE).is_some());
-    assert!(rect_of(&rt, "sandbox-command").is_some());
-    assert!(rect_of(&rt, RUN).is_none());
-    assert!(rect_of(&rt, DECLINE).is_none());
-    for digit in ["1", "2"] {
-        key(&mut rt, Key::Text(digit.into()));
+fn sandbox_escape_a_peer_build_refusal_leaves_only_decline() {
+    use crate::source::screen_reader::played;
+
+    for (by_key, by_reader) in [(false, false), (true, false), (false, true)] {
+        let (mut rt, wire) = window(false);
+        played::begin(&mut rt);
+        run(&mut rt);
+        assert_answer(&wire.borrow()[0], "run_once", "Run once");
+        deliver(&mut rt, &wire, AnswerDelivery::CommandNotHere);
+        wait(&mut rt, |rt| top_of(rt, escape::NOT_HERE).is_some());
+        assert!(rect_of(&rt, "sandbox-command").is_some());
+        assert!(rect_of(&rt, RUN).is_none());
+        assert!(rect_of(&rt, DECLINE).is_some());
+        let label = escape::Choice::Decline.label();
+        assert!(labelled(&rt, &format!("{label}, 2")).is_some());
+        super::approval_tests::return_keys::physical_number(&mut rt, '1');
+        assert_eq!(wire.borrow().len(), 1, "no answer without a Decline press");
+        assert!(crate::gate::take_attempted().is_empty());
+
+        if by_reader {
+            played::activate(&mut rt, DECLINE);
+            assert!(played::questions(&rt).is_empty());
+        } else if by_key {
+            super::approval_tests::return_keys::physical_number(&mut rt, '2');
+        } else {
+            hit(&mut rt, DECLINE);
+        }
+        wait(&mut rt, |_| wire.borrow().len() == 2);
+        let request = wire.borrow()[1].clone();
+        if by_reader {
+            let card = &rt.state.data.approvals.cards[request.id()];
+            let decline = card.decline_once("decline", card.id.clone(), 0).unwrap();
+            assert_answer_body(&request, "decline");
+            assert_gate_operation(decline.operation());
+        } else {
+            assert_answer(&request, "decline", label);
+        }
+        rt.update(move |s, _| {
+            s.data.approval_replies.push(ApprovalReply {
+                request,
+                result: AnswerDelivery::Settled(Answered::Taken),
+            });
+        });
+        wait(&mut rt, |rt| rt.state.windows.first().dialog.is_none());
+        assert_eq!(wire.borrow().len(), 2);
     }
-    assert_eq!(wire.borrow().len(), 1);
 }
 
 fn deliver(rt: &mut Runtime<App>, wire: &Wire, result: AnswerDelivery) {

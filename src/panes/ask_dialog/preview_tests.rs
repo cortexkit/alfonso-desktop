@@ -31,6 +31,61 @@ const REMOTE_SEND: &str = "once/paired-desktop.json";
 /// The paired computer the paired sample's card waits on.
 const THERE: &str = "paired-desktop-fingerprint";
 
+#[test]
+fn the_preview_note_is_drawn_above_the_filed_text_in_the_readers_language() {
+    use sentences::Language;
+
+    const NOTE: &str =
+        "Los caracteres que no se ven se muestran como códigos, por ejemplo \\u202e.";
+    let mut samples: Value = serde_json::from_slice(include_bytes!(
+        "../../../fixtures/plexus-0.1.23-pretag/card-words-v1/cards.json"
+    ))
+    .unwrap();
+    let mut served = samples["filings"]["email-lasting"].take();
+    served["elicitationId"] = "preview-note".into();
+    served["state"] = "pending".into();
+    served["requesterLabel"] = "reserved:plexus".into();
+    served["transientPreview"] = serde_json::json!({"label": "Email"});
+    served.as_object_mut().unwrap().remove("transient_preview");
+    let card = consent::card(&served).unwrap();
+    assert!(texts::notes(&card, Language::English).is_empty());
+    served["words"]
+        .as_object_mut()
+        .unwrap()
+        .remove("preview_notes");
+    assert_eq!(card, consent::card(&served).unwrap());
+
+    let app = App::with_config(
+        crate::Options {
+            sample: true,
+            ..Default::default()
+        },
+        None,
+        false,
+    );
+    let mut rt = Runtime::new(
+        (app, card),
+        |(s, card), _| {
+            rune::col()
+                .children(drawn::notes(s, card, Language::Spanish))
+                .child(rune::text("Email body").key("test-preview-body"))
+        },
+        (720., 300.),
+        rune::Env::new(false, 1.),
+    );
+    rt.frame(0.05);
+    let elements = rt.elements();
+    let note = elements
+        .iter()
+        .find(|el| el.text.as_deref() == Some(NOTE))
+        .unwrap();
+    let body = elements
+        .iter()
+        .find(|el| el.key.as_deref() == Some("test-preview-body"))
+        .unwrap();
+    assert!(note.rect[1] < body.rect[1]);
+}
+
 fn sample(name: &str) -> Value {
     if let Some((version, route)) = name
         .strip_prefix("apple/")

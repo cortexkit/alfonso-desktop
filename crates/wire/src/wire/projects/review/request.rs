@@ -127,6 +127,11 @@ pub fn accepting_growth_text(request: Request) -> Request {
     accepting(request, ACCEPTED_GROWTH_TEXT)
 }
 
+/// Requests the service's explanation of a changed automation template.
+pub fn accepting_template_text(request: Request) -> Request {
+    accepting(request, "flow.template_text")
+}
+
 /// Requests publisher notes without changing the review or its approval.
 /// Older services that take a feature list ignore an unknown name.
 pub fn accepting_changelog(request: Request) -> Request {
@@ -144,6 +149,7 @@ fn accepting(request: Request, feature: &str) -> Request {
     }
     let mut params = request.params().clone();
     match params.get_mut("accepts").and_then(Value::as_array_mut) {
+        Some(accepts) if accepts.iter().any(|name| name == feature) => return request,
         Some(accepts) => accepts.push(feature.into()),
         None => params["accepts"] = json!([feature]),
     }

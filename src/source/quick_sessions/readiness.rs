@@ -19,6 +19,7 @@ use alfonso_core::panes::projects::placement::Computers;
 use alfonso_core::panes::projects::removal::served::serves;
 use alfonso_core::wire::Op;
 use alfonso_core::wire::bindings::Computer;
+use alfonso_core::wire::quick_sessions::RENAME_CAPABILITY;
 use subc_client_rs::CatalogList;
 
 use super::{App, Binding, Conn, Data, LinkAnswer, OwnerKey, Shown, local_link};
@@ -48,7 +49,51 @@ pub(in crate::source) fn observe_served(data: &mut Data, epoch: u64, catalog: &C
     data.quick_sessions.interactions.served = Some(Served {
         epoch,
         all: NEEDS.into_iter().all(|op| serves(catalog, op)),
+        rename: catalog.modules.iter().any(|module| {
+            module.is_running()
+                && alfonso_core::wire::served::lists(module, Op::CoreSessionRename)
+                && module
+                    .capabilities
+                    .as_ref()
+                    .is_some_and(|caps| caps.provides.iter().any(|cap| cap == RENAME_CAPABILITY))
+        }),
     });
+}
+
+/// A rename belongs to the computer that listed the session. Older
+/// computers can still offer all the other quick-session operations.
+pub(super) fn rename_offered(s: &App, owner: &OwnerKey) -> bool {
+    let Some(ready) = ready_for(s, owner) else {
+        return false;
+    };
+    let data = &s.data;
+    if s.live.is_none() && data.quick_sessions.interactions.rename_picture.as_ref() == Some(owner) {
+        return true;
+    }
+    match &ready.binding.conn {
+        Conn::Here(consumer) => data
+            .quick_sessions
+            .interactions
+            .served
+            .is_some_and(|served| served.epoch == consumer.current_epoch() && served.rename),
+        Conn::Paired {
+            fingerprint, link, ..
+        } => {
+            let Some(current) = data.computer_bindings.get(fingerprint) else {
+                return false;
+            };
+            if !matches!(&current.computer, Computer::Paired { link: held, .. } if Arc::ptr_eq(held, link))
+            {
+                return false;
+            }
+            data.details_actions
+                .offers
+                .catalog(fingerprint, current)
+                .is_some_and(|catalog| {
+                    catalog.provides_for(current, Op::CoreSessionRename, RENAME_CAPABILITY)
+                })
+        }
+    }
 }
 
 /// The paired computers, by fingerprint, whose offers quick sessions need
@@ -160,6 +205,7 @@ struct Served {
     epoch: u64,
     /// Whether it lists all of [`NEEDS`].
     all: bool,
+    rename: bool,
 }
 
 #[derive(Default)]
@@ -167,6 +213,7 @@ pub(super) struct Readiness {
     links: BTreeMap<OwnerKey, Registered>,
     /// None until the catalog of the connection now was read.
     served: Option<Served>,
+    rename_picture: Option<OwnerKey>,
     #[cfg(test)]
     isolated: Option<Isolation>,
 }
@@ -341,6 +388,10 @@ pub(crate) fn exact_transport(a: &Conn, b: &Conn) -> bool {
 }
 
 impl super::Host {
+    pub(crate) fn show_rename_in_picture(&mut self, owner: OwnerKey) {
+        self.interactions.rename_picture = Some(owner);
+    }
+
     /// Has a picture show each of `bindings` as ready.
     pub(super) fn register_scene(&mut self, bindings: Vec<Binding>) {
         self.interactions.links = bindings

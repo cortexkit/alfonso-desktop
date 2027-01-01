@@ -15,6 +15,15 @@ struct Reading {
     expiry: Option<String>,
 }
 
+#[derive(Default)]
+pub(in crate::panes::ask_dialog) struct Expiry(RefCell<Option<Dated>>);
+
+struct Dated {
+    round: u64,
+    at: Option<i64>,
+    words: String,
+}
+
 thread_local! {
     static READING: RefCell<Option<Reading>> = const { RefCell::new(None) };
     static OMIT: Cell<bool> = const { Cell::new(false) };
@@ -56,6 +65,33 @@ impl Scope {
         record(|read| heading.clone_into(&mut read.heading));
     }
 
+    /// Keep the request’s spoken deadline after the visible countdown is
+    /// replaced by the expiry status.
+    pub(super) fn keep_expiry(
+        &self,
+        s: &InWindow,
+        opened: &Opened,
+        round: u64,
+        at: Option<i64>,
+        deadline: Option<&(String, bool)>,
+    ) {
+        record(|read| {
+            let mut held = opened.approval_expiry_words.0.borrow_mut();
+            if let Some(known) = held
+                .as_ref()
+                .filter(|known| known.round == round && known.at == at)
+            {
+                read.expiry = Some(known.words.clone());
+                return;
+            }
+            let words = read
+                .expiry
+                .clone()
+                .or_else(|| deadline.map(|(relative, _)| deadline_words(s, opened, relative)));
+            *held = words.map(|words| Dated { round, at, words });
+        });
+    }
+
     pub(super) fn finish(
         self,
         s: &InWindow,
@@ -68,16 +104,7 @@ impl Scope {
         if let Some(expiry) = read.expiry {
             read.facts.push(expiry);
         } else if let Some((relative, _)) = deadline {
-            let absolute = opened
-                .approval_card
-                .borrow()
-                .as_ref()
-                .and_then(|c| c.expires_at)
-                .and_then(|at| s.zone().at(opened.card_clock(s).our_time(at)));
-            read.facts.push(match absolute {
-                Some(at) => format!("Expires at {}.", at.format("%H:%M")),
-                None => punctuate(relative.clone()),
-            });
+            read.facts.push(deadline_words(s, opened, relative));
         }
         if let Some(silence) = silence {
             read.facts.push(punctuate(bounded(silence)));
@@ -87,6 +114,19 @@ impl Scope {
             .as_deref()
             .map_or_else(|| bounded(&read.heading), asks);
         describe(&read.title, std::iter::once(lead).chain(read.facts))
+    }
+}
+
+fn deadline_words(s: &InWindow, opened: &Opened, relative: &str) -> String {
+    let absolute = opened
+        .approval_card
+        .borrow()
+        .as_ref()
+        .and_then(|c| c.expires_at)
+        .and_then(|at| s.zone().at(opened.card_clock(s).our_time(at)));
+    match absolute {
+        Some(at) => format!("Expires at {}.", at.format("%H:%M")),
+        None => punctuate(relative.to_owned()),
     }
 }
 

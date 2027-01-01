@@ -209,6 +209,51 @@ fn a_mixed_save_turns_the_plugin_on_once(on: On) {
 }
 
 #[test]
+fn waiting_controls_details_shared_save() {
+    for (name, tab) in [
+        ("Abilities", Tab::Abilities),
+        ("Skills", Tab::Skills),
+        ("Automations", Tab::Flows),
+    ] {
+        let mut window = Page::with_three_changes(On::Here);
+        window.update(|s, tx| page::pick_tab(s, tab, tx));
+        window.frame();
+        window.apart();
+        assert!(window.save_on(), "{name}");
+        let configure = window.hold(Op::CoreAgentConfigure);
+        let grant = window.hold(Op::PluginAccessGrant);
+        window.make_saved();
+        let on = plugins(Some("granted")).to_string();
+        window.answers(Op::PluginAccessList, Ok(on.into_bytes()));
+        window.update(|_, tx| crate::ui::focus(tx, page::SAVE));
+        window.frame();
+        let holder = window.holder.clone();
+        let seen = window.with(|rt| {
+            crate::test_support::waiting::observe(
+                rt,
+                page::SAVE,
+                |_| holder.asked().iter().filter(|asked| asked.write).count() == 2,
+                |_| {
+                    configure.send(()).unwrap();
+                    grant.send(()).unwrap();
+                },
+                |rt| {
+                    holder.answered(CONFIGURE) + holder.answered(PLUGIN_GRANT) == 2
+                        && rect_of(rt, page::SAVE).is_none()
+                },
+            )
+        });
+        let moved = seen.while_waiting();
+        assert!(moved.is_empty(), "{name} / Save: {moved:#?}");
+        assert_eq!(
+            seen.focus_problem(),
+            None,
+            "{name} / Save lost focus or didn't dim"
+        );
+    }
+}
+
+#[test]
 fn a_mixed_save_turns_the_plugin_on_once_here() {
     a_mixed_save_turns_the_plugin_on_once(On::Here);
 }

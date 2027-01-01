@@ -4,6 +4,7 @@
 
 use alfonso_core::account_login::signed_in_args;
 use alfonso_core::panes::computers::add_here::with_sign_in::{JOINS_TOO, sign_in};
+use alfonso_core::panes::computers::add_phone::SIGN_IN;
 use alfonso_fed::login::{Completion, SignIn};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -39,11 +40,20 @@ fn signed_out_with_methods(
         s.panes.computers.account = Account::for_test(RuntimeState::NotJoined { reason: None });
     });
     settle(&mut rt, 3);
-    click_on(&mut rt, "Join your account");
+    let way_in = sign_in_offer(&rt).expect("a way to sign in");
+    click_on(&mut rt, way_in);
     settle(&mut rt, 2);
     assert!(labelled(&rt, "GitHub").is_some(), "the ways to sign in");
     crate::gate::take_authorized();
     rt
+}
+
+/// The one button that signs in. It asks for an account where this computer
+/// has none, and otherwise to join the one that it's in.
+fn sign_in_offer(rt: &Runtime<App>) -> Option<&'static str> {
+    [SIGN_IN, "Join your account"]
+        .into_iter()
+        .find(|label| labelled(rt, label).is_some())
 }
 
 /// The person picks `way` and finishes it.
@@ -293,7 +303,7 @@ fn cancel_ends_the_program_and_the_sign_in() {
         settle(&mut rt, 3);
         assert_eq!((script(&rt).ended, joins(&rt)), (1, 0));
         assert!(rt.state.panes.computers.add_here.run().is_none());
-        assert!(labelled(&rt, "Join your account").is_some() && !shows(&rt, ADDING));
+        assert!(sign_in_offer(&rt).is_some() && !shows(&rt, ADDING));
         rt.frame(61.);
         settle(&mut rt, 2);
         assert_eq!(joins(&rt), 0, "nothing goes on behind it");

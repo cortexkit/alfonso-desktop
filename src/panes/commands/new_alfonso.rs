@@ -10,16 +10,18 @@
 //! the app's changes land at once; Rune lands these at once too when the
 //! system asks for less motion.
 
-use alfonso_core::commands::Section;
+use alfonso_core::commands::Lead;
 use alfonso_core::panes::hire::{Folders, Place};
 use alfonso_core::panes::new_alfonso::{
-    self as rules, Back, Choices, Keys, NewIds, Pick, Space, Spot, Step,
+    self as rules, Back, Keys, NewIds, Space, Spot, Step,
+    picker::{self, Abilities, Lists, Pick},
 };
 use alfonso_core::wire::agent_details::{Failure, PersonaChoices};
 use alfonso_core::wire::{outbox, projects::Pending};
 use rune::{
     Beat, Curve, Easing, El, FileDialogOptions, Sequence, TextEdit, Transition, Tx, col, row, text,
 };
+use sentences::{Language, text as sentence};
 
 use super::{Choice, FIELD, Opened, Pending as Picking, opened, opened_mut};
 use crate::dialog::{Dialog, hire};
@@ -69,8 +71,8 @@ pub(crate) struct Flow {
     pub(crate) personas: rules::Personas,
     /// What the list step offers, as the registry and the fleet said when
     /// the window last looked.
-    choices: Choices,
-    computers: Vec<String>,
+    places: Lists,
+    workspace_head: bool,
     /// The hire form the person left with Esc, with the step it was for,
     /// kept for coming back to that same place. A form for another place
     /// takes the words typed in it.
@@ -111,62 +113,75 @@ pub(super) fn start_choice() -> Choice {
     }
 }
 
-/// What the list step `step` offers now.
-fn choices(s: &App, step: &Step) -> Choices {
-    let Some(list) = s.data.projects.registry.as_ref() else {
-        return if s.data.projects.failed {
-            Choices::Unread
-        } else {
-            Choices::Reading
-        };
-    };
-    match step {
-        Step::Workspace | Step::WorkspaceFor { .. } => {
-            Choices::Workspaces(rules::workspaces(list, &s.data.fleet))
-        }
-        Step::Project(space) => rules::projects(list, &s.data.fleet, space),
-        Step::Hire(..) => Choices::Reading,
-    }
+/// What the registry and fleet have said about the list step.
+fn places(s: &App, step: &Step) -> (Lists, bool) {
+    let list = s.data.projects.registry.as_ref();
+    let fleet = &s.data.fleet;
+    let computers = crate::panes::projects::other_computers(s, step);
+    (
+        picker::facts(list, s.data.projects.failed, fleet, computers),
+        picker::workspace_head(list, fleet, step),
+    )
 }
 
 impl Flow {
-    /// The rows the list step shows for `typed`.
-    pub(super) fn sections(&self, typed: &str) -> Vec<Section<Choice>> {
-        let computers = if self.saved_persona.is_some() {
-            &[][..]
-        } else {
-            &self.computers
-        };
-        rules::rows(self.rules.step(), &self.choices, typed, computers)
-            .into_iter()
-            .map(|section| {
-                section.with_entries(|row| Choice {
-                    lead: row.lead,
-                    label: row.label,
-                    detail: row.detail,
-                    keys: row.keys,
-                    label_gives_way: row.label_gives_way,
-                    action: Picking::NewAlfonso(Picked::Row(row.action)),
-                })
-            })
-            .collect()
+    fn abilities(&self) -> Abilities {
+        Abilities {
+            can_make_project: true,
+            can_make_workspace: true,
+            from_folder: true,
+            on_another_computer: self.saved_persona.is_none(),
+            workspace_head: self.workspace_head,
+            without_project: false,
+        }
     }
 
-    /// What the list says in place of rows while it has none to offer yet.
-    pub(super) fn waiting(&self) -> Option<&'static str> {
-        match self.choices {
-            Choices::Reading => Some(rules::READING),
-            Choices::Unread => Some(rules::UNREAD),
-            _ => None,
-        }
+    /// The rows the list step shows for `typed`.
+    pub(super) fn sections(&self, typed: &str) -> Vec<(Option<String>, Vec<Choice>)> {
+        let Some(step) = picker::step(self.rules.step()) else {
+            return Vec::new();
+        };
+        picker::rows(
+            &self.places,
+            self.abilities(),
+            &step,
+            typed,
+            Language::English,
+        )
+        .into_iter()
+        .map(|section| {
+            let title = section.title.as_ref().map(sentence);
+            let entries = section
+                .rows
+                .into_iter()
+                .map(|row| Choice {
+                    lead: match row.lead {
+                        picker::Lead::Workspace => Lead::Workspace,
+                        picker::Lead::Project | picker::Lead::New => Lead::Blank,
+                    },
+                    label: sentence(&row.title),
+                    detail: row.detail.as_ref().map(sentence),
+                    keys: Vec::new(),
+                    label_gives_way: false,
+                    action: Picking::NewAlfonso(Picked::Row(row.pick)),
+                })
+                .collect();
+            (title, entries)
+        })
+        .collect()
+    }
+
+    /// What stands above and, while the list is being read, in place of its rows.
+    pub(super) fn above(&self) -> picker::Above {
+        let step = picker::step(self.rules.step()).expect("a list shows a place step");
+        picker::above(&self.places, self.abilities(), &step, Language::English)
     }
 }
 
 /// Shows the list step `flow` stands at in the window `which`, with
 /// `typed` in its search.
 fn show_list(s: &mut App, which: WindowId, mut flow: Box<Flow>, typed: String) {
-    flow.choices = choices(s, flow.rules.step());
-    flow.computers = crate::panes::projects::other_computers(s, flow.rules.step());
+    (flow.places, flow.workspace_head) = places(s, flow.rules.step());
     let list = Opened::steps(flow, typed);
     s.open_dialog(which, Dialog::Commands(Box::new(list)));
 }
@@ -322,7 +337,7 @@ pub(super) fn picked(s: &mut App, picked: Picked, tx: &mut Tx) {
     match picked {
         Picked::Start => start(s, tx),
         // A workspace is made from the name typed; the row only says so.
-        Picked::Row(Pick::NameIt) => crate::ui::focus(tx, FIELD),
+        Picked::Row(Pick::NameWorkspace) => crate::ui::focus(tx, FIELD),
         Picked::Row(Pick::Space(space)) => {
             let Some(list) = opened_mut(s, which) else {
                 return;
@@ -387,6 +402,8 @@ pub(super) fn picked(s: &mut App, picked: Picked, tx: &mut Tx) {
             let typed = list.edit.text.clone();
             crate::panes::projects::add_on_another_computer(s, step, typed, tx);
         }
+        // The desktop always asks for a project, so its picker never offers this.
+        Picked::Row(Pick::NoProject(_)) => {}
     }
 }
 
@@ -620,15 +637,14 @@ pub(crate) fn sync(s: &mut App, which: WindowId) -> bool {
     let Some(flow) = opened(s, which).and_then(|list| list.flow.as_ref()) else {
         return false;
     };
-    let now = choices(s, flow.rules.step());
-    let computers = crate::panes::projects::other_computers(s, flow.rules.step());
-    if now == flow.choices && computers == flow.computers {
+    let (now, workspace_head) = places(s, flow.rules.step());
+    if now == flow.places && workspace_head == flow.workspace_head {
         return false;
     }
     let list = opened_mut(s, which).expect("the open list");
     let flow = list.flow.as_mut().expect("the steps");
-    flow.choices = now;
-    flow.computers = computers;
+    flow.places = now;
+    flow.workspace_head = workspace_head;
     // The keyboard stays on the row it was on, found by what the row picks.
     // When that has gone it is on no row, so that Return picks nothing the
     // person didn't choose.
@@ -815,8 +831,8 @@ impl Flow {
             rules,
             opening: outbox::new_id(),
             personas: rules::Personas::default(),
-            choices: Choices::Reading,
-            computers: Vec::new(),
+            places: Lists::default(),
+            workspace_head: false,
             kept: None,
             saved_persona: None,
             moved: false,

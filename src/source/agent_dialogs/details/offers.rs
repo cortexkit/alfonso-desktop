@@ -289,18 +289,29 @@ enum SceneView {
     // Recording a session does not also share the computer's folders.
     #[cfg(test)]
     SessionsOnly,
+    #[cfg(test)]
+    SessionsWithRename,
 }
 
 /// A session test registers each recording link itself. Reading every
 /// connected computer's catalog here could mark an unregistered link ready.
 #[cfg(test)]
 pub(crate) fn earlier_programs(data: &mut Data, computer: &str) {
+    session_test_programs(data, computer, SceneView::SessionsOnly);
+}
+
+#[cfg(test)]
+pub(crate) fn renaming_programs(data: &mut Data, computer: &str) {
+    session_test_programs(data, computer, SceneView::SessionsWithRename);
+}
+
+#[cfg(test)]
+fn session_test_programs(data: &mut Data, computer: &str, view: SceneView) {
     let binding = data
         .computer_bindings
         .get(computer)
         .expect("a bound recording link")
         .clone();
-    let view = SceneView::SessionsOnly;
     let catalog = DetailsCatalog::seen(binding, Some(Arc::new(view)));
     data.details_actions
         .offers
@@ -316,10 +327,21 @@ impl PairedCatalogView for SceneView {
         match self {
             Self::AllExcept(lacks) => *lacks != Some(op.method),
             #[cfg(test)]
-            Self::SessionsOnly => crate::source::quick_sessions::readiness::NEEDS
-                .iter()
-                .any(|needed| needed.name() == op.method),
+            Self::SessionsOnly | Self::SessionsWithRename => {
+                crate::source::quick_sessions::readiness::NEEDS
+                    .iter()
+                    .any(|needed| needed.name() == op.method)
+                    || matches!(self, Self::SessionsWithRename)
+                        && op.method == Op::CoreSessionRename.name()
+            }
         }
+    }
+
+    #[cfg(test)]
+    fn provides(&self, module: &str, capability: &str) -> bool {
+        matches!(self, Self::SessionsWithRename)
+            && module == "prefrontal"
+            && capability == alfonso_core::wire::quick_sessions::RENAME_CAPABILITY
     }
 
     fn recheck(&self, required: &[CatalogOp]) -> Result<(), PairedError> {

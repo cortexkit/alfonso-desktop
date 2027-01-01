@@ -3,7 +3,7 @@
 //! `PaneViews`, and the Room and Members panes of that window follow it.
 
 use std::cell::RefCell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use alfonso_core::panes::room::shared;
 use alfonso_core::panes::rooms::{self as rules, Card, List, ListKey, UnreadMark};
@@ -13,9 +13,13 @@ use super::{Drawn, GUTTER, HEAD, LINE_HEIGHT, STRIP_GAP, note, notice, room};
 use crate::icons;
 use crate::palette::Palette;
 use crate::state::{App, InWindow, Which};
-use crate::ui::scale::{S2, S6, S8, S10, S12};
+use crate::ui::scale::{S2, S8, S10, S12};
 use crate::ui::{BOLD, REGULAR, SEMIBOLD, icon};
 use crate::views::Component;
+
+mod cards;
+mod search;
+pub(crate) use search::{hints, poll_search};
 
 pub(super) const END: f32 = 14.;
 const FADE: f32 = 18.;
@@ -26,6 +30,7 @@ const FADE: f32 = 18.;
 pub struct State {
     picked: Option<String>,
     show_ended: bool,
+    searches: HashMap<u64, search::Search>,
     /// List panes whose last draw had cards. Dismiss stands on a card, so
     /// Tab looks for it only in such a pane, never in one that shows a line
     /// of counts.
@@ -46,15 +51,20 @@ impl State {
     fn toggle_ended(&mut self) {
         self.show_ended = !self.show_ended;
     }
+
+    /// Seeds a search in a sample picture without sending keyboard events.
+    pub(crate) fn sample_search(&mut self, pane: u64, query: &str) {
+        self.searches.entry(pane).or_default().edit = rune::TextEdit::new(query);
+    }
 }
 
-fn shown(s: &InWindow, size: [f32; 2]) -> List {
+fn shown(s: &InWindow, size: [f32; 2], query: &str) -> List {
     let own = &s.window().panes.room_list;
-    rules::list(
+    rules::list_matching(
         &s.data.rooms,
         &s.data.seen_rooms,
         own.held(),
-        own.show_ended,
+        (own.show_ended, query),
         size,
         s.fleet_model().now,
         s.zone(),
@@ -70,15 +80,18 @@ pub fn pane(s: &InWindow, pane: u64) -> Option<Drawn> {
         .room_list_hub
         .as_ref()
         .map(|state| super::room_posts::shared::hub_notice(s, state).px(GUTTER));
-    let list = shown(s, size);
-    let mut cards = s.window().panes.room_list.cards_shown.borrow_mut();
-    if matches!(list, List::Cards { .. }) {
+    let own = &s.window().panes.room_list;
+    let search = own.searches.get(&pane);
+    let query = search.map_or("", |search| search.edit.text.as_str());
+    let list = shown(s, size, query);
+    let mut cards = own.cards_shown.borrow_mut();
+    if matches!(list, List::Cards { .. } | List::NoMatch(_)) {
         cards.insert(pane);
     } else {
         cards.remove(&pane);
     }
     drop(cards);
-    let (sections, empty) = match list {
+    let (sections, empty, no_match) = match list {
         List::Notice(words) => return Some(notice(s, pane, Component::RoomList, &words)),
         List::Strip(summary) => {
             let mut view = strip(
@@ -94,11 +107,21 @@ pub fn pane(s: &InWindow, pane: u64) -> Option<Drawn> {
             }
             return Some(view);
         }
-        List::Cards { sections, empty } => (sections, empty),
+        List::Cards { sections, empty } => (sections, empty, None),
+        List::NoMatch(words) => (Vec::new(), None, Some(words)),
     };
-    let mut content = col().w_full().min_w(0.).px(GUTTER).pb(END).gap(S8);
+    let content_key = format!("room-list-content-{pane}");
+    let area_key = format!("room-list-area-{pane}");
+    let matching = rules::searching(query);
+    let mut content = col()
+        .key(&content_key)
+        .w_full()
+        .min_w(0.)
+        .px(GUTTER)
+        .pb(END)
+        .gap(S8);
     let mut creating = false;
-    for (entry, status) in creations(s) {
+    for (entry, status) in creations(s).filter(|_| !matching) {
         creating = true;
         let card = Card {
             id: entry.room_id.clone(),
@@ -124,7 +147,7 @@ pub fn pane(s: &InWindow, pane: u64) -> Option<Drawn> {
         } else {
             None
         };
-        content = content.child(draw_card(pane, card, p, status));
+        content = content.child(draw_card(pane, card, p, status, false));
     }
     let key = viewport_key(pane);
     if let Some(words) = empty.filter(|_| !creating) {
@@ -139,52 +162,30 @@ pub fn pane(s: &InWindow, pane: u64) -> Option<Drawn> {
             |short| note(short, p),
         ));
     }
-    for section in sections {
-        let mut head = row()
-            .w_full()
-            .gap(S6)
-            .pt(S10)
-            .pb(S2)
-            .center_y()
-            .child(caption(section.caption, p));
-        if let Some(toggle) = section.toggle {
-            head = head
-                .key(format!("ended-rooms-{pane}"))
-                .role("button")
-                .label(toggle.label)
-                .cursor(Cursor::Pointer)
-                .child(el().grow(1.))
-                .child(icon(
-                    if toggle.expanded {
-                        &icons::CHEVRON_UP
-                    } else {
-                        &icons::CHEVRON_DOWN
-                    },
-                    12.,
-                    p.ink_3,
-                ))
-                .on_press(move |s: &mut App, tx: &mut Tx| {
-                    let own = &mut s.windows.get_mut(tx.window_key()).panes.room_list;
-                    own.toggle_ended();
-                    crate::ui::focus(tx, crate::holder::pane_key(pane));
-                });
-        }
-        content = content
-            .child(head)
-            .children(section.cards.into_iter().map(|room| card(pane, room, p)));
+    let has_rooms = !sections.is_empty() || creating;
+    if !sections.is_empty() {
+        content = content.child(cards::list(s, pane, sections, size[0]));
     }
-    let rows = scroll(key, size[1]).child(content);
-    let body = if let Some(hub) = hub {
-        col()
-            .w_full()
-            .grow(1.)
-            .min_h(0.)
-            .gap(S8)
-            .child(hub)
-            .child(rows)
-    } else {
-        rows
-    };
+    if let Some(words) = no_match {
+        content = content.child(note(&words, p));
+    }
+    let show_search = !query.is_empty()
+        || search.is_some_and(|search| search.focused)
+        || (has_rooms && search::overflows(&area_key, &content_key));
+    let area = col()
+        .key(area_key)
+        .w_full()
+        .grow(1.)
+        .min_h(0.)
+        .children(show_search.then(|| search::field(s, pane, search)))
+        .child(scroll(key, size[1]).child(content));
+    let body = col()
+        .w_full()
+        .grow(1.)
+        .min_h(0.)
+        .gap(S8)
+        .children(hub)
+        .child(area);
     Some(Drawn {
         // Only the full card list sits on the recessed sheet; the strip
         // and a notice keep the ordinary one.
@@ -264,11 +265,7 @@ pub(super) fn scroll(key: String, height: f32) -> El {
     )
 }
 
-fn card(pane: u64, card: Card, p: &Palette) -> El {
-    draw_card(pane, card, p, None)
-}
-
-fn draw_card(pane: u64, card: Card, p: &Palette, status: Option<El>) -> El {
+fn draw_card(pane: u64, card: Card, p: &Palette, status: Option<El>, reached: bool) -> El {
     let (wash, accent) = p.room_tint(rules::hue(&card.id));
     let not_syncing = card.detail == shared::NOT_SYNCING;
     let label = if not_syncing {
@@ -276,7 +273,13 @@ fn draw_card(pane: u64, card: Card, p: &Palette, status: Option<El>) -> El {
     } else {
         card.title.clone()
     };
-    let border = if card.selected { p.picked_rule } else { p.rule };
+    let border = if reached {
+        p.control_ring
+    } else if card.selected {
+        p.picked_rule
+    } else {
+        p.rule
+    };
     let badge_border = p.room_badge_rule(accent.color());
     let badge = row()
         .size(32., 32.)
@@ -309,10 +312,11 @@ fn draw_card(pane: u64, card: Card, p: &Palette, status: Option<El>) -> El {
         .border_layout()
         .role("button")
         .label(label)
-        .focus_selected(card.selected)
+        .focus_selected(reached || card.selected)
         .focusable(false)
         .cursor(Cursor::Pointer)
         .on_press(move |s: &mut App, tx: &mut Tx| {
+            search::clicked(s, pane, &card.id, tx);
             pick(s, tx.window_key(), card.id.clone());
             crate::ui::focus(tx, crate::holder::pane_key(pane));
         })
@@ -325,7 +329,7 @@ fn draw_card(pane: u64, card: Card, p: &Palette, status: Option<El>) -> El {
                 .child(
                     words(
                         card.title,
-                        13.,
+                        cards::TITLE_SIZE,
                         SEMIBOLD,
                         if card.ended { p.ink_3 } else { p.ink },
                     )
@@ -360,7 +364,7 @@ fn draw_card(pane: u64, card: Card, p: &Palette, status: Option<El>) -> El {
     } else {
         view
     };
-    if card.selected {
+    if card.selected || reached {
         view
     } else {
         view.hover_border(p.rule_2)
@@ -405,7 +409,7 @@ fn draws_cards(s: &InWindow, pane: u64) -> bool {
     let drawn = &s.window().panes.room_list.cards_shown;
     room(pane)
         .or_else(|| drawn.borrow().contains(&pane).then_some([f32::MAX; 2]))
-        .is_some_and(|size| matches!(shown(s, size), List::Cards { .. }))
+        .is_some_and(|size| matches!(shown(s, size, ""), List::Cards { .. }))
 }
 
 /// The refused creations whose card in list pane `pane` offers Dismiss, by
@@ -470,6 +474,9 @@ pub fn key(s: &mut App, pane: u64, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if ev.mods != Mods::default() {
         return false;
     }
+    if let Some(handled) = search::list_key(s, pane, &ev.key, tx) {
+        return handled;
+    }
     if let Some(by) = step_key(&ev.key) {
         let pending: Vec<_> = creations(s)
             .map(|(entry, _)| entry.room_id.clone())
@@ -521,7 +528,7 @@ pub fn key(s: &mut App, pane: u64, ev: &KeyEvent, tx: &mut Tx) -> bool {
                 state.toggle_ended();
                 true
             }
-            None => false,
+            Some(ListKey::Search) | None => false,
         },
         _ => false,
     }

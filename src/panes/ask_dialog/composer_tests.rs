@@ -813,10 +813,11 @@ fn a_quote_in_the_question_box_starts_where_the_words_start() {
     }
 }
 
-/// The person's own entry stands in the lines they typed. A Fonso's entry is
-/// Markdown, where a single line break is a space.
+/// Everybody's words stand in the lines they were written in: the person's
+/// and a Fonso's entry, and the explanation of the question. A Fonso wrote
+/// four steps on four lines, and they came out as one paragraph.
 #[test]
-fn the_persons_entry_keeps_its_line_breaks() {
+fn a_questions_texts_keep_their_line_breaks() {
     let mut rt = window();
     rt.update(|s, _| {
         let Some(Dialog::Ask(opened)) = &*s.windows.first().dialog else {
@@ -841,13 +842,32 @@ fn the_persons_entry_keeps_its_line_breaks() {
         );
     });
     settle(&mut rt, 4);
-    let high = |at| rect_of(&rt, &super::parts::bubble_key(at)).expect("an entry")[3];
-    assert!(
-        high(0) > high(1) + 30.,
-        "three lines take {} and one takes {}",
-        high(0),
-        high(1)
-    );
+    let high =
+        |rt: &Runtime<App>, at| rect_of(rt, &super::parts::bubble_key(at)).expect("an entry")[3];
+    assert_eq!(high(&rt, 0), high(&rt, 1), "both have three lines");
+
+    let explained = |rt: &mut Runtime<App>, words: &'static str| {
+        rt.update(move |s, _| {
+            let Some(Dialog::Ask(opened)) = &*s.windows.first().dialog else {
+                panic!("ask is not open")
+            };
+            let id = opened.id.clone();
+            let ask = s.model.asks.iter_mut().find(|ask| ask.id == id).unwrap();
+            ask.context = Some(words.into());
+        });
+        settle(rt, 4);
+        rt.elements()
+            .into_iter()
+            .find(|element| {
+                let key = element.key.as_deref();
+                !element.exiting && key.is_some_and(|key| key.starts_with("ask-passage-"))
+            })
+            .expect("the explanation")
+            .rect[3]
+    };
+    let one = explained(&mut rt, "Open the page. Press Add. Wait.");
+    let three = explained(&mut rt, "Open the page.\nPress Add.\nWait.");
+    assert!(three > one * 2.5, "{three} for three lines, {one} for one");
 }
 
 /// A quote in a thread entry has a 3 pt strip at the text's left edge, in

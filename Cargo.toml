@@ -10,7 +10,7 @@
 # fork commit: Rune's own crates and its patched copies of winit, wgpu-hal and
 # the rest only compile together.
 name = "alfonso-desktop"
-version = "0.5.0"
+version = "0.6.0"
 edition = "2024"
 license.workspace = true
 publish = false
@@ -59,18 +59,20 @@ warm-commands = ["cargo clippy --locked --all-targets", "cargo test --locked --n
 # Dependencies several crates use, defined once so they can't drift apart.
 [workspace.dependencies]
 # The same chat, message queue and approval wording in all Alfonso apps.
-alfonso-chat = { git = "https://github.com/cortexkit/alfonso-rules", rev = "63385ae2d9e4357b4cacc74c2a1f94a896402f41" }
-automation-review = { git = "https://github.com/cortexkit/alfonso-rules", rev = "63385ae2d9e4357b4cacc74c2a1f94a896402f41" }
-approval-words = { git = "https://github.com/cortexkit/alfonso-rules", rev = "63385ae2d9e4357b4cacc74c2a1f94a896402f41" }
-card-words = { git = "https://github.com/cortexkit/alfonso-rules", rev = "63385ae2d9e4357b4cacc74c2a1f94a896402f41" }
-phone-approval = { git = "https://github.com/cortexkit/alfonso-rules", rev = "63385ae2d9e4357b4cacc74c2a1f94a896402f41" }
-chat-outbox = { git = "https://github.com/cortexkit/alfonso-rules", rev = "63385ae2d9e4357b4cacc74c2a1f94a896402f41" }
-cause-words = { git = "https://github.com/cortexkit/alfonso-rules", rev = "63385ae2d9e4357b4cacc74c2a1f94a896402f41" }
-restore-words = { git = "https://github.com/cortexkit/alfonso-rules", rev = "63385ae2d9e4357b4cacc74c2a1f94a896402f41" }
-sentences = { git = "https://github.com/cortexkit/alfonso-rules", rev = "63385ae2d9e4357b4cacc74c2a1f94a896402f41" }
-sentences-build = { git = "https://github.com/cortexkit/alfonso-rules", rev = "63385ae2d9e4357b4cacc74c2a1f94a896402f41" }
-speech-hints = { git = "https://github.com/cortexkit/alfonso-rules", rev = "63385ae2d9e4357b4cacc74c2a1f94a896402f41" }
-model-change = { git = "https://github.com/cortexkit/alfonso-rules", rev = "63385ae2d9e4357b4cacc74c2a1f94a896402f41" }
+alfonso-chat = { git = "https://github.com/cortexkit/alfonso-rules", rev = "5fffb1b2b4c1dc73d6c6b5c96e8f48107f5716d2" }
+automation-review = { git = "https://github.com/cortexkit/alfonso-rules", rev = "5fffb1b2b4c1dc73d6c6b5c96e8f48107f5716d2" }
+approval-words = { git = "https://github.com/cortexkit/alfonso-rules", rev = "5fffb1b2b4c1dc73d6c6b5c96e8f48107f5716d2" }
+card-words = { git = "https://github.com/cortexkit/alfonso-rules", rev = "5fffb1b2b4c1dc73d6c6b5c96e8f48107f5716d2" }
+phone-approval = { git = "https://github.com/cortexkit/alfonso-rules", rev = "5fffb1b2b4c1dc73d6c6b5c96e8f48107f5716d2" }
+chat-outbox = { git = "https://github.com/cortexkit/alfonso-rules", rev = "5fffb1b2b4c1dc73d6c6b5c96e8f48107f5716d2" }
+service-answers = { git = "https://github.com/cortexkit/alfonso-rules", rev = "5fffb1b2b4c1dc73d6c6b5c96e8f48107f5716d2" }
+cause-words = { git = "https://github.com/cortexkit/alfonso-rules", rev = "5fffb1b2b4c1dc73d6c6b5c96e8f48107f5716d2" }
+restore-words = { git = "https://github.com/cortexkit/alfonso-rules", rev = "5fffb1b2b4c1dc73d6c6b5c96e8f48107f5716d2" }
+sentences = { git = "https://github.com/cortexkit/alfonso-rules", rev = "5fffb1b2b4c1dc73d6c6b5c96e8f48107f5716d2" }
+sentences-build = { git = "https://github.com/cortexkit/alfonso-rules", rev = "5fffb1b2b4c1dc73d6c6b5c96e8f48107f5716d2" }
+speech-hints = { git = "https://github.com/cortexkit/alfonso-rules", rev = "5fffb1b2b4c1dc73d6c6b5c96e8f48107f5716d2" }
+model-change = { git = "https://github.com/cortexkit/alfonso-rules", rev = "5fffb1b2b4c1dc73d6c6b5c96e8f48107f5716d2" }
+new-fonso = { git = "https://github.com/cortexkit/alfonso-rules", rev = "5fffb1b2b4c1dc73d6c6b5c96e8f48107f5716d2" }
 # Rune for the crates above the window's library. [dependencies] below says
 # why it is pinned; its features come from there, too.
 rune = { git = "https://github.com/cortexkit/rune.git", rev = "18fe331d61b3429b316a3d20451a68e17357b45f", default-features = false }
@@ -357,7 +359,7 @@ objc2-foundation = { version = "0.3", default-features = false, features = [
 objc2-security = { version = "0.3", default-features = false, features = ["std", "SecTask"] }
 
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.62", features = ["UI_Notifications"] }
+windows = { version = "0.62", features = ["UI_Notifications", "Win32_Foundation", "Win32_Storage_FileSystem"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # Keeps the app startable on systems with an older glibc.

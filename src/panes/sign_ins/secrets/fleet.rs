@@ -4,21 +4,23 @@
 
 use std::rc::Rc;
 
+use alfonso_core::panes::permissions::display;
 use alfonso_core::sign_ins::secrets::fleet::{self, Place, Revoke};
-use alfonso_core::wire::secrets::{Entry, FleetGrant, Holder};
+use alfonso_core::wire::secrets::{Entry, FleetGrant, GrantState, Holder};
 use rune::{El, GrowthSpec, Tx, col, row};
 
 use super::{
     Question,
-    detail::{column, grant_words, heading, open_flow},
+    detail::{column, heading, open_flow},
     draw::{self, CONFIRM},
     driver::{self, Call, Purpose},
 };
+use crate::panes::permissions::cards;
 use crate::panes::sign_ins::{list::command, note};
 use crate::state::App;
 use crate::ui::action::{Size, Weight};
 use crate::ui::avatar;
-use crate::ui::scale::{S4, S8};
+use crate::ui::scale::{PERMISSION_NARROW, S4, S8, S16};
 
 /// Below this pane width each row stacks its words, and Revoke goes on its
 /// own line under them: the width the Sign-ins list stacks its rows at.
@@ -31,6 +33,15 @@ pub(super) fn narrow(s: &App, pane: u64) -> bool {
     page.book.fleet().is_some()
         && (page.preview == Some(super::scenes::Preview::FleetNarrow)
             || crate::panes::room(pane).is_some_and(|[width, _]| width < NARROW))
+}
+
+/// The room for a permission's row in pane `pane`.
+pub(super) fn listed_width(s: &App, pane: u64) -> f32 {
+    if s.panes.sign_ins.secrets.preview == Some(super::scenes::Preview::FleetNarrow) {
+        PERMISSION_NARROW - S16
+    } else {
+        crate::panes::room(pane).map_or(PERMISSION_NARROW, |[width, _]| width - 2. * S16)
+    }
 }
 
 /// What the computer the vault calls `member` is called, if this app knows it.
@@ -197,7 +208,7 @@ fn grant_row(
 ) -> El {
     let page = &s.panes.sign_ins.secrets;
     let now = s.fleet_model().now;
-    let narrow = narrow(s, pane);
+    let width = listed_width(s, pane);
     let face_key = match &place {
         Place::Own => format!("secret-fleet-grant-avatar-{}", grant.grant_id),
         Place::Copy { computer } => format!(
@@ -209,14 +220,14 @@ fn grant_row(
     let face = match &grant.holder {
         Holder::Agent { agent_id, .. } => s
             .agent(agent_id)
-            .map(|agent| avatar(s, agent, 16.).key(face_key).a11y_hidden()),
+            .map(|agent| avatar(s, agent, S16).key(&face_key).a11y_hidden()),
         Holder::Flow(_) => None,
     };
     let removing = match &place {
         Place::Copy { computer } => is_removing(s, computer, grant),
-        Place::Own => false,
+        Place::Own => grant.state == GrantState::Removed,
     };
-    let permission = fleet::permission_line(grant, &place, now);
+    let detail = fleet::permission_line(grant, &place, now);
     let entry = if matches!(place, Place::Own) {
         page.book.entry(name)
     } else {
@@ -226,15 +237,44 @@ fn grant_row(
         .covers
         .as_ref()
         .and_then(|covers| super::rules::edit::coverage(covers, entry));
-    let words = grant_words(s, &holder(s, grant), &permission, face)
-        .children(state.as_deref().map(|state| note(s, state)))
-        .children(coverage.as_deref().map(|words| note(s, words)));
+    let title = fleet::listed_holder(grant, agent_name(s, grant));
+    let copy = [
+        Some(title.as_str()),
+        Some(detail.as_str()),
+        state.as_deref(),
+        coverage.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>()
+    .join("\n");
+    let notes = state
+        .as_ref()
+        // The heading over a copy names its computer already.
+        .filter(|_| matches!(place, Place::Own) || grant.state != GrantState::Live || removing)
+        .map(|words| display::Note {
+            words: words.clone(),
+            // A removal under way needs nothing from the person.
+            warning: !removing && grant.state != GrantState::Removed,
+        })
+        .into_iter()
+        .chain(coverage.map(|words| display::Note {
+            words,
+            warning: false,
+        }))
+        .collect();
+    let line = display::Line {
+        title: Some(&title),
+        scope: fleet::listed_use(grant, &place, now),
+        date: None,
+        notes,
+    };
     // An automation on this computer opens on its page, as in forwarded mode.
     let open = match (&place, &grant.holder) {
         (Place::Own, Holder::Flow(flow)) => Some(open_flow(s, flow)),
         _ => None,
     };
-    let revoke = (!removing && fleet::revocable(grant, now) && page.book.writable()).then(|| {
+    let revoke = ((removing || fleet::revocable(grant, now)) && page.book.writable()).then(|| {
         let key = match &place {
             Place::Own => format!("secrets-revoke-{}", grant.grant_id),
             Place::Copy { computer } => format!(
@@ -256,37 +296,53 @@ fn grant_row(
                 .map_or_else(String::new, |computer| format!(" on {computer}")),
         };
         let who = format!("{}{on}", fleet::loses(grant, agent_name(s, grant)));
-        let spoken = super::detail::revoke_name(name, &who, &permission, state.as_deref());
+        let spoken = super::detail::revoke_name(name, &who, &detail, state.as_deref());
         command(
             s,
-            "Revoke",
+            display::REVOKE_REVIEW,
             Weight::Plain,
             Size::Compact,
-            !(page.busy || page.waits() || page.add.is_some() || page.question.is_some()),
+            !(removing
+                || page.busy
+                || page.waits()
+                || page.add.is_some()
+                || page.question.is_some()),
             move |s: &mut App, tx: &mut Tx| ask_revoke(s, &control, &revoke, tx),
         )
         .key(key)
         .label(spoken)
     });
-    let control =
+    let two = open.is_some() && revoke.is_some();
+    let buttons =
         (open.is_some() || revoke.is_some()).then(|| row().gap(S8).children(open).children(revoke));
-    let built = if narrow {
-        col()
-            .w_full()
-            .min_w(0.)
-            .gap(S4)
-            .child(words)
-            .children(control.map(|control| row().min_w(0.).child(control)))
+    // Two buttons would leave a narrow row's words no room beside them.
+    let (control, below) = if two && width < PERMISSION_NARROW {
+        (None, buttons.map(|buttons| buttons.pt(S4)))
     } else {
-        row()
-            .w_full()
-            .min_w(0.)
-            .gap(S8)
-            .center_y()
-            .justify_between()
-            .child(words)
-            .children(control)
+        (buttons, None)
     };
+    let key = format!("{face_key}-permission");
+    let mark = face.unwrap_or_else(|| {
+        let sign = match &grant.holder {
+            Holder::Agent { .. } => &crate::icons::KEY_ROUND,
+            Holder::Flow(_) => &crate::icons::WORKFLOW,
+        };
+        crate::ui::icon(sign, S16, s.palette.ink_3)
+    });
+    let built = cards::listed(
+        &s.palette,
+        mark,
+        width,
+        cards::Part {
+            key,
+            line,
+            control,
+            help: below,
+            copy,
+            reached: false,
+            focusable: true,
+        },
+    );
     // Read with the row as its state, after the row's words, and quiet like
     // them: no live region announces it while the person reads elsewhere.
     if removing {

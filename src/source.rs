@@ -129,6 +129,7 @@ pub(crate) mod hire_follows;
 pub(crate) mod import049;
 pub(crate) mod link_origin;
 pub(crate) mod links;
+pub(crate) mod machine;
 pub(crate) mod magic_context;
 pub mod mail;
 pub(crate) mod main_computer;
@@ -538,6 +539,7 @@ pub struct Data {
     /// Whether CortexKit runs on this computer while the window has no link
     /// to it, and a start the person asked for.
     pub(crate) stack: Shown<stack::Read>,
+    pub(crate) machine: Shown<machine::Switch>,
     /// What a setup left undone on this computer, as `ck` last listed it.
     /// Empty before it said anything too, so a page never takes that for
     /// everything being done.
@@ -832,6 +834,7 @@ impl Data {
             update,
             update_outside,
             stack,
+            machine,
             unfinished,
             stack_hint,
             app_installed,
@@ -1074,6 +1077,7 @@ impl Data {
             update: Default::default(),
             update_outside: Default::default(),
             stack: Default::default(),
+            machine: Default::default(),
             unfinished: Default::default(),
             stack_hint: Default::default(),
             app_installed: Default::default(),
@@ -1748,12 +1752,22 @@ impl Live {
     /// `waker` draws the window again whenever there is a change to take.
     pub(crate) fn start(waker: Waker, readiness: approval_key::operator_local::Readiness) -> Live {
         Self::start_with(waker, readiness, move |out, slot| {
+            let machine_job = machine::jobs();
             connection::Calls::new(
                 move || {
                     let out = out.clone();
                     let slot = Arc::clone(&slot);
+                    let machine_job = machine_job.clone();
                     async move {
-                        connect(out, slot, connect_daemon(), Platform::here(), readiness).await
+                        connect(
+                            out,
+                            slot,
+                            connect_daemon(),
+                            Platform::here(),
+                            readiness,
+                            machine_job,
+                        )
+                        .await
                     }
                 },
                 |wait, retry| {
@@ -2981,13 +2995,15 @@ async fn connect(
     dial: impl Future<Output = Result<SubcConsumer, ConsumerError>>,
     platform: Platform,
     readiness: approval_key::operator_local::Readiness,
+    machine_job: tokio::sync::watch::Sender<machine::Job>,
 ) -> Link {
     slot.check_starts().await;
     match link(dial, platform, &slot).await {
         Ok(Linked {
             opened,
-            catalog,
+            mut catalog,
             checked,
+            machine,
         }) => {
             if let Some(report) = checked.unrecognised {
                 alfonso_core::log_line!(
@@ -2996,10 +3012,29 @@ async fn connect(
             }
             let connection::Opened {
                 consumer,
-                states,
+                mut states,
                 epoch,
             } = opened;
             let consumer = Arc::new(consumer);
+            let job = *machine_job.borrow();
+            if machine::held(machine.status.as_ref(), job) {
+                if !machine::wait(&consumer, epoch, &mut states, machine, &out, &machine_job).await
+                {
+                    return Link::Unavailable("The connection to CortexKit ended.".into());
+                }
+                catalog = consumer.catalog_list().await;
+                if consumer.current_epoch() != epoch || !states.is_empty() {
+                    return Link::Unavailable("The connection to CortexKit ended.".into());
+                }
+            }
+            let catalog = match catalog {
+                Ok(catalog) => catalog,
+                Err(error) => {
+                    return Link::Unavailable(format!(
+                        "CortexKit did not list its modules: {error}."
+                    ));
+                }
+            };
             let modules = catalog.modules.len();
             let ready = catalog.modules.iter().filter(|m| m.ready).count();
             // Watch what modules answer before any of the readers start.
@@ -3009,6 +3044,7 @@ async fn connect(
             }
             // Pane reads borrow this same connection once their Alfonso is in view.
             let _ = slot.set(consumer.clone());
+            out.change(machine::released);
             if checked.recognised {
                 out.change(|data| data.recognised = true);
             }
@@ -3042,8 +3078,9 @@ fn apply_app_confirm_advertisement(data: &mut Data, advertised: Option<bool>) {
 /// What a try that succeeded gives the followers.
 struct Linked {
     opened: connection::Opened,
-    catalog: CatalogList,
+    catalog: Result<CatalogList, CallError>,
     checked: connection::Checked,
+    machine: machine::Initial,
 }
 
 /// One try: the connection and its catalog, or the link the try ends with,
@@ -3069,17 +3106,21 @@ async fn link(
     // Before anything else is read or sent: a copy Subconscious doesn't
     // recognise may get no further than this.
     let (opened, checked) = opened.check(platform, slot).await?;
-    let catalog = opened.consumer.catalog_list().await;
+    let (catalog, machine) = tokio::join!(opened.consumer.catalog_list(), async {
+        if checked.recognised {
+            machine::initial(&opened.consumer, opened.epoch).await
+        } else {
+            machine::Initial::default()
+        }
+    });
     if checked.answered {
         opened.still_the_same(&catalog)?;
     }
-    let catalog = catalog.map_err(|error| {
-        Link::Unavailable(format!("CortexKit did not list its modules: {error}."))
-    })?;
     Ok(Linked {
         opened,
         catalog,
         checked,
+        machine,
     })
 }
 

@@ -1,5 +1,7 @@
 use alfonso_core::panes::computer_check;
-use alfonso_core::panes::details_dialog::mail::{ALLOW_ALL_MAIL, WiderAccess, lift_assigned_words};
+use alfonso_core::panes::details_dialog::mail::{
+    ALLOW_ALL_MAIL, CHECK_AGAIN, WiderAccess, lift_assigned_words,
+};
 use alfonso_core::wire::mail::{APPLE_MAIL, GMAIL, Permission};
 use rune::{El, col, row, text};
 
@@ -80,7 +82,33 @@ impl AreaDialog for Question {
                 )
             }
             Step::Refused(refusal) => (title, plain(&refusal.words(), p.ink_2)),
-            Step::Sent(_) => (title, plain("Waiting for confirmation…", p.ink_2)),
+            Step::Sent(id) => {
+                let status = s
+                    .data
+                    .mail
+                    .inbox(&self.agent)
+                    .and_then(|inbox| inbox.sent.as_ref())
+                    .filter(|sent| sent.for_request(id));
+                if let Some((id, enabled)) = status.and_then(mail::Sent::check_action) {
+                    let id = id.to_owned();
+                    let action = dialog::form_button(
+                        s,
+                        "mail-limit-check-result",
+                        CHECK_AGAIN,
+                        Weight::Plain,
+                        move |s, tx| mail::check_again(s, &id, tx),
+                    );
+                    foot.actions.push(if enabled {
+                        action
+                    } else {
+                        action.bind(crate::ui::action::dim_waiting)
+                    });
+                }
+                let words = status
+                    .and_then(mail::Sent::result_words)
+                    .unwrap_or("Waiting for confirmation…");
+                (title, plain(words, p.ink_2))
+            }
             _ => (title, plain("Checking what was allowed…", p.ink_2)),
         };
         Frame {

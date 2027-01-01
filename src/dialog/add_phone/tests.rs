@@ -22,6 +22,8 @@ use crate::source::computer_actions::TestSubscription;
 use crate::source::phone_code::Event;
 use crate::views::Component;
 
+mod no_account;
+
 const WINDOW: u64 = 42;
 const NOW: i64 = 1_792_500_000_000;
 const PHONE: &str = "4bb06f8e4e3a7715d201d573d0aa4237";
@@ -83,6 +85,7 @@ struct Service {
     phones: Rc<RefCell<Vec<Value>>>,
     /// The answer to opening a window is on its way.
     slow: Rc<Cell<bool>>,
+    opening: Rc<RefCell<VecDeque<Answer>>>,
 }
 
 impl Service {
@@ -102,7 +105,11 @@ impl Service {
     fn answer(&self, op: Op) -> Answer {
         match op {
             Op::CallosumPhoneCodeOpen if self.slow.get() => None,
-            Op::CallosumPhoneCodeOpen => recorded("without-group"),
+            Op::CallosumPhoneCodeOpen => self
+                .opening
+                .borrow_mut()
+                .pop_front()
+                .unwrap_or_else(|| recorded("without-group")),
             Op::CallosumPhoneCodeCancel => recorded("cancel-open"),
             Op::CallosumPhoneCodeConfirm => self
                 .words
@@ -145,6 +152,12 @@ fn window(service: &Service) -> (Runtime<App>, Rc<Cell<i64>>) {
     let (calls, watches) = (service.clone(), service.clone());
     rt.update(move |s, _| {
         crate::live_computers_scene(s);
+        s.panes.computers.add_here = crate::source::account_login::Driver::pictured(
+            Some(alfonso_core::account_login::Standing::In(
+                "test-account".into(),
+            )),
+            None,
+        );
         *s.data.adds_phones = true;
         s.test_clock = Some(time);
         s.computer_call = Some(Box::new(move |op, body, deadline| {

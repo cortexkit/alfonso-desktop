@@ -6,6 +6,105 @@ mod changes;
 mod flow_entry;
 mod save_unconfirmed;
 
+#[test]
+fn permission_card_groups_linked_scopes_even_when_only_a_warning_matches() {
+    use super::display::{self, Query};
+    use serde_json::json;
+    let subject = "clio-alfonso in ada-example/bakery-orders";
+    let row = |id, scope| {
+        json!({
+            "id": id, "module": "vault", "subject_label": subject, "scope_label": scope,
+            "scope": "action_rule", "holder": {"kind":"agent", "agent_id":"clio"},
+        })
+    };
+    let main = row("bot", "Read, change and send test runs");
+    let mut extra = row("labels", "Set labels on other people’s issues");
+    extra["ends_with_row"] = json!("bot");
+    extra["group"] = json!("danger");
+    let mut distinct = row("deploy", "Start releases");
+    distinct["subject_label"] = json!("Deploy the bakery site");
+    distinct["ends_with_row"] = json!("bot");
+    let mut held = Permissions::default();
+    held.apply_read(permissions::inventory(&json!({"version":"1", "modules":[
+        {"module":"vault", "status":"ok", "grants":[main, extra, distinct]}
+    ]})));
+    let list = list_of(&held, None);
+    let rows = &list.given[0].rows;
+    let card = display::groups(rows).next().unwrap();
+    assert_eq!(card.len(), 3);
+    assert_eq!(card[0].presentation(None).title, Some(subject));
+    let extra = card[1].presentation(Some(&card[0]));
+    assert_eq!(extra.title, None);
+    assert_eq!(
+        extra.action_name("Revoke…"),
+        "Revoke: Set labels on other people’s issues"
+    );
+    assert_eq!(
+        card[2].presentation(Some(&card[0])).title,
+        Some("Deploy the bakery site")
+    );
+    for words in [
+        "clio-alfonso",
+        "PEOPLE’S ISSUES",
+        "Start releases",
+        "Dangerous",
+    ] {
+        assert!(Query::new(words).finds_card(card), "{words}");
+    }
+    let query = Query::new("PEOPLE’S ISSUES");
+    assert_eq!(
+        &extra.scope[query.marks(&extra.scope).next().unwrap()],
+        "people’s issues"
+    );
+    assert!(!Query::new("no such action").finds_card(card));
+    assert_eq!(
+        display::group_name(subject, 2),
+        format!("{subject}, 1 permission and 2 more")
+    );
+    assert_eq!(display::caption("Revoke…", 2), "Revoke all…");
+    for plain in ["Revoke…", "Revoke", "Remove"] {
+        assert_eq!(display::caption(plain, 0), plain);
+    }
+    assert_eq!(
+        display::groups(&rows[1..])
+            .map(<[_]>::len)
+            .collect::<Vec<_>>(),
+        [1, 1]
+    );
+}
+
+#[test]
+fn permission_card_dates_use_calendar_days_and_copy_exact_time() {
+    use super::display::Date;
+    let stamp = |iso: &str| {
+        chrono::DateTime::parse_from_rfc3339(iso)
+            .unwrap()
+            .timestamp_millis()
+    };
+    let now = stamp("2027-01-02T12:00:00Z");
+    for (since, label) in [
+        ("2027-01-02T10:00:00Z", "since today"),
+        ("2027-01-01T10:00:00Z", "since yesterday"),
+        ("2026-12-25T10:00:00Z", "since 25 December"),
+        ("2026-11-25T10:00:00Z", "since 25 November 2026"),
+    ] {
+        assert_eq!(
+            Date::of(stamp(since), None, now, Zone::Utc).unwrap().label,
+            label
+        );
+    }
+    let expiry = Date::of(0, Some(stamp("2027-01-02T17:30:45Z")), now, Zone::Utc).unwrap();
+    assert_eq!(expiry.label, "until 17:30");
+    assert_eq!(expiry.exact, "Expires 2 January 2027 at 17:30:45 +00:00");
+    assert_eq!(
+        Date::of(0, Some(stamp("2027-01-03T17:30:45Z")), now, Zone::Utc)
+            .unwrap()
+            .label,
+        "until 3 January"
+    );
+    assert!(Date::of(0, None, now, Zone::Utc).is_none());
+}
+
 /// A pane outside any group: every permission on this computer, with no
 /// module named by the catalog.
 fn everyone(names: &ModuleNames) -> Shown<'_> {

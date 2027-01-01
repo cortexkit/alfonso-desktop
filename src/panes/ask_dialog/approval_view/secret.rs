@@ -12,7 +12,7 @@ use super::{Opened, SMALL, words};
 use crate::icons;
 use crate::state::App;
 use crate::ui::scale::{
-    BODY, CODE, LABEL as LABEL_TEXT, RADIUS_CARD, RADIUS_DIALOG, S4, S6, S10, S12, S16, TITLE,
+    BODY, CODE, LABEL as LABEL_TEXT, RADIUS_CARD, RADIUS_DIALOG, S4, S6, S8, S10, S12, S16, TITLE,
 };
 use crate::ui::{avatar, icon};
 
@@ -329,7 +329,8 @@ fn code_fact(s: &App, title: &str, lines: &[&str]) -> El {
     let p = &s.palette;
     super::spoken::fact(title, &lines.join("\n"));
     let code = col()
-        .padding(S6)
+        .px(S10)
+        .py(S8)
         .radius(RADIUS_CARD)
         .fill(p.sheet)
         .border(1., p.rule)

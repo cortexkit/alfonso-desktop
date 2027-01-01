@@ -203,6 +203,23 @@ pub(crate) const CONTROL_LARGE: f32 = 32.;
 /// control, level with a menu's face beside it.
 pub(crate) const CONTROL_FIELD: f32 = 33.;
 
+/// A standing permission’s date drops below its words below this card width.
+pub(crate) const PERMISSION_NARROW: f32 = 560.;
+/// The service tile and the minimum height of an extra permission line.
+pub(crate) const PERMISSION_TILE: f32 = 36.;
+
+/// Keep the computer-switch page's frame in place while its message changes.
+pub(crate) const MACHINE_PAGE_WIDTH: f32 = 520.;
+pub(crate) const MACHINE_TITLE_SIZE: f32 = 26.;
+pub(crate) const MACHINE_NOTE_SIZE: f32 = 13.;
+pub(crate) const MACHINE_REASON_HEIGHT: f32 = 63.;
+pub(crate) const MACHINE_MESSAGE_HEIGHT: f32 = 80.;
+pub(crate) const MACHINE_NOTE_HEIGHT: f32 = 34.;
+pub(crate) const MACHINE_PHASE_ICON: f32 = 14.;
+/// The recovery prompt fits four columns of fields that hide their contents.
+pub(crate) const MACHINE_QUESTION_WIDTH: f32 = 580.;
+pub(crate) const MACHINE_QUESTION_GAP: f32 = 14.;
+
 /// A saved server uses the same spacing and origin line as a Catalog entry.
 pub(crate) const CATALOG_ROW_GAP: f32 = 3.;
 pub(crate) const CATALOG_ORIGIN: TextStyle = TextStyle::new(11., REGULAR).lh(11. * LINE_HEIGHT);
@@ -404,6 +421,13 @@ pub(crate) const PLAN_INSET: f32 = 14.;
 /// The corners of a card of rows.
 pub(crate) const PLAN_RADIUS: f32 = 10.;
 
+/// A Before or After box needs this much room to sit beside the other one.
+pub(crate) const SETTING_CHANGE_MIN_BOX: f32 = 120.;
+/// The new value keeps its monospace face when it shows the file’s spelling.
+pub(crate) const SETTING_CHANGE_CODE_AFTER: TextStyle = TextStyle::new(CODE.size, SEMIBOLD)
+    .mono()
+    .lh(CODE.line_height);
+
 // Settings' Updates page.
 
 /// A row's title on a Settings card: an update, a package.
@@ -413,7 +437,10 @@ pub(crate) const UPDATES_SECTION: TextStyle = TextStyle::new(16., SEMIBOLD).lh(1
 /// Space between consecutive sections of the Updates page.
 pub(crate) const UPDATES_SECTION_GAP: f32 = S24 + S4;
 /// Versions, reasons and other secondary text on the Updates page.
-pub(crate) const UPDATES_DETAIL: TextStyle = TextStyle::new(12.5, REGULAR).lh(12.5 * LINE_HEIGHT);
+pub(crate) const UPDATES_DETAIL_LINE: f32 = 12.5 * LINE_HEIGHT;
+pub(crate) const UPDATES_DETAIL: TextStyle = TextStyle::new(12.5, REGULAR).lh(UPDATES_DETAIL_LINE);
+/// A narrow card leaves room for the switch's ordinary answers to wrap once.
+pub(crate) const AUTOMATIC_NOTE_NARROW: f32 = 420.;
 /// A version card's Markdown and its quiet Markdown headings.
 pub(crate) const UPDATES_NOTE_TEXT: TextStyle = TEXT;
 pub(crate) const UPDATES_NOTE_HEADING: TextStyle = TITLE;
@@ -432,6 +459,12 @@ pub(crate) const UPDATES_ROW_START: f32 = 17.;
 /// The room inside a card's edge after a row's button; with the edge, 19
 /// points from the card's outside.
 pub(crate) const UPDATES_ROW_END: f32 = 18.;
+
+/// The question mark and the raised card with a setting's longer explanation.
+pub(crate) const MORE_INFO_ICON: f32 = 14.;
+pub(crate) const MORE_INFO_WIDTH: f32 = 340.;
+pub(crate) const MORE_INFO_INSET: f32 = 14.;
+pub(crate) const MORE_INFO_TEXT: TextStyle = QUESTION;
 
 // A sign-in row's name, and the details beside it such as the account and date.
 pub(crate) const SIGN_IN_ROW_TITLE: f32 = 14.;

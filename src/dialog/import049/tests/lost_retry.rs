@@ -80,7 +80,13 @@ fn a_try_again_whose_answer_got_lost_is_read_back_and_followed() {
         assert!(reads_due(&rt.state).is_some_and(|due| !due.is_zero()));
         // Nothing goes while it isn't known, whoever presses again.
         press(&mut rt, &row_button_key("r-hook"));
-        rt.update(|s, tx| retry(s, "r-hook", tx));
+        rt.update(|s, tx| {
+            if let Some(press) =
+                opened(s, tx.window_key()).and_then(|sheet| retry_model::press(s, sheet, "r-hook"))
+            {
+                press.send(s, tx);
+            }
+        });
 
         *status.lock().unwrap() = Some(turned("running", "running"));
         pass(&mut rt, 6.);

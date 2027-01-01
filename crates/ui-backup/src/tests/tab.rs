@@ -106,6 +106,26 @@ fn tab_reaches_every_button_of_the_place_and_of_its_boxes() {
     }
 }
 
+#[test]
+fn recovery_explanation_is_reachable_and_opens_from_the_keyboard() {
+    let mut rt = window_of((1400., 900.));
+    rt.update(|s, _| scenes::recovery(s, "ready"));
+    until(&mut rt, |rt| boxed(rt, "head").is_some());
+    settle(&mut rt, 4);
+    let sign = format!("backup-{}-recovery-about-sign", pane(&rt));
+    enter(&mut rt);
+    for _ in 0..12 {
+        if press(&mut rt, Key::Tab) == sign {
+            break;
+        }
+    }
+    assert_eq!(keyboard_at(&rt), Some(sign));
+    press(&mut rt, Key::Enter);
+    until(&mut rt, |rt| shows(rt, rules::recovery::READY_DETAILS));
+    press(&mut rt, Key::Escape);
+    until(&mut rt, |rt| !shows(rt, rules::recovery::READY_DETAILS));
+}
+
 /// Without a mouse: Export… opens its box, whose own button comes after it,
 /// and an arrow takes the keyboard back to the rows.
 #[test]

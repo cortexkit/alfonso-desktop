@@ -1879,6 +1879,7 @@ fn status_body(s: &InWindow) -> El {
             Component::Package => crate::panes::catalog::side_hints(s),
             Component::Computers => crate::panes::computers::hints(s, pane),
             Component::Projects => crate::panes::projects::hints(s),
+            Component::RoomList => crate::panes::room_list::hints(s, pane),
             Component::SignIns => crate::panes::sign_ins::hints(s),
             // Its keys change the part a small pane has no room for.
             Component::Stats if !crate::panes::stats::may_show_details(pane) => &[],

@@ -90,6 +90,8 @@ mod stale_bindings;
 mod task_settings;
 #[path = "updates_tests.rs"]
 mod updates;
+#[path = "waiting_tests.rs"]
+mod waiting;
 
 fn pane_id(s: &App) -> u64 {
     s.view_of(crate::state::FIRST)

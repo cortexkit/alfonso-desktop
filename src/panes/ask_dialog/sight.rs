@@ -58,6 +58,8 @@ struct Content {
     text: Option<String>,
     /// What the card's ticks sign, in the words under them.
     signs: Vec<String>,
+    /// The settings disclosures open below their plain-language rows.
+    exact_settings: Vec<usize>,
 }
 
 /// A part of the card that scrolls on its own.
@@ -367,6 +369,12 @@ fn content(s: &App, which: WindowId, opened: &Opened, card: Option<&Card>, windo
         ask: card.is_none().then(|| opened.taken.clone()),
         text,
         signs: signs.unwrap_or_default(),
+        exact_settings: opened
+            .approval_folds
+            .exact_settings
+            .iter()
+            .copied()
+            .collect(),
     }
 }
 

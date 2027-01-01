@@ -63,6 +63,9 @@ pub const SHOW_ALL: &str = "Show all";
 pub const REASON_LINES: usize = 3;
 /// Under a change that takes a protection away or makes it weaker.
 pub const LOOSENS: &str = "Loosens a protection";
+/// Labels for the two values, whether drawn or read aloud.
+pub const BEFORE: &str = "Before";
+pub const AFTER: &str = "After";
 /// Under a change that adds a protection or makes it stronger, on a card that
 /// asks the person to approve a plan. The review of a file change says nothing.
 pub const TIGHTENS: &str = "Tightens a protection";

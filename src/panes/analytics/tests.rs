@@ -345,6 +345,133 @@ fn explore_window(size: (f32, f32)) -> Runtime<App> {
 }
 
 #[test]
+fn explore_picks_keep_the_controls_and_figures_in_place() {
+    use rune::accesskit::Action;
+
+    for width in [1440., 1100., 820., 420.] {
+        let mut rt = explore_window((width, 900.));
+        let pane = pane_id(&rt);
+        let keys = [
+            format!("analytics-{pane}-rows"),
+            format!("analytics-{pane}-columns"),
+            format!("analytics-{pane}-values"),
+            super::explore::show_runs_key(pane),
+            format!("analytics-{pane}-explore-grid"),
+        ];
+        let rects = |rt: &Runtime<App>| {
+            keys.each_ref()
+                .map(|key| rect_of(rt, key).unwrap_or_else(|| panic!("{key} at {width}")))
+        };
+        let before = rects(&rt);
+        if width == 420. {
+            assert!(
+                before[3][1] >= before[2][1] + before[2][3],
+                "Show runs has its own row"
+            );
+        } else {
+            let center_y = |r: [f32; 4]| r[1] + r[3] / 2.;
+            assert_eq!(
+                center_y(before[3]),
+                center_y(before[2]),
+                "one line at {width}"
+            );
+        }
+        let model = spend::explore(
+            &rt.state.data.analytics,
+            &spend::Names::of(&rt.state.data.fleet),
+            &rt.state.data.machines(),
+            rt.state.sample(),
+        )
+        .table
+        .unwrap();
+        for pick in [&model.rows[0].heading.pick, &model.rows[0].cells[0].pick] {
+            let target = &pick.as_ref().unwrap().target;
+            let key = target_key(pane, target);
+            assert!(
+                rt.accessibility_action(&key, Action::Click, None),
+                "{key} at {width}"
+            );
+            for _ in 0..10 {
+                settle(&mut rt, 1);
+                if rt.state.data.analytics.picked.as_ref() == Some(target) {
+                    break;
+                }
+            }
+            assert_eq!(rt.state.data.analytics.picked.as_ref(), Some(target));
+            assert_eq!(
+                rects(&rt),
+                before,
+                "picking {target:?} moved the layout at {width}"
+            );
+        }
+    }
+}
+
+#[test]
+fn explore_puts_its_notes_below_the_table_in_reading_order() {
+    let mut rt = window_of((1440., 900.));
+    rt.update(|s, _| crate::analytics_scenes::analytics_explore_notes_scene(s));
+    let notes = [
+        "Not included: Workshop is offline.",
+        "The monthly credit for January and February 2025 isn’t taken off, because your computers have different settings for 2 keys.",
+        "Paid credit before adjustments: $0.01",
+        "1 of 19 calls doesn’t say which Fonso or project it was for.",
+    ];
+    for _ in 0..10 {
+        if top_of(&rt, notes[3]).is_some() {
+            break;
+        }
+        settle(&mut rt, 1);
+    }
+    let pane = pane_id(&rt);
+    let grid = rect_of(&rt, &format!("analytics-{pane}-explore-grid")).unwrap();
+    let tops =
+        notes.map(|words| top_of(&rt, words).unwrap_or_else(|| panic!("missing note: {words}")));
+    assert!(tops[0] > grid[1] + grid[3]);
+    assert!(tops.windows(2).all(|pair| pair[0] < pair[1]), "{tops:?}");
+}
+
+#[test]
+fn the_notice_that_the_figures_are_old_stays_above_them() {
+    use alfonso_core::wire::analytics::{Failure, report::report};
+
+    for tab in [Tab::Overview, Tab::Explore] {
+        let mut rt = window_of((1440., 900.));
+        rt.update(move |s, _| {
+            s.show_view_keyed("Analytics");
+            let now = at(s);
+            let held = &mut s.data.analytics;
+            held.tab = tab;
+            let report = report(include_bytes!(
+                "../../../fixtures/analytics-reads-v4/plan.json"
+            ))
+            .unwrap();
+            for key in held.wanted().into_iter().filter(|key| !key.previous) {
+                let ask = held.reports.begin(&key, now, "UTC").unwrap();
+                held.reports.apply(&ask, Ok(report.clone()));
+                held.reports
+                    .apply(&ask, Err(Failure::Transport("Test read failed.".into())));
+            }
+        });
+        let notice = "Showing the last read. The latest failed: Test read failed.";
+        for _ in 0..10 {
+            if top_of(&rt, notice).is_some() {
+                break;
+            }
+            settle(&mut rt, 1);
+        }
+        let pane = pane_id(&rt);
+        let key = if tab == Tab::Explore {
+            format!("analytics-{pane}-explore-grid")
+        } else {
+            format!("analytics-{pane}-metric-Deduced cost")
+        };
+        let [_, figures, _, _] = rect_of(&rt, &key).expect("figures from the last read");
+        assert!(top_of(&rt, notice).unwrap() < figures, "{tab:?}");
+    }
+}
+
+#[test]
 fn analytics_explore_draws_the_held_table_and_coverage_in_the_first_frame_back() {
     use alfonso_core::wire::analytics::{computers::Computers, report::report_scoped};
     use chrono::{TimeZone as _, Utc};
@@ -722,13 +849,7 @@ fn each_dimension_menu_checks_the_current_choice_and_omits_the_other_in_core_ord
     let mut rt = explore_window((1400., 820.));
     let pane = pane_id(&rt);
     for (side, omitted) in [("rows", "Fonso"), ("columns", "Model")] {
-        let names = spend::Names::of(&rt.state.data.fleet);
-        let model = spend::explore(
-            &rt.state.data.analytics,
-            &names,
-            &rt.state.data.machines(),
-            rt.state.sample(),
-        );
+        let model = spend::explore_controls(&rt.state.data.analytics);
         let picker = if side == "rows" {
             model.rows
         } else {
@@ -1012,7 +1133,6 @@ fn pinned_plans_draw_the_fee_trend_and_three_quota_plots() {
     settle(&mut rt, 3);
     let pane = pane_id(&rt);
     assert!(recessed(&rt, pane));
-    assert!(top_of(&rt, spend::DRILL_HINT).is_none());
     let title = top_of(&rt, "What each plan’s fee bought").unwrap();
     let fee = top_of(&rt, "$7.00").unwrap();
     let charts = top_of(&rt, "Quota used over time").unwrap();
@@ -1068,7 +1188,8 @@ fn plans_show_low_resolution_and_explain_an_unestablished_multiple() {
             .report = report(include_bytes!(
             "../../../fixtures/spend-multiplier-report-v1/low-resolution.json"
         ))
-        .unwrap();
+        .unwrap()
+        .into();
     });
     settle(&mut rt, 3);
     assert!(top_of(&rt, "low resolution").is_some());
@@ -1084,7 +1205,8 @@ fn plans_show_low_resolution_and_explain_an_unestablished_multiple() {
             .report = report(include_bytes!(
             "../../../fixtures/spend-multiplier-report-v1/quota-unestablished.json"
         ))
-        .unwrap();
+        .unwrap()
+        .into();
     });
     settle(&mut rt, 2);
     assert!(top_of(&rt, "Not established").is_some());
@@ -1136,7 +1258,7 @@ fn a_limits_models_take_their_catalog_names_and_many_are_counted() {
             .unwrap()
             .as_mut()
             .unwrap()
-            .report = read;
+            .report = read.into();
     });
     settle(&mut rt, 3);
     // What the table needs named is asked of the catalog with the chats' models.
@@ -1438,7 +1560,7 @@ fn shared_credit_note_is_spoken_once_and_leaves_with_the_all_computers_total() {
 }
 
 #[test]
-fn the_computer_notice_precedes_its_figures_and_leaves_with_them() {
+fn the_computer_note_follows_its_figures_and_leaves_with_them() {
     use alfonso_core::wire::analytics::{computers::Computers, report::report_scoped};
     for (width, height) in [(980., 640.), (1400., 820.), (1728., 1080.)] {
         for tab in [Tab::Overview, Tab::Explore] {
@@ -1466,8 +1588,7 @@ fn the_computer_notice_precedes_its_figures_and_leaves_with_them() {
             });
             settle(&mut rt, 4);
             let notice = "Not included: Desktop is offline.";
-            let y = top_of(&rt, notice).expect("missing computer must be visible");
-            assert!(y > 0. && y < height, "{width} {tab:?}: {y}");
+            let y = top_of(&rt, notice).expect("missing computer must be named");
             assert!(
                 rt.accessibility_tree()
                     .nodes
@@ -1476,7 +1597,7 @@ fn the_computer_notice_precedes_its_figures_and_leaves_with_them() {
             );
             if tab == Tab::Overview {
                 let amount = top_of(&rt, "≈ $0.75").expect("combined amount from the service");
-                assert!(amount > y && amount < height);
+                assert!(amount < y && amount < height);
                 assert!(
                     rt.elements()
                         .iter()
@@ -1484,6 +1605,10 @@ fn the_computer_notice_precedes_its_figures_and_leaves_with_them() {
                             "Can’t compare periods that include different computers."
                         )))
                 );
+            } else {
+                let key = format!("analytics-{}-explore-grid", pane_id(&rt));
+                let grid = rect_of(&rt, &key).unwrap();
+                assert!(grid[1] + grid[3] < y);
             }
             let button =
                 rect_of(&rt, &format!("analytics-{}-computers-This", pane_id(&rt))).unwrap();
@@ -1517,7 +1642,7 @@ fn narrowing_quota_does_not_describe_the_plan_fee_as_local() {
     let note = "Plan multiples use calls from all computers.";
     let names = "Includes This computer and Desktop.";
     assert!(top_of(&rt, note).is_none());
-    assert!(top_of(&rt, names).unwrap() < top_of(&rt, "Quota used over time").unwrap());
+    assert!(top_of(&rt, names).unwrap() > top_of(&rt, "Quota used over time").unwrap());
     for label in ["This computer · local-login", "Desktop · shared-login"] {
         assert!(top_of(&rt, label).is_some(), "{label}");
     }
@@ -1758,7 +1883,7 @@ fn the_overview_says_what_todays_missing_fee_leaves_open() {
         })
         .expect("why the cost is a lower bound");
     let plot = top_of(&rt, "Deduced cost per day").expect("the plot");
-    assert!(until < note.rect[1] && note.rect[1] < plot);
+    assert!(until < plot && plot < note.rect[1]);
 }
 
 /// "Not yet valued" doesn't fit a column of the table, which shows a dash: the

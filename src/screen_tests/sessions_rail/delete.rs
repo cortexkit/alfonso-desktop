@@ -30,6 +30,7 @@ use alfonso_core::wire::quick_chat::QuickChatKey;
 mod elsewhere;
 mod outcomes;
 mod own_folder;
+mod sidebar;
 mod visits;
 mod words;
 

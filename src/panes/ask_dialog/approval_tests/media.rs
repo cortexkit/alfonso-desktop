@@ -449,6 +449,45 @@ fn long_names_and_fractions_of_a_cent_wrap_inside_the_card() {
 }
 
 #[test]
+fn media_screen_reader_declines_in_one_press_only_when_expiry_denies() {
+    use crate::source::screen_reader::played;
+    for equivalent in [true, false] {
+        let Shown { mut rt, wire, .. } = show(SIZES[1], true, Case::DefaultAsk, move |_, reply| {
+            if !equivalent {
+                reply["result"].as_object_mut().unwrap().remove("onExpiry");
+            }
+        });
+        played::begin(&mut rt);
+        wait(&mut rt, "the decline button", |rt| {
+            rect_of(rt, "option-2").is_some()
+        });
+        let says_check = rt.accessibility_tree().nodes.iter().any(|(_, node)| {
+            node.label()
+                .is_some_and(|label| label.starts_with("Don’t allow, 2"))
+                && node
+                    .description()
+                    .is_some_and(|words| words.contains("verify it’s you"))
+        });
+        assert_eq!(says_check, !equivalent);
+        played::activate(&mut rt, "option-2");
+        if equivalent {
+            wait(&mut rt, "the decline on the wire", |_| {
+                wire.borrow().len() == 1
+            });
+            assert!(played::questions(&rt).is_empty());
+            assert_eq!(sent(&wire)["params"]["choiceId"], "deny");
+        } else {
+            assert!(wire.borrow().is_empty());
+            played::activate(&mut rt, "option-2");
+            wait(&mut rt, "the computer’s check", |rt| {
+                played::questions(rt).len() == 1
+            });
+            assert!(wire.borrow().is_empty());
+        }
+    }
+}
+
+#[test]
 fn media_answers_ready_on_the_first_press_and_send_on_the_second() {
     for size in SIZES {
         let Shown { mut rt, wire, .. } = show(size, true, Case::DefaultAsk, |_, _| {});
@@ -467,7 +506,7 @@ fn media_answers_ready_on_the_first_press_and_send_on_the_second() {
         assert!(keyed(&rt, "option-1").disabled);
         assert_eq!(
             keyed(&rt, "ask-option-0-label").text.as_deref(),
-            Some(rules::SENDING_ANSWER)
+            Some("Allow once")
         );
         assert_eq!(sent(&wire)["params"]["elicitationId"], "el_1");
         assert_eq!(sent(&wire)["params"]["choiceId"], "allow_once");

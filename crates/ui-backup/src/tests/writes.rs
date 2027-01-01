@@ -696,7 +696,7 @@ fn backup_the_limit_is_raised_in_one_press_and_one_below_what_is_stored_is_not_s
         &[
             "Limit",
             "GB",
-            "A higher limit takes effect at once. For a lower one, this computer asks you to verify it\u{2019}s you.",
+            "A lower limit asks you to verify it’s you.",
             "Save",
         ],
     );

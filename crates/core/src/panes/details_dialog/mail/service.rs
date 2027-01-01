@@ -90,11 +90,21 @@ fn wire_rule(rule: &Rule) -> wire::Rule {
 pub fn refusal(error: &wire::Error, names: &impl Names) -> Refusal {
     match error {
         wire::Error::Unreadable => Refusal::Other,
-        wire::Error::Refused(error) => refused(&error.code, error.detail.as_deref(), names),
+        wire::Error::Refused(error) => refused(
+            &error.code,
+            error.cause.as_ref(),
+            error.detail.as_deref(),
+            names,
+        ),
     }
 }
 
-fn refused(code: &wire::RefusalCode, detail: Option<&wire::Detail>, names: &impl Names) -> Refusal {
+fn refused(
+    code: &wire::RefusalCode,
+    cause: Option<&wire::RefusalCode>,
+    detail: Option<&wire::Detail>,
+    names: &impl Names,
+) -> Refusal {
     use wire::RefusalCode as Code;
     match code {
         Code::AddressTaken => {
@@ -112,7 +122,23 @@ fn refused(code: &wire::RefusalCode, detail: Option<&wire::Detail>, names: &impl
         ),
         Code::NotRestricted => Refusal::NotRestricted,
         Code::Expired => Refusal::Expired,
-        Code::NotVerified => Refusal::NotVerified,
+        Code::NotVerified
+        | Code::OperatorDeclined
+        | Code::ConfirmationDeclined
+        | Code::PresenceUnavailable => {
+            // The registry can refuse before it shows a question, including
+            // when the words for the question don’t meet the daemon’s rules.
+            let cause = cause
+                .or_else(|| detail.and_then(|d| d.cause.as_ref()))
+                .unwrap_or(code);
+            let reason = detail.and_then(|d| d.reason.as_ref());
+            match (cause, reason) {
+                (_, Some(wire::Reason::CallerCancelled)) => Refusal::Other,
+                (Code::OperatorDeclined | Code::ConfirmationDeclined, _)
+                | (Code::PresenceUnavailable, Some(wire::Reason::Timeout)) => Refusal::NotVerified,
+                _ => Refusal::Other,
+            }
+        }
         Code::TooMany => Refusal::TooMany(detail.and_then(|d| d.max).unwrap_or(32)),
         Code::NotAnAddress => Refusal::NotAnAddress,
         Code::SubjectTooLong => Refusal::SubjectTooLong(detail.and_then(|d| d.max).unwrap_or(256)),
@@ -150,9 +176,13 @@ pub fn outcome(
         Ok(wire::Outcome::Done {
             change: wire::Completed::LiftLimit { agent_id, limit },
         }) if agent_id == agent && !limit.restricted => Outcome::Done,
-        Ok(wire::Outcome::NotDone { code, detail }) => Outcome::NotDone(
+        Ok(wire::Outcome::NotDone {
+            code,
+            cause,
+            detail,
+        }) => Outcome::NotDone(
             code.as_ref()
-                .map(|code| refused(code, detail.as_deref(), names)),
+                .map(|code| refused(code, cause.as_ref(), detail.as_deref(), names)),
         ),
         Err(wire::Error::Refused(error)) => {
             // A service being restarted can report a refusal after forwarding
@@ -164,14 +194,21 @@ pub fn outcome(
                 | wire::RefusalCode::Changed
                 | wire::RefusalCode::Expired
                 | wire::RefusalCode::NotVerified
+                | wire::RefusalCode::OperatorDeclined
+                | wire::RefusalCode::ConfirmationDeclined
+                | wire::RefusalCode::PresenceUnavailable
+                | wire::RefusalCode::SummaryInvalid
                 | wire::RefusalCode::TooMany
                 | wire::RefusalCode::NotAnAddress
                 | wire::RefusalCode::SubjectTooLong
                 | wire::RefusalCode::TooOld
                 | wire::RefusalCode::CallerForbidden
-                | wire::RefusalCode::UnknownOperation => {
-                    Outcome::NotDone(Some(refused(&error.code, error.detail.as_deref(), names)))
-                }
+                | wire::RefusalCode::UnknownOperation => Outcome::NotDone(Some(refused(
+                    &error.code,
+                    error.cause.as_ref(),
+                    error.detail.as_deref(),
+                    names,
+                ))),
                 _ => Outcome::Unknown,
             }
         }
@@ -254,6 +291,9 @@ fn address_key(provider: wire::Provider, address_id: &str) -> String {
     serde_json::to_string(&(provider, address_id)).expect("the picker key encodes")
 }
 
+/// The source's addresses, with who has each where `fleet` says it. Without that
+/// an address can still be picked: the review refuses one that another Fonso
+/// has, and names it.
 pub fn addresses(
     value: wire::Addresses,
     fleet: Option<wire::Assignments>,
@@ -308,7 +348,7 @@ pub fn addresses(
         .into_iter()
         .map(|row| {
             let availability = match (row.can_assign, row.reason) {
-                (true, None) if ownership_known => Availability::Available,
+                (true, None) => Availability::Available,
                 (false, Some(wire::Reason::UseGmail)) => Availability::UseGmail,
                 (false, Some(wire::Reason::Twice))
                     if row
@@ -323,6 +363,7 @@ pub fn addresses(
                 (false, Some(wire::Reason::NotReadable)) => Availability::NotReadable,
                 (false, Some(wire::Reason::Unreachable)) => Availability::Unreachable,
                 (false, Some(wire::Reason::TooOld)) => Availability::TooOld,
+                (false, Some(wire::Reason::NotYet)) => Availability::NotYet,
                 _ => Availability::Unknown,
             };
             let owner = if ownership_known {
@@ -345,11 +386,12 @@ pub fn addresses(
         .collect();
     let mut addresses = Addresses {
         rows,
-        incomplete: if ownership_known && complete {
+        incomplete: if complete {
             vec![]
         } else {
             vec![computer.clone()]
         },
+        not_yet: value.not_yet,
     };
     addresses.sort();
     addresses

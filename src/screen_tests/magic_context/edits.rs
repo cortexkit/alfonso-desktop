@@ -585,7 +585,7 @@ fn a_search_waits_for_a_pause_and_counts_only_what_it_found() {
         assert!(asked.borrow().is_empty(), "nothing goes while typing");
     }
     until(&mut rt, |rt| {
-        asked.borrow().len() == all && !kinds(rt).is_empty()
+        asked.borrow().len() == all && view(&rt.state).memories.key().text == "head"
     });
     assert!(asked.borrow().iter().all(|text| text == "head"));
     let found = KindCount::Hits {

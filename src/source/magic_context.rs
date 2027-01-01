@@ -21,7 +21,9 @@ use alfonso_core::{
             Target,
         },
         dreamer,
-        memories::{BulkAction, PageRead, PageStep, Paged, SEARCH_PAUSE, Took, detail_actions},
+        memories::{
+            BulkAction, PageKey, PageRead, PageStep, Paged, SEARCH_PAUSE, Took, detail_actions,
+        },
         panes::REFUSED_THERE,
         place::{Action, Destination, TITLE, Tab, workspaces_unlisted},
         scene_focus,
@@ -61,6 +63,8 @@ use alfonso_core::views::Component;
 const WAKE: WakeKey = WakeKey::new(0x4D43_5255_4E4D_454D);
 /// The same for the end of a pause in typing into one of its searches.
 const SEARCH_WAKE: WakeKey = WakeKey::new(0x4D43_5345_4152_4348);
+const MEMORY_FILTER_WAKE: WakeKey = WakeKey::new(0x4D43_4649_4C54_4552);
+const MEMORY_FADE_DELAY: f64 = 0.12;
 
 #[derive(Default)]
 pub(super) struct Driver {
@@ -415,6 +419,26 @@ fn memory_page(view: &MagicView, category: &str) -> MountedRead {
     mounted(key.owner.clone(), &key.read(Paging::default()))
 }
 
+/// A search needs every category because the counts do not say what matches.
+/// For status and category changes, only read enough to fill the first view.
+/// An empty answer uses no room, so the first view can reach the next kind.
+fn pending_memory_pages(seen: Seen<'_>, key: &PageKey) -> (bool, Vec<MountedRead>) {
+    if seen.stats().is_none() {
+        return (false, Vec::new());
+    }
+    let needed: Vec<_> = key
+        .first_pages(
+            &seen.held.pages,
+            seen.memory_categories(key)
+                .map(|(kind, count)| (kind, count, !seen.view.closed.contains(kind))),
+            seen.view.memory_viewport,
+        )
+        .into_iter()
+        .map(|key| mounted(key.owner.clone(), &key.read(Paging::default())))
+        .collect();
+    (needed.is_empty(), needed)
+}
+
 fn tab_reads(view: &MagicView, project: &str, reads: &mut Vec<MountedRead>) {
     let owner = Destination::Project(project.into()).owner();
     match view.tab {
@@ -677,6 +701,9 @@ fn page_reads(s: &App, window: WindowId) -> (Vec<MountedRead>, Scope) {
         simulator::reads(s, window, &mut wanted);
     }
     if view.tab == Tab::Memories || you {
+        if let Some(filter) = &view.memory_filter {
+            add_new(&mut wanted, pending_memory_pages(seen, &filter.key).1);
+        }
         let lines = seen.lines();
         let near = lines
             .get(view.memory_sight.start.min(lines.len())..view.memory_sight.end.min(lines.len()))
@@ -753,9 +780,16 @@ fn forget_unseen(s: &mut App) {
         .map(|window| Shown::peek(&window.magic))
         .collect();
     apply_place(&mut s.data.magic_context, |held| {
-        let mut changed = held
-            .pages
-            .keep(|key| views.iter().any(|view| view.memories.shows(key)));
+        let mut changed = held.pages.keep(|key| {
+            views.iter().any(|view| {
+                view.memories.shows(key)
+                    || view
+                        .chosen_memories()
+                        .for_category(key.category.as_deref())
+                        .as_ref()
+                        == Some(key)
+            })
+        });
         let count = held.runs.len() + held.details.len();
         held.runs
             .retain(|project, _| views.iter().any(|view| view.shows_runs(project)));
@@ -1222,7 +1256,7 @@ fn search_after_a_pause(s: &mut App, tx: &mut Tx) {
         return;
     };
     let view = view_of(s, window);
-    let page = (visible(s, window) && view.search.text != view.memories.key().text)
+    let page = (visible(s, window) && view.search.text != view.chosen_memories().text)
         .then(|| (None, view.search.text.clone()));
     let panes = view
         .pane_filters
@@ -1258,7 +1292,7 @@ fn search_after_a_pause(s: &mut App, tx: &mut Tx) {
     for pane in due {
         match pane {
             None => {
-                let key = view_of(s, window).memories.key().clone();
+                let key = view_of(s, window).chosen_memories().clone();
                 s.change_magic(window, |view, pages| {
                     view.filter(key.status, key.category, pages)
                 });
@@ -1295,6 +1329,7 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
     for Arrival(token, answer) in std::mem::take(&mut s.data.magic_context_driver.arrived) {
         changed |= apply(s, token, answer, tx);
     }
+    changed |= advance_memory_filter(s, tx);
     changed |= removed::poll(s, tx);
     if !can_read {
         return changed;
@@ -1317,6 +1352,66 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
     simulator::poll(s);
     show_commands(s);
     changed | tick_hold(s, tx)
+}
+
+fn advance_memory_filter(s: &mut App, tx: &mut Tx) -> bool {
+    let Some(window) = s.windows.id(tx.window_key()) else {
+        return false;
+    };
+    let view = view_of(s, window);
+    let Some(filter) = &view.memory_filter else {
+        return false;
+    };
+    let seen = Seen {
+        held: &s.data.magic_context,
+        view,
+    };
+    if pending_memory_pages(seen, &filter.key).0 {
+        let key = filter.key.clone();
+        let rooms = seen
+            .memory_categories(&key)
+            .filter(|(category, _)| key.text.is_empty() && !view.closed.contains(*category))
+            .filter(|(category, _)| {
+                key.for_category(Some(category))
+                    .is_some_and(|key| seen.held.pages.page(&key).is_none())
+            })
+            .map(|(category, count)| (category.to_owned(), count))
+            .collect();
+        s.change_magic(window, |view, pages| {
+            view.publish_memories(key, pages);
+            view.memory_rooms = rooms;
+        });
+        s.wake_for_poll();
+        return true;
+    }
+    if filter.faded {
+        return false;
+    }
+    let now = tx.clock();
+    let since = match filter.since {
+        Some(since) => since,
+        None => {
+            Shown::quiet(&mut s.windows.get_mut(window).magic)
+                .memory_filter
+                .as_mut()
+                .unwrap()
+                .since = Some(now);
+            now
+        }
+    };
+    let due = since + MEMORY_FADE_DELAY;
+    if now < due {
+        tx.wake_at_key(MEMORY_FILTER_WAKE, due);
+        return false;
+    }
+    s.windows
+        .get_mut(window)
+        .magic
+        .memory_filter
+        .as_mut()
+        .unwrap()
+        .faded = true;
+    true
 }
 
 fn start(s: &mut App, read: MountedRead, step: PageStep) {
@@ -1352,8 +1447,11 @@ fn begin_page(
 ) -> Option<(PageRead, Vec<(WindowId, String)>)> {
     let category = read.params["category"].as_str();
     let key = s.windows.iter().find_map(|window| {
-        let key = Shown::peek(&window.magic).memories.page_key(category)?;
-        (mounted(key.owner.clone(), &key.read(Paging::default())) == *read).then_some(key)
+        let view = Shown::peek(&window.magic);
+        [view.memories.key(), view.chosen_memories()]
+            .into_iter()
+            .filter_map(|key| key.for_category(category))
+            .find(|key| mounted(key.owner.clone(), &key.read(Paging::default())) == *read)
     })?;
     let bulk = if step == PageStep::Refresh {
         s.windows
@@ -1590,7 +1688,7 @@ fn more(s: &mut App) {
         let seen = Seen { held, view };
         let lines = seen.lines();
         for at in view.memory_sight.clone() {
-            if let Some(Line::More(category, _)) = lines.get(at)
+            if let Some(Line::More(category, ..)) = lines.get(at)
                 && seen
                     .page(Some(category))
                     .is_some_and(|page| page.failure().is_none())

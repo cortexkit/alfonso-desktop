@@ -255,7 +255,7 @@ pub(in crate::dialog) fn press(rt: &mut Runtime<App>, key: &str) {
 
 /// Scrolls the shown page to `key`, as a person does to press what stands
 /// below its foot.
-fn bring_into_sight(rt: &mut Runtime<App>, key: &str) {
+pub(super) fn bring_into_sight(rt: &mut Runtime<App>, key: &str) {
     let (Some([_, top, _, high]), Some([_, y, _, h])) =
         (rect_of(rt, window::SCROLL), rect_of(rt, key))
     else {

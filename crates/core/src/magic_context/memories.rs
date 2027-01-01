@@ -101,6 +101,55 @@ impl PageKey {
             paging,
         )
     }
+
+    /// The page of one category within the filter, unless the filter excludes it.
+    pub fn for_category(&self, category: Option<&str>) -> Option<Self> {
+        if let (Some(shown), Some(category)) = (self.category.as_deref(), category)
+            && shown != category
+        {
+            return None;
+        }
+        let mut key = self.clone();
+        if let Some(category) = category {
+            key.category = Some(category.into());
+        }
+        Some(key)
+    }
+
+    /// First pages needed to publish a filter. A search must check every
+    /// category, since only its answers tell which ones match. Other filters
+    /// read enough cards for the first view. Room is in half-card heights:
+    /// a heading takes one, a card two. An empty answer uses only its heading.
+    pub fn first_pages<'a>(
+        &self,
+        store: &PageStore,
+        categories: impl IntoIterator<Item = (&'a str, u64, bool)>,
+        mut room: usize,
+    ) -> Vec<Self> {
+        let search = !self.text.is_empty();
+        let mut pages = Vec::new();
+        for (category, count, open) in categories {
+            if !search && room == 0 {
+                break;
+            }
+            if !search && !open {
+                room = room.saturating_sub(1);
+                continue;
+            }
+            let Some(key) = self.for_category(Some(category)) else {
+                continue;
+            };
+            let page = store.page(&key);
+            if let Some(rows) = page.and_then(PageRows::rows) {
+                room = room.saturating_sub(1 + 2 * rows.len());
+            } else if page.is_none_or(|page| page.failure().is_none()) {
+                pages.push(key);
+                let estimate = usize::try_from(count).unwrap_or(usize::MAX);
+                room = room.saturating_sub(estimate.saturating_mul(2).saturating_add(1));
+            }
+        }
+        pages
+    }
 }
 
 fn owns(owner: &Owner, level: &Level, id: &str) -> bool {
@@ -674,16 +723,13 @@ impl MemoryView {
     /// The query of the page this view lists for `category`; none for a
     /// category its own category filter leaves out.
     pub fn page_key(&self, category: Option<&str>) -> Option<PageKey> {
-        if let (Some(shown), Some(category)) = (self.key.category.as_deref(), category)
-            && shown != category
-        {
-            return None;
-        }
-        let mut key = self.key.clone();
-        if let Some(category) = category {
-            key.category = Some(category.into());
-        }
-        Some(key)
+        self.key.for_category(category)
+    }
+
+    /// Whether a list on screen already has real content worth retaining.
+    pub fn has_memories(&self, store: &PageStore) -> bool {
+        self.listed(store)
+            .any(|page| page.rows().is_some_and(|rows| !rows.is_empty()))
     }
 
     /// Whether `key` names one of the pages this view lists.
@@ -1416,6 +1462,40 @@ mod tests {
     fn load(view: &MemoryView, store: &mut PageStore, rows: MemoryPage) {
         let read = view.begin_page(store, None, PageStep::Start).unwrap();
         assert!(store.apply_page(&read, Ok(rows)));
+    }
+
+    #[test]
+    fn a_short_category_extends_the_first_view_but_not_to_every_category() {
+        let query = key();
+        let mut pages = PageStore::default();
+        let categories = [("first", 8, true), ("second", 10, true), ("third", 2, true)];
+        let first = query.for_category(Some("first")).unwrap();
+        let second = query.for_category(Some("second")).unwrap();
+        assert_eq!(
+            query.first_pages(&pages, categories, 12),
+            std::slice::from_ref(&first)
+        );
+
+        let empty = MemoryPage {
+            memories: Vec::new(),
+            next: None,
+            ..reply()
+        };
+        load(&MemoryView::new(first), &mut pages, empty);
+        assert_eq!(query.first_pages(&pages, categories, 12), [second]);
+
+        let search = PageKey {
+            text: "exact words".into(),
+            ..query
+        };
+        let found = search.first_pages(&pages, categories, 1);
+        assert_eq!(
+            found
+                .iter()
+                .filter_map(|key| key.category.as_deref())
+                .collect::<Vec<_>>(),
+            ["first", "second", "third"]
+        );
     }
 
     #[test]

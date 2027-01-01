@@ -138,13 +138,11 @@ fn memories_alone_go_the_whole_way_by_mouse() {
     );
     press(&mut rt, NEXT);
     assert_eq!(about(&rt), "The memories of 2 projects picked");
-    assert_eq!(drawn(&rt, "Its memories and notes"), 2);
-    assert_eq!(
-        drawn(
-            &rt,
-            "What its agents remembered there, and its indexed commits."
-        ),
-        2
+    assert_eq!(drawn(&rt, "Memories and notes"), 2);
+    assert!(
+        label_of(&rt, &chat_key(0))
+            .unwrap()
+            .contains("What its agents remembered there, and its indexed commits.")
     );
     assert!(
         rect_of(&rt, "import049-remembered").is_none(),
@@ -235,7 +233,7 @@ fn memories_alone_go_the_whole_way_by_keyboard() {
     assert_eq!(
         focused(&rt),
         Some(chat_key(1)),
-        "past chats that can't come"
+        "the first chat can still be read when it can’t be picked"
     );
 
     enter(&mut rt, NEXT);
@@ -294,12 +292,12 @@ fn a_stopped_project_says_so_and_offers_nothing_that_cant_help() {
 #[test]
 fn a_picked_chat_brings_the_memories_along() {
     let (mut rt, _) = window(Stage::Chats, None, Watch::Unknown);
-    assert_eq!(drawn(&rt, "Its memories and notes"), 0, "not offered");
+    assert_eq!(drawn(&rt, "Memories and notes"), 0, "not offered");
     let before = about(&rt);
     rt.update(|s, _| s.data.import049.memories_alone = true);
     settle(&mut rt, 4);
     assert_eq!(about(&rt), before);
-    assert_eq!(drawn(&rt, "Come with its chats"), 2);
+    assert_eq!(drawn(&rt, "Memories and notes"), 2);
     press(&mut rt, &chat_key(0));
     rt.update(|_, tx| crate::ui::focus(tx, chat_key(0)));
     settle(&mut rt, 3);
@@ -307,7 +305,7 @@ fn a_picked_chat_brings_the_memories_along() {
     assert_eq!(about(&rt), before);
     assert_eq!(
         label_of(&rt, &chat_key(0)).as_deref(),
-        Some("Its memories and notes, billing-api, picked. Come with its chats")
+        Some("Memories and notes, billing-api, picked. Come with its chats")
     );
     // Its chats go one by one; the keyboard stays where it is.
     for at in [1, 2, 3] {

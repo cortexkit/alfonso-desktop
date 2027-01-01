@@ -101,7 +101,7 @@ impl Sessions {
             return;
         }
         owner.withdraw_watch();
-        self.writes.withdraw(key);
+        self.writes.withdraw(key, tick(&mut self.serial));
         self.personas.connect(key, generation);
         owner.link = Some(Link {
             generation,
@@ -119,7 +119,7 @@ impl Sessions {
         {
             link.usable = false;
             owner.withdraw_watch();
-            self.writes.withdraw(key);
+            self.writes.withdraw(key, tick(&mut self.serial));
             self.personas.link_lost(key, generation);
         }
     }
@@ -168,6 +168,7 @@ impl Sessions {
         owner.release_unused_watch();
         // A row to be read once more may have waited for this scope's page.
         self.settle_models(&key);
+        self.settle_renames(&key);
     }
 
     /// The status of a held scope, even when its projection has no rows.
@@ -360,6 +361,19 @@ impl Sessions {
                 .observe(row, Source::ModelReceipt, now, now)
                 .is_ok()
         })
+    }
+
+    pub(super) fn observe_rename(&mut self, owner: &OwnerKey, row: Row) -> bool {
+        let now = self.issue();
+        self.owners
+            .get_mut(owner)
+            .is_some_and(|owner| owner.rows.rename(row, now))
+    }
+
+    pub(super) fn row_listed_since(&self, key: &RowKey, after: u64) -> bool {
+        self.owners
+            .get(&key.owner)
+            .is_some_and(|owner| owner.rows.listed_since(&key.id, after))
     }
 
     /// Whether the row at `key` shows what was asked for after `issued`.

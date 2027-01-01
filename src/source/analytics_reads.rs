@@ -126,7 +126,33 @@ impl Live {
         let clock = Instant::now();
         let at = analytics::now();
         let epoch = consumer.current_epoch();
-        let (reads, wait) = shown.poll_on(&mut data.analytics, at, &spend::zone(), clock, epoch);
+        let zone = spend::zone();
+        let (mut reads, wait) = shown.poll_on(&mut data.analytics, at, &zone, clock, epoch);
+        let reading = data.analytics.waiting() == analytics::Waiting::Reading;
+        Shown::apply(&mut data.analytics, |held| {
+            if let Some(date) = shown.score_date {
+                held.advance_display(date, clock)
+            } else {
+                held.advance_display(at, clock)
+            }
+        });
+        let held = Shown::peek(&data.analytics);
+        if reading && held.waiting() == analytics::Waiting::Ready {
+            let today = at.date_naive();
+            tx.announce(
+                format!("Showing {}", held.span.button_words(today)),
+                rune::LiveRegion::Polite,
+            );
+        }
+        let display_wake = held.display_wake(clock);
+        let (prefetch, prefetch_wake) =
+            Shown::quiet(&mut data.analytics).read_neighbour(at, &zone, clock, epoch);
+        reads.reports.extend(prefetch);
+        let wait = wait
+            .into_iter()
+            .chain(display_wake)
+            .chain(prefetch_wake)
+            .min();
         for ask in reads.reports {
             let (out, consumer) = (self.out.clone(), consumer.clone());
             self.runtime.spawn(async move {
@@ -175,7 +201,11 @@ impl Live {
             let (out, consumer) = (self.out.clone(), consumer.clone());
             self.runtime.spawn(async move {
                 let result = ledger::multiplier::read_table(&consumer, plan_request(ask)).await;
-                out.change(move |data| data.analytics.apply_plan_response(ask, result));
+                out.change(move |data| {
+                    if consumer.current_epoch() == epoch {
+                        data.analytics.apply_plan_response(ask, result);
+                    }
+                });
             });
         }
         if let Some(ask) = reads.scores {
@@ -183,7 +213,9 @@ impl Live {
             self.runtime.spawn(async move {
                 let result = score_report::read(&consumer, ask.request).await;
                 out.change(move |data| {
-                    Shown::apply(&mut data.analytics, |held| held.scores.apply(ask, result));
+                    if consumer.current_epoch() == epoch {
+                        Shown::apply(&mut data.analytics, |held| held.scores.apply(ask, result));
+                    }
                 });
             });
         }

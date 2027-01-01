@@ -588,7 +588,9 @@ fn of_another(drawn: &mut Row, here: &Here<'_>, there: &[There<'_>], row: &Liste
     drawn.scope = about::covers_there(std::mem::take(&mut drawn.scope), one.name);
     if one.reach == Reach::ReadOnly {
         drawn.revoke = None;
+        drawn.revoke_label = None;
     }
+    drawn.revoke_label = drawn.revoke_label.map(|_| "Revoke…");
     if let Some(control) = &mut drawn.revoke {
         // Its press asks first, naming the computer.
         control.label = "Revoke\u{2026}";

@@ -196,6 +196,12 @@ pub(super) fn page(s: &InWindow, pane: u64) -> El {
             ))),
         Standing::Off => column.child(about(rules::OFF_ABOUT, p)).child(switch(s)),
         Standing::On => {
+            let info = crate::ui::more_info::Info {
+                id: format!("settings-protection-{pane}-about"),
+                label: "About Settings protection",
+                paragraphs: vec![rules::ON_DETAILS.into()],
+            };
+            let summary = about(rules::ON_ABOUT, p).key(info.line_key());
             let rows = state(s).waiting(
                 &s.data.settings_waiting.waiting,
                 &s.data.settings,
@@ -204,7 +210,7 @@ pub(super) fn page(s: &InWindow, pane: u64) -> El {
             let parts = state(s).waiting_parts(&s.data.settings_waiting.waiting);
             let n = rows.len();
             column
-                .child(about(rules::ON_ABOUT, p))
+                .child(info.summary(s, row().min_w(0.).child(summary), 18.))
                 .children((n > 0 || !parts.is_empty()).then(|| {
                     col()
                         .key("settings-approval-waiting-for-you")

@@ -14,7 +14,7 @@ use crate::dialog::{BODY_TAB, FOOT_HEIGHT, Foot, Frame, Ground, Head, Hint, fram
 use crate::icons;
 use crate::panes::LINE_HEIGHT;
 use crate::state::{App, InWindow};
-use crate::ui::scale::{S2, S4, S6, S8, S10, S12};
+use crate::ui::scale::{S4, S6, S8, S10, S12};
 use crate::ui::tables::id_of;
 use crate::ui::{MEDIUM, REGULAR, SEMIBOLD, accent, avatar, icon, pressable};
 
@@ -274,7 +274,7 @@ fn message(s: &InWindow, opened: &Opened, index: usize, bubble_width: f32) -> El
         .min_w(0.)
         .gap(S4)
         .px(S10)
-        .py(7.)
+        .py(S8)
         .radius(13.)
         // The message the keyboard picked shows by a darker ground, not an
         // outline.
@@ -300,7 +300,7 @@ fn message(s: &InWindow, opened: &Opened, index: usize, bubble_width: f32) -> El
         .w_full()
         .min_w(0.)
         .shrink()
-        .gap(S2)
+        .gap(S4)
         .children(wake.map(|woke| {
             row()
                 .min_w(0.)

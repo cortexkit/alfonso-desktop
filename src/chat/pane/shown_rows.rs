@@ -104,6 +104,7 @@ impl PaneChat {
         }
         self.view = Steps::new(self.settings.clone(), sentences::Language::English);
         self.list = List::default();
+        self.standing.clear();
         self.sendable.clear();
         self.stops_before = None;
         self.ring = Ring::default();
@@ -128,6 +129,7 @@ impl PaneChat {
             self.view = view;
             self.works = self.live;
             self.list.show(&self.view);
+            self.standing.clear();
             self.sendable = self
                 .list
                 .rows()
@@ -150,6 +152,9 @@ impl PaneChat {
                 self.arrivals += 1;
                 self.change(ViewChange::Working(self.live), parts);
             }
+        }
+        if !self.works {
+            self.standing.turn_ended();
         }
         self.settled = true;
         // The ring's stop is looked for only now, with all changes made.
@@ -186,8 +191,15 @@ impl PaneChat {
                 }
             }
         }
-        self.list.apply(changes);
+        let at_end = self.stands.at_end && !self.goes_on_below();
+        self.standing
+            .apply(&mut self.list, changes, &self.seen, at_end);
         self.ring.take_stops();
+    }
+
+    pub(super) fn close_unseen_standing(&mut self) -> bool {
+        (!self.stands.at_end || self.goes_on_below())
+            && self.standing.out_of_sight(&self.list, &self.seen)
     }
 
     fn note_sendable(&mut self, row: &Row) {

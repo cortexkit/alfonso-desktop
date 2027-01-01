@@ -84,7 +84,7 @@ fn projected_pool_reset() {
         "one_account_no_time",
         "no_snapshot",
     ] {
-        let recording = read(&format!("chat-list-pool-reset-v1/{name}"));
+        let recording = read(&format!("chat-list-pool-reset-v2/{name}"));
         for state in ["waiting", "ended"] {
             let expected = match (name, state) {
                 ("first_known_reset", _) => Some(1_900_000_300_000),

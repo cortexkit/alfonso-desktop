@@ -526,3 +526,60 @@ fn the_room_pick_can_move_from_a_folded_or_removed_room() {
         Some("c")
     );
 }
+
+#[test]
+fn rooms_search_requires_each_word_without_reordering_sections_or_cards() {
+    let titled = |id, title: &str, state, time, mode: &str| {
+        let mut row = room(id, state, Some(time), 1);
+        row.title = title.into();
+        row.mode = mode.into();
+        row
+    };
+    let store = rooms(vec![
+        titled("old", "#Café Plan", "active", 1, "channel"),
+        titled("new", "#Planning Décafé", "active", 2, "channel"),
+        titled("skip", "Café", "active", 3, "channel"),
+        titled("meet", "Plan Café", "convened", 5, "meeting"),
+        titled("over", "Café Plan", "adjourned", 6, "meeting"),
+    ]);
+    let query = "  #PLAN Cafe\u{301}  ";
+    let view = |query| {
+        list_matching(
+            &store,
+            &SeenRooms::default(),
+            Some("old"),
+            (false, query),
+            [420., 500.],
+            0,
+            Zone::Local,
+        )
+    };
+    let List::Cards { sections, .. } = view(query) else {
+        panic!("the rooms match both words");
+    };
+    let captions: Vec<_> = sections
+        .iter()
+        .map(|section| section.caption.as_str())
+        .collect();
+    assert_eq!(captions, ["Channels · 2", "Meetings · 1", "Ended · 1"]);
+    assert_eq!(sections[0].cards[0].id, "new");
+    assert_eq!(sections[0].cards[1].id, "old");
+    assert!(sections[0].cards[1].selected);
+    assert_eq!(sections[2].cards[0].id, "over");
+    assert!(sections[2].toggle.is_none());
+    let List::Cards { sections, .. } = view("") else {
+        panic!("clearing restores the room list");
+    };
+    assert!(sections[2].cards.is_empty());
+    assert!(!sections[2].toggle.as_ref().unwrap().expanded);
+    assert!(
+        matches!(view("Plan Stage"), List::NoMatch(line) if line == "No rooms match “Plan Stage”.")
+    );
+
+    let step = |at, by| step_match(&store, false, query, at, by).map(|row| row.id.as_str());
+    assert_eq!(step(None, 1), Some("new"));
+    assert_eq!(step(Some("new"), 1), Some("old"));
+    assert_eq!(step(Some("old"), 1), Some("meet"));
+    assert_eq!(step(Some("meet"), 1), Some("over"));
+    assert_eq!(step(Some("over"), -1), Some("meet"));
+}

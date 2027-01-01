@@ -22,7 +22,11 @@ pub(super) struct Form {
     pub(super) in_flight: bool,
     read_back: Option<ReadBack>,
     receipt_pending: bool,
+    feedback: crate::ui::action::Waiting,
+    previous_note: Option<Cow<'static, str>>,
 }
+
+const SAVE_WAKE: rune::WakeKey = rune::WakeKey::new(0x5345_4352_4554_4544);
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct Sent {
@@ -76,6 +80,8 @@ impl Form {
             in_flight: false,
             read_back: None,
             receipt_pending: false,
+            feedback: Default::default(),
+            previous_note: None,
         }
     }
 
@@ -213,6 +219,7 @@ fn save(s: &mut App, drawn: Option<&Review>, opening: u64, tx: &mut Tx) {
     if !s.allows(view::SAVE, &operation, tx) {
         return;
     }
+    let now = crate::gate::now(s);
     let Some(form) = &mut s.panes.sign_ins.secrets.edit else {
         return;
     };
@@ -239,13 +246,39 @@ fn save(s: &mut App, drawn: Option<&Review>, opening: u64, tx: &mut Tx) {
         generation: review.generation,
     });
     form.in_flight = true;
-    form.note = None;
+    form.previous_note = form.note.take();
+    form.feedback = crate::ui::action::Waiting::start(now);
+    form.feedback.wake(now, SAVE_WAKE, tx);
     driver::send(
         s,
         driver::Call::Put(request),
         driver::Purpose::Edit { opening, window },
         tx,
     );
+}
+
+pub(super) fn poll_feedback(s: &mut App, shown: bool, tx: &mut Tx) -> bool {
+    use crate::ui::action::Waiting;
+    let Some(form) = s.panes.sign_ins.secrets.edit.as_ref() else {
+        tx.cancel_wake(SAVE_WAKE);
+        return false;
+    };
+    let now = crate::gate::now(s);
+    let next = if shown && (form.in_flight || form.read_back.is_some()) {
+        form.feedback.advance(now)
+    } else {
+        Waiting::Ready
+    };
+    next.wake(now, SAVE_WAKE, tx);
+    if next == form.feedback {
+        return false;
+    }
+    let form = s.panes.sign_ins.secrets.edit.as_mut().unwrap();
+    form.feedback = next;
+    if !next.busy() {
+        form.previous_note = None;
+    }
+    true
 }
 
 fn editor_is_current(page: &Page, window: WindowId, opening: u64) -> bool {

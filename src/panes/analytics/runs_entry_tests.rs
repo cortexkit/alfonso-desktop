@@ -353,8 +353,8 @@ fn show_runs_for_a_runner_keeps_unmanaged_usage_out_and_says_totals_can_differ()
     });
     let (note, table) = note.expect("the note shows with the table");
     assert!(
-        note[1] + note[3] <= table[1] + 0.5,
-        "the note stands above the table"
+        table[1] + table[3] <= note[1] + 0.5,
+        "the note stands below the table"
     );
 
     // A filter the person applies ends the comparison.

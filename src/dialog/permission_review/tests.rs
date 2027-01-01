@@ -10,7 +10,7 @@ use alfonso_core::model::Source;
 use alfonso_core::one_holder::Activation;
 use alfonso_core::panes::permissions::{
     CLOSE as CLOSE_WORDS, INVALIDATED, NOT_CONFIRMED, ON_ALL_COMPUTERS, ON_THIS_COMPUTER,
-    REVOKE_EVERYWHERE, SENDING, TITLE, WARNING, shared_revoke_operation,
+    REVOKE_EVERYWHERE, TITLE, WARNING, shared_revoke_operation,
 };
 use alfonso_core::wire::Op;
 use alfonso_core::wire::permissions::{Identity, inventory};
@@ -229,7 +229,7 @@ fn permissions_review_offers_all_only_with_the_catalog_and_row() {
     }
 }
 
-/// A screen reader unfolds a shared row, opens its review, chooses a scope
+/// A screen reader opens a shared row's review, chooses a scope
 /// and presses the red button: none of it asks the computer check but the
 /// red button, which asks one, for the scope chosen, and sends nothing
 /// until it is confirmed. A button drawn before the scope changed is gone.
@@ -243,19 +243,6 @@ fn a_screen_reader_can_choose_here_and_revoke_only_here() {
     ] {
         let mut rt = pane(&applied());
         let identity = first_identity(&rt);
-        // The row's disclosure unfolds its computers and asks nothing.
-        let disclosure = element(&rt, |e| {
-            e.role == "button"
-                && e.label.as_deref().is_some_and(|label| {
-                    label.starts_with("1 of 2 computers confirmed, ")
-                        && label.ends_with(", collapsed")
-                })
-        })
-        .and_then(|e| e.key)
-        .expect("the row's disclosure");
-        assert!(rt.accessibility_action(&disclosure, Action::Click, None));
-        settle(&mut rt, 2);
-        assert_eq!(summaries(&mut rt), [], "the disclosure asked");
         let row = revoke_control(&rt).unwrap().key.unwrap();
         assert!(rt.accessibility_action(&row, Action::Click, None));
         settle(&mut rt, 2);
@@ -494,11 +481,8 @@ fn only_the_red_press_sends_one_removal_of_every_computer() {
     assert_eq!(take_attempted(), [operation]);
     assert_eq!(requests(&rt), [revoke_request(&identity, "all_computers")]);
     assert!(shown(&rt, None).is_none(), "the review closed on its send");
-    assert!(top_of(&rt, SENDING).is_some());
-    assert!(
-        revoke_control(&rt).is_none(),
-        "nothing more while it is sent"
-    );
+    let waits = |rt: &Runtime<App>| revoke_control(rt).is_some_and(|control| control.disabled);
+    assert!(waits(&rt), "nothing more while it is sent");
 
     land(&mut rt, reply("pending"));
     settle(&mut rt, 3);
@@ -508,7 +492,7 @@ fn only_the_red_press_sends_one_removal_of_every_computer() {
         "one whole read follows the reply, and no second send"
     );
     assert!(
-        revoke_control(&rt).is_none(),
+        revoke_control(&rt).is_none_or(|control| control.disabled),
         "the read owed lifts it, not the reply"
     );
 }

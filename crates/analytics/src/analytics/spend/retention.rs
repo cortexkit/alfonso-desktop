@@ -12,7 +12,15 @@ const MAX_HIDDEN_READS: usize = 2;
 impl Reports {
     pub(in crate::analytics) fn hide(&mut self) {
         self.visible_tab = None;
+        self.pinned.clear();
         self.select(&[]);
+    }
+
+    pub(in crate::analytics) fn pin(&mut self, keys: &[ReportKey]) {
+        if self.pinned != keys {
+            self.pinned = keys.to_vec();
+            self.trim();
+        }
     }
 
     pub(in crate::analytics) fn show(&mut self, tab: Tab, wanted: &[ReportKey]) {
@@ -73,7 +81,7 @@ impl Reports {
             if let Some(answer) = &entry.answer {
                 answers += 1;
                 bytes = bytes.saturating_add(answer.bytes);
-                if !wanted {
+                if !wanted && !self.pinned.contains(key) {
                     hidden_answers.push(entry);
                     continue;
                 }
@@ -101,6 +109,7 @@ impl Reports {
         self.by.retain(|key, entry| {
             entry.calendar.is_none()
                 || self.wanted.contains(key)
+                || self.pinned.contains(key)
                 || entry.answer.is_some()
                 || entry.pending.ticket().is_some()
         });

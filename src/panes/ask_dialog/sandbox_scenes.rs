@@ -206,7 +206,7 @@ fn show(s: &mut App, picture: Picture) {
     if let Some(Dialog::Ask(opened)) = &mut *s.windows.scene_mut().dialog {
         match picture {
             Picture::Refused => opened.exchange.failure = Some(sandbox::DID_NOT_CONFIRM.into()),
-            Picture::NotHere => opened.sandbox_may_answer = false,
+            Picture::NotHere => opened.sandbox_may_allow = false,
             Picture::AlwaysTicked => opened.sandbox_worktrees = true,
             Picture::AlwaysChecking => {
                 // The third answer is the card's second row.

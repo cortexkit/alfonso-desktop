@@ -88,6 +88,11 @@ pub(crate) struct MagicView {
     pub destination: Destination,
     pub tab: Tab,
     pub memories: MemoryView,
+    /// A filter has been chosen but the list still shows the previous one.
+    pub(crate) memory_filter: Option<MemoryFilter>,
+    /// Counts for categories outside the first view when the list changed.
+    /// Their row space stays put as those categories are read on scroll.
+    pub(crate) memory_rooms: BTreeMap<String, u64>,
     pub search: TextEdit,
     pub project_search: TextEdit,
     /// The highlighted option's key, not its position: reading the counts
@@ -123,9 +128,17 @@ pub(crate) struct MagicView {
     pub observation_sight: Range<usize>,
     pub left_sight: Range<usize>,
     pub memory_sight: Range<usize>,
+    /// How many half-card heights the scrolling viewport can show.
+    pub memory_viewport: usize,
     pub row_focus: Option<u64>,
     pub range_from: Option<u64>,
     pub scene_focus: bool,
+}
+
+pub(crate) struct MemoryFilter {
+    pub key: PageKey,
+    pub since: Option<f64>,
+    pub faded: bool,
 }
 
 impl Default for MagicView {
@@ -134,6 +147,8 @@ impl Default for MagicView {
             destination: Destination::You,
             tab: Tab::Memories,
             memories: MemoryView::new(PageKey::new(Destination::You.owner())),
+            memory_filter: None,
+            memory_rooms: BTreeMap::new(),
             search: Default::default(),
             project_search: Default::default(),
             project_cursor: None,
@@ -154,6 +169,7 @@ impl Default for MagicView {
             observation_sight: 0..3,
             left_sight: 0..0,
             memory_sight: 0..12,
+            memory_viewport: 24,
             row_focus: None,
             range_from: None,
             scene_focus: false,
@@ -181,6 +197,8 @@ impl MagicView {
             return;
         }
         self.memories.show(PageKey::new(destination.owner()), pages);
+        self.memory_filter = None;
+        self.memory_rooms.clear();
         self.destination = destination;
         self.tab = Tab::Memories;
         self.tabs = ProjectTabs::default();
@@ -242,10 +260,39 @@ impl MagicView {
             category,
             text: self.search.text.clone(),
         };
-        if self.memories.key() != &key {
-            self.memories.show(key, pages);
-            self.reset_list();
+        if self.chosen_memories() == &key {
+            return;
         }
+        if self.memories.key() == &key {
+            self.memory_filter = None;
+        } else if self.memories.has_memories(pages) {
+            self.memory_filter = Some(MemoryFilter {
+                key,
+                since: None,
+                faded: self.memory_faded(),
+            });
+        } else {
+            self.memory_rooms.clear();
+            self.publish_memories(key, pages);
+        }
+    }
+
+    pub fn chosen_memories(&self) -> &PageKey {
+        self.memory_filter
+            .as_ref()
+            .map_or_else(|| self.memories.key(), |filter| &filter.key)
+    }
+
+    pub fn memory_faded(&self) -> bool {
+        self.memory_filter
+            .as_ref()
+            .is_some_and(|filter| filter.faded)
+    }
+
+    pub fn publish_memories(&mut self, key: PageKey, pages: &mut PageStore) {
+        self.memory_filter = None;
+        self.memories.show(key, pages);
+        self.reset_list();
     }
 
     fn reset_list(&mut self) {

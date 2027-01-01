@@ -14,9 +14,6 @@ use super::super::Out;
 use super::{Call, held_here, refresh, reply};
 use crate::state::App;
 
-// The mail services are not public yet.
-const OFFER_MAIL: bool = false;
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Offer {
     Missing,
@@ -35,6 +32,12 @@ struct ProviderOffer {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Offers {
+    /// Whether a Fonso would hear of the mail: Automations looks for it, and
+    /// Agent Coordination tells the Fonso.
+    delivery: bool,
+    /// Whether Gmail gives its addresses to Fonsos. A version that lists the
+    /// operations can still answer that this comes later.
+    gmail_gives: bool,
     registry_read: Offer,
     registry_watch: Offer,
     prepare: Offer,
@@ -69,7 +72,16 @@ impl Offers {
             watch: operation(wire::Operation::Watch.op(provider)),
             gap: operation(wire::Operation::GapSeen.op(provider)),
         };
+        let provides = |module: &str, capability: &str| {
+            (catalog.modules.iter())
+                .filter(|row| row.module_id == module)
+                .filter_map(|row| row.capabilities.as_ref())
+                .any(|has| has.provides.iter().any(|one| one == capability))
+        };
         Self {
+            delivery: provides("basal", "mail-delivery/v1")
+                && provides("prefrontal", "mail-notices/v1"),
+            gmail_gives: provides(Op::GmailSourceAddresses.module(), "gmail-addresses/v1"),
             registry_read: operation(Op::MailAssignmentsRead),
             registry_watch: operation(Op::MailAssignmentsWatch),
             prepare: operation(Op::MailPrepare),
@@ -80,12 +92,13 @@ impl Offers {
         }
     }
 
-    fn offered(self, enabled: bool) -> bool {
+    fn offered(self) -> bool {
         let supported = |offer| matches!(offer, Offer::Ready | Offer::Stopped);
-        enabled
+        self.delivery
             && supported(self.registry_read)
             && supported(self.prepare)
-            && (supported(self.gmail.addresses) || supported(self.apple.addresses))
+            && (self.gmail_gives && supported(self.gmail.addresses)
+                || supported(self.apple.addresses))
     }
 
     fn source(self, source: Source) -> ProviderOffer {
@@ -123,10 +136,10 @@ impl Drop for Transport {
 }
 
 pub(in crate::source) fn catalog(data: &mut crate::source::Data, epoch: u64, list: &CatalogList) {
-    if OFFER_MAIL && data.sign_ins_transport_epoch == Some(epoch) {
+    if data.sign_ins_transport_epoch == Some(epoch) {
         let offers = Offers::from_catalog(list);
         data.mail.transport.offers = Some((epoch, offers));
-        data.mail.offer(offers.offered(OFFER_MAIL));
+        data.mail.offer(offers.offered());
     }
 }
 
@@ -138,17 +151,18 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
     {
         return false;
     }
+    let result_changed = super::result::poll(s, tx);
     let Some(live) = s.live.as_ref() else {
-        return false;
+        return result_changed;
     };
     let Some(consumer) = live.consumer.get().cloned() else {
-        return false;
+        return result_changed;
     };
     let epoch = consumer.current_epoch();
     let out = live.out.clone();
     let runtime = live.runtime.handle().clone();
     let active = s.data.mail.transport.offers.filter(|(for_epoch, offers)| {
-        s.data.mail.available() && epoch != 0 && *for_epoch == epoch && offers.offered(OFFER_MAIL)
+        s.data.mail.available() && epoch != 0 && *for_epoch == epoch && offers.offered()
     });
     let before = s.data.mail.transport.following;
     if let Some((before_epoch, before_offers)) = before
@@ -182,6 +196,10 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
         let mut queued = std::mem::take(&mut s.data.mail.queued);
         for call in queued.drain(..) {
             let answer = match call.request {
+                Request::Result { .. } => {
+                    s.data.mail.queued.push(call);
+                    continue;
+                }
                 Request::Prepare(_) => {
                     Some(Answer::Prepared(Box::new(Err(page::Refusal::Changed))))
                 }
@@ -204,7 +222,7 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
         s.data.mail.flight.retain(|_, (call, _)| {
             !matches!(
                 call.request,
-                Request::Overview { .. } | Request::Addresses { .. } | Request::Result { .. }
+                Request::Overview { .. } | Request::Addresses { .. }
             ) || queued.iter().any(|queued| queued.ticket == call.ticket)
         });
     }
@@ -241,7 +259,7 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
     }
     let generation = transport.generation;
     let answers = std::mem::take(&mut transport.answers);
-    let mut changed = false;
+    let mut changed = result_changed;
     for (call, from, answer) in answers {
         if !s.data.mail.flight.contains_key(&call.ticket) {
             continue;
@@ -249,7 +267,10 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
         let local = held_here(s, &call.agent);
         if local
             && (from == generation
-                || matches!(call.request, Request::Commit(_) | Request::Prepare(_)))
+                || matches!(
+                    call.request,
+                    Request::Commit(_) | Request::Prepare(_) | Request::Result { .. }
+                ))
         {
             let answer = match answer {
                 calls::Reply::Prepared(..) if from != generation => {
@@ -269,12 +290,10 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
             // The Fonso moved while this was on its way. Hold the request
             // for a result lookup if it comes back, not a second commit.
             s.data.mail.flight.remove(&call.ticket);
-            s.data.mail.outcome(
-                &call.agent,
-                &commit.request_id,
-                page::Outcome::Unknown,
-                false,
-            );
+            let now = crate::gate::now(s);
+            s.data
+                .mail
+                .outcome(&call.agent, &commit.request_id, page::Outcome::Unknown, now);
         } else {
             s.data.mail.flight.remove(&call.ticket);
             if matches!(call.request, Request::AskAutomation { .. }) {
@@ -344,6 +363,19 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
             }
             continue;
         }
+        if matches!(call.request, Request::Result { .. })
+            && !s
+                .data
+                .mail
+                .flight
+                .get(&call.ticket)
+                .and_then(|(_, window)| *window)
+                .and_then(|window| super::result::shown(s, window))
+                .is_some_and(|agent| agent == call.agent)
+        {
+            s.data.mail.flight.remove(&call.ticket);
+            continue;
+        }
         if matches!(call.request, Request::AskAutomation { .. })
             && !automation_shown(s, &call, &machine)
         {
@@ -408,10 +440,10 @@ fn automation_shown(s: &App, call: &Call, machine: &str) -> bool {
 #[test]
 fn the_mail_page_is_offered_on_a_computer_whose_services_have_it() {
     // What the list held on the computer of the first joint trial, cut to the
-    // operations about mail.
-    let catalog = serde_json::from_str(include_str!("live_catalog.json")).unwrap();
+    // operations about mail, with the two parts that say they deliver it.
+    let mut catalog: CatalogList = serde_json::from_str(include_str!("live_catalog.json")).unwrap();
     let offers = Offers::from_catalog(&catalog);
-    assert!(offers.offered(true));
+    assert!(offers.offered());
     assert!(matches!(offers.registry_read, Offer::Ready));
     assert!(matches!(offers.registry_watch, Offer::Ready));
     assert!(matches!(offers.prepare, Offer::Ready));
@@ -422,6 +454,20 @@ fn the_mail_page_is_offered_on_a_computer_whose_services_have_it() {
     assert!(matches!(offers.gmail.watch, Offer::Ready));
     assert!(matches!(offers.gmail.gap, Offer::Ready));
     assert!(matches!(offers.apple.addresses, Offer::Missing));
+    // A Fonso would never hear of the mail while one of the two is older. And
+    // with an older Gmail alone, the page would have no address to give.
+    for part in ["basal", "prefrontal", "plexus"] {
+        let row = |catalog: &CatalogList| {
+            (catalog.modules.iter())
+                .position(|row| row.module_id == part)
+                .unwrap()
+        };
+        let at = row(&catalog);
+        let says = catalog.modules[at].capabilities.take();
+        assert!(!Offers::from_catalog(&catalog).offered(), "{part}");
+        catalog.modules[at].capabilities = says;
+        assert!(Offers::from_catalog(&catalog).offered());
+    }
 }
 
 #[cfg(test)]
@@ -441,7 +487,11 @@ fn mail_catalog_needs_both_registry_operations_and_a_source() {
         serde_json::from_value::<CatalogList>(
             json!({"op":"catalog.list", "generation":1, "modules":[
                 {"module_id":"entorhinal", "state":"running", "roles":roles(registry), "control_ops":[], "ready":true},
-                {"module_id":"cerebellum", "state":if ready { "running" } else { "restarting" }, "roles":roles(source), "control_ops":[], "ready":ready}
+                {"module_id":"cerebellum", "state":if ready { "running" } else { "restarting" }, "roles":roles(source), "control_ops":[], "ready":ready},
+                {"module_id":"basal", "state":"running", "roles":[], "control_ops":[], "ready":true,
+                 "capabilities":{"provides":["mail-delivery/v1"], "requires":[], "must_never_reach":[]}},
+                {"module_id":"prefrontal", "state":"running", "roles":[], "control_ops":[], "ready":true,
+                 "capabilities":{"provides":["mail-notices/v1"], "requires":[], "must_never_reach":[]}}
             ]}),
         )
         .unwrap()
@@ -457,23 +507,22 @@ fn mail_catalog_needs_both_registry_operations_and_a_source() {
         "mail.source_state_watch",
     ];
     let ready = Offers::from_catalog(&catalog(registry.clone(), source.clone(), true));
-    assert!(ready.offered(true));
-    assert!(!ready.offered(false));
+    assert!(ready.offered());
     assert_eq!(watches::Watch::for_offers(ready).count(), 2);
     let restarting = Offers::from_catalog(&catalog(registry.clone(), source, false));
-    assert!(restarting.offered(true));
+    assert!(restarting.offered());
     assert_eq!(watches::Watch::for_offers(restarting).count(), 1);
     assert!(matches!(restarting.apple.state, Offer::Stopped));
     assert!(matches!(restarting.gmail.state, Offer::Missing));
     let old = Offers::from_catalog(&catalog(registry, vec![], true));
     assert!(matches!(old.apple.state, Offer::Old));
-    assert!(!old.offered(true));
+    assert!(!old.offered());
     assert!(
         !Offers::from_catalog(&catalog(
             vec!["mail.assignments_read"],
             vec!["mail.source_addresses"],
             true
         ))
-        .offered(true)
+        .offered()
     );
 }

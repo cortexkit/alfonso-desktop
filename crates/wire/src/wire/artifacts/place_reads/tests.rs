@@ -382,19 +382,25 @@ fn show_more_waits_for_the_first_page_and_is_forgotten_where_the_list_ends() {
     let mut computer = Computer::default();
     computer.show(&projects(&["a"]));
     let first = computer.poll().remove(0);
+    assert!(!computer.lists.place_more_pending(&project("a")));
     computer
         .lists
         .place_more(&[project("a"), project("out of sight")]);
     assert!(computer.poll().is_empty());
+    assert!(computer.lists.place_more_pending(&project("a")));
+    assert!(!computer.lists.place_more_pending(&project("out of sight")));
     assert!(computer.answer(&first, Some("a-2")));
     let next = computer.poll();
     assert_eq!(
         keys_of(&next),
         [(project("a"), Fetch::Next(Some("a-2".into()), None))]
     );
+    assert!(computer.lists.place_more_pending(&project("a")));
     assert!(computer.answer(&next[0], None));
+    assert!(!computer.lists.place_more_pending(&project("a")));
     computer.lists.place_more(&[project("a")]);
     assert!(computer.poll().is_empty(), "the list has ended");
+    assert!(!computer.lists.place_more_pending(&project("a")));
     computer.show(&projects(&["a", "out of sight"]));
     let starts = computer.poll();
     assert_eq!(

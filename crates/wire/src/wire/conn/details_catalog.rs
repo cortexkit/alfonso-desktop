@@ -86,7 +86,8 @@ details_offers! {
         CoreAgentSetPurpose, CoreAgentSetPersona, PluginAccessGrant, PluginAccessRevoke,
         CorePersonaSave, CorePersonaSaveForAgent,
         AbilityAccessGrant, AbilityAccessRevoke, CoreAgentConfigure, CoreAgentHire,
-        CoreSessionOpen, CoreSessionSetPersonas, CoreSessionDelete, CoreWorkerControl;
+        CoreSessionOpen, CoreSessionSetPersonas, CoreSessionDelete, CoreSessionRename,
+        CoreWorkerControl;
     Watch: AgentArchiveWatch, ProjectFolderJobsWatch, CoreAgentConfigurationWatch,
         CoreSessionWatch;
 }
@@ -376,6 +377,15 @@ impl DetailsCatalog {
             (Ok(view), Some(op)) if view.offers(op) => Offer::Shared,
             (Ok(_), Some(_)) => Offer::Absent,
             _ => Offer::Unknown,
+        }
+    }
+
+    /// A capability must come from the module that offers the operation,
+    /// on the same connection as the offer itself.
+    pub fn provides_for(&self, current: &Binding, op: Op, capability: &str) -> bool {
+        match (self.view(current), operation(op)) {
+            (Ok(view), Some(op)) => view.offers(op) && view.provides(op.module, capability),
+            _ => false,
         }
     }
 

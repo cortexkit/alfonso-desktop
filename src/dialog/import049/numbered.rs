@@ -5,10 +5,10 @@
 use std::borrow::Cow;
 
 use alfonso_core::panes::import049::Stage;
-use alfonso_core::panes::import049::chats::{self, Place};
+use alfonso_core::panes::import049::chats::{Place, page, page::Section};
 use rune::Tx;
 
-use super::{BACK, chat_key, go, groups, known, opened, opened_mut, places, programs};
+use super::{BACK, go, groups, known, opened, opened_mut, places, programs};
 use crate::state::{App, WindowId};
 
 /// The rows of the chats' page, in the arrows' order.
@@ -20,15 +20,24 @@ fn rows(s: &App, which: WindowId) -> Option<Vec<Place>> {
 /// that can move it.
 pub(super) fn focused_row(s: &App, which: WindowId, tx: &Tx) -> Option<Place> {
     let sheet = opened(s, which)?;
-    if sheet.stage != Stage::Chats || !s.data.import049.recounted() {
+    if sheet.stage != Stage::Chats {
         return None;
     }
-    let at: usize = tx
-        .focused()?
-        .strip_prefix("import049-chat-")?
-        .parse()
-        .ok()?;
-    rows(s, which)?.get(at).cloned()
+    let focused = tx.focused()?;
+    let held = &s.data.import049;
+    // The scan button's key still identifies it after another window has
+    // received the scan result and removed the disconnected-drive section.
+    if focused == places::section_key(Section::Drive)
+        && (held.recounted() || sheet.numbered != held.projects_version)
+    {
+        return Some(Place::Section(Section::Drive));
+    }
+    if !held.recounted() {
+        return None;
+    }
+    let order = rows(s, which)?;
+    let at = places::focused_at(&order, focused)?;
+    order.get(at).cloned()
 }
 
 /// Goes with rows that moved. `held` is the row that had the keyboard. True
@@ -38,7 +47,7 @@ pub(super) fn follow(s: &mut App, which: WindowId, held: Option<Place>, tx: &mut
         return false;
     };
     let version = s.data.import049.projects_version;
-    if sheet.numbered == version {
+    if sheet.numbered == version && held.is_none() {
         return false;
     }
     let Some(scan) = programs::scan(s, sheet).map(Cow::into_owned) else {
@@ -68,7 +77,7 @@ pub(super) fn follow(s: &mut App, which: WindowId, held: Option<Place>, tx: &mut
         }
         chat => chat,
     });
-    let order = chats::order(&folders);
+    let order = page::order(&folders, &sheet.expanded);
     let sheet = opened_mut(s, which).expect("the sheet whose numbers came");
     sheet.numbered = version;
     sheet.picks.moved(&folders);
@@ -78,8 +87,14 @@ pub(super) fn follow(s: &mut App, which: WindowId, held: Option<Place>, tx: &mut
         return true;
     }
     if let Some(to) = to {
-        let at = order.iter().position(|one| *one == to);
-        crate::ui::focus_when_shown(tx, at.map_or_else(|| BACK.to_owned(), chat_key));
+        let at = order
+            .iter()
+            .position(|one| *one == to)
+            .or_else(|| (to == Place::Section(Section::Drive) && !order.is_empty()).then_some(0));
+        crate::ui::focus_when_shown(
+            tx,
+            at.map_or_else(|| BACK.to_owned(), |at| places::focus_key(&order, at)),
+        );
     }
     true
 }

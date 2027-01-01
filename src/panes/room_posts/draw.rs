@@ -1256,12 +1256,8 @@ pub(super) fn linked_post(s: &App, post: &Post, shown: &str) -> String {
             .and_then(|id| s.agent(id))
             .and_then(|agent| agent.reference_project.as_ref()),
     );
-    if post.who.mine {
-        // The person's post keeps the line breaks they typed.
-        let shown = alfonso_core::own_lines::kept(shown);
-        return rules::linked_text(&shown, project, post.seq);
-    }
-    rules::linked_text(shown, project, post.seq)
+    let shown = alfonso_core::own_lines::kept(shown);
+    rules::linked_text(&shown, project, post.seq)
 }
 
 fn markdown(s: &App, pane: u64, view: &RowsLook, post: &Post, shown: &str, strip: Color) -> El {

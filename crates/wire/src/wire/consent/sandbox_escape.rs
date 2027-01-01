@@ -67,13 +67,10 @@ impl Choice {
     }
 }
 
-/// A pending card can offer answers until Cingulate refuses the route.
-/// Cingulate knows whether the daemon recognized the app; the desktop cannot
-/// infer that from the card or its own build. The third answer is offered
-/// only on a card that Cingulate served with it.
-pub fn offers(card: &Card, choice: Choice, may_answer: bool, now: i64) -> bool {
-    may_answer
-        && card.state == "pending"
+/// A pending card can be declined even if Approvals turned down an answer
+/// that would run the command because the device wasn't verified.
+pub fn offers(card: &Card, choice: Choice, may_allow: bool, now: i64) -> bool {
+    card.state == "pending"
         && card.expires_at.is_some_and(|at| now < at)
         && card
             .sandbox_escape
@@ -81,7 +78,7 @@ pub fn offers(card: &Card, choice: Choice, may_answer: bool, now: i64) -> bool {
             .is_some_and(|details| match choice {
                 Choice::Decline => true,
                 // A command card can't carry a permission to sign.
-                _ if card.lasting.is_some() => false,
+                _ if !may_allow || card.lasting.is_some() => false,
                 Choice::RunOnce => card.inputs.is_empty() && details.faithful(),
                 Choice::Always => {
                     details.always.is_some() && card.inputs.is_empty() && details.faithful()

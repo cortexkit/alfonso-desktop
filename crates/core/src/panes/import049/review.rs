@@ -21,13 +21,13 @@ use super::setup::{
 use super::{Known, continues_in, count};
 
 pub const KNOWLEDGE: &str = "Its memories, notes, primers and indexed commits come along.";
-pub const PROMISE: &str = "Nothing in your old setup is changed. The chats stay where they were and keep working with the 0.49 plugin; here each one continues as a copy, with every message, its summaries and its notes. No model is called during the import.";
+pub const PROMISE: &str = "Nothing in your old setup is changed. The chats stay where they were and keep working with the old plugin; here each one continues as a copy, with every message, its summaries and its notes. No model is called during the import.";
 
 /// On the card of a project that was added before the import stopped.
 pub const ADDED: &str = "Added.";
 
 /// The same promise where no chat comes.
-pub const PROMISE_ALONE: &str = "Nothing in your old setup is changed. The chats, memories and notes stay where they were and keep working with the 0.49 plugin; here the memories and notes are a copy. No model is called during the import.";
+pub const PROMISE_ALONE: &str = "Nothing in your old setup is changed. The chats, memories and notes stay where they were and keep working with the old plugin; here the memories and notes are a copy. No model is called during the import.";
 
 /// One Alfonso's line.
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -546,6 +546,40 @@ fn an_answer_in_the_persons_own_words_leaves_nothing_behind() {
 }
 
 #[test]
+fn waiting_controls_in_place_ask_answers() {
+    use crate::test_support::waiting;
+
+    let send = format!("{OWN_WORDS}-send");
+    let retry = format!("retry-{ANSWER}");
+    for (key, replies) in [(&send, vec![]), (&retry, vec![Err(lost())])] {
+        let (mut rt, wire) = live(AskScene::Plain, replies);
+        write(&mut rt, ANSWER, "Ship it on Friday");
+        if key == &retry {
+            let button = rect_of(&rt, &send).unwrap();
+            click_at(&mut rt, button, 0.);
+            settle(&mut rt, 2);
+            pass(&mut rt, 1.);
+        }
+        rt.update(|_, tx| crate::ui::focus(tx, key.as_str()));
+        settle(&mut rt, 2);
+        let before = sent(&wire).len();
+        let report = waiting::observe(
+            &mut rt,
+            key,
+            |_| wire.borrow().sent.len() == before + 1,
+            |rt| queue_reply(rt, &wire, Ok(None)),
+            |rt| opened(rt).is_none(),
+        );
+        assert!(
+            report.while_waiting().is_empty(),
+            "{key}: {:#?}",
+            report.while_waiting()
+        );
+        assert_eq!(report.focus_problem(), None, "{key}");
+    }
+}
+
+#[test]
 fn the_two_clicks_of_a_double_click_ready_the_option_and_send_nothing() {
     let (mut rt, wire) = live(AskScene::Plain, vec![Ok(None)]);
     let option = rect_of(&rt, "option-1").unwrap();
@@ -995,6 +1029,15 @@ pub(super) fn land_question(
     wire: &Shared,
     result: Result<Option<Vec<ThreadEntry>>, Refused>,
 ) {
+    queue_reply(rt, wire, result);
+    rt.frame(0.);
+}
+
+fn queue_reply(
+    rt: &mut Runtime<App>,
+    wire: &Shared,
+    result: Result<Option<Vec<ThreadEntry>>, Refused>,
+) {
     let (asked, send) = wire.borrow_mut().held.take().unwrap();
     rt.update(move |s, _| {
         s.data.ask_replies.push(AskReply {
@@ -1003,7 +1046,6 @@ pub(super) fn land_question(
             result,
         })
     });
-    rt.frame(0.);
 }
 
 fn take_question(rt: &mut Runtime<App>, wire: &Shared) {

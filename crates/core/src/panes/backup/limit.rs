@@ -14,8 +14,8 @@ pub const CHANGE: &str = "Change the limit\u{2026}";
 pub const LABEL: &str = "Limit";
 /// After the field: the limit is typed in gigabytes.
 pub const UNIT: &str = "GB";
-/// Under the field: engram's rule for raising and lowering.
-pub const SAYS: &str = "A higher limit takes effect at once. For a lower one, this computer asks you to verify it\u{2019}s you.";
+/// Under the field: lowering the limit asks you to verify it’s you on this computer.
+pub const SAYS: &str = "A lower limit asks you to verify it’s you.";
 /// What the field takes, when it holds something else.
 pub const NOT_A_NUMBER: &str = "Type the limit in GB, as a number such as 100.";
 

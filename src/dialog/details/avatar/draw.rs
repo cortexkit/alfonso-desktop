@@ -9,7 +9,8 @@ use crate::{
     state::App,
 };
 
-use super::super::{Opened, Page, draw, opened_mut, rules};
+use super::super::{AboutFace, Opened, Page, draw, opened_mut, rules};
+use super::EditNotes;
 use crate::dialog::Weight;
 use crate::state::InWindow;
 use crate::ui::scale::{S2, S4, S6, S8, S10, S16, TEXT};
@@ -81,23 +82,18 @@ pub(in super::super) fn editor(s: &InWindow, opened: &Opened, edit: &rules::Iden
             keys: &KEYS,
             actions: ACTIONS,
         });
-    let name_note = edit.name.as_ref().and_then(|name| {
-        let error = name.error_with_prompt(&opened.edit.text, s.data.operator_prompt())?;
-        Some(offered_note(s, &error, name.cannot_ask(), false))
-    });
-    let avatar_note = edit.avatar.as_ref().and_then(|picker| {
-        let error = picker.note_with_prompt(s.data.operator_prompt())?;
-        Some(offered_note(
-            s,
-            &error,
-            picker.cannot_ask(),
-            edit.name_saved,
-        ))
-    });
+    let current;
+    let (notes, feedback) = match &opened.about_face {
+        Some(AboutFace::Identity(notes)) if edit.sending() => (notes, opened.about_feedback),
+        _ => {
+            current = notes(s, &opened.edit.text, edit);
+            (&current, crate::ui::action::Waiting::Ready)
+        }
+    };
     let name = edit
         .name
         .as_ref()
-        .map(|_| name_field(s, opened, edit, name_note.as_ref(), drawn.clone()));
+        .map(|_| name_field(s, opened, edit, notes.name.as_ref(), drawn.clone()));
     let types = parts.as_ref().map(|parts| {
         let drawn = drawn.clone();
         shared::types(s, parts, true)
@@ -155,33 +151,60 @@ pub(in super::super) fn editor(s: &InWindow, opened: &Opened, edit: &rules::Iden
                 .center_y()
                 .gap(S8)
                 .child(
-                    avatar_notice(s, edit.name_saved, avatar_note.as_ref())
+                    avatar_notice(s, notes.name_saved, notes.avatar.as_ref())
+                        .opacity(if edit.sending() { 0.55 } else { 1. })
                         .grow(1.)
                         .shrink()
                         .min_w(0.),
                 )
                 .children(
-                    [(name_note, NAME_SETUP), (avatar_note, AVATAR_SETUP)]
+                    [(&notes.name, NAME_SETUP), (&notes.avatar, AVATAR_SETUP)]
                         .into_iter()
                         .find(|(note, _)| note.as_ref().is_some_and(|note| note.button))
-                        .map(|(_, key)| setup_button(s, key)),
+                        .map(|(_, key)| setup_button(s, key, !edit.sending())),
                 )
                 .child(
                     draw::button(s, CANCEL, rules::CANCEL, Weight::Plain, true, super::cancel)
                         .control,
                 )
                 .child(
-                    draw::button(
+                    draw::feedback_action(
                         s,
                         SAVE,
-                        alfonso_core::panes::hire::SAVE,
+                        (
+                            alfonso_core::panes::hire::SAVE,
+                            alfonso_core::panes::persona_config::SAVING,
+                        ),
                         Weight::Primary,
                         drawn.is_some(),
+                        feedback,
                         move |s, tx| save(s, tx, drawn.as_ref()),
                     )
                     .control,
                 ),
         )
+}
+
+pub(super) fn notes(s: &App, draft: &str, edit: &rules::IdentityEdit) -> EditNotes {
+    let prompt = s.data.operator_prompt();
+    let name = edit.name.as_ref().and_then(|name| {
+        let error = name.error_with_prompt(draft, prompt)?;
+        Some(offered_note(s, &error, name.cannot_ask(), false))
+    });
+    let avatar = edit.avatar.as_ref().and_then(|picker| {
+        let error = picker.note_with_prompt(prompt)?;
+        Some(offered_note(
+            s,
+            &error,
+            picker.cannot_ask(),
+            edit.name_saved,
+        ))
+    });
+    EditNotes {
+        name,
+        avatar,
+        name_saved: edit.name_saved,
+    }
 }
 
 fn name_field(
@@ -218,6 +241,7 @@ fn name_field(
                 .h(S8 + S6)
                 .shrink_by(0.)
                 .min_w(0.)
+                .opacity(if edit.sending() { 0.55 } else { 1. })
                 .children(note.map(|note| notice(s, "details-name-notice", &note.words))),
         )
 }
@@ -231,7 +255,7 @@ fn avatar_notice(s: &InWindow, name_saved: bool, note: Option<&OfferedLine>) -> 
         .children(note.map(|note| notice(s, "details-avatar-notice", &note.words)))
 }
 
-fn offered_note(s: &InWindow, error: &str, cannot_ask: bool, name_saved: bool) -> OfferedLine {
+fn offered_note(s: &App, error: &str, cannot_ask: bool, name_saved: bool) -> OfferedLine {
     let mut line = if cannot_ask {
         let first = alfonso_core::wire::projects::presence_words(
             alfonso_core::wire::projects::PRESENCE_UNAVAILABLE,
@@ -257,7 +281,7 @@ fn notice(s: &InWindow, key: &'static str, words: &str) -> El {
     .help(words)
 }
 
-fn setup_button(s: &InWindow, key: &'static str) -> El {
+fn setup_button(s: &InWindow, key: &'static str, enabled: bool) -> El {
     use alfonso_core::{panes::setup::operator_prompt, setup::inputs::Entry};
 
     // Keep the offer by the footer buttons so it can't displace the name
@@ -267,7 +291,7 @@ fn setup_button(s: &InWindow, key: &'static str) -> El {
         key,
         operator_prompt::BUTTON,
         Weight::Plain,
-        true,
+        enabled,
         move |s, tx| {
             crate::dialog::setup::start(s, Entry::OperatorPrompt, key, tx);
         },

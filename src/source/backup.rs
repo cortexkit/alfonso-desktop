@@ -40,7 +40,7 @@ use alfonso_core::wire::backup::{
 use alfonso_core::wire::{REOPEN_AFTER, ask_again::AskAgain, conn::Conn, outbox, retry_wait};
 use subc_client_rs::{CallError, CallOptions, SubscribeOptions};
 
-pub use recovery::{Moving, recovery_move};
+pub use recovery::{Moving, read_overview, recovery_move};
 pub use removal::{Finishing, finish_removal, under_way as finishing};
 #[cfg(any(test, feature = "test-support"))]
 pub use setup::notice;
@@ -224,6 +224,9 @@ pub struct Held {
     link_new: bool,
     /// Why the restore points couldn't be read, while none were.
     pub points_failure: Option<String>,
+    /// That refusal said that this computer isn't in a backup yet, so there
+    /// are no restore points to wait for.
+    pub not_in_backup: bool,
     /// What each place inside a restore point holds, as read this visit.
     pub listings: HashMap<Place, Listing>,
     /// The restore or export the place follows.
@@ -660,12 +663,18 @@ async fn watch_overview(conn: Conn, out: Out) {
         let ended = match conn.watch(op, &params, SubscribeOptions::default()).await {
             Ok(mut watch) => {
                 while let Some(bytes) = watch.next().await {
-                    // An event this app can't read is logged and skipped;
-                    // the next one says the whole overview again.
-                    if let Ok(overview) = backup::body::<Overview>(&bytes, "overview") {
-                        failures = 0;
-                        deliver(&out, Event::Overview(overview));
-                    }
+                    let event = match backup::body::<Overview>(&bytes, "overview") {
+                        Ok(overview) => {
+                            failures = 0;
+                            Event::Overview(overview)
+                        }
+                        // Keep other backup details visible, but do not use
+                        // this copy to vouch for the vault's recovery key.
+                        Err(failure) => {
+                            Event::OverviewFailed(jobs::read_failure("how backups stand", &failure))
+                        }
+                    };
+                    deliver(&out, event);
                 }
                 watch.ended().await
             }
@@ -1045,7 +1054,7 @@ fn apply(held: &mut Held, event: Event, prompt: Prompt, now: Instant) -> bool {
         Event::OverviewFailed(words) => {
             // The last overview stays: the watch opens again.
             let cleared = held.overview_damage.take().is_some();
-            (held.overview.is_none() && replace(&mut held.overview_failure, words)) || cleared
+            replace(&mut held.overview_failure, words) || cleared
         }
         Event::OverviewDamaged(damage) => {
             held.overview_failure = None;
@@ -1067,6 +1076,7 @@ fn apply(held: &mut Held, event: Event, prompt: Prompt, now: Instant) -> bool {
                     held.points_whole = page.next.is_none();
                     held.points_next = page.next;
                     held.points_failure = None;
+                    held.not_in_backup = false;
                     let mut points = match cursor {
                         Some(_) => held.points.clone().unwrap_or_default(),
                         None => Vec::new(),
@@ -1080,11 +1090,12 @@ fn apply(held: &mut Held, event: Event, prompt: Prompt, now: Instant) -> bool {
                     if failure.code() == Some("invalid_cursor") {
                         held.points_next = None;
                     }
+                    let outside = failure.code() == Some("not_enrolled");
                     held.points.is_none()
-                        && replace(
+                        && (replace(
                             &mut held.points_failure,
                             jobs::read_failure("the restore points", &failure),
-                        )
+                        ) | (std::mem::replace(&mut held.not_in_backup, outside) != outside))
                 }
             }
         }

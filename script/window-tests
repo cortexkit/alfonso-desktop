@@ -32,12 +32,12 @@ cd "$(dirname "$0")/.."
 # them elsewhere would lose them, which --check finds.
 #
 # The part whose line ends in `above` also runs the area crates' tests.
-screens='paired_reads screens screens_chat screens_windows settings_reads source'
+screens='paired_reads screens screens_chat screens_windows settings_reads source spacing'
 others='add_server analytics ask_dialog call catalog computers details dialogs document panes persona projects room_posts settings sign_ins'
 parts=(
     "$screens|screen_tests::paired_reads screen_tests::chat chat::restore_folder:: screen_tests::package_review"
     "$screens|source:: state::last_turn_seen state::running_calls ui::tables voice::hints screen_tests::arrivals"
-    "$screens|screen_tests::|above"
+    "$screens|screen_tests:: test_support::spacing::|above"
     "$others|panes::a panes::d panes::p panes::s"
     "$others|"
     '||program'

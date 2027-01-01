@@ -779,6 +779,143 @@ fn show_more_failures_and_a_stale_press_keep_to_the_lists_behind_the_union() {
     assert_ne!(views.held(&key), Some("art_q1"));
 }
 
+#[test]
+fn waiting_controls_keep_show_more_artifacts_in_place() {
+    use crate::screen_tests::rect_of;
+    use crate::test_support::{gate_later, waiting::observe};
+    use std::cell::Cell;
+
+    for slow in [false, true] {
+        let mut rt = window_of((1400., 1200.));
+        let owner = rt.state.model.agents[0].id.clone();
+        let late_owner = owner.clone();
+        let read = Rc::new(Cell::new(None));
+        let sent = read.clone();
+        rt.update(move |s, tx| {
+            live(s);
+            place(&mut s.model.agents[0], "w", Some("p"));
+            s.windows.get_mut(tx.window_key()).rail_list.choices = vec![workspace("w")];
+            s.data.remote_artifacts.insert(
+                "other".into(),
+                paired(vec![(
+                    "@w||",
+                    Reply {
+                        next: Some("there-2"),
+                        ..Reply::default()
+                    },
+                )]),
+            );
+            s.panes.artifacts.place_calls = Some(Box::new(move |data, key, fetch| {
+                let more = matches!(fetch, Fetch::Next(..));
+                let reply = if more {
+                    let there = data.remote_artifacts.get_mut("other").unwrap();
+                    let keys = HashSet::from([key.to_owned()]);
+                    there.place_demand(&keys);
+                    there.place_more(&keys);
+                    let [start]: [artifacts::Start; 1] = there
+                        .place_starts()
+                        .try_into()
+                        .unwrap_or_else(|_| panic!("one paired read"));
+                    assert!(matches!(start.fetch, Fetch::Next(..)));
+                    assert!(
+                        sent.replace(Some(start.ticket)).is_none(),
+                        "one next-page request"
+                    );
+                    Reply {
+                        items: vec![item(
+                            "art_local_early",
+                            "Earlier here",
+                            &owner,
+                            Some("p"),
+                            300,
+                        )],
+                        ..Reply::default()
+                    }
+                } else {
+                    Reply {
+                        items: vec![item(
+                            "art_local_first",
+                            "First here",
+                            &owner,
+                            Some("p"),
+                            500,
+                        )],
+                        next: Some("here-2"),
+                        ..Reply::default()
+                    }
+                };
+                answer(
+                    &mut |fresh, page| data.apply_artifact_page(key, fresh, Ok(page), &[]),
+                    more,
+                    reply,
+                );
+            }));
+            s.open_view_keyed("Artifacts", tx);
+        });
+        wait_for_artifact(&mut rt, "First here");
+        let key = format!("artifacts-{PLACE_LIST}-more");
+        rt.update(|_, tx| crate::ui::focus(tx, key.clone()));
+        settle(&mut rt, 3);
+        let before = rect_of(&rt, &key);
+        let seen = observe(
+            &mut rt,
+            &key,
+            |_| read.get().is_some(),
+            |rt| {
+                assert!(
+                    top_of(rt, "Earlier here").is_none(),
+                    "the quick page waits for the other computer"
+                );
+                if slow {
+                    // The gate's test clock sets the deadline, while Rune's
+                    // frame clock delivers the scheduled wake.
+                    for _ in 0..180 {
+                        if top_of(rt, "Earlier here").is_some() {
+                            break;
+                        }
+                        rt.update(|s, _| gate_later(s, 1. / 60.));
+                        rt.frame(1. / 60.);
+                    }
+                    wait_for_artifact(rt, "Earlier here");
+                    assert_ne!(rect_of(rt, &key), before, "the partial list now shows");
+                    assert!(rt.elements().iter().any(|e| !e.exiting
+                        && e.key.as_deref() == Some(&key)
+                        && e.disabled
+                        && e.focused));
+                }
+                rt.update(|s, _| {
+                    let there = s.data.remote_artifacts.get_mut("other").unwrap();
+                    assert!(there.place_finish("@w||", read.get().unwrap()));
+                    answer(
+                        &mut |fresh, page| {
+                            there.apply_page("@w||", fresh, Ok(page), &[]);
+                        },
+                        true,
+                        Reply {
+                            items: vec![item(
+                                "art_remote_late",
+                                "Earlier there",
+                                &late_owner,
+                                Some("p"),
+                                200,
+                            )],
+                            ..Reply::default()
+                        },
+                    );
+                });
+            },
+            |rt| top_of(rt, "Earlier there").is_some() && rect_of(rt, &key).is_none(),
+        );
+        assert!(
+            seen.while_waiting().is_empty(),
+            "{:?}",
+            seen.while_waiting()
+        );
+        assert!(seen.waits_with_focus(), "{:?}", seen.focus_problem());
+        assert!(top_of(&rt, "Earlier here").is_some());
+    }
+}
+
 /// A jump from an Alfonso's own list that would show that Alfonso in the
 /// Artifacts place stays put and says why when the window's rail filter
 /// leaves the Alfonso out; a pick of that Alfonso queued in the place's

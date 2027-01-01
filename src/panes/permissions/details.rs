@@ -21,7 +21,7 @@ pub(crate) fn held<'a>(s: &'a App, agent: &str) -> Option<&'a Permissions> {
     })
 }
 
-pub(crate) fn view(s: &App, window: WindowId, agent: &str, workers: Workers, query: &str) -> View {
+pub(crate) fn view(s: &App, window: WindowId, agent: &str, workers: Workers) -> View {
     let machine = permissions_machine(&s.data, agent);
     let Some(held) = held(s, agent) else {
         return if machine.is_some() {
@@ -52,58 +52,35 @@ pub(crate) fn view(s: &App, window: WindowId, agent: &str, workers: Workers, que
     };
     let now = s.fleet_model().now;
     let everywhere = &s.windows.get(window).panes.permissions.everywhere;
-    let (mut view, computer) = if let Some(machine) = machine {
+    if let Some(machine) = machine {
         elsewhere::with_source(s, machine, true, |one| {
-            Some((
-                rules::elsewhere::view_on(
-                    one,
-                    s.data.project_computers.this_computer(),
-                    Some(everywhere),
-                    &s.model,
-                    shown,
-                    workers,
-                    now,
-                ),
-                one.name.to_owned(),
-            ))
-        })
-        .unwrap_or((View::Reading, String::new()))
-    } else {
-        (
-            rules::elsewhere::view(
-                &rules::elsewhere::Here {
-                    held,
-                    removals: &s.data.permission_removals,
-                    machine: None,
-                    everywhere: Some(everywhere),
-                },
-                &[],
+            Some(rules::elsewhere::view_on(
+                one,
+                s.data.project_computers.this_computer(),
+                Some(everywhere),
                 &s.model,
                 shown,
                 workers,
-                None,
                 now,
-            ),
-            s.data.this_label().unwrap_or("This computer").to_owned(),
+            ))
+        })
+        .unwrap_or(View::Reading)
+    } else {
+        rules::elsewhere::view(
+            &rules::elsewhere::Here {
+                held,
+                removals: &s.data.permission_removals,
+                machine: None,
+                everywhere: Some(everywhere),
+            },
+            &[],
+            &s.model,
+            shown,
+            workers,
+            None,
+            now,
         )
-    };
-    if let View::List(list) = &mut view
-        && !query.trim().is_empty()
-    {
-        let mut rows = rules::elsewhere::listed(held, &[], Some(agent), workers);
-        rules::filter(&mut rows, query, |_| computer.clone());
-        let visible: std::collections::BTreeSet<_> =
-            rows.into_iter().map(|one| one.index).collect();
-        let groups = list.given.iter_mut().chain(
-            list.workers
-                .iter_mut()
-                .flat_map(|workers| &mut workers.groups),
-        );
-        for group in groups {
-            group.rows.retain(|row| visible.contains(&row.index));
-        }
     }
-    view
 }
 
 pub(crate) fn mark(s: &InWindow, row: &Row, size: f32) -> El {
@@ -112,15 +89,6 @@ pub(crate) fn mark(s: &InWindow, row: &Row, size: f32) -> El {
 
 pub(crate) fn notice(s: &App, notice: &rules::Notice) -> El {
     shared::notice(notice, &s.palette)
-}
-
-pub(crate) fn computers(s: &InWindow, row: &Row) -> Vec<El> {
-    match &row.shared {
-        Some(SharedRow::Card(card)) => (0..card.computers.len())
-            .map(|at| shared::computer_line(card, at, s.zone(), s.palette.rule, &s.palette))
-            .collect(),
-        _ => Vec::new(),
-    }
 }
 
 fn shared_revoke(row: &Row) -> Option<&rules::Card> {
@@ -155,46 +123,64 @@ pub(crate) fn revokes(s: &App, row: &Row) -> bool {
     unavailable(s, row).is_none() && (row.revoke.is_some() || shared_revoke(row).is_some())
 }
 
-pub(crate) fn revoke(s: &InWindow, row: &Row, pressed: PermissionsPress, tab: i32) -> Option<El> {
+pub(crate) fn revoke(
+    s: &InWindow,
+    row: &Row,
+    line: &rules::display::Line<'_>,
+    extras: usize,
+    pressed: PermissionsPress,
+    tab: i32,
+) -> Option<El> {
+    let scoped = match &row.shared {
+        Some(SharedRow::Card(card))
+            if rules::display::has_shared_button(card)
+                && !row
+                    .standing
+                    .as_ref()
+                    .is_some_and(rules::everywhere::Standing::is_no) =>
+        {
+            Some(card)
+        }
+        _ => None,
+    };
+    let resting = scoped
+        .map(|_| rules::display::REVOKE_REVIEW)
+        .or(row.revoke_label)?;
+    let caption = rules::display::caption(resting, extras);
+    let spoken = line.action_name(caption);
     if !revokes(s, row) {
-        return None;
+        let control = super::cards::disabled(&s.palette, pressed.key().to_owned(), caption, spoken);
+        return Some(super::cards::describe(
+            control,
+            scoped
+                .and_then(|card| card.message)
+                .or(row.status.as_deref())
+                .or_else(|| unavailable(s, row)),
+        ));
     }
     let machine = row.there.as_ref().map(|one| one.machine.clone());
-    let (caption, face, grant, shared) = if let Some(card) = shared_revoke(row) {
-        let caption = shared::review_caption(row);
+    let (grant, shared) = if let Some(card) = scoped {
         let grant = held(s, pressed.agent())?
             .inventory
             .as_ref()?
             .shown()
             .find(|grant| grant.identity().as_ref() == Some(&card.identity))?
             .clone();
-        (
-            caption,
-            shared::review_face(caption, &s.palette),
-            grant,
-            Some(card.identity.clone()),
-        )
+        (grant, Some(card.identity.clone()))
     } else {
-        let control = row.revoke.as_ref()?;
-        (
-            control.label,
-            super::button_face(control.label, false, &s.palette),
-            control.grant.clone(),
-            None,
-        )
+        (row.revoke.as_ref()?.grant.clone(), None)
     };
     let index = row.index;
     Some(crate::ui::pressable(
         rune::el()
             .key(pressed.key())
             .role("button")
-            .label(caption)
+            .label(spoken)
             .focusable(true)
             .tab_index(tab)
             .keyboard_focus_only()
             .cursor(rune::Cursor::Pointer)
-            .shrink_by(0.)
-            .child(face.a11y_hidden()),
+            .child(super::button_face(caption, false, &s.palette).a11y_hidden()),
         move |s: &mut App, tx: &mut Tx| {
             press_revoke(
                 s,

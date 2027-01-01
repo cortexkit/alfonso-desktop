@@ -262,7 +262,7 @@ fn a_run_that_only_looks_opens_no_watch() {
         };
         assert_eq!(calls(&mut rt), expected, "{run:?}");
         go_to(&mut rt, Page::Appearance);
-        assert!(matches!(only(&mut rt).0, Call::List(_)), "{run:?} reads");
+        assert!(matches!(only(&mut rt).0, Call::Check(_)), "{run:?} reads");
     }
 }
 
@@ -338,24 +338,21 @@ fn the_page_reads_only_when_the_person_comes_to_it_or_asks() {
     let mut rt = window((1280., 800.));
     settle(&mut rt, 20);
     assert!(calls(&mut rt).is_empty(), "nothing before Settings is open");
-    // Settings in sight: only the list, so the page can be listed.
+    // Settings in sight: the page is read before the person gets there.
     go_to(&mut rt, Page::Appearance);
     let (call, serial) = only(&mut rt);
-    assert_eq!(call, Call::List(serial));
-    answer(&mut rt, Answer::Read(serial, Ok(listed())));
-    assert!(held(&rt).listed() && !held(&rt).was_checked());
+    assert_eq!(call, Call::Check(serial));
+    answer(&mut rt, Answer::Read(serial, Ok(checked())));
+    assert!(held(&rt).listed() && held(&rt).was_checked());
     active(&mut rt, false);
     active(&mut rt, true);
-    assert!(
-        calls(&mut rt).is_empty(),
-        "the list isn't read again for that"
-    );
+    assert!(calls(&mut rt).is_empty(), "it isn't read again for that");
 
     go_to(&mut rt, Page::ComputerPermissions);
     let (call, serial) = only(&mut rt);
     assert_eq!(call, Call::Check(serial));
     assert!(held(&rt).checking);
-    assert_eq!(state(&rt, Feature::ComputerUse, 0), State::Checking);
+    assert_eq!(state(&rt, Feature::ComputerUse, 0), State::Allowed);
     answer(&mut rt, Answer::Read(serial, Ok(checked())));
     assert!(!held(&rt).checking);
     assert_eq!(state(&rt, Feature::ComputerUse, 0), State::Allowed);
@@ -493,21 +490,37 @@ fn the_command_list_finds_the_page_before_settings_was_ever_open() {
     assert!(!demand(&rt));
 }
 
-/// A state is worth no more than the moment it was read: leaving the page
-/// drops it, and an answer for a page that has closed does nothing.
+/// The last states wait for the next visit, which reads them afresh. An
+/// answer that comes after the page was closed counts, too, and the list of
+/// the same programs takes no state away.
 #[test]
-fn a_page_that_was_left_keeps_no_state_and_takes_no_answer() {
+fn a_page_that_was_left_keeps_its_states_for_the_next_visit() {
     let mut rt = window((1280., 800.));
     on_page(&mut rt);
-    active(&mut rt, false);
-    active(&mut rt, true);
+    back_from_settings(&mut rt);
     let (_, late) = only(&mut rt);
     go_to(&mut rt, Page::Appearance);
     assert!(held(&rt).listed(), "the page stays listed");
-    assert_eq!(state(&rt, Feature::ComputerUse, 0), State::Checking);
+    assert_eq!(state(&rt, Feature::ComputerUse, 1), State::Off);
     assert!(!held(&rt).checking);
-    answer(&mut rt, Answer::Read(late, Ok(checked())));
-    assert_eq!(state(&rt, Feature::ComputerUse, 0), State::Checking);
+    let granted = scenes::reading(&scenes::usual("granted"));
+    answer(&mut rt, Answer::Read(late, Ok(granted)));
+    assert_eq!(state(&rt, Feature::ComputerUse, 1), State::Allowed);
+
+    rt.key(rune::KeyEvent::from(rune::Key::Command('k')));
+    settle(&mut rt, 3);
+    let (call, serial) = only(&mut rt);
+    assert_eq!(call, Call::List(serial));
+    answer(&mut rt, Answer::Read(serial, Ok(listed())));
+    assert_eq!(state(&rt, Feature::ComputerUse, 1), State::Allowed);
+    rt.key(rune::KeyEvent::from(rune::Key::Escape));
+    settle(&mut rt, 3);
+
+    go_to(&mut rt, Page::ComputerPermissions);
+    let (call, serial) = only(&mut rt);
+    assert_eq!(call, Call::Check(serial));
+    assert!(held(&rt).checking);
+    assert_eq!(state(&rt, Feature::ComputerUse, 1), State::Allowed);
 }
 
 /// Without a link nothing is known, and the page says so. The next

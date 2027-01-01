@@ -74,6 +74,15 @@ fn question(s: &App, which: impl Which) -> Option<&Question> {
     s.windows.get(which).dialog.as_ref()?.as_area()
 }
 
+pub(crate) fn result_agent(s: &App, window: WindowId) -> Option<&str> {
+    let question = question(s, window)?;
+    let Step::Sent(id) = &question.step else {
+        return None;
+    };
+    let sent = s.data.mail.inbox(&question.agent)?.sent.as_ref()?;
+    sent.for_request(id).then_some(question.agent.as_str())
+}
+
 fn set(s: &mut App, which: impl Which, step: Step) {
     if let Some(question) = s
         .windows

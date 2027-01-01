@@ -215,6 +215,13 @@ fn catalog_bridge_watches_the_complete_details_action_prerequisites() {
         method,
         kind,
     });
+    // Rename is watched separately so that older computers can still open
+    // and delete sessions without offering to change their names.
+    let renaming = [CatalogOp {
+        module: "prefrontal",
+        method: "session.rename",
+        kind: CatalogKind::Mutate,
+    }];
     // The page with one Fonso's instructions offers them on a paired computer
     // only while it serves all of these.
     let instructions = [
@@ -256,6 +263,7 @@ fn catalog_bridge_watches_the_complete_details_action_prerequisites() {
             + configuration.len()
             + hire.len()
             + sessions.len()
+            + renaming.len()
             + workers.len()
             + instructions.len()
     );
@@ -266,6 +274,7 @@ fn catalog_bridge_watches_the_complete_details_action_prerequisites() {
         .chain(configuration)
         .chain(hire)
         .chain(sessions)
+        .chain(renaming)
         .chain(workers)
         .chain(instructions)
     {

@@ -57,12 +57,14 @@ fn home(opened: &Opened) -> HomeApproval<'_> {
 }
 
 pub(super) fn waiting(s: &App, opened: &Opened) -> bool {
-    opened.approval_round.is_some_and(|round| {
-        s.panes
-            .ask_dialog
-            .vault_answers
-            .confirming(&opened.id, round)
-    })
+    // A retry already has a place to show the wait on the full card.
+    !opened.vault_retry_wait.busy()
+        && opened.approval_round.is_some_and(|round| {
+            s.panes
+                .ask_dialog
+                .vault_answers
+                .confirming(&opened.id, round)
+        })
 }
 
 /// Whether the vault holds a grant for the open card without its answer, or

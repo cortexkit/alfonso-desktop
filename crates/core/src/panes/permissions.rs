@@ -17,6 +17,7 @@ use crate::wire::permissions::{
 mod about;
 mod card;
 mod computers;
+pub mod display;
 pub mod elsewhere;
 pub mod everywhere;
 pub mod history;
@@ -454,7 +455,11 @@ fn scope_words(grant: &Grant, machines: &Machines, shown: &Shown<'_>) -> String 
 /// lower case starts with a capital. A phrase that starts with a name, such
 /// as "clio-example[bot] can …", keeps it as written.
 fn scope_line(scope: &str) -> String {
-    let first = scope.split_whitespace().next().unwrap_or_default();
+    let first = scope
+        .split_whitespace()
+        .next()
+        .unwrap_or_default()
+        .trim_end_matches([',', '.', ':', ';']);
     if !first.is_empty() && first.chars().all(|c| c.is_ascii_lowercase()) {
         let mut chars = scope.chars();
         chars
@@ -717,6 +722,7 @@ pub struct Row {
     pub scope: String,
     /// How long it lasts, how old it is, and how and by whom it was given.
     pub detail: String,
+    pub date: Option<display::Date>,
     /// That the row is as its module last gave it, and since when, before
     /// `detail`; none on a row the module gave in this read.
     pub unchecked: Option<String>,
@@ -724,6 +730,8 @@ pub struct Row {
     /// this is shown there is no revoke button.
     pub status: Option<String>,
     pub revoke: Option<RevokeControl>,
+    /// The control's resting caption, even while a revoke is being checked.
+    pub revoke_label: Option<&'static str>,
     /// What a permission shared across computers shows of them and of its
     /// removals; none for an ordinary permission.
     pub shared: Option<SharedRow>,
@@ -898,6 +906,23 @@ pub fn view_of(
                                 grant,
                                 shown.names.permissions_revoke_all(),
                             );
+                            // An ellipsis promises a question. An ordinary local
+                            // revoke or removal of a refusal still acts at once.
+                            let revoke_label = (grant.ordinary()
+                                && !inventory.module_omitted(&grant.module))
+                            .then(|| {
+                                if installed_module_denial(grant)
+                                    || grant.removal_note.is_some()
+                                    || grant.ends_with_row.is_some()
+                                    || !grant.dependents.is_empty()
+                                {
+                                    "Revoke…"
+                                } else if grant.effect == Effect::Deny {
+                                    "Remove"
+                                } else {
+                                    "Revoke"
+                                }
+                            });
                             let row = Row {
                                 id: everywhere::RowId::of_grant(grant),
                                 ends_with_row: grant.ends_with_row.clone(),
@@ -914,6 +939,14 @@ pub fn view_of(
                                 refusal: refusal(&grant.effect),
                                 scope: scope_words(grant, &machines, &shown),
                                 detail: detail(grant, shown.names, now, shared.as_ref()),
+                                date: display::Date::of(
+                                    grant.granted_at,
+                                    grant.expires_at.filter(|_| {
+                                        !matches!(&shared, Some(SharedRow::Card(card)) if card.historical)
+                                    }),
+                                    now,
+                                    shown.zone,
+                                ),
                                 unchecked: last_read::unchecked(
                                     held,
                                     inventory,
@@ -930,23 +963,11 @@ pub fn view_of(
                                 there: None,
                                 // A shared row is removed per computer,
                                 // never by this single-target button.
-                                revoke: (status.is_none()
-                                    && grant.ordinary()
-                                    && !inventory.module_omitted(&grant.module))
-                                .then(|| RevokeControl {
-                                    label: if installed_module_denial(grant)
-                                        || grant.removal_note.is_some()
-                                        || grant.ends_with_row.is_some()
-                                        || !grant.dependents.is_empty()
-                                    {
-                                        "Revoke…"
-                                    } else if grant.effect == Effect::Deny {
-                                        "Remove"
-                                    } else {
-                                        "Revoke"
-                                    },
+                                revoke: revoke_label.filter(|_| status.is_none()).map(|label| RevokeControl {
+                                    label,
                                     grant: grant.clone(),
                                 }),
+                                revoke_label,
                                 status,
                             };
                             index += 1;

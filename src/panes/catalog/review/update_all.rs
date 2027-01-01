@@ -28,6 +28,7 @@ use crate::source::project_computers::approval_origin;
 use crate::state::{App, WindowId};
 
 pub(crate) use super::draw::update_all::draw;
+pub(super) mod sight;
 
 /// The button that approves the update.
 pub(crate) const UPDATE: &str = "update-all-update";
@@ -37,6 +38,11 @@ pub(crate) const CANCEL: &str = "update-all-cancel";
 pub(crate) const ACT: &str = "update-all-act";
 /// The part that scrolls.
 pub(crate) const BODY_KEY: &str = "update-all-body";
+pub(crate) const READ_ON: &str = "update-all-read-on";
+
+pub(crate) fn details_key(package: &str) -> String {
+    format!("update-all-details-{package}")
+}
 
 /// The box that adds `package`, whose access changes, to the update or takes
 /// it out again.
@@ -52,6 +58,7 @@ pub(crate) fn review_key(package: &str) -> String {
 /// One opening of the dialog, over the window that holds it.
 pub struct Opened {
     pub(crate) dialog: rules::Updates,
+    sight: sight::Sight,
     /// The button that opened it, which has the keyboard back once the
     /// dialog closes.
     pub(crate) return_focus: String,
@@ -69,6 +76,7 @@ impl Opened {
     pub(crate) fn scene(dialog: rules::Updates) -> Self {
         Self {
             dialog,
+            sight: sight::Sight::default(),
             return_focus: String::new(),
             pane: 0,
         }
@@ -117,6 +125,7 @@ pub(crate) fn open(
         }
         Some(Dialog::UpdateAll(Box::new(Opened {
             dialog,
+            sight: sight::Sight::default(),
             return_focus: control,
             pane,
         })))
@@ -295,6 +304,34 @@ pub(crate) fn tick_pressed(s: &mut App, id: u64, package: &str, tx: &mut Tx) {
         reads::ask_updates(s, id, asked);
     }
     tx.instant();
+}
+
+pub(super) fn details_pressed(s: &mut App, id: u64, package: &str, tx: &mut Tx) {
+    if tx.key_repeat() {
+        return;
+    }
+    let window = s.windows.id_of(tx.window_key());
+    Shown::apply(&mut s.windows.get_mut(window).dialog, |dialog| {
+        let Some(Dialog::UpdateAll(opened)) = dialog else {
+            return false;
+        };
+        opened.dialog.id() == id && opened.dialog.disclose(package)
+    });
+    tx.instant();
+}
+
+pub(super) fn read_on(s: &App, tx: &mut Tx) {
+    let window = s.windows.id_of(tx.window_key());
+    if let Some(opened) = opened(s, window) {
+        let (view, drawn) = shown(s, opened);
+        let pending = view
+            .rows
+            .iter()
+            .filter(|row| row.needs_sight && row.ticked == Some(true))
+            .map(|row| row.package.as_str())
+            .collect::<Vec<_>>();
+        opened.sight.page(drawn.revisions().0, &pending, tx);
+    }
 }
 
 /// Try again or Check status in the opening `id`, while it still offers

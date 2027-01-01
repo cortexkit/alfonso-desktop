@@ -14,8 +14,8 @@
 //! Callosum answers these only for a program on this computer, never over a
 //! link. The contract is Connected Devices'
 //! [push-wire.md](https://github.com/cortexkit/callosum), "Local QR pairing";
-//! its samples are `fixtures/pairing-qr-ops-v2` and
-//! `fixtures/pairing-qr-watch-v3`.
+//! its samples are `fixtures/pairing-qr-ops-v2`, `fixtures/pairing-qr-watch-v3`
+//! and `fixtures/pairing-qr-open-refusals-v1-pretag`.
 //!
 //! The code's text holds a secret that lets a phone in, and the four words
 //! prove which phone it is. Both travel as [`Secret`]s here, and nothing in
@@ -117,6 +117,8 @@ pub enum Reply {
 /// Why a write came to nothing.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Refusal {
+    /// Opening a code failed. Confirming words has different remedies.
+    Open(OpenRefusal),
     /// The system's check of the person didn't happen, or they declined.
     /// Callosum's own sentence for them says which.
     Said(String),
@@ -138,17 +140,62 @@ pub enum Refusal {
     Refused,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OpenRefusal {
+    NotInAccount,
+    DeviceListMissing,
+    NobodyCanConnect,
+    Failed(Option<String>),
+    /// A definitive refusal before making a code, with no cause supplied.
+    NotReady,
+    Unanswered,
+}
+
+impl OpenRefusal {
+    fn read(code: &str, detail: Option<&Value>, message: &str) -> Self {
+        let causes = detail.and_then(|detail| detail.get("causes"));
+        let first = causes.and_then(|causes| causes.get(0));
+        let cause = first
+            .and_then(|first| first.get("code"))
+            .and_then(Value::as_str);
+        match (code, cause) {
+            ("fed_target_unavailable", Some("not_in_account")) => Self::NotInAccount,
+            ("fed_target_unavailable", Some("device_list_missing")) => Self::DeviceListMissing,
+            ("fed_target_unavailable", Some("nobody_can_connect")) => Self::NobodyCanConnect,
+            // This cause carries internal diagnostics, not a sentence for the person.
+            (_, Some("pairing_failed")) => Self::Failed(None),
+            ("fed_not_ready", None)
+                if causes.is_none_or(|causes| causes.as_array().is_some_and(Vec::is_empty)) =>
+            {
+                Self::NotReady
+            }
+            _ => Self::Failed((!message.trim().is_empty()).then(|| message.to_owned())),
+        }
+    }
+}
+
 impl Refusal {
     /// Reads how the write `op` failed.
     pub fn of(error: &CallError, op: Op) -> Self {
         let CallError::Module(refused) = error else {
             super::out_of_reach("callosum", error);
+            if op == Op::CallosumPhoneCodeOpen {
+                return Self::Open(OpenRefusal::Unanswered);
+            }
             return if super::maybe_sent(error) {
                 Self::Unanswered
             } else {
                 Self::Refused
             };
         };
+        if op == Op::CallosumPhoneCodeOpen {
+            log_line!("callosum {} refused: code={:?}", op.name(), refused.code);
+            return Self::Open(OpenRefusal::read(
+                &refused.code,
+                refused.detail.as_ref(),
+                &refused.message,
+            ));
+        }
         super::log_write_refusal("callosum", op.name(), refused);
         if let Some(sentence) = confirmation::sentence(refused) {
             return Self::Said(sentence);
@@ -212,6 +259,36 @@ pub async fn send(consumer: &SubcConsumer, write: &Write) -> Result<Reply, Refus
     send_using(write, async |op, params, options| {
         let (target, identity, body) = request(op, &params);
         super::call(consumer, target, identity, body, options).await
+    })
+    .await
+}
+
+/// A retry must not follow the daemon to a new connection. Check again once
+/// the route exists, before sending on that route.
+pub async fn retry_open(
+    consumer: &SubcConsumer,
+    purpose: Purpose,
+    epoch: u64,
+    allowed: impl Fn() -> bool,
+) -> Result<Reply, Refusal> {
+    let write = Write::Open(purpose);
+    let current = || allowed() && consumer.current_epoch() == epoch;
+    let unavailable = Refusal::Open(OpenRefusal::DeviceListMissing);
+    if !current() {
+        return Err(unavailable);
+    }
+    let mut options = write.options();
+    options.route_retry.max_attempts = 1;
+    let (target, identity, body) = request(write.op(), &write.params());
+    let route = consumer
+        .open_route(target, identity, options.clone())
+        .await
+        .map_err(|_| unavailable.clone())?;
+    if !current() {
+        return Err(unavailable);
+    }
+    send_using(&write, async |_, _, _| {
+        consumer.request(&route, body, options).await
     })
     .await
 }

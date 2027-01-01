@@ -278,6 +278,69 @@ fn mail_apple_desktop_provider_examples() {
     assert_eq!(count, 10);
 }
 
+/// Apple Mail's own recordings of what it answers this app.
+#[test]
+fn mail_apple_served_desktop_replies() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/apple-mail-source-v1-pretag");
+    let source = Provider::AppleMail;
+    let mut count = 0;
+    for file in ["addresses", "state", "refusals"] {
+        let path = dir.join(file).with_extension("json");
+        let samples: Vec<Value> = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        for sample in samples
+            .iter()
+            .filter(|sample| sample["caller"] == "desktop")
+        {
+            let req = &sample["request"];
+            let body = serde_json::to_vec(&sample["reply"]).unwrap();
+            let request = match req["method"].as_str().unwrap() {
+                "mail.source_addresses" => {
+                    if let Some(read) = replay::<Addresses>(&body, sample) {
+                        assert!(!read.left_out && !read.not_yet, "{}", sample["case"]);
+                        let rows = sample["reply"]["result"]["addresses"].as_array().unwrap();
+                        assert_eq!(read.addresses.len(), rows.len());
+                        let known = |row: &Address| !matches!(row.reason, Some(Reason::Other(_)));
+                        assert!(read.addresses.iter().all(known), "{}", sample["case"]);
+                    }
+                    addresses_request(source)
+                }
+                "mail.source_state" => {
+                    if let Some(read) = replay::<SourceState>(&body, sample) {
+                        assert!(!matches!(read.state.code, StateCode::Other(_)));
+                    }
+                    typed::<SourceStateRequest>(&req["params"]).request(source)
+                }
+                // The next mail is for Automations; this app never asks.
+                "mail.next_batch" => continue,
+                method => panic!("unexpected Desktop method {method}"),
+            };
+            count += 1;
+            agrees(request, req, "cerebellum");
+        }
+    }
+    assert_eq!(count, 11);
+}
+
+/// A source whose addresses come with a later version says so in its rows, or
+/// for itself when it has none to list.
+#[test]
+fn mail_source_that_gives_no_address_yet_says_so() {
+    let read = |result: Value| {
+        decode::<Addresses>(json!({"result": result}).to_string().as_bytes()).unwrap()
+    };
+    let row = |can: bool, reason: Value| {
+        json!({"address_id": "a".repeat(64), "address": "billing@example.com",
+            "account_name": "Office", "can_assign": can, "reason": reason})
+    };
+    let reply = read(json!({"source": "gmail", "addresses": [row(false, json!("not_yet"))]}));
+    assert!(reply.not_yet && !reply.left_out);
+    assert_eq!(reply.addresses[0].reason, Some(Reason::NotYet));
+    assert!(read(json!({"source": "gmail", "addresses": [], "not_yet": true})).not_yet);
+    assert!(!read(json!({"source": "gmail", "addresses": []})).not_yet);
+    assert!(!read(json!({"source": "gmail", "addresses": [row(true, Value::Null)]})).not_yet);
+}
+
 #[test]
 fn mail_gmail_served_desktop_replies_use_the_management_envelope() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))

@@ -2,6 +2,7 @@
 
 use std::{
     collections::{HashMap, HashSet},
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -121,18 +122,53 @@ impl Ask {
 
 #[derive(Default)]
 pub struct Read {
+    epoch: Option<u64>,
     attempt: Option<(Ask, bool)>,
-    good: Option<(Key, Report)>,
+    good: Option<(Key, Arc<Report>)>,
     failed: Option<(Key, Failure)>,
+    revision: u64,
 }
 
 #[derive(PartialEq)]
 pub struct View<'a> {
     pub table: Result<&'a Report, Notice<'a>>,
     pub excluded_for_difficulty: u64,
+    pub stale: Option<&'a str>,
+}
+
+pub(super) struct Drawn {
+    key: Key,
+    good: Option<(Key, Arc<Report>)>,
+    failed: Option<(Key, Failure)>,
+    too_long: bool,
+    revision: u64,
+}
+
+impl Drawn {
+    pub(super) fn same(&self, other: &Self) -> bool {
+        (self.key, self.too_long, self.revision) == (other.key, other.too_long, other.revision)
+    }
+
+    pub(super) fn view(&self) -> View<'_> {
+        if self.too_long {
+            View {
+                table: Err(Notice::Failed(TOO_LONG)),
+                excluded_for_difficulty: 0,
+                stale: None,
+            }
+        } else {
+            Read::view_for(self.key, self.good.as_ref(), self.failed.as_ref())
+        }
+    }
 }
 
 impl Read {
+    pub(super) fn on_epoch(&mut self, epoch: Option<u64>) {
+        if self.epoch != epoch {
+            self.hide();
+            self.epoch = epoch;
+        }
+    }
     /// Leaving the tab stops its timer; coming back asks for a fresh read.
     pub fn hide(&mut self) {
         if self.attempt.is_some() {
@@ -198,9 +234,9 @@ impl Read {
 
     fn record(&mut self, key: Key, result: Result<Report, Failure>) -> bool {
         let before = Self::view_for(key, self.good.as_ref(), self.failed.as_ref());
-        match result {
+        let changed = match result {
             Ok(report) => {
-                let good = (key, report);
+                let good = (key, Arc::new(report));
                 let changed = before != Self::view_for(key, Some(&good), None);
                 self.good = Some(good);
                 self.failed = None;
@@ -212,23 +248,24 @@ impl Read {
                 self.failed = Some(failed);
                 changed
             }
-        }
+        };
+        self.revision += u64::from(changed);
+        changed
     }
 
     fn view_for<'a>(
         key: Key,
-        good: Option<&'a (Key, Report)>,
+        good: Option<&'a (Key, Arc<Report>)>,
         failed: Option<&'a (Key, Failure)>,
     ) -> View<'a> {
         let failed = failed.filter(|(held, _)| *held == key);
         let good = good.filter(|(held, _)| *held == key);
         let (table, excluded_for_difficulty) = match (good, failed) {
-            (_, Some((_, Failure::TooLong))) => (Err(Notice::Failed(TOO_LONG)), 0),
             (Some((_, report)), _) => {
                 let table = if report.scored_total == 0 {
                     Err(Notice::Empty(EMPTY))
                 } else {
-                    Ok(report)
+                    Ok(report.as_ref())
                 };
                 let excluded = if key.difficulty.narrowed() {
                     report.unknown_iq_count
@@ -243,7 +280,40 @@ impl Read {
         View {
             table,
             excluded_for_difficulty,
+            stale: good.and(failed).map(|(_, failure)| failure.words()),
         }
+    }
+
+    pub(super) fn drawn<Tz: TimeZone>(
+        &self,
+        selection: &super::Selection,
+        now: DateTime<Tz>,
+    ) -> Option<Drawn> {
+        let (key, to_ms) = Key::at(
+            selection.span,
+            selection.split_score_effort,
+            selection.score_difficulty,
+            now,
+        );
+        let too_long = key.too_long(to_ms);
+        if !too_long
+            && (self
+                .attempt
+                .is_some_and(|(ask, reading)| ask.key == key && reading)
+                || matches!(
+                    Self::view_for(key, self.good.as_ref(), self.failed.as_ref()).table,
+                    Err(Notice::Unread(_))
+                ))
+        {
+            return None;
+        }
+        Some(Drawn {
+            key,
+            too_long,
+            good: self.good.clone(),
+            failed: self.failed.clone(),
+            revision: self.revision,
+        })
     }
 
     pub fn view<Tz: TimeZone>(
@@ -258,6 +328,7 @@ impl Read {
             return View {
                 table: Err(Notice::Failed(TOO_LONG)),
                 excluded_for_difficulty: 0,
+                stale: None,
             };
         }
         Self::view_for(key, self.good.as_ref(), self.failed.as_ref())

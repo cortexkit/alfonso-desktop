@@ -23,6 +23,7 @@ mod grant_routes;
 mod media;
 mod media_terms;
 mod permission;
+mod presentation;
 mod program_input;
 mod recovery_transfer;
 pub(in crate::panes::ask_dialog) mod return_keys;
@@ -196,6 +197,9 @@ fn one_press_readies_an_approval_and_the_second_sends_its_card_round_and_choice(
             choice: "Use Editor for 30 minutes".into(),
         }
     );
+    assert!(top_of(&rt, rules::SENDING_ANSWER).is_none());
+    rt.update(|s, _| crate::test_support::gate_later(s, 0.6));
+    crate::screen_tests::let_pass(&mut rt, 0.6);
     assert!(top_of(&rt, rules::SENDING_ANSWER).is_some());
     reply(&mut rt, &wire, Ok(Answered::Taken));
     assert!(
@@ -204,6 +208,46 @@ fn one_press_readies_an_approval_and_the_second_sends_its_card_round_and_choice(
     );
     assert!(!rt.state.model.asks.iter().any(|ask| ask.id == id));
     assert!(!rt.state.data.approvals.cards.contains_key(&id));
+}
+
+#[test]
+fn waiting_controls_in_place_approval_answers() {
+    use crate::test_support::waiting;
+
+    const KEY: &str = "option-1";
+    let (mut rt, id, wire) = window(ApprovalScene::Ordinary, true);
+    open_in_dialog(&mut rt, &id);
+    hit(&mut rt, KEY, 0.);
+    crate::screen_tests::let_pass(&mut rt, 0.5);
+    rt.update(|_, tx| crate::ui::focus(tx, KEY));
+    settle(&mut rt, 2);
+    let report = waiting::observe(
+        &mut rt,
+        KEY,
+        |_| !wire.borrow().is_empty(),
+        |rt| {
+            let request = wire.borrow().last().unwrap().clone();
+            rt.update(move |s, _| {
+                s.data.approval_replies.push(ApprovalReply {
+                    request,
+                    result: AnswerDelivery::Settled(Answered::Taken),
+                })
+            });
+        },
+        |rt| rt.state.windows.first().dialog.is_none(),
+    );
+    assert!(
+        report.while_waiting().is_empty(),
+        "{:#?}",
+        report.while_waiting()
+    );
+    assert_eq!(report.focus_problem(), None);
+    assert!(
+        report
+            .after_reply()
+            .iter()
+            .any(|change| change.contains("/option-1: vanished"))
+    );
 }
 
 #[test]

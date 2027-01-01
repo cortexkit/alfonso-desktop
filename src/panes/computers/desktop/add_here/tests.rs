@@ -3,6 +3,7 @@
 
 use alfonso_core::gate::Gate;
 use alfonso_core::panes::computers::add_here::add;
+use alfonso_core::panes::computers::add_phone::READING_ACCOUNT;
 use alfonso_fed::RuntimeState;
 use rune::{Key, KeyEvent, Mods, Runtime};
 
@@ -688,10 +689,13 @@ fn after_it_is_done_the_list_is_asked_again_until_it_is_there() {
     });
     settle(&mut rt, 2);
     let waiting = "Your other computers show here once this computer is in your account.";
-    assert!(shows(&rt, waiting));
+    assert!(
+        !shows(&rt, waiting),
+        "the card that adds it says so already"
+    );
     click_on(&mut rt, ADD);
     say(&mut rt, recorded!("done.jsonl"));
-    assert!(shows(&rt, "Reading\u{2026}") && !shows(&rt, waiting));
+    assert!(shows(&rt, READING_ACCOUNT) && !shows(&rt, waiting));
     assert!(rt.elements().iter().any(|e| {
         e.text
             .as_ref()
@@ -721,7 +725,8 @@ fn after_it_is_done_the_list_is_asked_again_until_it_is_there() {
         !rt.state.panes.computers.add_here.settling(),
         "the app went on asking"
     );
-    assert!(shows(&rt, waiting));
+    // The account has it, only the list isn't here yet.
+    assert!(shows(&rt, READING_ACCOUNT) && !shows(&rt, waiting));
 }
 
 /// Draws the window `key` and gives what `look` sees there.

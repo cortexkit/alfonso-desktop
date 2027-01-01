@@ -10,6 +10,8 @@ use super::setup::{self, Act, Foot, Step};
 use crate::stack::Here;
 use crate::wire::reconnect::Unlinked;
 
+pub mod machine;
+
 #[cfg(test)]
 mod tests;
 

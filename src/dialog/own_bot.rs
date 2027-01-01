@@ -537,7 +537,10 @@ fn step_intent(s: &App, agent: &str, bot: &Bot, button: RunButton) -> Option<Int
         RunButton::Continue if !source::running(s, agent) => {
             Action::Continue(source::slug(bot)?.into())
         }
-        RunButton::StartAgain if !source::running(s, agent) => {
+        RunButton::StartAgain if run.end.is_none() && source::has_page(s, agent) => {
+            Action::StopCreate
+        }
+        RunButton::StartAgain if run.end.is_some() && !source::running(s, agent) => {
             Action::Restart(bot.question.owner(accounts)?, accounts.own.clone())
         }
         RunButton::OpenPageAgain if source::has_page(s, agent) => Action::Reopen(run.at),
@@ -578,7 +581,11 @@ fn press(s: &mut App, button: RunButton, drawn: Option<&Intent>, tx: &mut Tx) {
         }
         if let Some(intent) = drawn {
             source::perform(s, intent, button_key(button), tx);
-        } else if matches!(button, RunButton::TryAgain | RunButton::StartAgain) {
+        } else if button == RunButton::TryAgain
+            || (button == RunButton::StartAgain
+                && bot(s, tx.window_key())
+                    .is_some_and(|bot| bot.run.as_ref().is_some_and(|run| run.end.is_some())))
+        {
             ask_owner_again(s, tx);
         } else if matches!(button, RunButton::Done | RunButton::Close) {
             leave(s, tx);
@@ -587,6 +594,12 @@ fn press(s: &mut App, button: RunButton, drawn: Option<&Intent>, tx: &mut Tx) {
     }
     match button {
         RunButton::Done | RunButton::Close => leave(s, tx),
+        RunButton::StartAgain
+            if bot(s, tx.window_key())
+                .is_some_and(|bot| bot.run.as_ref().is_some_and(|run| run.end.is_none())) =>
+        {
+            ask_owner_again(s, tx)
+        }
         RunButton::StartAgain | RunButton::Continue | RunButton::TryAgain => {
             let Some(run) = bot_mut(s, tx.window_key()).and_then(|bot| bot.run.as_mut()) else {
                 return;
@@ -667,25 +680,32 @@ fn step_row(s: &InWindow, agent: &str, bot: &Bot, at: usize, step: rules::StepLi
             || intent.is_some()
             || matches!(
                 one,
-                RunButton::Done | RunButton::Close | RunButton::StartAgain | RunButton::TryAgain
-            );
+                RunButton::Done | RunButton::Close | RunButton::TryAgain
+            )
+            || (one == RunButton::StartAgain && step.mark == Mark::Failed);
         let weight = if Some(one) == main && one.main() {
             Weight::Primary
         } else {
             Weight::Plain
         };
+        if !enabled {
+            use crate::ui::action::{Size, waiting_face};
+            let label = one.label();
+            let (face, _) = waiting_face(p, label, label, weight, Size::Form, 240.);
+            return face.key(button_key(one)).tab_index(BODY_TAB);
+        }
         let control = button(
             s,
             button_key(one),
             one.label(),
             weight,
-            enabled,
+            true,
             move |s, tx| {
                 press(s, one, intent.as_ref(), tx);
             },
         )
         .into_control();
-        if Some(one) == main && enabled {
+        if Some(one) == main {
             control.autofocus()
         } else {
             control
@@ -696,6 +716,8 @@ fn step_row(s: &InWindow, agent: &str, bot: &Bot, at: usize, step: rules::StepLi
         .w_full()
         .min_w(0.)
         .min_h(STEP_HEIGHT)
+        // A reason of several lines keeps its distance from the next step.
+        .pb(S16)
         .gap(S10)
         .items_start()
         .child(mark(s, step.mark))
@@ -716,8 +738,7 @@ fn step_row(s: &InWindow, agent: &str, bot: &Bot, at: usize, step: rules::StepLi
                         .shrink()
                         .gap(S2)
                         .child(words(step.words, style, ink))
-                        .children(step.line.map(|line| words(line, TEXT, p.ink_2)))
-                        .children(step.code.map(|code| words(code, TEXT, p.ink_3))),
+                        .children(step.line.map(|line| words(line, TEXT, p.ink_2))),
                 )
                 .child(row().gap(S8).shrink_by(0.).children(buttons)),
         )

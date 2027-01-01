@@ -295,7 +295,7 @@ fn kept_out_line(s: &InWindow, program: &str) -> El {
 /// Under those lines, when nothing is left to bring: no other chat, and no
 /// project's memories without one.
 fn remembered(s: &InWindow, opened: &Opened) -> Option<El> {
-    (!super::any_row(s, opened)).then(|| {
+    (!super::places::any_to_pick(s, opened)).then(|| {
         text(rules::REMEMBERED)
             .font(TEXT)
             .color(s.palette.ink_3)

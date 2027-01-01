@@ -10,7 +10,7 @@ use crate::wire::secrets::{
 use super::super::search::Query;
 use super::super::state::Input;
 use super::words::{
-    CORRUPT, NONE_LISTED_HERE, flow_holder_of, flow_timing_of, last_used, timing_of,
+    CORRUPT, NONE_LISTED_HERE, flow_holder_of, flow_timing_of, last_used, listed_timing, timing_of,
 };
 use super::{State, authorize};
 mod reported;
@@ -283,6 +283,25 @@ pub fn holder(grant: &FleetGrant, agent: Option<&str>) -> String {
         }
         Holder::Flow(flow) => flow_holder_of(flow),
     }
+}
+
+/// The same in a list whose heading already asks who may use the key.
+pub fn listed_holder(grant: &FleetGrant, agent: Option<&str>) -> String {
+    match &grant.holder {
+        Holder::Agent { .. } => holder(grant, agent),
+        Holder::Flow(flow) => format!("The automation {}", flow.flow_id),
+    }
+}
+
+/// What a row of that list says under the holder.
+pub fn listed_use(grant: &FleetGrant, place: &Place, now_ms: i64) -> String {
+    let only = (matches!(grant.holder, Holder::Agent { .. }) && !grant.methods.is_empty())
+        .then(|| format!("{} only", grant.methods.join(", ")));
+    let timing = listed_timing(&permission_line(grant, place, now_ms));
+    only.into_iter()
+        .chain((!timing.is_empty()).then_some(timing))
+        .collect::<Vec<_>>()
+        .join(" · ")
 }
 
 /// The scope of a saved login belongs to the permission, even on a copy

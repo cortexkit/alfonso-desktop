@@ -39,6 +39,7 @@ use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
 pub mod unasked;
+use crate::wire::consent::DeclineOnce;
 
 /// How long the window must have been active and unmoved before a press acts.
 pub const DWELL: Duration = Duration::from_millis(500);
@@ -627,6 +628,16 @@ impl Gate {
         press: Press,
         now: Instant,
     ) -> Result<(), Refusal> {
+        self.authorize_inner(operation, press, now, false)
+    }
+
+    fn authorize_inner(
+        &mut self,
+        operation: Operation,
+        press: Press,
+        now: Instant,
+        declines_once: bool,
+    ) -> Result<(), Refusal> {
         self.authorization = None;
         self.model_pick = None;
         // Before the confirmation: the person isn't asked to confirm what the
@@ -635,7 +646,7 @@ impl Gate {
             return Err(Refusal::Unread);
         }
         self.check_press(press, now)?;
-        self.check_confirmed(&operation, press, now)?;
+        self.check_confirmed(&operation, press, now, declines_once)?;
         self.authorization = Some(Authorization {
             operation,
             issued: now,
@@ -653,6 +664,7 @@ impl Gate {
         operation: &Operation,
         press: Press,
         now: Instant,
+        declines_once: bool,
     ) -> Result<(), Refusal> {
         #[cfg(debug_assertions)]
         if !self.heard.contains(&operation.kind) {
@@ -660,7 +672,10 @@ impl Gate {
         }
         let confirmed = self.confirmed.take();
         self.unconfirmed.clear();
-        if press != Press::Assistive || unasked::why(operation, !self.unconnected).is_some() {
+        if press != Press::Assistive
+            || declines_once
+            || unasked::why(operation, !self.unconnected).is_some()
+        {
             return Ok(());
         }
         let held = confirmed.filter(|held| {
@@ -860,7 +875,7 @@ impl Gate {
             return Err(Refusal::Unread);
         }
         self.check_press(press, now)?;
-        self.check_confirmed(&pick.operation(&Moment::Unspecified), press, now)?;
+        self.check_confirmed(&pick.operation(&Moment::Unspecified), press, now, false)?;
         let (window, _) = self.stable.ok_or(Refusal::NotAuthorized)?;
         let token = Arc::new(());
         self.model_pick = Some(AuthorizedModelPick {
@@ -926,6 +941,26 @@ impl Gate {
         self.consume(operation, now)
     }
 
+    /// Only a refusal proved by the approval reader can omit the check.
+    /// A plain operation with the same kind or words cannot do so.
+    pub fn press_decline_once(
+        &mut self,
+        decline: &DeclineOnce,
+        press: Press,
+        now: Instant,
+    ) -> Result<(), Refusal> {
+        self.authorize_inner(decline.operation().clone(), press, now, true)?;
+        self.consume(decline.operation(), now)
+    }
+
+    pub(crate) fn authorize_permission_decline(
+        &mut self,
+        decline: crate::grant_approval::PermissionDecline<'_>,
+        now: Instant,
+    ) -> Result<(), Refusal> {
+        self.authorize_inner(decline.operation().clone(), Press::Assistive, now, true)
+    }
+
     /// Approve on a full review, whose answer opens the system's check of
     /// the person: the press is used for `operation`, as [`Gate::press`]
     /// does, and in the same step takes the app's one check
@@ -968,7 +1003,7 @@ impl Gate {
             target: target.clone(),
             choice: PICKED_LATER.into(),
         };
-        self.check_confirmed(&opens, press, now)?;
+        self.check_confirmed(&opens, press, now, false)?;
         self.picks += 1;
         self.picking = Some(Picking {
             token: self.picks,

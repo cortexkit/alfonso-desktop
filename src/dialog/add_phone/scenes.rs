@@ -2,10 +2,11 @@
 //! none, and each step of the dialog. The code in them is made up and pairs
 //! nothing.
 
+use alfonso_core::account_login::Standing;
 use alfonso_core::panes::computers::add_phone::attempt::{Attempt, Stage};
 use alfonso_core::panes::computers::add_phone::{Over, Reason, Unconfirmed};
 use alfonso_core::wire::computers::{Device, Proof};
-use alfonso_core::wire::phone_code::Purpose;
+use alfonso_core::wire::phone_code::{OpenRefusal, Purpose};
 use rune::TextEdit;
 
 use super::{Dialog, Opened};
@@ -15,6 +16,37 @@ use crate::state::App;
 use crate::ui::qr::Code;
 
 pub(crate) const SCENES: &[crate::Scene] = &[
+    ("computers-no-account", |s| {
+        empty(s, Standing::NotIn, "waiting")
+    }),
+    ("computers-no-account-dark", |s| {
+        empty(s, Standing::NotIn, "waiting");
+        s.pick_theme(alfonso_core::appearance::Theme::Dark);
+    }),
+    ("computers-reading-account", |s| {
+        empty(s, joined(), "waiting")
+    }),
+    ("computers-account-ready", |s| empty(s, joined(), "synced")),
+    ("add-phone-sign-in-first", |s| {
+        cannot_open(s, OpenRefusal::NotInAccount)
+    }),
+    ("add-phone-not-ready", |s| {
+        cannot_open(s, OpenRefusal::DeviceListMissing)
+    }),
+    ("add-phone-no-connection", |s| {
+        cannot_open(s, OpenRefusal::NobodyCanConnect)
+    }),
+    ("add-phone-cannot-make-code", |s| {
+        cannot_open(s, OpenRefusal::Failed(None))
+    }),
+    ("add-phone-no-answer", |s| {
+        cannot_open(s, OpenRefusal::Unanswered)
+    }),
+    ("add-phone-waiting-for-devices", |s| {
+        let held = Held::still(Attempt::at(Purpose::Add, Stage::Making), None);
+        empty(s, joined(), "synced");
+        show_dialog(s, held, "");
+    }),
     ("add-phone-row", |s| phones(s, None)),
     ("add-phone-row-none", page),
     ("add-phone-row-unproven", |s| {
@@ -45,6 +77,8 @@ pub(crate) const SCENES: &[crate::Scene] = &[
         let stage = Stage::Checking {
             name: phone(),
             until_ms: s.model.now + 105_000,
+            note: None,
+            already_paired: false,
         };
         dialog(s, stage, "river apple cloud lamp");
     }),
@@ -94,7 +128,43 @@ fn phone() -> Option<String> {
 /// Computers with no phone added yet.
 fn page(s: &mut App) {
     storyboard(s, Storyboard::Rest);
+    s.panes.computers.add_here =
+        crate::source::account_login::Driver::pictured(Some(joined()), None);
     *s.data.adds_phones = true;
+}
+
+fn joined() -> Standing {
+    Standing::In("sample-account".into())
+}
+
+fn empty(s: &mut App, here: Standing, registry: &str) {
+    storyboard(
+        s,
+        if here == Standing::NotIn {
+            Storyboard::Rest
+        } else {
+            Storyboard::Joined
+        },
+    );
+    s.pick_theme(alfonso_core::appearance::Theme::Light);
+    s.panes.computers.add_here = crate::source::account_login::Driver::pictured(Some(here), None);
+    if let Some(Ok(list)) = &mut s.data.computers.read {
+        list.devices.clear();
+        list.registry = registry.into();
+    }
+    if let Some(inventory) = &mut s.data.computers.inventory {
+        inventory.devices.clear();
+    }
+    *s.data.adds_phones = true;
+}
+
+fn cannot_open(s: &mut App, why: OpenRefusal) {
+    empty(s, joined(), "synced");
+    show_dialog(
+        s,
+        Held::still(Attempt::at(Purpose::Add, Stage::CannotOpen(why)), None),
+        "",
+    );
 }
 
 /// Computers with two phones, of which this computer doesn't confirm one when
@@ -144,12 +214,18 @@ fn check(s: &mut App, stage: Stage, typed: &str) {
 
 fn dialog_of(s: &mut App, held: Held, typed: &str) {
     page(s);
+    show_dialog(s, held, typed);
+}
+
+fn show_dialog(s: &mut App, held: Held, typed: &str) {
     *s.data.phone_code = held;
     let window = s.windows.first_id();
     s.open_dialog(
         window,
         Dialog::AddPhone(Box::new(Opened {
             words: TextEdit::new(typed),
+            stands: Default::default(),
+            checking_by_button: false,
         })),
     );
 }

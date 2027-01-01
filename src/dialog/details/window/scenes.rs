@@ -31,6 +31,11 @@ pub(in crate::dialog::details) const SCENES: &[Scene] = &[
     ("details-window-permissions", |s| {
         permission_page(s, false, false)
     }),
+    ("details-window-permissions-dark", |s| {
+        permission_page(s, false, false);
+        s.pick_theme(alfonso_core::appearance::Theme::Dark);
+    }),
+    ("details-window-permissions-long", permission_long),
     ("details-window-permissions-revoke", |s| {
         permission_page(s, true, false)
     }),
@@ -229,6 +234,9 @@ pub(super) fn permission_inventory(s: &mut App, list: &serde_json::Value) {
         .apply_read(alfonso_core::wire::permissions::inventory(list));
 }
 
+pub(crate) const PERMISSION_SAMPLE_NOW: i64 = 1_798_718_400_000;
+const BOT: &str = "clio-alfonso in ada-example/bakery-orders";
+
 pub(crate) fn permission_sample(agent: &str) -> serde_json::Value {
     use serde_json::json;
     let row = |module: &str, id: &str, service: &str, title: &str, scope: &str| {
@@ -236,34 +244,41 @@ pub(crate) fn permission_sample(agent: &str) -> serde_json::Value {
             "module": module, "id": id, "service": service,
             "agent_id": agent, "holder": {"kind":"agent", "agent_id":agent},
             "subject_label":title, "scope_label":scope, "scope":id,
-            "granted_at_ms": 1_000_000,
+            "granted_at_ms": PERMISSION_SAMPLE_NOW,
         })
     };
-    let mut issue = row(
+    let extra = |id, scope| {
+        let mut grant = row("claustrum", id, "github", BOT, scope);
+        grant["ends_with_row"] = json!("bot-orchard");
+        grant["granted_at_ms"] = json!(1_798_459_200_000i64);
+        grant
+    };
+    let mut bot = row(
         "claustrum",
-        "open-issues",
+        "bot-orchard",
         "github",
-        "Open issues",
-        "In the Orchard repository",
+        BOT,
+        "Read, change, send, cancel and repeat test runs",
     );
-    issue["ends_with_row"] = json!("bot-orchard");
-    let mut comment = row(
-        "claustrum",
-        "add-comments",
-        "github",
-        "Comment on pull requests",
-        "On pull requests marked ready",
-    );
-    comment["ends_with_row"] = json!("bot-orchard");
-    let mut block = row(
+    bot["granted_at_ms"] = json!(1_798_200_000_000i64);
+    let mut calendar = row(
         "calendar",
         "delete-events",
         "calendar",
         "Delete events",
-        "The calendar named Shop",
+        "In the calendar Shop",
     );
-    block["effect"] = json!("deny");
-    block["scope"] = json!("ability_change");
+    calendar["scope"] = json!("ability_change");
+    calendar["fleet"] = json!({
+        "grant_id": "4c1d9e7a0b5f4a2c8e6d1b9f7a3c5e20",
+        "record_digest": "8d4b2f6e1a8c3d7b5e0f9a2c4d6b8e1f3a5c7d9b2e4f6a8c1d3e5f7a9b2c4d60",
+        "revoke_all": true,
+        "row_key": "calendar|shop|delete",
+        "computers": [
+            {"machine_id":"sample-here", "this_computer":true, "state":"applied"},
+            {"machine_id":"sample-hazel", "name":"Hazel", "name_source":"paired", "state":"pending"}
+        ]
+    });
     let mut read = row(
         "mail",
         "read-mail",
@@ -272,33 +287,44 @@ pub(crate) fn permission_sample(agent: &str) -> serde_json::Value {
         "In the Orders mailbox",
     );
     read["scope"] = json!("mail_read");
-    let mut draft = row(
-        "mail",
-        "draft-mail",
-        "mail",
-        "Draft replies",
-        "To messages sent to the shop",
-    );
-    draft["scope"] = json!("email_send");
-    json!({"version":"orchard-permissions", "modules":[
+    json!({"version":"bakery-permissions", "modules":[
         {"module":"claustrum", "status":"ok", "grants":[
-            row("claustrum", "bot-orchard", "github", "Orchard GitHub bot", "In the Orchard repository"), issue, comment
+            bot,
+            extra("open-issues", "Delete harmful comments from strangers"),
+            extra("add-comments", "Set labels on other people’s issues"),
+            extra("start-runs", "Start test runs and releases")
         ]},
-        {"module":"mail", "status":"ok", "grants":[read, draft]},
-        {"module":"calendar", "status":"ok", "grants":[block]}
+        {"module":"mail", "status":"ok", "grants":[read]},
+        {"module":"calendar", "status":"ok", "grants":[calendar]}
     ]})
 }
 
 fn permission_page(s: &mut App, revoke: bool, narrow: bool) {
     page(s, Part::Permissions);
     let agent = agent(s);
-    s.pin_sample_time(1_600_000);
+    s.pick_theme(alfonso_core::appearance::Theme::Light);
+    s.pin_sample_time(PERMISSION_SAMPLE_NOW);
     permission_inventory(s, &permission_sample(&agent));
     if narrow {
-        held(s).window.scene_width =
-            Some(alfonso_core::panes::details_dialog::window::NARROW - crate::ui::scale::S24);
+        // The card is narrower still once the side rail and gutters take room.
+        held(s).window.scene_width = Some(crate::ui::scale::PERMISSION_NARROW);
     }
     super::permissions::scene(s, revoke);
+}
+
+fn permission_long(s: &mut App) {
+    permission_page(s, false, true);
+    let mut list = permission_sample(&agent(s));
+    let long = "LongUnspacedSampleName".repeat(7);
+    for grant in list["modules"][0]["grants"].as_array_mut().unwrap() {
+        grant["subject_label"] = serde_json::json!(format!("{BOT}-{long}"));
+        grant["scope_label"] = serde_json::json!(format!(
+            "{} {long}",
+            grant["scope_label"].as_str().unwrap_or_default()
+        ));
+    }
+    list["modules"][2]["grants"][0]["fleet"]["computers"][1]["name"] = serde_json::json!(long);
+    permission_inventory(s, &list);
 }
 
 /// The page of abilities, with `then` on it.

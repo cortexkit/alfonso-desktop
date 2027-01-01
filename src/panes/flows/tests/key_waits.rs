@@ -752,6 +752,91 @@ fn a_copy_stored_again_takes_neither_a_held_press_nor_a_readied_uninstall() {
     }
 }
 
+#[test]
+fn a_new_automation_filter_keeps_the_list_and_settles_the_pick_once() {
+    for keep in [true, false] {
+        let reply = waits("overview-update-ended");
+        let sent = Rc::new(RefCell::new(Vec::new()));
+        let log = sent.clone();
+        let (mut rt, _) = place(&reply);
+        rt.update(|s, _| {
+            *s.windows.first_mut().gate = Gate::settled(crate::gate::now(s));
+            s.place_write_calls = Some(Box::new(move |op, params| {
+                log.borrow_mut().push((op, params));
+                None
+            }));
+        });
+        let pane = pane_id(&rt, Component::Flows);
+        let list = list_key(pane);
+        let row_layout = |rt: &Runtime<App>| {
+            rt.elements()
+                .into_iter()
+                .filter(|e| {
+                    !e.exiting
+                        && e.path.contains("flows-slot-")
+                        && (e.key.is_some() || e.text.is_some())
+                })
+                .map(|e| (e.path, e.rect, e.text))
+                .collect::<Vec<_>>()
+        };
+        let opacity = |rt: &Runtime<App>| {
+            rt.elements()
+                .into_iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some(&list))
+                .unwrap()
+                .opacity
+        };
+        let before = row_layout(&rt);
+        assert!(!before.is_empty());
+
+        press_control(&mut rt, &controls::scope_key(pane));
+        until(&mut rt, |rt| {
+            picker_option(rt, rules::EVERY_ALFONSO).is_some()
+        });
+        let every = picker_option(&rt, rules::EVERY_ALFONSO).unwrap();
+        press_control(&mut rt, &every);
+        until(&mut rt, |rt| pending_scope(&rt.state) == Some(&None));
+        assert!(!rt.state.data.flows.lists.contains_key(&None));
+        assert_eq!(row_layout(&rt), before);
+        assert_eq!(opacity(&rt), 1.);
+        rt.frame(0.13);
+        settle(&mut rt, 3);
+        assert_eq!(row_layout(&rt), before);
+        assert_eq!(opacity(&rt), 0.55);
+
+        let button = format!("flow-{}-uninstall", pane_id(&rt, Component::FlowDetails));
+        let rect =
+            rect_of(&rt, &button).expect("the same automation’s detail controls stay in place");
+        click(&mut rt, rect);
+        assert_eq!(buttons(&rt), ["Press again to uninstall"]);
+        rt.update(|s, _| s.gate_clock += 1.);
+        rt.frame(1.);
+        let [x, y, ..] = rect_of(&rt, &button).unwrap();
+        rt.pointer_move(x + 9., y + 9.);
+        rt.pointer_down(x + 9., y + 9.);
+        rt.frame(0.);
+
+        let new = if keep { reply } else { json!({"flows": []}) };
+        rt.update(|s, _| {
+            s.data.flows.apply_list(None, flows::overview(&new));
+        });
+        rt.frame(0.);
+        assert_eq!(rt.state.data.flows.scope, None);
+        assert!(pending_scope(&rt.state).is_none());
+        assert_eq!(rt.state.data.flows.picked.as_deref(), keep.then_some(FLOW));
+        assert_eq!(opacity(&rt), 1.);
+        if !keep {
+            rt.pointer_up(x + 9., y + 9.);
+            rt.frame(0.);
+            assert!(rect_of(&rt, &button).is_none());
+            assert!(
+                sent.borrow().is_empty(),
+                "the released press must not send against the vanished pick"
+            );
+        }
+    }
+}
+
 /// The same for a persona flow's Turn off, which the attempt alone doesn't
 /// offer at all.
 #[test]

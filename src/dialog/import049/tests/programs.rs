@@ -357,7 +357,7 @@ fn with_no_chat_left_the_lines_say_why_and_nothing_can_be_picked() {
     assert_eq!(
         drawn(
             &rt,
-            "What your agents remembered stays in Magic Context until then."
+            "What your agents remembered stays in Legacy Magic Context until then."
         ),
         1
     );

@@ -7,7 +7,9 @@ use std::collections::BTreeMap;
 
 use alfonso_core::panes::settings::Page;
 use alfonso_core::panes::settings::safety::{Answer, Planned, Read, Request, Safety};
-use alfonso_core::wire::settings::safety::{SafetyLevel, decode_levels, decode_question};
+use alfonso_core::wire::settings::safety::{
+    SafetyLevel, decode_level_plans, decode_levels, decode_question,
+};
 use alfonso_core::wire::settings::{PlanView, Show, decode_plan, decode_show};
 use serde_json::{Value, json};
 
@@ -49,6 +51,8 @@ pub(crate) const SAFETY_SCENES: &[crate::Scene] = &[
         waiting(s, Some(Answer::Declined))
     }),
     ("settings-safety-partly", partly),
+    ("settings-safety-left-out", |s| left_out(s, false)),
+    ("settings-safety-only-refusals", |s| left_out(s, true)),
     ("settings-safety-changed", changed),
     ("settings-safety-old", |s| {
         open(s);
@@ -158,6 +162,62 @@ fn custom(s: &mut App, pick: Option<SafetyLevel>) {
 fn matched(s: &mut App, pick: Option<SafetyLevel>) {
     open(s);
     shown(s, levels(&[], Some("balanced"), None), pick);
+}
+
+pub(in crate::panes::settings) fn left_out_plans(only_refusals: bool) -> Vec<PlanView> {
+    let sample: &[u8] = if only_refusals {
+        include_bytes!(
+            "../../../../fixtures/config-level-refusals-pretag/plan-level-all-stamped-only-refusals.json"
+        )
+    } else {
+        include_bytes!(
+            "../../../../fixtures/config-level-refusals-pretag/plan-level-all-stamped-partial-refusal.json"
+        )
+    };
+    let recording: Value = serde_json::from_slice(sample).unwrap();
+    decode_level_plans(&serde_json::to_vec(&recording["reply"]).unwrap()).unwrap()
+}
+
+fn left_out(s: &mut App, only_refusals: bool) {
+    open(s);
+    s.pick_theme(alfonso_core::appearance::Theme::Light);
+    let partial = left_out_plans(false);
+    let good = partial.iter().find(|plan| plan.can_apply()).unwrap();
+    let mut settings = vec![("sample-reports", "/confirm", json!(false))];
+    settings.extend(good.fields.iter().map(|field| {
+        let current = if only_refusals {
+            &field.new
+        } else {
+            &field.old
+        };
+        (
+            field.module_id.as_str(),
+            field.path.as_str(),
+            current.clone().unwrap(),
+        )
+    }));
+    let (matches, nearest) = if only_refusals {
+        (None, Some("locked"))
+    } else {
+        (Some("balanced"), None)
+    };
+    shown(
+        s,
+        levels(&settings, matches, nearest),
+        Some(SafetyLevel::Locked),
+    );
+    let plans = if only_refusals {
+        left_out_plans(true)
+    } else {
+        partial
+    };
+    page(s, |page| {
+        page.describe(Some(true));
+        let Some(Request::Review { serial, .. }) = page.begin_review() else {
+            panic!("a picture needs a review to draw");
+        };
+        page.review_answered(serial, Planned::Plans(plans));
+    });
 }
 
 /// One plan view making `fields`, each `(module, path, new value)`, from

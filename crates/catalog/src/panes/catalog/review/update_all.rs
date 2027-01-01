@@ -6,8 +6,8 @@
 //! shown over the button. The dialog asks for a review of every package the
 //! page lists, judges each by the rules of a single update
 //! ([`assess_together`](super::assess_together)), and puts it in one of
-//! three places: in the update, on top with a box to tick because its access
-//! changes, or left out with the reason. Whenever that makes the set another
+//! the list, ticked unless the person takes it out, or leaves it out with
+//! the reason. Whenever that makes the set another
 //! than the one reviewed, a new review is asked for, and nothing can be
 //! approved until it is there.
 //!
@@ -30,6 +30,7 @@ use super::attempt::{
 use super::computers::{self, Reading, Ready};
 use super::opened::{Act, Confirm, Ending, Held, Leave, Now, Point, Sent};
 use super::present;
+use super::present::update_all::{self as showing, More};
 use super::words::{self, Noun};
 use super::{Answered, Asked, Blocker, Operation, Ticket, Together, Verdict, assess_together};
 use crate::gate;
@@ -48,10 +49,9 @@ pub const ROUNDS: usize = 5;
 /// The most reviews asked for in a row without a press of the person's.
 pub const REVIEWS: usize = 8;
 
-/// The heading over the packages whose access changes.
-pub const ASK_FOR_MORE: &str = "These ask for more";
-/// The heading over the packages that are updated without a question.
-pub const UNCHANGED: &str = "These change nothing in their access";
+pub const CAN_DO_MORE: &str = "Can do more";
+pub const CHANGED: &str = "This update changed. Check it again.";
+pub const SCROLL: &str = "Scroll to see everything new.";
 /// The heading over the packages left out.
 pub const LEFT_OUT: &str = "Not in this update";
 /// What the dialog says when it finds no set the service takes.
@@ -86,9 +86,10 @@ pub fn checking(count: usize) -> String {
 }
 
 /// The button that approves.
-pub fn confirm(count: usize) -> String {
+pub fn confirm(count: usize, total: usize) -> String {
     match count {
-        0 => words::confirm_hint(Operation::Update).into(),
+        0 if total == 0 => words::confirm_hint(Operation::Update).into(),
+        _ if count == total => format!("Update all {count}"),
         _ => format!("Update {count}"),
     }
 }
@@ -120,11 +121,15 @@ impl Offer {
 /// Where one package stands.
 #[derive(Clone, Debug)]
 enum Place {
-    /// In the update: nothing is known to hold it, or to change its access.
-    In,
-    /// Its access changes as `shown` says, and it is in the update only
-    /// while it is `ticked`.
-    Asks { ticked: bool, shown: Arc<Together> },
+    Pending,
+    In {
+        ticked: bool,
+        shown: Arc<Together>,
+        more: More,
+        seen: bool,
+        changed: bool,
+        expanded: bool,
+    },
     /// Not in the update, for this reason.
     Out(String),
 }
@@ -216,23 +221,36 @@ pub struct Row {
     pub mark: Option<&'static str>,
     /// The packages it brings with it.
     pub brought: Vec<present::Brought>,
+    pub ticked: Option<bool>,
+    pub more: More,
+    pub needs_sight: bool,
+    pub changed: bool,
+    pub expanded: bool,
+    pub shown: Option<Arc<Together>>,
 }
 
 impl Row {
+    fn plain(package: String, name: String, from: String, to: String) -> Self {
+        Self {
+            package,
+            name,
+            from,
+            to,
+            mark: None,
+            brought: Vec::new(),
+            ticked: None,
+            more: More::default(),
+            needs_sight: false,
+            changed: false,
+            expanded: false,
+            shown: None,
+        }
+    }
+
     /// "3.0.0 → 3.0.1".
     pub fn versions(&self) -> String {
         format!("{} \u{2192} {}", self.from, self.to)
     }
-}
-
-/// One package whose access changes.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Asking {
-    pub row: Row,
-    pub ticked: bool,
-    /// The review that says what changes
-    /// ([`present::access_changes`](super::present::access_changes)).
-    pub shown: Arc<Together>,
 }
 
 /// One package left out.
@@ -261,16 +279,14 @@ pub struct View {
     pub point: Option<Point>,
     /// One line about the last press or review, over the packages.
     pub notice: Option<Notice>,
-    pub asks: Vec<Asking>,
     pub rows: Vec<Row>,
-    /// Whether the rows stand under their own heading: not once the update
-    /// was sent.
-    pub headed: bool,
     pub left: Vec<Left>,
     /// The quiet last line.
     pub last: Option<String>,
     /// What the foot says while a review of another set is on its way.
     pub busy: Option<String>,
+    /// What a press allows, or what must be in view first.
+    pub permission: Option<String>,
     pub confirm: Option<Confirm>,
     pub close: &'static str,
 }
@@ -344,7 +360,7 @@ impl Updates {
         let mut opened = Self {
             route: route.to_owned(),
             id,
-            places: vec![Place::In; offers.len()],
+            places: vec![Place::Pending; offers.len()],
             offers,
             later,
             stage: Stage::Empty,
@@ -402,7 +418,7 @@ impl Updates {
             .filter(|&at| {
                 matches!(
                     self.places[at],
-                    Place::In | Place::Asks { ticked: true, .. }
+                    Place::Pending | Place::In { ticked: true, .. }
                 )
             })
             .collect()
@@ -454,7 +470,9 @@ impl Updates {
             .as_ref()
             .filter(|(_, of)| *of == set)
             .map(|(id, _)| id);
-        let request = wire::prepare(change, replaces);
+        let request = wire::accepting_changelog(wire::accepting_template_text(wire::prepare(
+            change, replaces,
+        )));
         let ticket = Ticket::next();
         self.set_stage(Stage::Checking { ticket, set });
         Some(Asked {
@@ -478,21 +496,56 @@ impl Updates {
         found
     }
 
-    /// Ticks or unticks a package whose access changes, which asks for a
-    /// review of the new set. Not once the approval went out.
+    /// Ticks or unticks a package, which asks for a review of the new set.
+    /// Not once the approval went out.
     pub fn toggle(&mut self, package: &str) -> Option<Asked> {
         if !self.listed || matches!(self.stage, Stage::Sent { .. } | Stage::Ended(_)) {
             return None;
         }
         let at = self.offers.iter().position(|one| one.package == package)?;
-        let Place::Asks { ticked, .. } = &mut self.places[at] else {
+        let Place::In {
+            ticked, changed, ..
+        } = &mut self.places[at]
+        else {
             return None;
         };
         *ticked = !*ticked;
+        *changed = false;
         self.picked = true;
         self.notice = None;
         self.revision += 1;
         self.begin()
+    }
+
+    /// Details are only a disclosure: they don't change the approval.
+    pub fn disclose(&mut self, package: &str) -> bool {
+        if matches!(
+            self.stage,
+            Stage::Sent { .. } | Stage::Ended(_) | Stage::Apart
+        ) {
+            return false;
+        }
+        let Some(at) = self.offers.iter().position(|one| one.package == package) else {
+            return false;
+        };
+        let Place::In { expanded, .. } = &mut self.places[at] else {
+            return false;
+        };
+        *expanded = !*expanded;
+        true
+    }
+
+    /// Records that the summary was in sight, only for the revision that
+    /// drew it. Neither a stale layout nor opening a disclosure counts.
+    pub fn saw(&mut self, revision: u64, package: &str) {
+        if revision != self.revision {
+            return;
+        }
+        if let Some(at) = self.offers.iter().position(|one| one.package == package)
+            && let Place::In { seen, .. } = &mut self.places[at]
+        {
+            *seen = true;
+        }
     }
 
     /// Try again, after a request got no usable answer.
@@ -677,17 +730,40 @@ impl Updates {
         for &at in &set {
             let package = self.offers[at].package.as_str();
             let place = match together.verdict(package) {
-                Some(Verdict::Unchanged) => Place::In,
-                // A tick stands for the changes it was made beside, and for
-                // no others.
-                Some(Verdict::Asks) => Place::Asks {
-                    ticked: matches!(
-                        &self.places[at],
-                        Place::Asks { ticked: true, shown }
-                            if present::same_access(shown, &together, package)
-                    ),
-                    shown: together.clone(),
-                },
+                Some(Verdict::Unchanged | Verdict::Asks) => {
+                    let more = showing::more(&together, package);
+                    if together.verdict(package) == Some(&Verdict::Asks) && more.lines.is_empty() {
+                        self.places[at] = Place::Out(super::ACCESS_UNCHECKED.into());
+                        continue;
+                    }
+                    let (ticked, seen, changed, expanded) = match &self.places[at] {
+                        Place::In {
+                            ticked,
+                            shown,
+                            seen,
+                            changed,
+                            expanded,
+                            ..
+                        } => {
+                            // Withdraw just this tick if the replacement says
+                            // something else. Preserve other rows' reading.
+                            if self.listed && !showing::same_change(shown, &together, package) {
+                                (false, false, true, *expanded)
+                            } else {
+                                (*ticked, *seen, *changed, *expanded)
+                            }
+                        }
+                        _ => (true, false, false, false),
+                    };
+                    Place::In {
+                        ticked,
+                        shown: together.clone(),
+                        more,
+                        seen,
+                        changed,
+                        expanded,
+                    }
+                }
                 Some(Verdict::Out(reason)) => Place::Out(reason.clone()),
                 None => Place::Out(super::NOT_CHECKED.into()),
             };
@@ -742,7 +818,7 @@ impl Updates {
         let Stage::Ready { reviewed, key } = &self.stage else {
             return None;
         };
-        if reviewed.set != self.wanted() || !reviewed.together.stands() {
+        if reviewed.set != self.wanted() || !reviewed.together.stands() || self.waits_for_sight() {
             return None;
         }
         let moved = self.moved(reviewed)?;
@@ -760,6 +836,13 @@ impl Updates {
             },
             moved,
         ))
+    }
+
+    fn waits_for_sight(&self) -> bool {
+        self.places.iter().any(|place| {
+            matches!(place,
+            Place::In { ticked: true, more, seen: false, .. } if !more.lines.is_empty())
+        })
     }
 
     fn attempt(
@@ -988,37 +1071,41 @@ impl Updates {
 
     fn row(&self, at: usize, review: Option<&Together>) -> Row {
         let offer = &self.offers[at];
-        Row {
-            package: offer.package.clone(),
-            name: offer.name.clone(),
-            from: review
+        let mut row = Row::plain(
+            offer.package.clone(),
+            offer.name.clone(),
+            review
                 .and_then(|review| review.moved_from(&offer.package))
                 .unwrap_or(&offer.from)
                 .to_owned(),
-            to: offer.to.clone(),
-            mark: None,
-            brought: review
-                .map(|review| present::brought(review, &offer.package))
-                .unwrap_or_default(),
-        }
+            offer.to.clone(),
+        );
+        row.brought = review
+            .map(|review| present::brought(review, &offer.package))
+            .unwrap_or_default();
+        row
     }
 
     /// What the dialog shows now; `here` is this computer's own installed
     /// list, which says how a saved update stands.
     pub fn view(&self, attempts: &Attempts, now: &Now<'_>, here: Reading<'_>) -> View {
         let wanted = self.wanted();
+        let total = self
+            .places
+            .iter()
+            .filter(|place| !matches!(place, Place::Out(_)))
+            .count();
         let mut view = View {
             heading: heading(wanted.len()),
             point: None,
             notice: self.notice.clone(),
-            asks: Vec::new(),
             rows: Vec::new(),
-            headed: true,
             left: Vec::new(),
             last: (self.later > 0).then(|| later(self.later)),
             busy: None,
+            permission: None,
             confirm: Some(Confirm {
-                words: confirm(wanted.len()),
+                words: confirm(wanted.len(), total),
                 enabled: false,
                 held: None,
             }),
@@ -1030,7 +1117,6 @@ impl Updates {
             aside: None,
             act,
         };
-        let mut review = None;
         match &self.stage {
             Stage::Checking { set, .. } => {
                 if !self.listed {
@@ -1039,14 +1125,12 @@ impl Updates {
                 }
                 view.busy = Some(checking(set.len()));
             }
-            Stage::Ready { reviewed, .. } => {
-                review = Some(&*reviewed.together);
+            Stage::Ready { .. } => {
                 let ready = self.ready(attempts, now);
-                view.confirm = Some(Confirm {
-                    words: confirm(reviewed.set.len()),
-                    enabled: ready.is_ok(),
-                    held: ready.err().flatten(),
-                });
+                if let Some(confirm) = &mut view.confirm {
+                    confirm.enabled = ready.is_ok();
+                    confirm.held = ready.err().flatten();
+                }
             }
             Stage::Empty => {}
             Stage::Apart => view.point = Some(point(false, APART.into(), None)),
@@ -1071,17 +1155,29 @@ impl Updates {
         let apart = matches!(self.stage, Stage::Apart);
         for (at, place) in self.places.iter().enumerate() {
             match place {
-                Place::Asks { ticked, shown } if !apart => view.asks.push(Asking {
-                    row: self.row(at, Some(shown)),
-                    ticked: *ticked,
-                    shown: shown.clone(),
-                }),
-                Place::In if !apart => view.rows.push(self.row(at, review)),
+                Place::In {
+                    ticked,
+                    shown,
+                    more,
+                    seen,
+                    changed,
+                    expanded,
+                } if !apart => {
+                    let mut row = self.row(at, Some(shown));
+                    row.ticked = Some(*ticked);
+                    row.more = more.clone();
+                    row.needs_sight = !more.lines.is_empty() && !*seen;
+                    row.changed = *changed;
+                    row.expanded = *expanded;
+                    row.shown = Some(shown.clone());
+                    view.rows.push(row);
+                }
                 Place::Out(reason) => view.left.push(Left {
                     row: self.row(at, None),
                     reason: reason.clone(),
                 }),
-                Place::In | Place::Asks { .. } => {
+                Place::Pending if !apart => {}
+                Place::Pending | Place::In { .. } => {
                     let row = self.row(at, None);
                     view.left.push(Left {
                         reason: row.versions(),
@@ -1090,10 +1186,27 @@ impl Updates {
                 }
             }
         }
+        view.rows.sort_by_key(|row| row.more.lines.is_empty());
+        if self.waits_for_sight() && !apart {
+            view.permission = Some(SCROLL.into());
+        } else if view
+            .rows
+            .iter()
+            .any(|row| row.ticked == Some(true) && !row.more.lines.is_empty())
+        {
+            let action = if wanted.len() == total {
+                "Update all".into()
+            } else {
+                confirm(wanted.len(), total)
+            };
+            view.permission = Some(format!(
+                "With {action}, you allow what’s marked “{CAN_DO_MORE}”."
+            ));
+        }
         if apart {
             view.heading = heading(0);
             view.confirm = Some(Confirm {
-                words: confirm(0),
+                words: confirm(0, 0),
                 enabled: false,
                 held: None,
             });
@@ -1107,7 +1220,6 @@ impl Updates {
         view.heading = words::attempt_heading(Operation::Update).into();
         view.confirm = None;
         view.close = words::CLOSE;
-        view.headed = false;
         view.last = None;
         let saved = attempt.is_some_and(Attempt::is_saved);
         for one in attempt.into_iter().flat_map(|attempt| &attempt.moved) {
@@ -1117,14 +1229,14 @@ impl Updates {
             };
             let ready = computers::computer(here, &release, &[])
                 .is_some_and(|computer| computer.root == Ready::Ready);
-            view.rows.push(Row {
-                package: one.package.clone(),
-                name: one.name.clone(),
-                from: one.from.clone(),
-                to: one.to.clone(),
-                mark: saved.then_some(if ready { UPDATED } else { UPDATING }),
-                brought: Vec::new(),
-            });
+            let mut row = Row::plain(
+                one.package.clone(),
+                one.name.clone(),
+                one.from.clone(),
+                one.to.clone(),
+            );
+            row.mark = saved.then_some(if ready { UPDATED } else { UPDATING });
+            view.rows.push(row);
         }
         let saving = |act| Point {
             busy: true,
