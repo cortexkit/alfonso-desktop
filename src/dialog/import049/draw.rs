@@ -87,7 +87,9 @@ pub(crate) fn draw(s: &InWindow, opened: &Opened) -> Frame {
             .min_h(560.)
             .child(steps(s, opened.stage))
             .children(opened.folder_pick_problem.map(|problem| {
-                words(problem, 13., REGULAR, p.danger)
+                rune::text(problem)
+                    .font(TEXT)
+                    .color(p.danger)
                     .px(S24)
                     .pt(S12)
                     .wrap_anywhere()
