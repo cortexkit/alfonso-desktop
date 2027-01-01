@@ -5,9 +5,10 @@ use std::time::{Duration, Instant};
 use alfonso_core::analytics::{Tab, Waiting};
 use rune::Runtime;
 
-use super::{click, rect_of, settle};
 use crate::analytics_scenes::held;
+use crate::screen_tests::{click, rect_of, settle};
 use crate::state::App;
+use crate::test_support::touches::scene;
 use crate::views::Component;
 
 type Geometry = Vec<(String, [f32; 4], Option<String>)>;
@@ -31,7 +32,7 @@ fn results(rt: &Runtime<App>, key: &str) -> (f32, Geometry) {
 #[test]
 fn analytics_keeps_dates_in_place_until_replacement_reports_answer() {
     for tab in [Tab::Overview, Tab::Explore] {
-        let mut rt = super::nothing_touches::scene("analytics-explore-dec24", (1280., 860.), None);
+        let mut rt = scene("analytics-explore-dec24", (1280., 860.), None);
         rt.update(move |s, _| held::picture(s, tab == Tab::Overview, 0));
         settle(&mut rt, 4);
         let pane = rt

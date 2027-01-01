@@ -57,6 +57,9 @@ done < <(cat $(git ls-files -- '*.rs') | tr -d '\n' |
     grep -oE 'fixture(_bytes)?!\([[:space:]]*"[^"]+"' | sed -E 's/.*"([^"]+)"/\1/' | sort -u)
 [[ "$missing" == 0 ]] || exit 1
 
+# A window test in a part that isn't built with its area would never run.
+python3 script/test-areas.py
+
 script/apostrophes.py
 
 # The cortexkit-fed-client library still enables reqwest's built-in roots through

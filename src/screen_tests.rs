@@ -68,7 +68,6 @@ tests_in! { screens_chat: mod chat_unlocking; }
 tests_in! { screens_chat: mod chat_video; }
 tests_in! { screens_windows: mod clock; }
 tests_in! { screens: mod computer_names; }
-tests_in! { analytics: mod content_stays; }
 tests_in! { screens: mod detail_pages; }
 mod dialog_widths;
 tests_in! { screens: mod doctor_offers; }

@@ -37,6 +37,8 @@ pub(crate) mod budgets_scenes;
 #[cfg(test)]
 tests_in! { analytics: pub(crate) mod commands_tests; }
 mod computers;
+#[cfg(test)]
+tests_in! { analytics: mod content_stays_tests; }
 pub(crate) mod explore;
 mod overview;
 mod plans;
