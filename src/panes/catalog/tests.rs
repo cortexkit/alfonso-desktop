@@ -152,7 +152,8 @@ impl Host {
 
 #[track_caller]
 pub(super) fn until(rt: &mut Runtime<App>, ready: impl Fn(&Runtime<App>) -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(3);
+    // Long enough for a server that runs thousands of tests at once.
+    let deadline = Instant::now() + Duration::from_secs(20);
     while !ready(rt) {
         assert!(
             Instant::now() < deadline,

@@ -745,18 +745,21 @@ fn foot_with(
     // offers no setup. That only Decline is offered goes without saying
     // while setup explains why.
     let vault_hold = drawn.and_then(|drawn| drawn.vault_hold.as_deref());
-    let waiting = !on_phone
-        && matches!(
-            drawn.and_then(|drawn| drawn.status),
-            Some(Status::Waiting | Status::Verifying)
-        );
+    let waiting = drawn.and_then(|drawn| drawn.status).filter(|status| {
+        !on_phone
+            && matches!(
+                status,
+                Status::Waiting | Status::Verifying | Status::Sending | Status::Checking
+            )
+    });
     // Without an answer to press, nothing here can come to wait for a check.
     // Nor can it beside a typed confirmation, which needs all the room.
     let confirms = setup.as_ref().is_some_and(|setup| setup.cancel);
     let may_wait = asked.is_some() && !choices.is_empty() && !confirms && !on_phone && !expired;
-    let check_slot = (cfg!(target_os = "linux") && (waiting || may_wait)).then(|| {
-        super::sections::check_slot(s, waiting.then_some(computer_check::WAITING), STATUS)
-    });
+    // The line's room is kept from the start, so that the answers stay under
+    // the pointer while the check runs and the answer goes out.
+    let check_slot = (waiting.is_some() || may_wait)
+        .then(|| super::sections::check_slot(s, waiting.map(Status::words), STATUS));
     let status: Option<Cow<'_, str>> = match drawn.and_then(|drawn| drawn.status) {
         _ if on_phone && !expired => Some(ON_YOUR_PHONE.into()),
         Some(Status::NotSent) if vault_hold.is_some() => vault_hold.map(Cow::Borrowed),
@@ -771,7 +774,8 @@ fn foot_with(
             footer::Filed::Here => review::NEEDS_UPDATE.into(),
             footer::Filed::On(other) => review::needs_update_on(other).into(),
         }),
-        Some(Status::Waiting | Status::Verifying) if cfg!(target_os = "linux") => None,
+        // It has a place of its own, `check_slot`.
+        Some(_) if waiting.is_some() => None,
         Some(status) => Some(status.words().into()),
         // A secret card says nothing more than its answers do.
         None if own.is_some() => own.as_mut().and_then(|own| own.notice.take()),

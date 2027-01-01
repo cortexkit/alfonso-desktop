@@ -282,7 +282,7 @@ tests_in! { ask_dialog:
         use crate::screen_tests::{rect_of, settle, window_of};
 
         #[test]
-        fn choice_waiting_keeps_every_answer_in_its_place_from_the_first_frame() {
+        fn choice_keeps_every_answer_in_its_place_until_the_answer_is_out() {
             for size in [(1440., 900.), (780., 740.)] {
                 let mut rt = window_of(size);
                 rt.update(|s, _| show(s, Picture::Picked(Duration::Permanent)));
@@ -290,20 +290,45 @@ tests_in! { ask_dialog:
                 let keys = ["option-1", "option-2", "approval-no-answer"];
                 let before = keys.map(|key| rect_of(&rt, key).expect(key));
                 assert!(rect_of(&rt, "permission-status").is_none());
-                rt.update(|s, _| {
-                    let id = s.windows.first_id();
-                    let window = s.windows.number(id);
-                    let Some(Dialog::Ask(opened)) = &*s.windows.get(id).dialog else { panic!("card open") };
-                    let mut drawn = s.data.approval_keys.grant_drawn(window, opened.serial()).unwrap().clone();
-                    drawn.allow = None;
-                    drawn.status = Some(Status::Waiting);
-                    s.data.approval_keys.scene_grant(window, drawn);
-                });
-                for _ in 0..10 {
-                    rt.frame(1. / 60.);
-                    assert_eq!(keys.map(|key| rect_of(&rt, key).expect(key)), before);
-                    let status = rt.elements().into_iter().find(|element| !element.exiting && element.key.as_deref() == Some("permission-status")).expect("the status starts with the check");
-                    assert_eq!(status.label.as_deref(), Some(alfonso_core::panes::computer_check::WAITING));
+                for status in [
+                    Status::Waiting,
+                    Status::Verifying,
+                    Status::Sending,
+                    Status::Checking,
+                ] {
+                    rt.update(|s, _| {
+                        let id = s.windows.first_id();
+                        let window = s.windows.number(id);
+                        let Some(Dialog::Ask(opened)) = &*s.windows.get(id).dialog else {
+                            panic!("card open")
+                        };
+                        let mut drawn = s
+                            .data
+                            .approval_keys
+                            .grant_drawn(window, opened.serial())
+                            .unwrap()
+                            .clone();
+                        drawn.allow = None;
+                        drawn.status = Some(status);
+                        s.data.approval_keys.scene_grant(window, drawn);
+                    });
+                    for _ in 0..10 {
+                        rt.frame(1. / 60.);
+                        assert_eq!(
+                            keys.map(|key| rect_of(&rt, key).expect(key)),
+                            before,
+                            "{status:?}"
+                        );
+                        let line = rt
+                            .elements()
+                            .into_iter()
+                            .find(|element| {
+                                !element.exiting
+                                    && element.key.as_deref() == Some("permission-status")
+                            })
+                            .expect("the status starts with its step");
+                        assert_eq!(line.label.as_deref(), Some(status.words()));
+                    }
                 }
             }
         }
