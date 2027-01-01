@@ -753,10 +753,11 @@ fn a_request_withdrawn_while_set_up_says_so_then_closes() {
     assert_eq!(dialog_for(&rt), None);
 }
 
-/// Whether `words` are drawn anywhere in the window.
+/// Whether `words` are drawn anywhere in the window, for somebody to see.
 fn drawn(rt: &Runtime<App>, words: &str) -> bool {
     rt.elements().iter().any(|node| {
         !node.exiting
+            && node.opacity > 0.
             && node
                 .text
                 .as_deref()

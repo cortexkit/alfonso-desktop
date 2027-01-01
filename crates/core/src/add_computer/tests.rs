@@ -225,13 +225,13 @@ fn earlier_work_recordings_wait_then_preserve_the_account_result_through_setup_j
         assert!(flow.line(lines.next().unwrap().as_bytes(), NOW));
         assert_eq!(flow.page(), &Page::EarlierWork);
         assert_eq!(flow.deadline_ms(), None);
-        assert!(!flow.expire(NOW + 3600_000));
-        assert!(!flow.line(lines.next().unwrap().as_bytes(), NOW + 3600_000));
+        assert!(!flow.expire(NOW + 3_600_000));
+        assert!(!flow.line(lines.next().unwrap().as_bytes(), NOW + 3_600_000));
         assert_eq!(flow.page(), &Page::EarlierWork);
         assert_eq!(flow.take_next(true), None);
         assert!(!flow.press(Action::Continue, OWNER, &op));
         assert!(flow.operation(Action::Undo, OWNER).is_none());
-        assert!(flow.line(lines.next().unwrap().as_bytes(), NOW + 3600_000));
+        assert!(flow.line(lines.next().unwrap().as_bytes(), NOW + 3_600_000));
         assert_eq!(
             flow.take_next(true),
             None,

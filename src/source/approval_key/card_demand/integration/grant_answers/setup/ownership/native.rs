@@ -37,10 +37,15 @@ pub(super) fn element(w: &Window, key: &str) -> Option<ElementInfo> {
         .find(|element| !element.exiting && element.key.as_deref() == Some(key))
 }
 
-/// Every word the footer shows, in drawn order.
+/// Every word the footer shows, in drawn order. On Linux it also keeps room
+/// for a longer line with that line's own words, which nobody sees or hears.
 pub(super) fn footer_words(w: &Window) -> Vec<String> {
     inside(w, FOOT)
         .into_iter()
+        .filter(|element| {
+            element.opacity > 0.
+                || element.text.as_deref() != Some(alfonso_core::panes::computer_check::WAITING)
+        })
         .filter_map(|element| element.text)
         .collect()
 }

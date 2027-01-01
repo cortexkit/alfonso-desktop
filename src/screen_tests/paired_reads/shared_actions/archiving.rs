@@ -1251,6 +1251,7 @@ fn archive_here(w: &mut Paired, cut: &str) {
             cut_id: cut,
             agent_id: agent,
             state: Stage::Freezing,
+            kept_chat_copy: false,
         });
         s.data.archives.show_recording(alfonso, "Desk".into(), held);
     });

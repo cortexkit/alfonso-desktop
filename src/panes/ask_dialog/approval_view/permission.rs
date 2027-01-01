@@ -750,10 +750,13 @@ fn foot_with(
             drawn.and_then(|drawn| drawn.status),
             Some(Status::Waiting | Status::Verifying)
         );
-    let check_slot =
-        (cfg!(target_os = "linux") && (waiting || asked.is_some() && !on_phone && !expired)).then(
-            || super::sections::check_slot(s, waiting.then_some(computer_check::WAITING), STATUS),
-        );
+    // Without an answer to press, nothing here can come to wait for a check.
+    // Nor can it beside a typed confirmation, which needs all the room.
+    let confirms = setup.as_ref().is_some_and(|setup| setup.cancel);
+    let may_wait = asked.is_some() && !choices.is_empty() && !confirms && !on_phone && !expired;
+    let check_slot = (cfg!(target_os = "linux") && (waiting || may_wait)).then(|| {
+        super::sections::check_slot(s, waiting.then_some(computer_check::WAITING), STATUS)
+    });
     let status: Option<Cow<'_, str>> = match drawn.and_then(|drawn| drawn.status) {
         _ if on_phone && !expired => Some(ON_YOUR_PHONE.into()),
         Some(Status::NotSent) if vault_hold.is_some() => vault_hold.map(Cow::Borrowed),

@@ -1020,6 +1020,7 @@ fn with_later(record: &Value, words: &[&str]) -> Vec<String> {
 fn footer_words(rt: &Runtime<App>) -> Vec<String> {
     inside(rt, FOOT)
         .into_iter()
+        .filter(|element| element.opacity > 0.)
         .filter_map(|element| element.text)
         .collect()
 }

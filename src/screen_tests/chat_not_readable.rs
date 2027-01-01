@@ -509,6 +509,7 @@ fn an_archived_chat_on_screen_is_read_again_once_its_restore_has_ended() {
             cut_id: "cut".into(),
             agent_id: agent.clone(),
             state,
+            kept_chat_copy: false,
         };
         frame(&mut s.data, file, done);
     });

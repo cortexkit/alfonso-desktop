@@ -1005,6 +1005,13 @@ fn at_rest_neither_dialog_schedules_a_frame_and_only_the_hold_keeps_ticking() {
     let (mut rt, id, _) = window(true, ChangeReply::Refused, StopReply::Partial);
     crate::screen_tests::quiet_motion(&mut rt);
     open_model(&mut rt, &id);
+    // The dialog's first readings arrive over some frames.
+    for _ in 0..40 {
+        if rt.wake_deadline().is_none() {
+            break;
+        }
+        rt.frame(0.25);
+    }
     assert!(rt.wake_deadline().is_none(), "the model dialog is at rest");
     press(&mut rt, Key::Escape);
     open_stop(&mut rt, &id);

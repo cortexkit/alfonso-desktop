@@ -19,8 +19,10 @@ fn month() -> DateTime<Utc> {
 }
 
 fn analytics(computers: Computers, folds: bool) -> Analytics {
-    let mut held = Analytics::default();
-    held.tab = Tab::Explore;
+    let mut held = Analytics {
+        tab: Tab::Explore,
+        ..Analytics::default()
+    };
     held.set_computers(computers);
     held.set_worker_folders(folds);
     held.set_span(Span::Custom {

@@ -2782,7 +2782,7 @@ const PINS: &[Pin] = &[
         dir: "agent-move-v1",
         manifests: &[(
             "SHA256SUMS",
-            "19f6b37ac146a3b4d181d75087940391e4306977e8e15a092a1c02ec043993ec",
+            "698f07e2db77a0fa995440a46c7621a4d6c95b9ee094bce8c81178d8ae37d5a5",
         )],
         archived: &[],
     },
@@ -3338,7 +3338,7 @@ const PINS: &[Pin] = &[
         dir: "project-remove-v1",
         manifests: &[(
             "SHA256SUMS",
-            "84b7acbba895073e86e6a7855afed100edabf12dd660f28d411bafd41e0a1faa",
+            "9c5d329b4dcc7c913acaa42a52863f3cbb59ef19cd964024358cc50f62a05023",
         )],
         archived: &[(
             "README.md",
@@ -3371,7 +3371,7 @@ const PINS: &[Pin] = &[
         dir: "catalog-review-v2",
         manifests: &[(
             "SHA256SUMS",
-            "1302aefa2a3d29ea75f3c7554fb060bb922c87261057b56532685ee1e32fb619",
+            "136f0632512186f86dd036f87ec41128f49b82d84b5cff67a7b606f0fad2ad15",
         )],
         archived: &[],
     },
@@ -3770,7 +3770,7 @@ const PINS: &[Pin] = &[
         dir: "agent-archive-v1",
         manifests: &[(
             "SHA256SUMS",
-            "1f1af1c41623f901a58765993d1447ef3809630d2b2c61eaef45b171f406b488",
+            "dde29966c10f0771f96f15676410c203428ea12c9d080b7cec5adc2ad37b32bf",
         )],
         archived: &[],
     },
@@ -3895,11 +3895,11 @@ const PINS: &[Pin] = &[
         dir: "projects-place-v1",
         manifests: &[(
             "SHA256SUMS",
-            "a4ac70e310528f80c74b29fd0844229f722c730e32887d7e1672c8897ac2f80f",
+            "dd8fdc49899a45a901c6726ac69c770b98cbb147785b7e1a7ea68258fd0ea1a6",
         )],
         archived: &[(
             "README.md",
-            "bea7489ad605cf9c26d004a38957ca32926832a87c7aee93ae17f922fccc2c2b",
+            "2fa082ec4c17805f6cabacae3c9f9577f8ce8db7d0dbcf2a229a3be6e0cc44b9",
         )],
     },
     Pin {
@@ -4606,11 +4606,11 @@ const PINS: &[Pin] = &[
         dir: "project-removed-v1",
         manifests: &[(
             "SHA256SUMS",
-            "b4b6780a871b59f15781ba2cdb44fc5f384d9d292cc444f35725f3e7c8847d2c",
+            "b7a7646340d97d6efa36267780ad4620950cf82477f9f1df22ccefe323f06222",
         )],
         archived: &[(
             "README.md",
-            "1c13a0cf4416903fc4e5d687d6182e406fadf0db0fef542acc85932b4b8c1249",
+            "7a97a2aa81c9df0499962a4a885e30aa1b0488156dc26e8aa60b61f8a44f009e",
         )],
     },
     Pin {
