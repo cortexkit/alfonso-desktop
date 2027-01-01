@@ -1441,6 +1441,26 @@ fn a_vault_card_says_how_its_kind_of_secret_is_used_unseen() {
     assert_eq!(says(&[other()]), Some(SECRETS_UNSEEN));
 }
 
+/// The line with a service's name is where its logo stands.
+#[test]
+fn a_service_keeps_its_line_where_the_question_names_it() {
+    let mut card = consent::tests::app_control_card();
+    card.prompt = "Cedar wants to send a message in Gmail. May it?".into();
+    card.target = Some("Gmail".into());
+    let ask = crate::live::tests_approval(&card);
+    for (kind, target) in [
+        ("service", Some(("Gmail".into(), Some("service")))),
+        ("app", None),
+    ] {
+        card.target_kind = Some(kind.into());
+        assert_eq!(
+            view(&card, &ask, &Folds::default()).question.target,
+            target,
+            "{kind}"
+        );
+    }
+}
+
 /// Which of a card's two texts is the big one.
 #[test]
 fn a_title_that_asks_leads_over_a_sentence_and_not_over_a_second_question() {

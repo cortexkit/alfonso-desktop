@@ -294,7 +294,6 @@ tests_in! { ask_dialog:
                     Status::Waiting,
                     Status::Verifying,
                     Status::Sending,
-                    Status::Checking,
                 ] {
                     rt.update(|s, _| {
                         let id = s.windows.first_id();

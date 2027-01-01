@@ -722,7 +722,9 @@ pub fn show<'a>(
                     || details
                         .as_ref()
                         .is_some_and(|details| details.names_target(&label));
-                (!named).then_some((label, kind))
+                // A service's line also holds its logo, by which a person knows
+                // it before reading, so it stays.
+                (!named || kind == Some("service")).then_some((label, kind))
             }),
             module: module.filter(|_| !structured),
             explanation: if listed.is_some() {
