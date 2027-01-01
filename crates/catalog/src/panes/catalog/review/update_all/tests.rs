@@ -72,6 +72,10 @@ fn list(rows: &[Made<'_>]) -> Answer<Vec<Installed>> {
 impl Bench {
     fn open(all: Vec<Made<'static>>) -> Self {
         let offers = all.iter().map(|made| offer(made.package)).collect();
+        Self::open_for(all, offers)
+    }
+
+    fn open_for(all: Vec<Made<'static>>, offers: Vec<Offer>) -> Self {
         let attempts = Attempts::default();
         let (dialog, asked) = Updates::open(ROUTE, ID, offers, &attempts);
         Self {
@@ -266,7 +270,11 @@ fn assert_recorded_prepare(asked: &Asked, recorded: &Value) {
     let mut request: Value = serde_json::from_slice(&asked.request.body()).unwrap();
     assert_eq!(
         request["params"].as_object_mut().unwrap().remove("accepts"),
-        Some(json!(["flow.template_text", "package.changelog"]))
+        Some(json!([
+            "flow.growth_text",
+            "flow.template_text",
+            "package.changelog"
+        ]))
     );
     let recorded: Value = serde_json::from_str(recorded.as_str().unwrap()).unwrap();
     assert_eq!(request, recorded);
@@ -342,6 +350,52 @@ fn a_recorded_automation_that_asks_for_more_waits_to_be_seen() {
     let (sent, gate) = bench.press();
     sent.unwrap();
     assert!(gate[0].target.contains(WIDER));
+}
+
+/// Four automations whose templates changed, as the service reviews them for
+/// an app that reads what changed.
+#[test]
+fn recorded_changes_of_templates_are_said_in_their_rows() {
+    let rows: Vec<Value> = serde_json::from_str(fixture!(
+        "catalog-review-template-v1-pretag/flow-template-text.json"
+    ))
+    .unwrap();
+    let row = |case: &str| rows.iter().find(|row| row["case"] == case).unwrap();
+    let packages = [
+        "@example/copy-limit",
+        "@example/setting-limit",
+        "@example/both-limits",
+        "@example/longer-running",
+    ];
+    let made = packages.map(|package| Made {
+        to: "2.0.0",
+        ..made(package, Said::Wider)
+    });
+    let offers = packages.map(|package| Offer {
+        to: "2.0.0".into(),
+        ..offer(package)
+    });
+    let mut bench = Bench::open_for(made.into(), offers.into());
+    let asked = bench.asked.take().unwrap();
+    let mut request: Value = serde_json::from_slice(&asked.request.body()).unwrap();
+    let accepts = request["params"]["accepts"].as_array_mut().unwrap();
+    assert_eq!(accepts.pop(), Some(json!("package.changelog")));
+    let recorded = row("prepare-with")["request_bytes"].as_str().unwrap();
+    assert_eq!(request, serde_json::from_str::<Value>(recorded).unwrap());
+
+    let reply = row("prepare-with")["reply_bytes"].as_str().unwrap();
+    bench.answer_to(&asked, Ok(serde_json::from_str(reply).unwrap()));
+    let view = bench.view();
+    let lines = |package: &str| {
+        let row = view.rows.iter().find(|row| row.package == package);
+        row.unwrap().more.lines.join(" ")
+    };
+    let setting = "The setting \"Count\" allows more than before.";
+    let copies = "A Fonso can have up to 5 copies, before 2.";
+    assert_eq!(lines(packages[0]), copies);
+    assert_eq!(lines(packages[1]), setting);
+    assert_eq!(lines(packages[2]), format!("{setting} {copies}"));
+    assert_eq!(lines(packages[3]), "");
 }
 
 fn flow_growth<'a>(review: &'a mut Value, package: &str) -> &'a mut Value {

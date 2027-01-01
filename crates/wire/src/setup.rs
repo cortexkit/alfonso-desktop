@@ -39,6 +39,12 @@ words!(Mode {
     OperatorPrompt = "operator_prompt",
 });
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AddComputerWay {
+    Code,
+    SignIn,
+}
+
 words!(Action {
     Install = "install",
     Update = "update",
@@ -328,6 +334,9 @@ pub enum Event {
         bytes: Option<(u64, u64)>,
     },
     SecretNeeded(SecretRequest),
+    /// The parts needed for adding this computer are available. The code
+    /// itself comes from the account program, not from Setup.
+    AddComputer(AddComputerWay),
     Notice {
         text: String,
     },
@@ -396,6 +405,14 @@ pub(crate) fn event(kind: String, mut fields: Fields) -> serde_json::Result<Even
                 .filter(|(done, total)| *total > 0 && done <= total),
         },
         "secret_needed" => Event::SecretNeeded(fields.decode()?),
+        "add_computer" => match fields.optional::<String>("way")?.as_deref() {
+            Some("code") => Event::AddComputer(AddComputerWay::Code),
+            Some("sign_in") => Event::AddComputer(AddComputerWay::SignIn),
+            _ => Event::Unknown {
+                kind,
+                fields: Map::new(),
+            },
+        },
         "notice" => Event::Notice {
             text: fields.take("text")?,
         },

@@ -2,14 +2,15 @@ use std::borrow::Cow;
 use std::rc::Rc;
 
 use alfonso_core::doctor::check::Advice;
+use alfonso_core::doctor::fix::FixStep;
 use alfonso_core::panes::doctor::fix::{Action, Back, OUTCOMES_HEADING, Outcome, Panel};
 use alfonso_core::panes::doctor::{
     Body, Card, Fold, FoldRow, GroupRow, Mark, Notice, REPORT, Results, Row,
 };
 use alfonso_core::{spoken, visible_text};
 use rune::{
-    Color, Cursor, El, GrowthSpec, Mods, Phase, PhysicalInput, ScrollSpec, TextStyle, col, el, row,
-    text,
+    Color, Cursor, El, GrowthSpec, LiveRegion, Mods, Phase, PhysicalInput, ScrollSpec, TextStyle,
+    col, el, row, text,
 };
 use rune_kit::{Loader, ScrollBar};
 
@@ -20,7 +21,8 @@ use crate::panes::LINE_HEIGHT;
 use crate::state::{App, InWindow};
 use crate::ui::action::{self, Size, Weight};
 use crate::ui::scale::{
-    CONTROL_REGULAR, CONTROL_SMALL, RADIUS_CARD, RADIUS_CONTROL, S2, S4, S6, S8, S10, S12, S16, S24,
+    CONTROL_REGULAR, CONTROL_SMALL, DOCTOR_PROGRESS, DOCTOR_PROGRESS_HEIGHT, RADIUS_CARD,
+    RADIUS_CONTROL, S2, S4, S6, S8, S10, S12, S16, S24,
 };
 use crate::ui::{MEDIUM, REGULAR, SEMIBOLD, icon, pressable};
 
@@ -536,7 +538,11 @@ fn fixed_card(s: &App, card: &Card, words: &str, picked: bool) -> El {
         .shrink()
         .gap(S4)
         .child(plain(&card.sentence, 13., 19., MEDIUM, p.ink).a11y_hidden())
-        .child(plain(words, 12., 17., REGULAR, p.ok).a11y_hidden());
+        .child(
+            plain(words, 12., 17., REGULAR, p.ok)
+                .key(format!("doctor-fixed-line-{}", card.key))
+                .a11y_hidden(),
+        );
     col()
         .w_full()
         .min_w(0.)
@@ -768,13 +774,52 @@ fn action_row(s: &InWindow, card: &Card, action: &Action, preview: Option<f32>, 
             line,
             quiet,
             cancel,
-        } => work_row(s, key, line, Some(quiet), *cancel),
-        Action::Applying { line } => work_row(s, key, line, None, None),
+        } => work_row(s, key, line, Some(quiet), *cancel, None),
+        Action::Applying { line, step } => work_row(s, key, line, None, None, step.as_ref()),
         Action::Pending => el(),
     }
 }
 
-fn work_row(s: &App, key: &str, line: &str, quiet: Option<&str>, cancel: Option<&str>) -> El {
+fn applying_line(s: &App, key: &str, step: &FixStep) -> El {
+    row()
+        .w_full()
+        .min_w(0.)
+        .shrink()
+        .h(DOCTOR_PROGRESS_HEIGHT)
+        .gap(S8)
+        .child(
+            text(&step.sentence)
+                .font(DOCTOR_PROGRESS)
+                .color(s.palette.ink)
+                .nowrap()
+                .key(format!("doctor-fix-progress-{key}"))
+                .min_w(0.)
+                .shrink()
+                .truncate()
+                .help(&step.sentence)
+                .role("status")
+                .label(&step.sentence)
+                .live_region(LiveRegion::Polite),
+        )
+        .children(step.count.map(|(done, of)| {
+            // Only the sentence belongs to the live region, so counts don't interrupt it.
+            text(format!("{done} of {of}"))
+                .key(format!("doctor-fix-count-{key}"))
+                .font(DOCTOR_PROGRESS.features("'tnum' 1"))
+                .color(s.palette.ink_3)
+                .nowrap()
+                .a11y_hidden()
+        }))
+}
+
+fn work_row(
+    s: &App,
+    key: &str,
+    line: &str,
+    quiet: Option<&str>,
+    cancel: Option<&str>,
+    step: Option<&FixStep>,
+) -> El {
     let p = &s.palette;
     row()
         .w_full()
@@ -792,7 +837,10 @@ fn work_row(s: &App, key: &str, line: &str, quiet: Option<&str>, cancel: Option<
                 .shrink()
                 .grow(1.)
                 .gap(S2)
-                .child(plain(line, 12., 17., REGULAR, p.ink))
+                .child(step.map_or_else(
+                    || plain(line, 12., 17., REGULAR, p.ink),
+                    |step| applying_line(s, key, step),
+                ))
                 .children(quiet.map(|words| plain(words, 12., 17., REGULAR, p.ink_3))),
         )
         .children(cancel.map(|words| {

@@ -245,6 +245,9 @@ fn automatic_updates_setup_offer_clears_the_refusal_without_flipping_the_switch(
 /// answer comes back, and then the switch at the value that read gives.
 #[test]
 fn a_recorded_change_shows_saving_until_its_read_shows_the_new_value() {
+    let waiting = alfonso_core::panes::computer_check::waiting_with(
+        "Waiting for you to verify it\u{2019}s you.",
+    );
     let (mut rt, _) = on_updates((1280., 800.), facts);
     let pane = pane_id(&rt.state);
     let after = json!({
@@ -261,15 +264,13 @@ fn a_recorded_change_shows_saving_until_its_read_shows_the_new_value() {
         stand_in_switch(s, switch_in("terminal-automatic"));
     });
     enter(&mut rt, &own_key(pane));
-    wait_for(&mut rt, |rt| {
-        has(rt, "Saving…") && has(rt, "Waiting for you to verify it\u{2019}s you.")
-    });
+    wait_for(&mut rt, |rt| has(rt, "Saving…") && has(rt, waiting));
     // The answer has come back, yet the busy state stays until the read.
     settle(&mut rt, 3);
     assert!(!crate::source::catalog_reads::automatic::change_out(
         &rt.state
     ));
-    assert!(has(&rt, "Saving…") && has(&rt, "Waiting for you to verify it\u{2019}s you."));
+    assert!(has(&rt, "Saving…") && has(&rt, waiting));
     assert!(!has(&rt, "Unavailable"));
     assert!(rect_of(&rt, &switch_key(pane, 0)).is_none());
     assert!(rect_of(&rt, &switch_key(pane, 1)).is_none());

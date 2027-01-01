@@ -14,6 +14,7 @@ use serde_json::Value;
 use super::*;
 
 mod access;
+mod calm_cards;
 mod connect;
 mod descriptions;
 #[cfg(target_os = "linux")]
@@ -208,6 +209,55 @@ fn one_press_readies_an_approval_and_the_second_sends_its_card_round_and_choice(
     );
     assert!(!rt.state.model.asks.iter().any(|ask| ask.id == id));
     assert!(!rt.state.data.approvals.cards.contains_key(&id));
+}
+
+/// The browser's card names a site and what full access covers, in lines as
+/// wide as the card. The words asking for the second press once took room
+/// beside them, so the row under the finger grew and those below moved.
+#[test]
+fn readying_an_answer_moves_and_rewraps_nothing_on_the_card() {
+    let (mut rt, id, wire) = window(ApprovalScene::Ordinary, true);
+    let card = id.clone();
+    rt.update(move |s, _| {
+        let card = s.data.approvals.cards.get_mut(&card).unwrap();
+        for option in &mut card.options {
+            option.label = "Always allow on example.com and its subdomains, here only".into();
+            option.detail = Some(
+                "Full site access: Read, click, fill in forms and make lasting changes. \
+                 This includes saving, sending, posting and submitting sign-in forms, \
+                 payment forms and forms the browser can't fully check."
+                    .into(),
+            );
+        }
+        s.model.asks = crate::source::model(&s.data, s.model.now).asks;
+    });
+    settle(&mut rt, 3);
+    open_in_dialog(&mut rt, &id);
+    // A dangerous answer stands folded away.
+    let drawn: Vec<usize> = (0..opened(&rt).taken.options.len())
+        .filter(|at| rect_of(&rt, &send::option_key(*at)).is_some())
+        .collect();
+    assert!(drawn.len() > 1, "{drawn:?}");
+    let places = |rt: &Runtime<App>| {
+        let mut keys = vec!["approval-dialog".to_owned()];
+        for at in &drawn {
+            keys.push(send::option_key(*at));
+            keys.push(format!("ask-option-{at}-label"));
+            keys.push(format!("ask-option-{at}-detail"));
+        }
+        keys.iter()
+            .map(|key| rect_of(rt, key).unwrap_or_else(|| panic!("{key} is not drawn")))
+            .collect::<Vec<_>>()
+    };
+    let at_rest = places(&rt);
+    for at in &drawn {
+        let digit = approval::place_of(&opened(&rt).taken, *at) + 1;
+        number(&mut rt, &digit.to_string());
+        settle(&mut rt, 3);
+        assert!(rect_of(&rt, &format!("{}-tag", send::option_key(*at))).is_some());
+        assert_eq!(places(&rt), at_rest, "readying answer {digit}");
+    }
+    assert!(wire.borrow().is_empty());
 }
 
 #[test]

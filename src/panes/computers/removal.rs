@@ -262,6 +262,20 @@ fn open(s: &mut App, id: &str, return_to: Option<String>, tx: &mut Tx) {
     if tx.key_repeat() || crate::gate::strays(s, tx) || !has_row_control(s, id) {
         return;
     }
+    review(s, id, return_to, tx);
+}
+
+/// A news card's read has identified a joined computer. Opening this review
+/// does not authorize removal; the ordinary confirmation still has to do so.
+pub(super) fn from_addition(s: &mut App, id: &str, tx: &mut Tx) -> bool {
+    if !has_row_control(s, id) {
+        return false;
+    }
+    review(s, id, None, tx);
+    true
+}
+
+fn review(s: &mut App, id: &str, return_to: Option<String>, tx: &mut Tx) {
     let here = match s.hand_over(&Held::AccountRemoval(id.to_owned()), By::Press(tx)) {
         Handed::Here(here) => here,
         Handed::Moved(here, dialog) => {

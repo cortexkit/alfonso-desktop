@@ -1396,7 +1396,7 @@ fn the_review_says_what_applying_does_and_promises_no_question_it_cant_know_of()
 /// Whether this computer asks is told by the plan alone, once it is back.
 #[test]
 fn the_waiting_page_says_this_computer_asks_exactly_when_the_plan_does() {
-    let asking = Some("Waiting for you to verify it\u{2019}s you\u{2026}");
+    let asking = Some(crate::panes::computer_check::WAITING);
     let quiet = Some("Applying\u{2026}");
     let online = Held::new(&online_entry());
     for (held, to, members, words) in [

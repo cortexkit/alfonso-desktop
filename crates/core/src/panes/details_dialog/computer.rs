@@ -1160,6 +1160,7 @@ pub enum Shown {
         title: String,
         banner: String,
         notices: Vec<Notice>,
+        kept_copy: Option<String>,
     },
     /// The move stopped before the other computer took it over; Move to
     /// another computer… shows again under it.
@@ -1636,6 +1637,15 @@ impl Row<'_> {
             title: format!("Moved to {to}"),
             banner: format!("{} now lives on {to}.", self.name),
             notices,
+            kept_copy: (record.kept_chat_copy
+                && record.side == SOURCE
+                && self.follow.origin().is_none())
+            .then(|| {
+                format!(
+                    "{} kept its own copy of the chats, because it had changed.",
+                    self.this_name.unwrap_or("This computer")
+                )
+            }),
         }
     }
 }

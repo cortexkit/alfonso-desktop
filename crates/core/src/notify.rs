@@ -94,6 +94,7 @@ pub enum Opens {
     Card(String),
     /// The notice with this id.
     Notice(u64),
+    ComputerAdded(String),
     /// Settings' Computer permissions page, at what a Fonso needs there.
     ComputerPermissions(Feature),
 }
@@ -105,6 +106,7 @@ impl Opens {
             Opens::Ask(id) => format!("ask:{id}"),
             Opens::Card(id) => format!("card:{id}"),
             Opens::Notice(id) => format!("notice:{id}"),
+            Opens::ComputerAdded(request) => format!("computer-added:{request}"),
             Opens::ComputerPermissions(feature) => format!("permission:{}", feature.key()),
         }
     }
@@ -115,6 +117,9 @@ impl Opens {
             ("ask", id) => Some(Opens::Ask(id.to_string())),
             ("card", id) => Some(Opens::Card(id.to_string())),
             ("notice", id) => id.parse().ok().map(Opens::Notice),
+            ("computer-added", request) if !request.is_empty() => {
+                Some(Opens::ComputerAdded(request.into()))
+            }
             ("permission", key) => Feature::of_key(key).map(Opens::ComputerPermissions),
             _ => None,
         }

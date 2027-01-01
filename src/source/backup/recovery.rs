@@ -27,6 +27,9 @@ pub struct Moving {
     pub out: bool,
     /// What the last answer came to, when it moved nothing.
     pub after: Option<After>,
+    /// What the person saw when pressing Move. The card keeps its geometry
+    /// while the check is open; presses still use the current recovery state.
+    pub drawn: Option<rules::Card>,
     /// As for [`super::Writing::cannot_ask`].
     pub cannot_ask: bool,
 }
@@ -38,6 +41,7 @@ impl Moving {
             key: String::new(),
             out,
             after,
+            drawn: None,
             cannot_ask: false,
         }
     }
@@ -45,7 +49,7 @@ impl Moving {
 
 /// Sends the move. The caller has let the person's press through the input
 /// gate.
-pub fn recovery_move(s: &mut App) {
+pub fn recovery_move(s: &mut App, drawn: rules::Card) {
     if Shown::peek(&s.data.backup)
         .recovery
         .as_ref()
@@ -58,6 +62,7 @@ pub fn recovery_move(s: &mut App) {
         key: key.clone(),
         out: true,
         after: None,
+        drawn: Some(drawn),
         cannot_ask: false,
     });
     call_with(
@@ -92,6 +97,7 @@ pub(super) fn moved(
         return false;
     };
     moving.out = false;
+    moving.drawn = None;
     moving.after = match result {
         Ok(_) => None,
         Err(failure) => Some(match rules::after(&failure) {

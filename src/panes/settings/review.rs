@@ -86,6 +86,12 @@ pub(super) fn button(
     fields::command(p, label, weight, size, !disabled).key(key.to_owned())
 }
 
+/// The review sheet already explains the wait. Its own window keeps the
+/// form drawn as it was behind the sheet; other windows still show the lock.
+pub(super) fn quiet_behind_apply(s: &App, window: impl Which, key: &DraftKey) -> bool {
+    Driver::level_review(&s.data).locked(key) && settings_review::held(s, window, key)
+}
+
 /// The foot under a module's pages while its draft at the scope shown
 /// holds anything. It says how many edits the draft holds and where it is
 /// saved (the module and the scope, even while nothing but a setting to fix
@@ -117,9 +123,11 @@ pub(super) fn foot(s: &InWindow, pane: u64, key: &DraftKey) -> Option<El> {
     // Review… keeps its place and words but doesn't act.
     let strict = Driver::review_visibility(&s.data, key);
     let waiting = review.available_visible(state, reads, key, owner, strict);
+    let quiet_apply = quiet_behind_apply(s, s.id(), key);
     let checking = shows.draft_edits_visible(state, key) && !strict.draft_edits_visible(state, key);
     let replaced = checking && Driver::remote_builds_draft_replaced(&s.data, key);
     let waiting_notice = match &waiting {
+        Err(rules::Waiting::Applying(_)) if quiet_apply => None,
         // The page already offers Read again. There is no outstanding
         // read to wait for when the two answers did not make a pair.
         Err(rules::Waiting::Above) if reads.status(key).retry_reason().is_some() => None,

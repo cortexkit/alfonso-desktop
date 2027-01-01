@@ -400,20 +400,14 @@ fn facts<'a>(s: &App, key: &str, rows: impl IntoIterator<Item = &'a (String, Str
         .w_full()
         .min_w(0.)
         .gap(S8)
-        .children(rows.into_iter().enumerate().map(|(i, (name, value))| {
-            let command = name == sheet::COMMAND;
-            let style = if command || name == "Code hash" {
+        .children(rows.into_iter().enumerate().map(|(i, fact)| {
+            let name = &fact.0;
+            let style = if name == sheet::COMMAND || name == "Code hash" {
                 scale::CODE_SMALL
             } else {
                 BODY
             };
-            // A command reads in the order it runs in.
-            let value: std::borrow::Cow<str> = if command {
-                let lines = value.lines().map(alfonso_core::visible_text::confirmation);
-                lines.collect::<Vec<_>>().join("\n").into()
-            } else {
-                value.into()
-            };
+            let value = sheet::fact_value(fact);
             super::spoken::fact(name, &value);
             fact_row(s, name, || words(s, &value, style, p.ink)).key(format!("{key}-{i}"))
         }))
@@ -948,6 +942,47 @@ pub(super) fn footer_shell() -> El {
         .gap(S8)
 }
 
+/// A single status at the foot of the card. Wrap the full line even before
+/// the press to reserve the same room at the card's current width.
+pub(super) fn check_slot(s: &App, line: Option<&str>, status: &'static str) -> El {
+    let style = |line: &str| {
+        rune::text(line.to_owned())
+            .font(SMALL)
+            .color(s.palette.ink_2)
+            .min_w(0.)
+            .w_full()
+            .wrap_anywhere()
+    };
+    let slot = col()
+        .key("approval-computer-check")
+        .w_full()
+        .min_w(0.)
+        .px(S4);
+    match line {
+        Some(line) if line == computer_check::WAITING => slot.child(
+            style(line)
+                .key(status)
+                .role("status")
+                .live_region(rune::LiveRegion::Polite)
+                .label(line.to_owned()),
+        ),
+        _ => slot.child(
+            col()
+                .min_w(0.)
+                .w_full()
+                .child(style(computer_check::WAITING).opacity(0.).a11y_hidden())
+                .children(line.map(|line| {
+                    style(line)
+                        .absolute(0., 0.)
+                        .key(status)
+                        .role("status")
+                        .live_region(rune::LiveRegion::Polite)
+                        .label(line.to_owned())
+                })),
+        ),
+    }
+}
+
 pub(super) fn silence_line(s: &App, line: &str) -> El {
     words(s, line, SMALL, s.palette.ink_3)
         .key("approval-no-answer")
@@ -1066,6 +1101,32 @@ pub(super) fn foot(
     let window = s.id();
     let p = &s.palette;
     let has_answers = !foot.ordinary.is_empty() || foot.danger.is_some();
+    let check = if cfg!(target_os = "linux") {
+        let mut reserve = false;
+        let mut waiting = false;
+        for choice in foot
+            .ordinary
+            .iter()
+            .chain(foot.danger.iter().flat_map(|group| &group.choices))
+        {
+            let paired_check = choice.option.grant
+                && opened.paired_target.borrow().as_ref().is_some_and(|there| {
+                    matches!(there.stage, CardStage::Ready | CardStage::Waiting)
+                });
+            reserve |= choice.check.is_some() || paired_check;
+            waiting |= choice.label == computer_check::SHORT_WAITING
+                || matches!(choice.state, ChoiceState::Sending) && asks_here(s, opened, choice);
+        }
+        (reserve || waiting).then(|| {
+            check_slot(
+                s,
+                waiting.then_some(computer_check::LOOK_BEHIND),
+                "approval-computer-check-status",
+            )
+        })
+    } else {
+        None
+    };
     // The sign-in that gives a service more access is the first answer of its
     // card. The others all say no, in quiet ink, and are numbered after it.
     let access = crate::panes::sign_ins::more_access_answer(s, opened);
@@ -1299,6 +1360,7 @@ pub(super) fn foot(
         }))
         .children(notice)
         .children(danger)
+        .children(check)
 }
 
 /// Why a card offers no Allow here, and where the person can allow it.
@@ -1343,8 +1405,9 @@ pub(super) fn check_badge(check: &str, p: &Palette) -> El {
         ))
 }
 
-pub(super) fn readied_tag(s: &App, index: usize, tag: &str) -> El {
-    label(tag, CONTROL_LABEL_SIZE, MEDIUM, s.palette.ink).key(format!("option-{}-tag", index + 1))
+/// "Recommended", beside the words of the answer that the Fonso recommends.
+fn answer_note(s: &App, index: usize, note: &str) -> El {
+    label(note, CONTROL_LABEL_SIZE, MEDIUM, s.palette.ink).key(format!("option-{}-note", index + 1))
 }
 
 pub(super) const ANSWER_GAP: f32 = S10;
@@ -1401,6 +1464,30 @@ pub(super) fn answer(
     }
 }
 
+/// What the pressed answer says until its outcome is known. While the
+/// computer's own window asks the person, that is what it waits for: that
+/// window can be hidden behind this one, and "Sending" would then leave the
+/// person waiting for nothing.
+fn asks_here(s: &App, opened: &Opened, choice: &sheet::Choice<'_>) -> bool {
+    match s.data.approvals.computer_of(&opened.id) {
+        // The program that takes the answer here asks before it replies.
+        None => choice.check.is_some(),
+        // For another computer's card this app asks, to sign the answer: it
+        // holds the envelope until the person is done.
+        Some(_) => {
+            choice.option.grant
+                && s.panes
+                    .ask_dialog
+                    .fleet_paired_issued
+                    .iter()
+                    .any(|(_, issued)| {
+                        let review = issued.review();
+                        review.card() == opened.id && review.owner().opening == opened.serial()
+                    })
+        }
+    }
+}
+
 /// How [`answer`] draws it, without its press: a row that is a button, numbered after the `after` answers
 /// the card draws itself. `subdued` draws a decline in quiet ink in place of
 /// the danger colour, below a card's own first answer.
@@ -1417,7 +1504,12 @@ pub(super) fn answer_look(
     let danger = option.danger;
     let sending = matches!(choice.state, ChoiceState::Sending);
     let held = opened.approval_choice_feedback.filter(|_| sending);
-    let named = held.is_some_and(|(wait, _)| !wait.words("", rules::SENDING_ANSWER).is_empty());
+    let under_way = if asks_here(s, opened, &choice) {
+        computer_check::SHORT_WAITING
+    } else {
+        rules::SENDING_ANSWER
+    };
+    let named = held.is_some_and(|(wait, _)| !wait.words("", under_way).is_empty());
     let readied =
         matches!(choice.state, ChoiceState::Readied) || held.is_some_and(|(_, readied)| readied);
     let quiet = matches!(choice.state, ChoiceState::Quiet);
@@ -1441,6 +1533,7 @@ pub(super) fn answer_look(
     };
     let number = rules::option_number(place + after);
     let tag = rules::option_tag(option, readied);
+    let note = rules::option_note(option);
     // A choice that waits says why in place of its detail. So does one that
     // gives a lasting permission: what gets signed stands there, never the
     // asking module's own words about it.
@@ -1472,7 +1565,7 @@ pub(super) fn answer_look(
         let _ = write!(a11y, ", {line}");
     }
     if sending && (held.is_none() || named) {
-        let _ = write!(a11y, ", {}", rules::SENDING_ANSWER);
+        let _ = write!(a11y, ", {}", under_way);
     } else if quiet && !choice.unread {
         a11y.push_str(", unavailable");
     } else if let Some(tag) = tag.filter(|_| held.is_none()) {
@@ -1486,7 +1579,7 @@ pub(super) fn answer_look(
         a11y.push_str(", enter the requested text first");
     }
     let label_text = if sending && held.is_none() {
-        rules::SENDING_ANSWER
+        under_way
     } else {
         &choice.label
     };
@@ -1507,7 +1600,7 @@ pub(super) fn answer_look(
             .min_w(0.)
             .child(title.opacity(0.).a11y_hidden())
             .child(
-                answer_words(s, rules::SENDING_ANSWER, crate::ui::scale::ANSWER, tone)
+                answer_words(s, under_way, crate::ui::scale::ANSWER, tone)
                     .absolute(0., 0.)
                     .w_full()
                     .truncate(),
@@ -1570,22 +1663,25 @@ pub(super) fn answer_look(
                 .filter(|_| !sending || held.is_some())
                 .map(|check| check_badge(check, p).key(format!("ask-option-{index}-check"))),
         )
-        .children(tag.filter(|_| !sending || held.is_some()).map(|tag| {
-            let tag = readied_tag(s, index, tag);
-            if held.is_some() && readied {
-                tag.opacity(0.).a11y_hidden()
-            } else {
-                tag
-            }
-        }))
-        .children((tag.is_none() && (!sending || held.is_some())).then(|| {
+        .children(
+            note.filter(|_| !sending || held.is_some())
+                .map(|note| answer_note(s, index, note)),
+        )
+        .children((note.is_none() && (!sending || held.is_some())).then(|| {
             let number = super::number(number, p);
             if quiet {
                 number.opacity(0.).a11y_hidden()
             } else {
                 number
             }
-        }));
+        }))
+        // On the row's lower edge and outside its layout, as on a question's
+        // options: beside the words it took their room, and a long answer
+        // wrapped anew under the finger that was to press it again.
+        .children(
+            (readied && !sending)
+                .then(|| parts::readied_edge(index, rules::readied_tag(option), danger, p)),
+        );
     let button = if choice.unread {
         sight::quiet(button, &a11y)
     } else {

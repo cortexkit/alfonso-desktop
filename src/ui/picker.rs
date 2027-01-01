@@ -370,6 +370,13 @@ pub(crate) fn open_from(s: &App, which: impl Which, anchor: &str) -> bool {
         .is_some_and(|opened| opened.anchor == anchor)
 }
 
+/// Drops the picker without focusing its button when another list takes over.
+pub(crate) fn dismiss(s: &mut App, which: impl Which) {
+    if s.windows.get(which).picker.opened.is_some() {
+        s.windows.get_mut(which).picker.opened = None;
+    }
+}
+
 /// Closes the window's picker. The keyboard goes back to its button when
 /// `give_back`; it doesn't when something else has taken the keyboard.
 fn close(s: &mut App, tx: &mut Tx, give_back: bool) {

@@ -32,6 +32,17 @@ echo 2.35 > glibc-linux-arm64.txt
 cat > "$work/bin/gh" <<'END'
 #!/usr/bin/env bash
 set -euo pipefail
+if [[ "$1" == api ]]; then
+    case "$*" in
+        *'release.yml/runs?head_sha=0123456789abcdef&event=push&status=success'*'release/v9.9.9'*) echo 17 ;;
+        *'runs/17/jobs?'*'Start the finished Intel Mac package'*'conclusion == "success"'*)
+            if [[ "${INTEL_START:-green}" == green ]]; then echo 18; fi ;;
+        *'runs/17/jobs?'*'Check the finished packages together'*'conclusion == "success"'*)
+            if [[ "${CANDIDATE:-green}" == green ]]; then echo 19; fi ;;
+        *) echo "unexpected API call: $*" >&2; exit 1 ;;
+    esac
+    exit 0
+fi
 echo "$*" >> "$RELEASES.log"
 action=$2 name=$3
 shift 3
@@ -53,6 +64,15 @@ chmod +x "$work/bin/gh" "$work/bin/curl"
 export RELEASES="$work/releases" PATH="$work/bin:$PATH" GITHUB_REPOSITORY=example/app GITHUB_SHA=0123456789abcdef
 publish() { bash "$work/script/release/publish.sh" "$@" > "$work/out" 2>&1; }
 fail() { echo "$1" >&2; cat "$work/out" >&2; exit 1; }
+
+# Even a green workflow is not enough without the jobs that checked its ZIPs.
+export GITHUB_OUTPUT="$work/outputs" GITHUB_STEP_SUMMARY="$work/summary"
+candidate() { bash "$real/find-candidate.sh" v9.9.9 > "$work/out" 2>&1; }
+if INTEL_START=skipped candidate; then fail 'selected a run without the Intel start'; fi
+if CANDIDATE=failed candidate; then fail 'selected a run without the archive license check'; fi
+[[ ! -e "$GITHUB_OUTPUT" ]] || fail 'an unchecked run was offered for download'
+candidate || fail 'a run with checked packages did not pass'
+[[ $(<"$GITHUB_OUTPUT") == run=17 ]] || fail 'publication did not select the checked run'
 
 # No draft for a missing installer, changed checksum or different versions of
 # the CortexKit command line tool in the installers.

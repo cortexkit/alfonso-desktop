@@ -762,6 +762,7 @@ fn the_switch_for_apps_says_when_the_computers_own_alfonso_counts_here() {
         device.remote_pairing = Some(crate::wire::computers::RemotePairing {
             confirm_classes: classes.iter().map(|class| (*class).into()).collect(),
             confirmed_devices: Vec::new(),
+            one_app: false,
         });
         device.own_app_counts = counts;
         permission_switches(Some(&device), false, "studio")

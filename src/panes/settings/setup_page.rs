@@ -4,7 +4,8 @@
 //! admits.
 
 use alfonso_core::panes::settings::{
-    FINISH_SETUP, SETUP_CAPTION, SETUP_ENTRIES, SETUP_ROWS, UNFINISHED, finish_entry,
+    COMPUTER_ADDED, FINISH_SETUP, SETUP_CAPTION, SETUP_ENTRIES, SETUP_ROWS, UNFINISHED,
+    finish_entry,
 };
 use alfonso_core::setup::inputs::Entry;
 use alfonso_core::stack::Unfinished;
@@ -19,6 +20,7 @@ use crate::ui::{MEDIUM, REGULAR};
 
 /// The button under what an earlier setup left undone.
 pub(crate) const FINISH: &str = "settings-setup-finish";
+pub(crate) const CONTINUE_ADDED: &str = "settings-setup-continue-added";
 
 /// The key of the button that starts setup from `entry`.
 pub(crate) fn button_key(entry: Entry) -> &'static str {
@@ -62,7 +64,7 @@ pub(super) fn page(s: &InWindow, pane: u64, width: f32) -> El {
                 .min_w(0.)
                 .wrap_anywhere(),
         )
-        .children(unfinished(s, (across, down)))
+        .children(unfinished(s, (across, down), width))
         .child(col().w_full().min_w(0.).pt(S24).children(rows))
 }
 
@@ -84,7 +86,7 @@ fn finish(s: &App) -> Option<Entry> {
 /// back into setup when setup takes any of it up. With nothing to list the
 /// page says nothing: `ck` may not have been able to say. A row has `across`
 /// and `down` around its words, as every row of Settings.
-fn unfinished(s: &InWindow, (across, down): (f32, f32)) -> Option<El> {
+fn unfinished(s: &InWindow, (across, down): (f32, f32), width: f32) -> Option<El> {
     let p = &s.palette;
     let rows: &[Unfinished] = &s.data.unfinished;
     let action = finish(s).map(|entry| {
@@ -122,13 +124,43 @@ fn unfinished(s: &InWindow, (across, down): (f32, f32)) -> Option<El> {
                     .w_full()
                     .min_w(0.)
                     .children(rows.iter().enumerate().map(|(at, row)| {
+                        let words = words(s, &row.name, &row.text)
+                            .role("listitem")
+                            .label(format!("{}. {}", row.name, row.text));
+                        let content = if row.component == COMPUTER_ADDED {
+                            let button = crate::ui::pressable(
+                                super::fields::command(
+                                    p,
+                                    crate::dialog::setup::CONTINUE_ADDED,
+                                    Weight::Plain,
+                                    Size::Compact,
+                                    true,
+                                )
+                                .key(format!("{CONTINUE_ADDED}-{at}")),
+                                |s, tx| {
+                                    if s.data
+                                        .unfinished
+                                        .iter()
+                                        .any(|row| row.component == COMPUTER_ADDED)
+                                    {
+                                        crate::dialog::setup::open_added_computer(s, tx);
+                                    }
+                                },
+                            );
+                            if width < 500. {
+                                col().gap(S10).child(words).child(button)
+                            } else {
+                                rune::row()
+                                    .center_y()
+                                    .gap(S16)
+                                    .child(words.grow(1.).shrink())
+                                    .child(button)
+                            }
+                        } else {
+                            words
+                        };
                         frame(
-                            words(s, &row.name, &row.text)
-                                .role("listitem")
-                                .label(format!("{}. {}", row.name, row.text))
-                                .w_full()
-                                .px(across)
-                                .py(down),
+                            content.w_full().px(across).py(down),
                             Edge::at(at, rows.len()),
                             p,
                         )

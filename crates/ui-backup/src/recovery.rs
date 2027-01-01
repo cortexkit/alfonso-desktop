@@ -1,9 +1,10 @@
-//! The Recovery card on the right of the Backup & Restore place, and its two
-//! presses: Move to my recovery key…, which sends the move through the input
-//! gate once, and Open Sign-ins & keys, which shows the vault's Recovery key
-//! strip there. What the card says and offers is core's
-//! (`alfonso_core::panes::backup::recovery`); the move and the overview read
-//! after it are `source::backup`'s.
+//! The Recovery card on the right of Backup & Restore. The vault's question
+//! about letting the account key open this backup takes the place of the usual
+//! coverage card; its yes and the older Move each pass the input gate once.
+
+mod lock;
+
+pub(super) use lock::{show_advice, stops as lock_stops};
 
 use alfonso_core::panes::backup::Tone;
 use alfonso_core::panes::backup::recovery::{self as rules, Button as Offer, Card, LocalKey, Read};
@@ -15,7 +16,7 @@ use super::{cannot_ask, draw};
 use alfonso_desktop::area::{self, Go, Recovery};
 use alfonso_desktop::source::backup as source;
 use alfonso_desktop::state::{App, InWindow};
-use alfonso_desktop::ui::action::{Size, Weight};
+use alfonso_desktop::ui::action::{Size, Weight, dim_waiting};
 use alfonso_desktop::ui::scale::{BODY, S8};
 
 /// The card for what the place holds now.
@@ -57,14 +58,21 @@ fn backup_overview(s: &App) -> Read<&wire::Overview> {
 }
 
 pub(super) fn card(s: &InWindow, pane: u64) -> El {
+    if let Some(face) = lock::face(s, s.id()) {
+        return lock::draw(s, pane, face);
+    }
     let p = &s.palette;
-    let face = face(s);
-    let sending = s
-        .data
-        .backup
-        .recovery
-        .as_ref()
-        .is_some_and(|moving| moving.out);
+    let moving = s.data.backup.recovery.as_ref().filter(|moving| moving.out);
+    let sending = moving.is_some();
+    let face = moving
+        .and_then(|moving| moving.drawn.clone())
+        .unwrap_or_else(|| {
+            let mut face = face(s);
+            if sending {
+                face.note = None;
+            }
+            face
+        });
     let line = |words: String, ink| text(words).font(BODY).color(ink).w_full().min_w(0.).wrap();
     let button = face.button.map(|offer| button(s, pane, offer, sending));
     let info = more_info(&face, pane);
@@ -131,31 +139,35 @@ fn button(s: &InWindow, pane: u64, offer: Offer, sending: bool) -> El {
             "button:retry-recovery-key",
         ),
     };
-    let enabled = !(offer == Offer::Move && sending);
-    // The button only as wide as its words, as the card's pictures draw it.
-    row().child(
-        draw::command(
-            s,
-            label,
-            weight,
-            Size::Compact,
-            enabled,
-            move |s, tx| match offer {
-                Offer::Move => move_pressed(s, tx),
-                Offer::OpenSignIns => area::go(
-                    s,
-                    Go::Recovery {
-                        on: Recovery::Strip,
-                    },
-                    tx,
-                ),
-                Offer::SetUp => open_import(s, tx),
-                Offer::TryAgain => try_again(s, tx),
-            },
-        )
-        .key(control(pane))
-        .test_id(id),
+    let control = draw::command(
+        s,
+        label,
+        weight,
+        Size::Compact,
+        true,
+        move |s, tx| match offer {
+            Offer::Move => move_pressed(s, tx),
+            Offer::OpenSignIns => area::go(
+                s,
+                Go::Recovery {
+                    on: Recovery::Strip,
+                },
+                tx,
+            ),
+            Offer::SetUp => open_import(s, tx),
+            Offer::TryAgain => try_again(s, tx),
+        },
     )
+    .key(control(pane))
+    .test_id(id);
+    let waiting = offer == Offer::Move && sending;
+    row()
+        .child(if waiting {
+            dim_waiting(control)
+        } else {
+            control
+        })
+        .children(waiting.then(|| draw::waiting_status(format!("backup-{pane}-move-status"))))
 }
 
 fn try_again(s: &mut App, tx: &mut Tx) {
@@ -225,7 +237,13 @@ fn move_cannot_ask(s: &App) -> bool {
 }
 
 /// The key of the Set up… under the card's note, while it stands there.
-pub(super) fn set_up(s: &App, pane: u64) -> Option<String> {
+pub(super) fn set_up(s: &InWindow, pane: u64) -> Option<String> {
+    if let Some(lock) = lock::face(s, s.id()) {
+        return match lock {
+            rules::LockCard::Question(question) => lock::setup_key(s, pane, &question),
+            _ => None,
+        };
+    }
     face(s).note?;
     cannot_ask::shown(s, &control(pane), move_cannot_ask(s))
 }
@@ -240,12 +258,13 @@ fn move_pressed(s: &mut App, tx: &mut Tx) {
         .recovery
         .as_ref()
         .is_some_and(|moving| moving.out);
-    if sending || face(s).button != Some(Offer::Move) {
+    let drawn = face(s);
+    if sending || lock::face(s, tx.window_key()).is_some() || drawn.button != Some(Offer::Move) {
         return;
     }
     let operation = wire::recovery_move_operation();
     if !source::can_call(s) || !s.allows(super::MOVE, &operation, tx) {
         return;
     }
-    source::recovery_move(s);
+    source::recovery_move(s, drawn);
 }

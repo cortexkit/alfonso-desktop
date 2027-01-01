@@ -558,7 +558,7 @@ fn a_changed_login_shows_until_this_computers_list_says_the_same() {
     route.press(&key, RowWrite::SignOut);
     assert_eq!(
         route.state.home_notice(LOGIN, true, MAC).as_deref(),
-        Some("Waiting for you to verify it’s you…")
+        Some(crate::panes::computer_check::WAITING)
     );
     let (id, _) = route.home_change();
     let done = recorded()["ops"]["manage.logout"]["success"]["success"]["reply"]["body"].clone();

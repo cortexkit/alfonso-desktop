@@ -32,6 +32,7 @@ fn synthetic_working(cut: &str) -> Status {
         cut_id: cut.into(),
         agent_id: AGENT.into(),
         state: Stage::Freezing,
+        kept_chat_copy: false,
     }
 }
 

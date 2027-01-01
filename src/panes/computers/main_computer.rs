@@ -33,6 +33,7 @@ use crate::{
 };
 
 pub(crate) mod scenes;
+pub(crate) mod setup;
 
 /// A step's mark, as high as the first line of its words.
 const MARK: f32 = 14.;
@@ -276,8 +277,34 @@ pub(super) fn body(s: &InWindow, pane: u64, card: &Card, place: Place<'_>) -> (E
         .max_by_key(|button| button.strong)
         .map(|button| control_key(pane, &card.hub, button.action.name(), place));
     let narrow = narrow(s, pane);
-    let inside = match &card.body {
-        Body::Boxes(there, here) => boxes(s, pane, card, (there, here), place),
+    let inside = contents(s, &card.body, button, narrow, |there, here| {
+        boxes(s, pane, card, (there, here), place)
+    });
+    let el = col()
+        .key(format!("main-{}-{revision}", card.hub))
+        .w_full()
+        .min_w(0.)
+        .gap(S10)
+        .child(words(card.title.clone(), TITLE, p.ink))
+        .children(
+            card.words
+                .as_ref()
+                .map(|line| words(line.clone(), QUESTION, p.ink_2)),
+        )
+        .child(inside);
+    (el, main)
+}
+
+fn contents(
+    s: &App,
+    body: &Body,
+    button: impl Fn(&Button) -> El,
+    narrow: bool,
+    boxes: impl FnOnce(&There, &Here) -> El,
+) -> El {
+    let p = &s.palette;
+    match body {
+        Body::Boxes(there, here) => boxes(there, here),
         Body::Steps(Steps {
             steps,
             prompt,
@@ -331,20 +358,7 @@ pub(super) fn body(s: &InWindow, pane: u64, card: &Card, place: Place<'_>) -> (E
                     .map(|line| words(line.clone(), QUESTION, p.ink_2)),
             )
             .child(row().child(button(done))),
-    };
-    let el = col()
-        .key(format!("main-{}-{revision}", card.hub))
-        .w_full()
-        .min_w(0.)
-        .gap(S10)
-        .child(words(card.title.clone(), TITLE, p.ink))
-        .children(
-            card.words
-                .as_ref()
-                .map(|line| words(line.clone(), QUESTION, p.ink_2)),
-        )
-        .child(inside);
-    (el, main)
+    }
 }
 
 pub(super) fn boxed(p: &Palette) -> El {
@@ -756,6 +770,7 @@ pub(super) fn poll(s: &mut App, tx: &mut Tx) -> bool {
         .filter(|computer| super::onward::on_way(s, &computer.fingerprint))
         .map(|computer| computer.fingerprint.clone())
         .collect();
+    let arriving = super::added::arriving(s);
     let in_sight = super::desktop::computers_shown(s);
     let now = crate::gate::now(s);
     let now = s.main_computer_run.seconds(now);
@@ -766,6 +781,7 @@ pub(super) fn poll(s: &mut App, tx: &mut Tx) -> bool {
         computers: Shown::peek(&data.computers),
         commands: *Shown::peek(&data.hub_commands),
         ways: &ways,
+        arriving: &arriving,
         in_sight,
     };
     Shown::apply(&mut data.main_computer, |held| {

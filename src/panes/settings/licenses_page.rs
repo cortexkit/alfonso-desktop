@@ -91,7 +91,7 @@ impl Held {
         if let Some(file) = &self.file {
             return Some(file.clone());
         }
-        alfonso_own_files::installed("Resources", rules::FILE)
+        alfonso_own_files::installed(rules::BUNDLE_FOLDER, rules::FILE)
     }
 }
 

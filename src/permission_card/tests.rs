@@ -21,6 +21,10 @@ use super::draw::{CHANGED, CLOSE, TILE};
 use super::*;
 use crate::screen_tests::{click, window_of};
 
+#[cfg(target_os = "macos")]
+#[path = "carrier_tests.rs"]
+mod carrier_tests;
+
 /// Answers for the system, and keeps what it was asked.
 #[derive(Default)]
 struct Asked {

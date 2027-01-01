@@ -30,6 +30,8 @@ use crate::shown::Shown;
 use crate::state::App;
 use crate::state::window::MAIN;
 
+#[cfg(target_os = "macos")]
+mod carrier;
 mod draw;
 #[cfg(target_os = "macos")]
 mod mac;
@@ -117,6 +119,10 @@ pub(crate) struct Card {
     guide: rules::Guide,
     icon: Option<Pixels>,
     drag_icon: Option<DragImage>,
+    #[cfg(target_os = "macos")]
+    carrier_picture: Option<alfonso_drag_carrier::Picture>,
+    #[cfg(target_os = "macos")]
+    carrier: Option<carrier::Carrier>,
     /// The file at the path is no longer the one that was checked, so the
     /// card offers none.
     changed: bool,
@@ -296,6 +302,8 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
         close(s);
         return open;
     }
+    #[cfg(target_os = "macos")]
+    carrier::poll(s, tx);
     let refused = show_refusal(s, tx);
     let answer = match &Shown::peek(&s.permission_card).opening {
         Some(opening) => match opening.found.try_recv() {
@@ -338,13 +346,20 @@ fn show(s: &mut App, opening: Opening, settings: Option<Rect>, tx: &mut Tx) {
     // Named apart: the test that keeps colours in the palette
     // (`palette/fence.rs`) takes every call written `rgba(` for a colour.
     let picture = DragImage::rgba;
+    let drag_icon = guide
+        .draggable(handoff.permission)
+        .then(|| icon(DRAG_ICON_PIXELS))
+        .flatten();
     let card = Card {
         guide,
         icon: icon(ICON_PIXELS).map(|(side, rgba)| Pixels::from_rgba(side, side, rgba)),
-        drag_icon: guide
-            .draggable(handoff.permission)
-            .then(|| icon(DRAG_ICON_PIXELS))
-            .flatten()
+        #[cfg(target_os = "macos")]
+        carrier_picture: drag_icon.as_ref().map(|(side, bytes)| {
+            alfonso_drag_carrier::Picture::new(*side as u16, *side as u16, bytes)
+        }),
+        #[cfg(target_os = "macos")]
+        carrier: None,
+        drag_icon: drag_icon
             .and_then(|(side, rgba)| picture(side, side, &rgba))
             .map(|image| image.size(DRAG_ICON, DRAG_ICON)),
         changed: file.is_none(),
@@ -523,6 +538,10 @@ fn show_refusal(s: &mut App, tx: &mut Tx) -> bool {
 fn file_changed(s: &mut App, tx: &mut Tx) {
     if let Some(card) = &mut s.permission_card.card {
         card.changed = true;
+        #[cfg(target_os = "macos")]
+        {
+            card.carrier = None;
+        }
     }
     tx.announce(rules::CHANGED, LiveRegion::Polite);
 }
@@ -539,6 +558,11 @@ fn show_in_finder(s: &mut App, tx: &mut Tx) {
     if dragged || looks_only(s) {
         return;
     }
+    reveal(s, tx);
+}
+
+fn reveal(s: &mut App, tx: &mut Tx) {
+    let Some(card) = held(s) else { return };
     let Some(path) = card.handoff.file.path_now() else {
         file_changed(s, tx);
         return;

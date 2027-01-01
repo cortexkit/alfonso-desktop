@@ -1186,6 +1186,7 @@ pub struct Analytics {
     separates_usage: bool,
     shared_credit_history: bool,
     shared_credit_visit: u64,
+    worker_folders: bool,
     /// What the Overview counts and splits its chart by, and whether it
     /// draws the period before beside it.
     pub metric: spend::Metric,
@@ -1229,6 +1230,7 @@ impl Default for Analytics {
             separates_usage: false,
             shared_credit_history: false,
             shared_credit_visit: 0,
+            worker_folders: false,
             metric: spend::Metric::default(),
             split: None,
             compare: false,
@@ -1250,6 +1252,20 @@ pub struct Drill {
     pub value: Option<String>,
     /// What the chart split by before this step, which Back restores.
     split_before: crate::wire::analytics::report::Grouping,
+    /// A repository chosen in Explore also includes its worker checkouts.
+    folded_project: bool,
+}
+
+fn fold_worker_folders(
+    tab: Tab,
+    supported: bool,
+    groups: &[crate::wire::analytics::report::Grouping],
+    drills: &[Drill],
+) -> bool {
+    use crate::wire::analytics::report::Grouping::Project;
+    supported
+        && (drills.iter().any(|drill| drill.folded_project)
+            || (tab == Tab::Explore && groups.contains(&Project)))
 }
 
 /// What a step down shows: the whole fleet's work, one Alfonso's (its own
@@ -1518,6 +1534,9 @@ impl Analytics {
             grouping,
             value,
             split_before,
+            folded_project: grouping == Grouping::Project
+                && self.tab == Tab::Explore
+                && self.worker_folders,
         });
         let split = match grouping {
             Grouping::Alfonso => self.first_open(&[Grouping::Workload, Grouping::Model]),
@@ -1640,6 +1659,12 @@ impl Analytics {
             computers: self.computers,
             span: self.span,
             origin: self.separates_usage.then(|| self.origin()),
+            worker_folders: fold_worker_folders(
+                self.tab,
+                self.worker_folders,
+                &groups,
+                &self.drills,
+            ),
             groups,
             previous,
             filters: self.filters(),
@@ -1699,6 +1724,20 @@ impl Analytics {
             return true;
         }
         false
+    }
+
+    pub fn set_worker_folders(&mut self, supported: bool) -> bool {
+        if self.worker_folders == supported {
+            return false;
+        }
+        let before = self.wanted();
+        self.worker_folders = supported;
+        if before != self.wanted() {
+            self.picked = None;
+            self.reveal = false;
+            self.report_selection_changed();
+        }
+        true
     }
 
     fn outside_unavailable(&self) -> bool {
@@ -1770,8 +1809,20 @@ impl Analytics {
         }
     }
 
+    /// Optional figures travel with the table but do not hold its display back.
+    fn report_reads(&self, mut wanted: Vec<spend::ReportKey>) -> Vec<spend::ReportKey> {
+        if self.tab == Tab::Explore
+            && let Some(key) = wanted
+                .first()
+                .and_then(spend::ReportKey::worker_checkout_key)
+        {
+            wanted.push(key);
+        }
+        wanted
+    }
+
     fn report_selection_changed(&mut self) {
-        let wanted = self.wanted();
+        let wanted = self.report_reads(self.wanted());
         self.reports.selection_changed(self.tab, &wanted);
     }
 
@@ -2392,7 +2443,7 @@ impl Analytics {
         epoch: Option<u64>,
         picker_open: bool,
     ) -> Reads {
-        let wanted = self.wanted();
+        let wanted = self.report_reads(self.wanted());
         self.reports.show(self.tab, &wanted);
         if let Some(epoch) = epoch {
             self.reports.on_epoch(epoch);
@@ -2500,11 +2551,15 @@ impl Analytics {
         }
         self.report_selection_changed();
         let visible = self.reports.is_visible(&ask.key);
-        let floor = result.as_ref().ok().map(|report| {
-            let partial = report.computers() != ask.key.computers
-                || report.coverage().is_some_and(|coverage| coverage.partial());
-            (report.report().first_recorded_ms, partial)
-        });
+        let floor = result
+            .as_ref()
+            .ok()
+            .filter(|_| ask.key.row_use != spend::RowUse::WorkerCheckouts)
+            .map(|report| {
+                let partial = report.computers() != ask.key.computers
+                    || report.coverage().is_some_and(|coverage| coverage.partial());
+                (report.report().first_recorded_ms, partial)
+            });
         let Some(changed) = self
             .reports
             .apply_scoped(ask, result, epoch, now, zone, received)
@@ -2543,7 +2598,7 @@ impl Analytics {
         if self.tab == Tab::Scores {
             return self.scores.wait(clock);
         }
-        self.wanted()
+        self.report_reads(self.wanted())
             .iter()
             .filter_map(|key| self.reports.wait(key, clock))
             .min()

@@ -176,7 +176,11 @@ pub fn approval_changed_aside(computer: &str) -> String {
 }
 
 pub fn approval_sent(computer: &str) -> String {
-    format!("Waiting for you to verify it\u{2019}s you on {computer}…")
+    if cfg!(target_os = "linux") {
+        crate::panes::computer_check::WAITING.into()
+    } else {
+        format!("Waiting for you to verify it\u{2019}s you on {computer}…")
+    }
 }
 
 pub fn approval_applying(computer: &str) -> String {

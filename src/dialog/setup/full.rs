@@ -52,7 +52,10 @@ pub(crate) fn draw(s: &InWindow, cx: &Cx<App>) -> Option<El> {
         let whole = opened.full || welcome;
         opened.drawn_whole.set(whole);
     }
-    (opened.full || opened.drawn_whole.get()).then(|| frame(s, opened, cx))
+    (opened.full
+        || opened.drawn_whole.get()
+        || super::enrollment::page(s, &super::step(s)).is_some())
+    .then(|| frame(s, opened, cx))
 }
 
 fn frame(s: &InWindow, opened: &Opened, cx: &Cx<App>) -> El {
@@ -61,26 +64,31 @@ fn frame(s: &InWindow, opened: &Opened, cx: &Cx<App>) -> El {
     let step = super::step(s);
     let width = cx.layout_size(ROOT).map_or(0., |size| size[0]);
     let head = head(s, rules::subtitle(state));
-    let body = row()
-        .key("setup-window-body")
-        .w_full()
-        .grow(1.)
-        .min_h(0.)
-        // A run that stops before setup names its parts (no plan yet, such as
-        // when the release index can't be reached) has nothing for the
-        // column to list, so the step stands alone instead of beside an
-        // empty column.
-        .children((!state.parts.is_empty()).then(|| sheet::parts(s, opened, state).w(PARTS)))
-        .child(
-            row()
-                .grow(1.)
-                .min_w(0.)
-                .h_full()
-                .justify_center()
-                // With the step's own room above it, its title stands as
-                // far below the head as the step's inset from its sides.
-                .child(sheet::right(s, opened, &step, state).max_w(STEP).pt(S4)),
-        );
+    let enrollment = super::enrollment::page(s, &step);
+    let body = if let Some(session) = enrollment {
+        super::enrollment::body(s, session)
+    } else {
+        row()
+            .key("setup-window-body")
+            .w_full()
+            .grow(1.)
+            .min_h(0.)
+            // A run that stops before setup names its parts (no plan yet, such as
+            // when the release index can't be reached) has nothing for the
+            // column to list, so the step stands alone instead of beside an
+            // empty column.
+            .children((!state.parts.is_empty()).then(|| sheet::parts(s, opened, state).w(PARTS)))
+            .child(
+                row()
+                    .grow(1.)
+                    .min_w(0.)
+                    .h_full()
+                    .justify_center()
+                    // With the step's own room above it, its title stands as
+                    // far below the head as the step's inset from its sides.
+                    .child(sheet::right(s, opened, &step, state).max_w(STEP).pt(S4)),
+            )
+    };
     col()
         .key(SURFACE)
         .role("group")
@@ -108,7 +116,10 @@ fn frame(s: &InWindow, opened: &Opened, cx: &Cx<App>) -> El {
         .child(el().key(BAR).w_full().h(TITLE_BAR).window_drag())
         .child(head.draw(s, width).window_drag())
         .child(body)
-        .child(foot(s, s.id(), &step))
+        .child(enrollment.map_or_else(
+            || foot(s, s.id(), &step),
+            |session| super::enrollment::foot(s, session),
+        ))
 }
 
 /// The dialogs' own head, its title in the type of a section's, and no
@@ -168,6 +179,9 @@ fn foot(s: &InWindow, which: WindowId, step: &Step<'_>) -> El {
                 .min_w(0.)
                 .center_y()
                 .gap(S16)
+                .children(
+                    super::enrollment::reopen(s, step).map(crate::dialog::FootAction::into_control),
+                )
                 .children(
                     spec.hints
                         .iter()

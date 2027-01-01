@@ -12,6 +12,9 @@ use rune::{
 };
 
 use super::{Drawn, detail_end, room};
+
+mod waiting;
+
 use crate::icons;
 use crate::palette::Palette;
 use crate::source::agent_reads::Page;
@@ -19,6 +22,7 @@ use crate::state::{App, InWindow, WindowId};
 use crate::ui::scale::{RADIUS_CARD, S2, S6, S10, S12};
 use crate::ui::{REGULAR, SEMIBOLD, icon, label};
 use crate::views::{Component, Node};
+pub(crate) use waiting::{poll as poll_filter, reads as pending_reads};
 
 pub(crate) mod scenes;
 
@@ -45,6 +49,7 @@ const DETAIL_HEIGHT: f32 = 21.;
 #[derive(Default)]
 pub struct State {
     selections: HashMap<u64, Selection>,
+    waiting: HashMap<u64, waiting::Reading>,
     scale: Option<f32>,
 }
 
@@ -66,6 +71,10 @@ impl State {
     fn select(&mut self, pane: u64, filter: Filter) {
         let selected = self.selections.entry(pane).or_default();
         filter.select(&mut selected.filter, &mut selected.cursor);
+    }
+
+    fn reading_in(&self, pane: u64, agent: &str) -> Option<&waiting::Reading> {
+        self.waiting.get(&pane).filter(|wait| wait.for_agent(agent))
     }
 }
 
@@ -103,14 +112,20 @@ fn colour(tone: Tone, p: &Palette) -> Color {
 
 /// The pane's content for `agent`, in pane `pane`.
 pub fn pane(s: &InWindow, pane: u64, agent: &Agent) -> Option<Drawn> {
-    let Some(items) = work::available(s.agent_model(&agent.id).work(), !s.sample()) else {
+    let own = &s.window().panes.work;
+    let waiting = own.reading_in(pane, &agent.id);
+    let items = waiting
+        .map(|wait| &wait.items[..])
+        .or_else(|| work::available(s.agent_model(&agent.id).work(), !s.sample()));
+    let Some(items) = items else {
         s.window().panes.detail_end.clear(pane);
         let why = s.data.details_notice(&agent.id);
         return Some(super::notice(s, pane, Component::Work, &why));
     };
     let form = work::form(room(pane));
-    let selection = s.window().panes.work.selection(pane);
-    let rows = work::shown(items, selection.filter);
+    let selection = own.selection(pane);
+    let drawn = waiting.map_or(selection, |wait| wait.previous);
+    let rows = work::shown(items, drawn.filter);
     let p = &s.palette;
     let bare = form == Form::Strip;
     let body = if bare {
@@ -136,8 +151,15 @@ pub fn pane(s: &InWindow, pane: u64, agent: &Agent) -> Option<Drawn> {
             .grow(1.)
             .min_h(0.)
             .gap(S6)
-            .child(chips(s.id(), pane, items, selection.filter, p))
-            .child(list(s, pane, agent, &rows, selection, form))
+            .child(chips(
+                &agent.id,
+                pane,
+                items,
+                selection.filter,
+                waiting.is_some_and(|wait| wait.named),
+                p,
+            ))
+            .child(list(s, pane, agent, &rows, drawn, form, waiting))
             .on_drawn_layout_tx(move |s: &mut App, _, tx| {
                 let scale = Some(tx.scale());
                 // A window that has just closed can still lay out its
@@ -208,7 +230,7 @@ fn strip_title(s: &InWindow, pane: u64) -> El {
         }))
 }
 
-fn chips(window: WindowId, pane: u64, items: &[Work], filter: Filter, p: &Palette) -> El {
+fn chips(agent: &str, pane: u64, items: &[Work], filter: Filter, named: bool, p: &Palette) -> El {
     let chip = |Chip {
                     choice,
                     kind,
@@ -218,6 +240,7 @@ fn chips(window: WindowId, pane: u64, items: &[Work], filter: Filter, p: &Palett
                 }: Chip| {
         let on = filter == choice;
         let ink = if on { p.ink } else { p.ink_2 };
+        let agent = agent.to_owned();
         let button = row()
             .key(format!("work-filter-{pane}-{}", words.to_lowercase()))
             .role("button")
@@ -227,24 +250,55 @@ fn chips(window: WindowId, pane: u64, items: &[Work], filter: Filter, p: &Palett
             .tab_index(-1)
             .cursor(Cursor::Pointer)
             .gap(5.)
-            .on_press(move |s: &mut App| {
-                s.windows.get_mut(window).panes.work.select(pane, choice);
+            .on_press(move |s: &mut App, tx: &mut Tx| {
+                waiting::choose(s, pane, &agent, choice, tx);
             })
             .children(kind.map(|kind| icon(kind_icon(kind), 12., ink)))
             .child(label(words, 11.5, REGULAR, ink))
             .children(count.map(|count| label(count, 11.5, REGULAR, ink)));
         crate::ui::filter_chip(button, on, p)
     };
+    let key = format!("work-filters-{pane}");
+    let group = format!("work-filter-chips-{pane}");
     let row = row()
+        .key(group.clone())
         .gap(S6)
         .h(CHIPS_H)
         .children(work::chips(items).map(chip));
-    let key = format!("work-filters-{pane}");
+    let cue = named.then(|| filter_reading(&key, &group, p)).flatten();
     let fade = fade_height(&key, true);
-    el().w_full().h(CHIPS_H).px(GUTTER).child(
-        crate::ui::scroll_fade(el().key(key).grow(1.).min_w(0.).h(CHIPS_H).scroll_x(), fade)
-            .child(row),
-    )
+    el().w_full()
+        .h(CHIPS_H)
+        .px(GUTTER)
+        .child(
+            crate::ui::scroll_fade(el().key(key).grow(1.).min_w(0.).h(CHIPS_H).scroll_x(), fade)
+                .child(row),
+        )
+        .children(cue)
+}
+
+const READING_ROOM: f32 = 58.;
+
+fn filter_reading(view: &str, chips: &str, p: &Palette) -> Option<El> {
+    let span = |key| rune::memo::layout_with(key, |rect| rect);
+    let ([x, _, width, _], [left, _, occupied, _]) = span(view).zip(span(chips))?;
+    // Chips use a horizontal scroller on narrow panes. Only draw over a
+    // measured empty end; the cue must not cover an off-screen chip on scroll.
+    (x + width - left - occupied >= READING_ROOM).then(|| {
+        row()
+            .absolute(width + GUTTER - READING_ROOM, 0.)
+            .w(READING_ROOM)
+            .h(CHIPS_H)
+            .justify_end()
+            .center_y()
+            .a11y_hidden()
+            .child(
+                text("Reading…")
+                    .font(crate::ui::scale::META)
+                    .color(p.ink_3)
+                    .nowrap(),
+            )
+    })
 }
 
 fn fade_height(key: &str, horizontal: bool) -> f32 {
@@ -261,6 +315,7 @@ fn list(
     rows: &[Shown<'_>],
     selection: Selection,
     form: Form,
+    waiting: Option<&waiting::Reading>,
 ) -> El {
     let (name, agent) = (agent.name.as_str(), agent.id.as_str());
     let p = &s.palette;
@@ -288,18 +343,29 @@ fn list(
         .px(GUTTER - ROW_X)
         .pb(END)
         .children(
-            work::empty_words(selection.filter, rows.is_empty(), more_coming, name).map(|quiet| {
-                match quiet {
-                    Quiet::Empty(empty) => super::empty(p, &icons::HAMMER, &empty, room, |short| {
-                        note(short.to_owned())
-                    }),
-                    Quiet::Line(words) => note(words.to_owned()),
-                }
+            work::empty_words(
+                selection.filter,
+                rows.is_empty() && failed.is_none(),
+                more_coming,
+                name,
+            )
+            .map(|quiet| match quiet {
+                Quiet::Empty(empty) => super::empty(p, &icons::HAMMER, &empty, room, |short| {
+                    note(short.to_owned())
+                }),
+                Quiet::Line(words) => note(words.to_owned()),
             }),
         )
         .children((!rows.is_empty()).then(|| {
-            let look = (ring, form, scale);
-            built_rows(s.id(), pane, agent, rows, look)
+            let look = (selection, ring, form, scale);
+            built_rows(
+                s.id(),
+                pane,
+                agent,
+                rows,
+                waiting.map(|wait| wait.items.clone()),
+                look,
+            )
         }))
         .children(failed.map(|reason| note(work::older_failed(reason))))
         .child(detail_end::marker());
@@ -314,7 +380,14 @@ fn list(
         fade,
     )
     .child(content);
-    detail_end::watch(s, pane, viewport, page, params, END)
+    if let Some(wait) = waiting {
+        viewport
+            .role("group")
+            .label("Work list, busy")
+            .opacity(if wait.faded { 0.55 } else { 1. })
+    } else {
+        detail_end::watch(s, pane, viewport, page, params, END)
+    }
 }
 
 /// The ids of the models that the list of `agent`'s work names, each once. All of
@@ -337,7 +410,8 @@ fn built_rows(
     pane: u64,
     agent: &str,
     rows: &[Shown<'_>],
-    (ring, form, scale): (Option<usize>, Form, f32),
+    snapshot: Option<Rc<[Work]>>,
+    (selection, ring, form, scale): (Selection, Option<usize>, Form, f32),
 ) -> El {
     // Each row's place in the read list, how deep it is nested, and whether
     // it has a second line.
@@ -362,13 +436,17 @@ fn built_rows(
             move |s: &App, at| {
                 let s = &InWindow::new(s, window);
                 let (from, depth, _) = places[at];
-                let Some(item) = s.agent_model(&agent).work().and_then(|all| all.get(from)) else {
+                let Some(item) = snapshot
+                    .as_deref()
+                    .or_else(|| s.agent_model(&agent).work())
+                    .and_then(|all| all.get(from))
+                else {
                     return el();
                 };
                 let (now, names) = (s.fleet_model().now, &s.data.model_names);
                 let words = work::line(item, depth, form, names, now, s.zone());
                 let card = work_row(words, &item.id, depth, ring == Some(at), &s.palette, scale);
-                pressed(card, pane, &agent, item)
+                pressed(card, pane, &agent, selection.filter, item)
             },
         )
         .virtual_rows_version(&keys)
@@ -405,7 +483,7 @@ pub(crate) fn row_key_at(s: &App, pane: u64, at: usize) -> String {
 }
 
 /// The row with what a press on it opens.
-fn pressed(card: El, pane: u64, agent: &str, item: &Work) -> El {
+fn pressed(card: El, pane: u64, agent: &str, drawn: Filter, item: &Work) -> El {
     use alfonso_core::panes::work_side::{Opening, opening};
     let Some(opening) = opening(item) else {
         return card;
@@ -414,6 +492,10 @@ fn pressed(card: El, pane: u64, agent: &str, item: &Work) -> El {
     let (agent, item) = (agent.to_owned(), item.clone());
     card.focusable(transcript)
         .on_press(move |s: &mut App, tx: &mut Tx| {
+            let own = &s.windows.get(tx.window_key()).panes.work;
+            if own.selection(pane).filter != drawn || own.reading_in(pane, &agent).is_some() {
+                return;
+            }
             if transcript {
                 crate::ui::focus(tx, crate::holder::pane_key(pane));
             }
@@ -528,6 +610,19 @@ pub fn key(s: &mut App, pane: u64, agent: &str, ev: &KeyEvent, tx: &mut Tx) -> b
         return false;
     }
     let selection = s.windows.get(tx.window_key()).panes.work.selection(pane);
+    if matches!(&ev.key, Key::Text(letter) if letter == "f") {
+        waiting::choose(s, pane, agent, selection.filter.next(), tx);
+        return true;
+    }
+    if s.windows
+        .get(tx.window_key())
+        .panes
+        .work
+        .reading_in(pane, agent)
+        .is_some()
+    {
+        return false;
+    }
     let items = s
         .model
         .work
@@ -550,11 +645,6 @@ pub fn key(s: &mut App, pane: u64, agent: &str, ev: &KeyEvent, tx: &mut Tx) -> b
         Key::Home => isize::MIN,
         Key::End => isize::MAX,
         Key::Text(letter) => match letter.as_str() {
-            "f" => {
-                let work = &mut s.windows.get_mut(tx.window_key()).panes.work;
-                work.select(pane, selection.filter.next());
-                return true;
-            }
             "j" | "l" => 1,
             "k" | "h" => -1,
             _ => return false,

@@ -306,6 +306,113 @@ fn switching_harness_on_the_same_runner_replaces_both_model_and_choices() {
 }
 
 #[test]
+fn moved_model_picker_closes_and_the_composer_ignores_imported_model_changes() {
+    use alfonso_core::wire::{details, residence};
+    let (mut rt, agent, _) = picker((1280., 800.), plan_models(5));
+    let move_home = |s: &mut App, session: Option<&str>| {
+        let home = session.map(|id| json!({"harness":"broca", "state":"active", "session":id}));
+        let event = json!({"kind":"changes","cursor":"test:2","final":true,"agents":[{
+            "agentId":agent, "activity":"busy", "residence":home
+        }]});
+        s.data
+            .apply_residences(residence::Update::Notice(residence::notice_for_tests(
+                event.to_string().as_bytes(),
+            )));
+    };
+    let active = || {
+        crate::chat::scenes::reply(include_bytes!(
+            "../../fixtures/phone-session-facts-v4/newest-page-model.json"
+        ))
+    };
+    let old_model = json!({"provider":"google", "model":"gemini-4-neon", "variant":"xhigh"});
+    let old_change = json!({"from":"next_step", "running":old_model, "sinceMs":1798420000123_i64});
+    rt.update(|s, _| {
+        let head = s
+            .data
+            .details
+            .by_agent
+            .get_mut(&agent)
+            .unwrap()
+            .head
+            .as_mut()
+            .unwrap();
+        head.1.model = "previous-saved-model".into();
+        let chat = s.data.chat_of(&agent).unwrap();
+        let mut page = active();
+        page["model"] =
+            json!({"provider":"openai", "model":"previous-saved-model", "variant":"high"});
+        page["modelChange"] = old_change.clone();
+        crate::chat::scenes::hold_page(s, &chat, &page);
+        assert!(super::model_moment::fonso_running_model(s, &agent).is_some());
+        move_home(s, None);
+    });
+    settle(&mut rt, 4);
+    assert!(rt.state.windows.first().dialog.is_none());
+    rt.update(|s, tx| {
+        move_home(s, Some("new-head"));
+        let chat = s.data.chat_of(&agent).unwrap();
+        let mut page = active();
+        // The destination still lists the model and an outstanding change
+        // that came over with the source chat.
+        page["model"] = old_model.clone();
+        page["modelChange"] = old_change.clone();
+        crate::chat::scenes::hold_page(s, &chat, &page);
+        assert!(super::model_moment::running_model(s, &chat).is_some());
+        assert!(super::model_moment::fonso_running_model(s, &agent).is_none());
+        let (hosted, reader) = s.data.chat_model_inputs(&agent);
+        assert!(hosted.is_none() && reader.is_none());
+        model::open(s, &agent, tx);
+        assert!(s.windows.first().dialog.is_none());
+
+        let response = json!({"result":{"runnerModule":"broca", "runnerHeadModel":{
+            "provider":"anthropic", "model":"claude-opus-5-6"
+        }}});
+        let fresh = details::details(response.to_string().as_bytes()).unwrap();
+        s.data.apply_agent_details(agent.clone(), Ok(fresh));
+        assert!(super::model_moment::fonso_running_model(s, &agent).is_none());
+        let (model, reader) = s.data.chat_model_inputs(&agent);
+        assert_eq!(model.unwrap().model, "claude-opus-5-6");
+        assert!(reader.is_none());
+
+        page["model"] =
+            json!({"provider":"anthropic", "model":"claude-opus-5-6", "defaultVariant":"medium"});
+        crate::chat::scenes::hold_page(s, &chat, &page);
+        assert!(super::model_moment::fonso_running_model(s, &agent).is_none());
+
+        page["modelChange"]["running"] = json!({"provider":"anthropic", "model":"claude-opus-5-6"});
+        crate::chat::scenes::hold_page(s, &chat, &page);
+        let (model, reader) = s.data.chat_model_inputs(&agent);
+        assert!(super::model_moment::fonso_running_model(s, &agent).is_some());
+        let shown = alfonso_core::panes::model_dialog::chat_model(
+            model,
+            reader.as_ref(),
+            "",
+            &s.data.model_names,
+        )
+        .unwrap();
+        assert!(shown.words.ends_with("medium (default)"), "{}", shown.words);
+        s.data.agent_dialogs.calls = Some(Box::new(|op, params| {
+            assert_eq!(op, Op::RoutingHeadChoices);
+            assert_eq!(params["runner_module"], "broca");
+            assert!(params.get("harness").is_none());
+            let mut offered = reply([("anthropic", "subscription", "claude-opus-5-6".into())]);
+            offered["result"]["runner_module"] = json!("broca");
+            Ok(offered.to_string().into_bytes())
+        }));
+        model::open(s, &agent, tx);
+    });
+    settle(&mut rt, 4);
+    assert_eq!(
+        picked(&rt),
+        Some(("anthropic".into(), "claude-opus-5-6".into()))
+    );
+    assert_eq!(
+        model::named_ids(&rt.state, crate::state::FIRST),
+        ["anthropic/claude-opus-5-6"]
+    );
+}
+
+#[test]
 fn every_line_is_34_points_and_the_picker_stays_the_same_size_for_5_11_or_120_models() {
     let mut boxes = Vec::new();
     for count in [5, 11, 120] {

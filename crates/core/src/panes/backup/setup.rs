@@ -1059,11 +1059,14 @@ fn away_line(computers: &[&PairedComputer], what: &str, location: &str) -> Strin
     }
 }
 
-/// `setup` with each computer called what every page calls it. The first
-/// computer and the one asked come without an id, so where another has the
-/// same name, nothing here tells the two apart.
+/// `setup` with each computer called what every page calls it. An older
+/// engram gives the first computer and the one asked without an id, and then
+/// nothing here tells two with one name apart.
 pub fn labelled(setup: &Setup, called: &Machines<'_>) -> Setup {
-    let alone = |name: &Option<String>| called.label("", name.as_deref());
+    let alone = |id: &Option<String>, name: &str| match id {
+        Some(id) => called.label_by_key(id, Some(name)),
+        None => called.label("", Some(name)),
+    };
     let mut setup = setup.clone();
     if let Some(computers) = &mut setup.computers {
         let sent = computers.iter();
@@ -1074,11 +1077,11 @@ pub fn labelled(setup: &Setup, called: &Machines<'_>) -> Setup {
         }
     }
     if let Some(first) = &mut setup.first_computer {
-        first.name = alone(&first.name);
+        first.name = (first.name.as_deref()).and_then(|name| alone(&first.fingerprint, name));
     }
     // An empty name says that somebody is asked, on a computer without one.
     if let Some(asked) = &mut setup.waiting_for
-        && let Some(label) = alone(&Some(asked.clone()))
+        && let Some(label) = alone(&setup.waiting_for_id, asked)
     {
         *asked = label;
     }

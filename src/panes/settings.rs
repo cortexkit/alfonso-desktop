@@ -117,6 +117,10 @@ pub(crate) use scenes::protection_offer_scene;
 pub(crate) use scenes::rework::{State as ReworkState, pictures as rework_pictures};
 #[cfg(any(feature = "tooling", test))]
 pub(crate) use scenes::updates::live as live_updates_scene;
+#[cfg(any(feature = "tooling", test))]
+pub(crate) fn leftover_updates_scene(s: &mut App) {
+    scenes::updates::as_reported(s, scenes::updates::still_to_do);
+}
 pub(crate) use scenes::{
     APP_ICON_SCENES, APPROVAL_SCENES, BROWSER_SCENES, CAPY_SCENES, INPUT_SCENES, LICENSES_SCENES,
     MODEL_KINDS_SCENES, SAFETY_SCENES, STORY_SCENES, UPDATE_ALL_SCENES, UPDATES_SCENES,

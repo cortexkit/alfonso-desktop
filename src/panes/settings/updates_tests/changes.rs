@@ -82,6 +82,29 @@ fn disclosure(rt: &Runtime<App>, label: &str, open: bool) -> (String, bool) {
     (row.key.unwrap(), row.focused)
 }
 
+/// A release's notes may say what is new about a command. That asks nobody
+/// to run it, so it stays, unlike a command in what an update still needs.
+#[test]
+fn a_command_in_the_release_notes_stays() {
+    const SAID: &str = "In a terminal, ck upgrade --check now lists them by name.";
+    let (mut rt, _) = on_updates((1440., 900.), |at| {
+        let mut facts = notes(at);
+        let Section::Known(computer) = &mut facts.computer else {
+            unreachable!()
+        };
+        let Some(Changes::Listed(changelog)) = &mut computer.pending[0].changes else {
+            unreachable!()
+        };
+        changelog.entries[0].notes = format!("- {SAID}");
+        facts
+    });
+    let (alfonso, _) = disclosure(&rt, ALFONSO, false);
+    hit(&mut rt, &alfonso);
+    // A name with punctuation stands between marks that keep its direction.
+    let said = |text: &str| text.replace(['\u{2066}', '\u{2069}'], "") == SAID;
+    assert!((rt.elements().iter()).any(|e| e.text.as_deref().is_some_and(said)));
+}
+
 #[test]
 fn updates_disclose_with_keys_and_close_in_place() {
     let (mut rt, pressed) = on_updates((1440., 900.), notes);

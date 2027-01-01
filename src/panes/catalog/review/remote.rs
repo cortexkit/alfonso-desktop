@@ -235,6 +235,7 @@ pub(crate) fn open(
             details: HashSet::new(),
             details_tab: None,
             drawn: None,
+            waiting_install: None,
             computer: Some(computer),
             signs: Default::default(),
             lasting: Default::default(),

@@ -88,9 +88,10 @@ pub(in super::super) fn draw(
         let waiting = changes.waiting.as_ref()?;
         ((*waiting == RowAction::SetPlan) == plan).then(|| {
             row()
-                .h(CONTROL_SMALL)
+                .min_w(0.)
+                .min_h(CONTROL_SMALL)
                 .center_y()
-                .child(note(s, alfonso_core::panes::computer_check::WAITING).nowrap())
+                .child(note(s, alfonso_core::panes::computer_check::WAITING).shrink())
         })
     };
     let choices = waits(false).unwrap_or_else(|| {

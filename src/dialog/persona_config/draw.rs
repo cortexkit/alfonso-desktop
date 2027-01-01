@@ -871,6 +871,7 @@ fn tag(s: &App, tag: Tag) -> El {
 /// The tick box at a row's start: locked, checked, empty, or greyed.
 pub(super) fn check_glyph(s: &App, check: Check) -> El {
     let tick = match check {
+        Check::Absent => return el().w(MARK).a11y_hidden(),
         Check::Locked => Tick::Locked,
         Check::On => Tick::On,
         Check::Off | Check::Greyed => Tick::Off,
@@ -916,19 +917,23 @@ pub(super) fn checkbox(
 fn item_row(s: &InWindow, shown: &Row, frozen: bool, inside: bool) -> El {
     let p = &s.palette;
     let item = shown.item.clone();
-    let check = {
+    let check = if shown.check == Check::Absent {
+        check_glyph(s, shown.check)
+    } else {
         let item = item.clone();
-        checkbox(
-            s,
-            control_key(&shown.item, "check"),
-            shown.title.clone(),
-            shown.check,
-            shown.checkable,
-            move |s, tx| toggle(s, &item, tx),
+        held(
+            checkbox(
+                s,
+                control_key(&shown.item, "check"),
+                shown.title.clone(),
+                shown.check,
+                shown.checkable,
+                move |s, tx| toggle(s, &item, tx),
+            )
+            .tab_index(0),
+            frozen && shown.checkable,
         )
-        .tab_index(0)
     };
-    let check = held(check, frozen && shown.checkable);
     let greyed = shown.check == Check::Greyed;
     let note = shown.note.as_ref().map(|note| {
         let (ink, glyph) = match note.tone {
@@ -1062,7 +1067,11 @@ fn item_row(s: &InWindow, shown: &Row, frozen: bool, inside: bool) -> El {
         .children(
             (!shown.tool_rows.is_empty() || shown.tools_unread).then(|| tools(s, shown, frozen)),
         );
-    if inside && shown.changed {
+    if shown.check == Check::Absent {
+        drawn
+            .role("group")
+            .label(format!("{}, always on", shown.title))
+    } else if inside && shown.changed {
         marked(s, drawn, TITLE_LINE)
     } else {
         drawn

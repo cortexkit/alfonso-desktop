@@ -1,6 +1,7 @@
 use super::*;
 use crate::doctor::agent::NestedFixUpdate;
 use crate::doctor::{Mode, decode_line};
+use serde_json::json;
 
 macro_rules! sample {
     ($name:literal) => {
@@ -346,7 +347,9 @@ fn approved_waits_applies_and_rechecks_with_prior_group_headings() {
                 assert_eq!(
                     panel.action("vault/first"),
                     Some(&Action::Waiting {
-                        line: "Waiting for you to verify it\u{2019}s you.",
+                        line: crate::computer_check::waiting_with(
+                            "Waiting for you to verify it\u{2019}s you."
+                        ),
                         quiet: "If you don’t see the prompt, look for it behind this window.",
                         cancel: Some("Cancel")
                     })
@@ -363,7 +366,8 @@ fn approved_waits_applies_and_rechecks_with_prior_group_headings() {
             5 => assert_eq!(
                 panel.action("vault/first"),
                 Some(&Action::Applying {
-                    line: "Applying the fix…"
+                    line: "Applying the fix…",
+                    step: None,
                 })
             ),
             9 | 27 => {
@@ -518,6 +522,169 @@ fn remaining_result_and_confirmation_words_match_the_table() {
 }
 
 #[test]
+fn fix_progress_changes_only_the_running_selected_card_and_keeps_the_newest_step() {
+    let check = check();
+    let session = Session::default();
+    let mut fix = run(&check, "vault/first");
+    let mut seq = 0;
+    let mut send = |fix: &mut Run, kind, key, sentence, pair| {
+        seq += 1;
+        let mut event = json!({
+            "schema":"ck.doctor.event/v1", "seq":seq, "type":kind, "key":key,
+        });
+        if kind != "fix_started" {
+            event["sentence"] = json!(sentence);
+        }
+        if kind == "fix_result" {
+            event["outcome"] = json!("fixed");
+        }
+        if pair {
+            event["done"] = json!(3);
+            event["of"] = json!(5);
+        }
+        fix.apply(decode_line(Mode::Fix, event.to_string().as_bytes()), 0)
+    };
+    let applying = |fix: &Run| {
+        shown(&session, &check, Some(fix), None)
+            .actions
+            .remove("vault/first")
+    };
+    assert!(!send(
+        &mut fix,
+        "fix_progress",
+        "vault/first",
+        "Too early",
+        true
+    ));
+    assert_eq!(applying(&fix), Some(Action::Pending));
+    assert!(send(&mut fix, "fix_started", "vault/first", "", false));
+    assert_eq!(
+        applying(&fix),
+        Some(Action::Applying {
+            line: "Applying the fix…",
+            step: None
+        })
+    );
+    assert!(send(
+        &mut fix,
+        "fix_progress",
+        "vault/first",
+        "Reading…",
+        true
+    ));
+    assert!(send(&mut fix, "fix_started", "vault/second", "", false));
+    assert!(!send(
+        &mut fix,
+        "fix_progress",
+        "vault/second",
+        "Not this repair",
+        true
+    ));
+    assert_eq!(
+        applying(&fix),
+        Some(Action::Applying {
+            line: "Applying the fix…",
+            step: Some(FixStep {
+                sentence: "Reading…".into(),
+                count: Some((3, 5))
+            }),
+        })
+    );
+    let other = shown(&session, &check, Some(&fix), None);
+    assert!(matches!(
+        other.action("vault/second"),
+        Some(Action::Applying { step: None, .. })
+    ));
+    assert!(send(
+        &mut fix,
+        "fix_progress",
+        "vault/first",
+        "Checking\u{202e}…",
+        false
+    ));
+    assert_eq!(
+        applying(&fix),
+        Some(Action::Applying {
+            line: "Applying the fix…",
+            step: Some(FixStep {
+                sentence: r"Checking\u{202E}…".into(),
+                count: None
+            }),
+        })
+    );
+    assert!(send(
+        &mut fix,
+        "fix_result",
+        "vault/first",
+        "Finished.",
+        false
+    ));
+    assert!(!send(
+        &mut fix,
+        "fix_progress",
+        "vault/first",
+        "Too late",
+        false
+    ));
+    assert_eq!(applying(&fix), None);
+    let panel = shown(&session, &check, Some(&fix), None);
+    assert_eq!(
+        outcome(&panel, "vault/first")
+            .fixed_line(|_| None)
+            .as_deref(),
+        Some("Fixed. Finished.")
+    );
+}
+
+#[test]
+fn fix_result_prefers_visible_part_words_for_fixed_refused_and_failed() {
+    let check = check();
+    let session = Session::default();
+    for kind in ["fixed", "refused", "failed"] {
+        for (sent, expected) in [
+            (None, "The module's result."),
+            (
+                Some("Repaired. 2 chats are missing an earlier part here."),
+                "Repaired. 2 chats are missing an earlier part here.",
+            ),
+            (Some("   "), "The module's result."),
+            (Some("\u{200b}\u{202e} \u{200d}"), "The module's result."),
+            (
+                Some("The repair ended.\u{202e}"),
+                r"The repair ended.\u{202E}",
+            ),
+        ] {
+            let mut fix = run(&check, "vault/first");
+            for line in sample!("approved").lines().take(5) {
+                feed(&mut fix, line);
+            }
+            let mut event = json!({
+                "schema":"ck.doctor.event/v1", "seq":6, "type":"fix_result",
+                "key":"vault/first", "outcome":kind, "sentence":"The module's result.",
+            });
+            if let Some(sent) = sent {
+                event["part_sentence"] = json!(sent);
+            }
+            feed(&mut fix, &event.to_string());
+            let panel = shown(&session, &check, Some(&fix), None);
+            let outcome = outcome(&panel, "vault/first");
+            if kind == "fixed" {
+                assert_eq!(
+                    outcome.fixed_line(|_| Some("14:03".into())),
+                    Some(format!("Fixed at 14:03. {expected}"))
+                );
+            } else {
+                assert_eq!(
+                    outcome,
+                    &Outcome::Error(expected.into()),
+                    "{kind}: {sent:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn results_survive_two_runs_but_not_a_check_again() {
     let (check, mut first) = approved(true);
     let finding = &mut first
@@ -632,7 +799,8 @@ fn doctor_nested_result_is_kept_without_changing_the_check() {
         outcome(&panel, "vault/first"),
         &Outcome::Fixed {
             at: 42,
-            sentence: "Fixed.".into()
+            sentence: "Fixed.".into(),
+            part_sentence: None,
         }
     );
 }
@@ -1029,8 +1197,30 @@ fn rechecked_fixed_finding_shows_quiet_result_and_the_newest_plan() {
         Outcome::Fixed {
             at: 0,
             sentence: "The module reported the fix was applied.".into(),
+            part_sentence: None,
         },
         None,
+    );
+}
+
+#[test]
+fn fix_result_keeps_the_part_words_and_retry_if_the_finding_remains() {
+    let key = "vault/first";
+    let loss = "Repaired. 2 chats are missing an earlier part here.";
+    assert_recheck(
+        replay_recheck(
+            sample!("approved"),
+            1,
+            key,
+            Listing::FreshPlan,
+            Some(("part_sentence", loss)),
+        ),
+        key,
+        true,
+        Outcome::Quiet(format!(
+            "The fix ran, but the check after it still finds this. {loss}"
+        )),
+        Some((FIX_AGAIN, APPROVED_DIGEST)),
     );
 }
 
@@ -1183,7 +1373,8 @@ fn nested_result_newer_than_a_direct_recheck_still_draws_green() {
         panel.outcomes.get(key),
         Some(&Outcome::Fixed {
             at: 42,
-            sentence: "Fixed.".into()
+            sentence: "Fixed.".into(),
+            part_sentence: None,
         })
     );
     assert_eq!(panel.action(key), None);

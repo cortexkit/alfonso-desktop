@@ -149,6 +149,139 @@ fn details_pending_persona_link_is_missing_without_the_operation() {
 }
 
 #[test]
+fn pending_persona_base_sends_one_exact_call_and_gate_operation_by_pointer_or_keyboard() {
+    for (both, keyboard) in [(false, false), (true, true)] {
+        let (mut rt, id, calls) = waiting(false, true);
+        let base = scenes::waiting_base();
+        rt.update(|s, _| {
+            let detail = s.data.details.by_agent.get_mut(&id).unwrap();
+            detail.persona.as_mut().unwrap().id = "@example/current-notes".into();
+            if !both {
+                detail.persona_pending = None;
+            }
+            detail.persona_base_pending = Some(base.clone());
+            assert!(s.data.details.ask(&id, 91).is_some());
+        });
+        settle(&mut rt, 3);
+        let name = &rt.state.agent(&id).unwrap().name;
+        let what = if both {
+            "Notes 2.0.0 and Fonso base 1.3.6 count"
+        } else {
+            "Fonso base 1.3.6 counts"
+        };
+        assert!(text(&rt, &format!("{what} from {name}’s next refresh.")));
+        assert!(text(
+            &rt,
+            if both {
+                "Use them now…"
+            } else {
+                "Use it now…"
+            }
+        ));
+
+        crate::gate::take_authorized();
+        if keyboard {
+            bring_into_sight(&mut rt, inline::LINK);
+            rt.update(|_, tx| crate::ui::focus(tx, inline::LINK));
+            key(&mut rt, Key::Enter);
+            assert!(focused(&rt, inline::CANCEL));
+            key(&mut rt, Key::Tab);
+            assert!(focused(&rt, inline::CONFIRM));
+            key(&mut rt, Key::Enter);
+        } else {
+            press(&mut rt, inline::LINK);
+            assert!(text(&rt, "Use the new Fonso base now?"));
+            press(&mut rt, inline::CONFIRM);
+        }
+        let selected = if both {
+            "@example/persona-notes"
+        } else {
+            "@example/current-notes"
+        };
+        let request = wire::set_persona(&id, selected, wire::Apply::Now);
+        assert_eq!(
+            sent(&calls, Op::CoreAgentSetPersona),
+            [json!({"agent_id": id, "persona": selected, "apply": "now"})]
+        );
+        let [operation]: [_; 1] = crate::gate::take_authorized().try_into().unwrap();
+        let request_operation = request.operation();
+        assert_eq!(
+            (operation.kind, &operation.target),
+            ("agent.set_persona", &id)
+        );
+        let proof = operation
+            .choice
+            .strip_prefix(&request_operation.choice)
+            .unwrap();
+        assert!(proof.contains(if both {
+            "version: \"2.0.0\""
+        } else {
+            "version: \"1.0.0\""
+        }));
+        assert!(proof.ends_with(&format!("\n{base:?}\n{both}")));
+    }
+}
+
+#[test]
+fn pending_persona_base_shows_without_a_selector_and_rejects_stale_presses() {
+    for change in [
+        "base version",
+        "pending version",
+        "present version",
+        "no selector",
+    ] {
+        let (mut rt, id, calls) = waiting(false, true);
+        rt.update(|s, _| {
+            let detail = s.data.details.by_agent.get_mut(&id).unwrap();
+            detail.persona_base_pending = Some(scenes::waiting_base());
+            if matches!(change, "present version" | "no selector") {
+                detail.persona_pending = None;
+            }
+            if change == "no selector" {
+                detail.persona = None;
+            }
+        });
+        settle(&mut rt, 3);
+        if change == "no selector" {
+            let name = &rt.state.agent(&id).unwrap().name;
+            assert!(text(
+                &rt,
+                &format!("Fonso base 1.3.6 counts from {name}’s next refresh.")
+            ));
+            assert!(rect_of(&rt, inline::LINK).is_none());
+            continue;
+        }
+        press(&mut rt, inline::LINK);
+        let question = opened(&rt.state, crate::state::FIRST)
+            .unwrap()
+            .pending_persona
+            .question
+            .clone()
+            .unwrap();
+        crate::gate::take_attempted();
+        rt.update(|s, tx| {
+            let detail = s.data.details.by_agent.get_mut(&id).unwrap();
+            let changed = match change {
+                "base version" => &mut detail.persona_base_pending,
+                "pending version" => &mut detail.persona_pending,
+                _ => &mut detail.persona,
+            };
+            let wire::PersonaSource::Catalog { version, .. } =
+                &mut changed.as_mut().unwrap().source
+            else {
+                unreachable!("the versions in these details come from the catalog");
+            };
+            *version = "99.0.0".into();
+            inline::confirm(s, &question, tx);
+        });
+        settle(&mut rt, 3);
+        assert!(rect_of(&rt, inline::CONFIRM).is_none(), "{change}");
+        assert!(crate::gate::take_attempted().is_empty(), "{change}");
+        assert!(sent(&calls, Op::CoreAgentSetPersona).is_empty(), "{change}");
+    }
+}
+
+#[test]
 fn details_pending_persona_press_for_a_changed_or_cleared_version_sends_nothing() {
     for clear in [false, true] {
         let (mut rt, id, calls) = waiting(false, true);

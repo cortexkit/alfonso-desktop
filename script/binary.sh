@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # Builds the release program, its PDF reader (and the page view and desktop
-# bus helpers on Linux, the Dock plug-in on macOS) and copies them to out/, for running them
+# bus helpers on Linux, the drag carrier and Dock plug-in on macOS) and copies them to out/, for running them
 # from there:
 #
 #   script/binary.sh
 #
 # They go beside the program: it looks for the PDF reader there, and
-# script/bundle.sh takes the PDF reader and the Dock plug-in from there.
+# script/bundle.sh takes the PDF reader, drag carrier and Dock plug-in from there.
 # A build server keeps its build output outside this folder, so the program
 # is looked up where Cargo says it put it.
 set -euo pipefail
@@ -30,6 +30,9 @@ if [ "$(uname -s)" = Linux ]; then
     cp "$target/release/alfonso-desktop-bus" out/alfonso-desktop-bus
     ls -l out/alfonso-desktop-bus
 elif [ "$(uname -s)" = Darwin ]; then
+    cargo build --locked --release -p alfonso-drag-carrier --bin alfonso-desktop-drag
+    cp "$target/release/alfonso-desktop-drag" out/alfonso-desktop-drag
+    ls -l out/alfonso-desktop-drag
     cargo build --locked --release -p alfonso-dock-tile
     cp "$target/release/libalfonso_dock_tile.dylib" out/libalfonso_dock_tile.dylib
     ls -l out/libalfonso_dock_tile.dylib

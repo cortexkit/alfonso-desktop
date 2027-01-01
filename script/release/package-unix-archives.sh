@@ -88,6 +88,10 @@ case "$os-$arch" in
             echo "Missing or incomplete release bundle: $app" >&2
             exit 1
         fi
+        if [[ -z "$setup_ck" && ! -x "$app/Contents/Helpers/alfonso-desktop-drag" ]]; then
+            echo "The release bundle lacks its drag carrier: $app" >&2
+            exit 1
+        fi
         # Without its Dock plug-in the app would lose the picked icon color
         # each time it is closed.
         if [[ -z "$setup_ck" &&

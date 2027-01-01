@@ -24,6 +24,17 @@ fn view_lines<'a>(
     now: i64,
     lines: &dyn Fn(&str) -> usize,
 ) -> Sheet<'a> {
+    view_with_danger(card, ask, folds, now, lines, false)
+}
+
+pub(super) fn view_with_danger<'a>(
+    card: &'a Card,
+    ask: &'a Ask,
+    folds: &Folds,
+    now: i64,
+    lines: &dyn Fn(&str) -> usize,
+    danger_open: bool,
+) -> Sheet<'a> {
     // The plan borrows the card, not the temporary control state.
     show(
         Some(card),
@@ -39,7 +50,7 @@ fn view_lines<'a>(
             armed: None,
             sending: None,
             can_act: true,
-            danger_open: false,
+            danger_open,
             secret_field: true,
             notice: None,
             computer: None,
@@ -429,10 +440,14 @@ fn basals_builtin_grants_update_shows_removed_and_added_web_targets() {
 
 #[test]
 fn permission_has_no_title_and_places_the_target_and_module_before_its_facts() {
-    let card = consent::tests::app_control_card();
+    let mut card = consent::tests::app_control_card();
     let ask = crate::live::tests_approval(&card);
     let sheet = view(&card, &ask, &Folds::default());
     assert_eq!(sheet.question.title, None);
+    // The question names the app already.
+    assert_eq!(sheet.question.target, None);
+    card.prompt = "May Cedar read and act there?".into();
+    let sheet = view(&card, &ask, &Folds::default());
     assert_eq!(sheet.question.target, Some(("Editor".into(), Some("app"))));
     assert_eq!(
         sheet.question.module.as_deref(),
@@ -1424,4 +1439,48 @@ fn a_vault_card_says_how_its_kind_of_secret_is_used_unseen() {
     assert_eq!(says(&[login()]), Some(LOGIN_UNSEEN));
     assert_eq!(says(&[key(), login()]), Some(SECRETS_UNSEEN));
     assert_eq!(says(&[other()]), Some(SECRETS_UNSEEN));
+}
+
+/// Which of a card's two texts is the big one.
+#[test]
+fn a_title_that_asks_leads_over_a_sentence_and_not_over_a_second_question() {
+    let mut card = settings_plan("consent");
+    let mut shown = |title: &str, prompt: &str| {
+        card.title = title.into();
+        card.prompt = prompt.into();
+        let lead = super::super::headline(&card, |_| 1);
+        (lead.headline.to_owned(), lead.body.map(str::to_owned))
+    };
+    let question = "Allow access to Editor?";
+    let covers = "Covers reading and acting inside this app.";
+    assert_eq!(
+        shown(question, covers),
+        (question.into(), Some(covers.into()))
+    );
+    let again = "Let Cedar read and act in Editor?";
+    assert_eq!(shown(question, again), (again.into(), None));
+    assert_eq!(shown("App access", covers), (covers.into(), None));
+}
+
+#[test]
+fn a_target_is_named_only_by_its_whole_name() {
+    let named = super::super::names_target;
+    assert!(named("Let Cedar type on example.com?", "example.com"));
+    assert!(named(
+        "Cedar wants example.com. Nothing else.",
+        "example.com"
+    ));
+    assert!(named("Let Cedar use Editor?", "Editor"));
+    for other in [
+        "Let Cedar type on shop.example.com?",
+        "Let Cedar type on example.com.evil.test?",
+        "Let Cedar type on my-example.com?",
+        "Let Cedar type on example.com:8443?",
+        "Let Cedar type on example.com/notes?",
+        "Let Cedar write to dana@example.com?",
+    ] {
+        assert!(!named(other, "example.com"), "{other}");
+    }
+    assert!(!named("Let Cedar use Editor Pro?", ""));
+    assert!(!named("Let Cedar use Editorial?", "Editor"));
 }

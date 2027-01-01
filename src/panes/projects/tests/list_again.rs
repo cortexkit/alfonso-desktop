@@ -207,6 +207,51 @@ fn projects_missing_opening_the_page_checks_once_and_updates_the_card_and_row() 
 }
 
 #[test]
+fn waiting_controls_projects_check_again() {
+    let calls = Calls::default();
+    let listed = listed();
+    atlas_unavailable(&listed);
+    let mut rt = window((1400., 1000.), &calls, answer(&listed));
+    press(&mut rt, ATLAS);
+    until(&mut rt, |rt| {
+        atlas_is_drawn(rt) && rt.state.data.projects.list_pending.is_none()
+    });
+    let before = lists(&calls);
+    let reason = "This computer can’t read the folder right now.";
+    listed.lock().unwrap()["result"]["projects"][0]["rootRecords"][0]["reason"] = json!(reason);
+    rt.update(|s, tx| {
+        s.data.projects.delayed_refresh = Some(Vec::new());
+        crate::ui::focus(tx, CHECK_ATLAS);
+    });
+    settle(&mut rt, 3);
+    let seen = crate::test_support::waiting::observe(
+        &mut rt,
+        CHECK_ATLAS,
+        |_| lists(&calls) > before,
+        |rt| {
+            press(rt, CHECK_ATLAS);
+            assert_eq!(lists(&calls), before + 1);
+            rt.update(|s, _| {
+                let held = &mut *s.data.projects;
+                let replies = held.delayed_refresh.take().unwrap();
+                assert_eq!(replies.len(), 1);
+                held.events.extend(replies);
+                s.wake_for_poll();
+            })
+        },
+        |rt| top_of(rt, reason).is_some(),
+    );
+    assert!(
+        seen.while_waiting().is_empty(),
+        "{:?}",
+        seen.while_waiting()
+    );
+    assert_eq!(seen.focus_problem(), None);
+    assert_eq!(lists(&calls), before + 1);
+    assert!(calls.writes().is_empty());
+}
+
+#[test]
 fn projects_missing_check_again_reads_only_the_list_by_pointer_and_keyboard() {
     let calls = Calls::default();
     let listed = listed();

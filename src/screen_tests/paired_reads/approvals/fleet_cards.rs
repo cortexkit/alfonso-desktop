@@ -765,9 +765,20 @@ mod signed_allow {
         ready(&mut f.w);
         let check = check(&mut f.w);
         opened_with_allow(&mut f.w);
-        press_and_approve(&mut f, &check);
+        press_allow(&mut f);
+        f.w.until("the check of the person", |_| check.asked() == 1);
+        // The system's window may stand behind this one, so the pressed row
+        // says that it waits for the person, not that it sends.
+        crate::screen_tests::let_pass(&mut f.w.rt, 0.6);
+        let says =
+            |rt: &Runtime<App>, words: &str| crate::screen_tests::top_of(rt, words).is_some();
+        let waiting = alfonso_core::panes::computer_check::SHORT_WAITING;
+        assert!(says(&f.w.rt, waiting));
+        assert!(!says(&f.w.rt, "Sending your answer\u{2026}"));
+        check.answer(CheckOutcome::Approved);
         f.w.until("the signed Allow sent to Test VM", |_| allows(&f.vm) == 1);
         settled(&mut f.w);
+        assert!(!says(&f.w.rt, waiting));
         let sent: Vec<_> =
             f.vm.asked()
                 .into_iter()

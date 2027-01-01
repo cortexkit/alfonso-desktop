@@ -34,6 +34,8 @@ pub(super) struct Sheet {
     pub(super) note: Option<String>,
     /// Side by side, the main one first.
     pub(super) buttons: Vec<El>,
+    /// A temporary control below the row, without moving the centered sheet.
+    pub(super) below_buttons: Option<El>,
     /// The key of the button the keyboard starts on.
     pub(super) first: Option<&'static str>,
 }
@@ -47,6 +49,7 @@ impl Sheet {
             command: None,
             note: None,
             buttons: Vec::new(),
+            below_buttons: None,
             first: None,
         }
     }
@@ -149,6 +152,7 @@ fn column(p: &Palette, key: &'static str, sheet: Sheet, notice: bool) -> El {
                 .gap(S8)
                 .center_y()
                 .children(sheet.buttons)
+                .children(sheet.below_buttons)
         }))
 }
 

@@ -18,7 +18,7 @@ const LIST: &str = "connectors.list";
 const LOGOUT: &str = "manage.logout";
 const LOGIN: &str = "copy";
 const AS_BEFORE: &str = "Manage this sign-in on Mac Studio.";
-const WAITING: &str = "Waiting for you to verify it’s you…";
+const WAITING: &str = alfonso_core::panes::computer_check::WAITING;
 
 const SHARED: [Op; 6] = [
     Op::ConnectorsList,

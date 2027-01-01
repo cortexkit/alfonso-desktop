@@ -222,9 +222,15 @@ fn more_info_flips_above_the_title_at_the_bottom_edge() {
     let about = info(pane);
     wait_for(&mut rt, |rt| rect_of(rt, &about.sign_key()).is_some());
     rt.update(|_, tx| tx.scroll_to_bottom_instant(scroll(pane, "page")));
+    settle(&mut rt, 3);
+    // Back up until the sign stands just above the edge, whatever is below
+    // its card on this system.
+    let [x, y, _, h] = rect_of(&rt, &about.sign_key()).unwrap();
+    rt.wheel(x, y, (840. - y - h).max(0.));
     wait_for(&mut rt, |rt| {
-        rect_of(rt, &about.sign_key()).is_some_and(|[_, y, _, h]| y > 690. && y + h < 890.)
+        rect_of(rt, &about.sign_key()).is_some_and(|[_, y, _, h]| y > 760. && y + h < 890.)
     });
+    settle(&mut rt, 20);
     let positions = page_positions(&rt, pane);
     aim(&mut rt, &about.sign_key());
     wait_for_hover(&mut rt, &about, true);

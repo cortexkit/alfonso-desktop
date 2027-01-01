@@ -46,12 +46,16 @@ grep -qx 'window_test: test' "$work/lists/5.chosen"
 
 ALFONSO_TESTS=none script/window-tests --list 2-5 "$work/mac"
 grep -qx 'alfonso-program: left out' "$work/mac/2-5.built"
+ALFONSO_TESTS=none script/window-tests --list 1-5 "$work/mac"
+grep -qx 'alfonso-program: left out' "$work/mac/1-5.built"
 
 # The split Intel parts still mark the separately compiled page and program
 # crates as left out, since those tests don't fit on the Mac runners.
 ALFONSO_TESTS=none script/window-tests --list 2-3 "$work/mac"
+ALFONSO_TESTS=none script/window-tests --list 1-3 "$work/mac"
 ALFONSO_TESTS=none script/window-tests --list 4-5 "$work/mac"
 grep -qx 'alfonso-program: left out' "$work/mac/2-3.built"
+grep -qx 'alfonso-program: left out' "$work/mac/1-3.built"
 if grep -q 'left out' "$work/mac/4-5.built"; then
     echo 'Intel parts did not leave out the above-window crates exactly once' >&2
     exit 1

@@ -17,6 +17,7 @@ use alfonso_core::panes::settings::updates::{
     Action, Computer, Failed, Finish, Notes, Own, PackageUpdate, Pending, Ready, Section, Skipped,
     Updates,
 };
+use alfonso_core::setup::upgrade::{Fix, StillToDo};
 
 use super::super::sample;
 use crate::panes::settings::UpdatesSource;
@@ -54,7 +55,9 @@ pub(crate) const UPDATES_SCENES: &[crate::Scene] = &[
     ("settings-updates-mixed", |s| scene(s, mixed)),
     ("settings-updates-partial", |s| scene(s, partial)),
     ("settings-updates-skipped", |s| scene(s, skipped)),
-    ("settings-updates-still-to-do", |s| scene(s, still_to_do)),
+    ("settings-updates-still-to-do", |s| {
+        light_report(s, still_to_do)
+    }),
     ("settings-updates-together", |s| scene(s, together)),
     ("settings-updates-ready-check-failed", |s| {
         light_report(s, |at| reported(at, true, false))
@@ -449,20 +452,24 @@ pub(crate) fn skipped(checked_at: Option<i64>) -> Updates {
     }
 }
 
-/// Everything is current, and the last update left one thing to the person.
+/// Everything is current, and CortexKit will finish one thing by itself.
 pub(crate) fn still_to_do(checked_at: Option<i64>) -> Updates {
     Updates {
         checked_at,
         own: Own::default(),
         computer: Section::Known(Computer {
-            still_to_do: vec![skip(
-                "Browser and Computer Use",
-                "Chrome has never been opened here, so its extension is missing. \
-                 Open Chrome once, then run ck setup.",
-            )],
+            still_to_do: vec![StillToDo {
+                code: Some("chrome_extension".into()),
+                module_id: Some("cerebellum".into()),
+                name: "Browser and Computer Use".into(),
+                sentence: "The extension for your own Chrome isn’t up to date yet.".into(),
+                fix: Some(Fix::Upgrade),
+                part: None,
+                message: None,
+            }],
             ..Computer::default()
         }),
-        catalog: Section::Known(vec![persona()]),
+        catalog: Section::Known(Vec::new()),
     }
 }
 

@@ -156,6 +156,11 @@ fn fields(owner: &str, source: &str, exceptions: &mut BTreeSet<&str>, names: &mu
             continue;
         }
         let line = line.trim();
+        // A multiline type's closing delimiter can line up with the field.
+        if continued && line.starts_with(['>', ')', ']']) {
+            continued = !line.ends_with(',');
+            continue;
+        }
         if line.is_empty() || line.starts_with("//") {
             continue;
         }

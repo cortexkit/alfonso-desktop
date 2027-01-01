@@ -203,11 +203,15 @@ fn key_change_owed(overview: &Overview) -> bool {
     overview.code.as_deref() == Some("key_change_owed")
 }
 
-/// Whether this computer's backups are gone with the account they were in.
-/// The card that offers to turn backup on is a new computer's and says nothing
-/// of it, so Engram's sentence stands above that card.
-pub fn account_gone(overview: &Overview) -> bool {
-    overview.code.as_deref() == Some("account_gone")
+/// Whether this computer's backups belong to an account it's no longer in:
+/// the account was deleted, or the computer is in another one now. The card
+/// that offers to turn backup on is a new computer's and says nothing of it,
+/// so Engram's sentence stands above that card.
+pub fn account_left(overview: &Overview) -> bool {
+    matches!(
+        overview.code.as_deref(),
+        Some("account_gone" | "account_changed")
+    )
 }
 
 /// Whether backup is on for this computer, so that there is something to pause
@@ -448,18 +452,23 @@ fn forecast_text(sentence: sentences::Sentence) -> Option<String> {
 /// name. The place's rules take the list from here. This computer's old entry
 /// is no second computer of its name: it is called what the new one is.
 pub fn named(computers: &[Computer], called: &Machines<'_>) -> Vec<Computer> {
-    // The fleet's id is the one the other pages know. Without it a computer
-    // goes by the name it wrote for itself.
-    let id = |one: &'_ Computer| one.machine.clone().unwrap_or_else(|| one.computer.clone());
+    // Connected Devices knows the fingerprint directly. Older replies only
+    // give a fleet id or the backup entry's own id.
+    fn id(one: &Computer) -> &str {
+        one.fingerprint
+            .as_deref()
+            .or(one.machine.as_deref())
+            .unwrap_or(&one.computer)
+    }
     let current = |one: &&Computer| one.replaced_by.is_none();
     let ids: Vec<_> = computers.iter().filter(current).map(id).collect();
     let sent = computers.iter().filter(current);
     let sent = sent.map(|one| one.name.as_deref());
-    let labels = called.list(ids.iter().map(String::as_str).zip(sent));
+    let labels = called.list(ids.into_iter().zip(sent));
     let here = called.here().map(Called::label);
     let label = |computer: &Computer| {
         let here = here.filter(|_| computer.this_computer);
-        here.or_else(|| labels.get(&id(computer)).map(Called::label))
+        here.or_else(|| labels.get(id(computer)).map(Called::label))
     };
     computers
         .iter()

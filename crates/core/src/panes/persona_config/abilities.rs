@@ -248,6 +248,8 @@ pub fn unusable_on(reason: Unavailable, name: Option<&str>) -> Unusable {
 /// What the page holds of one ability's choices.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ChoicesRead {
+    /// There is no answer to show without asking for access.
+    SetupNotAsked,
     /// A read is on its way.
     Reading,
     Read(Choices),
@@ -663,7 +665,9 @@ impl Abilities {
             Some(ChoicesRead::Read(choices)) => choices,
             // A refused read, or one for another version, says why on the
             // row; there is nothing to send.
-            Some(ChoicesRead::Refused(_) | ChoicesRead::Outdated) => return None,
+            Some(ChoicesRead::Refused(_) | ChoicesRead::Outdated | ChoicesRead::SetupNotAsked) => {
+                return None;
+            }
             Some(ChoicesRead::Reading) | None => return Some(Err(reading(&ability.title))),
         };
         let picks = selections(&choices.sections, &self.picked(ability, choices));

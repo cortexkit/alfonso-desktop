@@ -1,5 +1,11 @@
 [
   {
+    "path": "fixtures/mail-assignments-v1-pretag/access-pending-apple-mail.json",
+    "category": "execution-id",
+    "sha256": "f7add1c3d3073ad538aacc59fb238becaba1009af88f50ff1f1b11f92d35ae6c",
+    "reason": "Invented counting IDs made by the program that recorded the mail assignment sample"
+  },
+  {
     "path": "fixtures/mail-assignments-v1-pretag/access-unrestricted.json",
     "category": "execution-id",
     "sha256": "bd0db0facfd8f1f643f8686114951f4a5a2f06b0b577044ed8e60019554d993c",
@@ -27,7 +33,7 @@
     "path": "fixtures/mail-assignments-v1-pretag/prepare-address-taken.json",
     "category": "execution-id",
     "sha256": "0d9c64eb286c31fc3c4feb01244249c6155cb8ed7a95d3a106df2c9bba1f3e4d",
-    "reason": "The producer's invented Fonso id 1123456789abcdef and other counting ids"
+    "reason": "Invented counting IDs made by the program that recorded the mail assignment sample"
   },
   {
     "path": "fixtures/mail-assignments-v1-pretag/prepare-apple-mail-plexus-too-old.json",
@@ -39,13 +45,13 @@
     "path": "fixtures/mail-assignments-v1-pretag/prepare-move.json",
     "category": "execution-id",
     "sha256": "cb1aa79f91d5e3c350a4439bcff72de2f5b34b5e923a2ef9e185791b2a780039",
-    "reason": "The producer's invented Fonso id 1123456789abcdef and other counting ids"
+    "reason": "Invented counting IDs made by the program that recorded the mail assignment sample"
   },
   {
     "path": "fixtures/mail-assignments-v1-pretag/prepare-too-old.json",
     "category": "execution-id",
     "sha256": "59b9f512e081a57d5ade5ede427b2f0fce281cae2b8b495c2f6f6a60975bf03c",
-    "reason": "The producer's invented Fonso id 1123456789abcdef and other counting ids"
+    "reason": "Invented counting IDs made by the program that recorded the mail assignment sample"
   },
   {
     "path": "fixtures/mail-assignments-v1-pretag/restrictions-page-2.json",

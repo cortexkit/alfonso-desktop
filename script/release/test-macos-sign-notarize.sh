@@ -67,6 +67,10 @@ case "$tool:$asked" in
         elif [[ "$3" == "$MOCK_APP/Contents/Helpers/alfonso-desktop-pdf" ]]; then
             printf 'CodeDirectory version=20500 flags=0x%s(runtime)\nIdentifier=%s\nCDHash=%s\nTeamIdentifier=%s\nAuthority=%s\n' \
                 "$MOCK_HELPER_FLAGS" "$MOCK_HELPER_IDENTIFIER" "$MOCK_HELPER_SHA" "$MOCK_HELPER_TEAM" "$MOCK_IDENTITY"
+        elif [[ "$3" == "$MOCK_APP/Contents/Helpers/alfonso-desktop-drag" ]]; then
+            [[ "$MOCK_DRAG_SIGNED" == yes ]] || exit 1
+            printf 'CodeDirectory version=20500 flags=0x10000(runtime)\nIdentifier=%s\nTeamIdentifier=%s\n' \
+                "$MOCK_DRAG_IDENTIFIER" "$MOCK_DRAG_TEAM"
         elif [[ "$3" == "$MOCK_APP/Contents/PlugIns/AlfonsoDockTile.docktileplugin" ]]; then
             printf 'CodeDirectory version=20500 flags=0x%s(runtime)\nIdentifier=%s\nTeamIdentifier=%s\nAuthority=%s\n' \
                 "$MOCK_DOCK_FLAGS" "$MOCK_DOCK_IDENTIFIER" "$MOCK_DOCK_TEAM" "$MOCK_IDENTITY"
@@ -83,6 +87,8 @@ case "$tool:$asked" in
             cat "$MOCK_ENTITLEMENTS"
         elif [[ "$4" == "$MOCK_APP/Contents/Helpers/alfonso-desktop-pdf" ]]; then
             cat "$MOCK_HELPER_ENTITLEMENTS"
+        elif [[ "$4" == "$MOCK_APP/Contents/Helpers/alfonso-desktop-drag" ]]; then
+            cat "$MOCK_DRAG_ENTITLEMENTS"
         elif [[ "$4" == "$MOCK_APP/Contents/PlugIns/AlfonsoDockTile.docktileplugin" ]]; then
             cat "$MOCK_DOCK_ENTITLEMENTS"
         else
@@ -166,6 +172,7 @@ unset APP_STORE_CONNECT_API_KEY APP_STORE_CONNECT_API_KEY_ID APP_STORE_CONNECT_A
 unset GITHUB_EVENT_NAME
 export MOCK_CALLS="$fixture/calls" RUNNER_TEMP="$fixture/notary work"
 export MOCK_APP="$fixture/Alfonso.app" MOCK_BINARY="$fixture/unbundled program" MOCK_HELPER="$fixture/alfonso-desktop-pdf"
+export MOCK_DRAG="$fixture/alfonso-desktop-drag"
 export MOCK_DOCK_LIBRARY="$fixture/libalfonso_dock_tile.dylib"
 export MOCK_SHA=1234567890123456789012345678901234567890
 export MOCK_IDENTITY='Developer ID Application: Example (5R5846NBPW)'
@@ -173,6 +180,8 @@ export MOCK_IDENTIFIER=io.cortexkit.alfonso.desktop MOCK_FLAGS=10000 MOCK_TEAM=5
 export MOCK_ENTITLEMENTS="$scripts/../entitlements.plist" MOCK_QUOTING=no
 export MOCK_HELPER_IDENTIFIER=io.cortexkit.alfonso.desktop.pdf-renderer MOCK_HELPER_FLAGS=10000 MOCK_HELPER_TEAM=5R5846NBPW
 export MOCK_HELPER_SHA=abcdef0123456789abcdef0123456789abcdef01 MOCK_HELPER_ENTITLEMENTS=/dev/null
+export MOCK_DRAG_SIGNED=yes MOCK_DRAG_IDENTIFIER=io.cortexkit.alfonso.desktop.drag-carrier MOCK_DRAG_TEAM=5R5846NBPW
+export MOCK_DRAG_ENTITLEMENTS=/dev/null
 export MOCK_DOCK_IDENTIFIER=io.cortexkit.alfonso.desktop.dock-tile MOCK_DOCK_FLAGS=10000 MOCK_DOCK_TEAM=5R5846NBPW
 export MOCK_DOCK_ENTITLEMENTS=/dev/null
 export MOCK_PROJECT MOCK_SIGNING=no
@@ -213,6 +222,12 @@ mach_header "$MOCK_HELPER" 1000007
 run_case 'mixed reader architecture' 1 'The macOS PDF reader must match arm64' \
     'uname -s' main --commit "$MOCK_SHA" --identity - --skip-notarize "$MOCK_BINARY"
 mach_header "$MOCK_HELPER" 100000c
+run_case 'no drag carrier beside the release executable' 1 "Missing release executable: $MOCK_DRAG" \
+    'uname -s' main --commit "$MOCK_SHA" --identity - --skip-notarize "$MOCK_BINARY"
+mach_header "$MOCK_DRAG" 1000007
+run_case 'mixed drag carrier architecture' 1 'The macOS drag carrier must match arm64' \
+    'uname -s' main --commit "$MOCK_SHA" --identity - --skip-notarize "$MOCK_BINARY"
+mach_header "$MOCK_DRAG" 100000c
 run_case 'no Dock plug-in beside the release executable' 1 "Missing release library: $MOCK_DOCK_LIBRARY" \
     'uname -s' main --commit "$MOCK_SHA" --identity - --skip-notarize "$MOCK_BINARY"
 mach_header "$MOCK_DOCK_LIBRARY" 100000c
@@ -288,16 +303,35 @@ MOCK_HELPER_TEAM=5R5846NBPW MOCK_HELPER_ENTITLEMENTS="$scripts/../entitlements.p
 run_case 'PDF reader with entitlements' 1 'PDF reader must claim no entitlements' "$helper_calls"$'\ncodesign -d' \
     verify_signature "$MOCK_APP" "$MOCK_IDENTITY" "$scripts"
 MOCK_HELPER_ENTITLEMENTS=/dev/null
-# The Dock plug-in, which the bundle must hold, name and have signed.
 reader_calls="$helper_calls"$'\ncodesign -d'
-dock_calls="$reader_calls"$'\ncodesign -dv'
-run_case 'missing Dock plug-in in the bundle' 1 'lacks the Dock plug-in in Contents/PlugIns' "$reader_calls" \
+run_case 'missing drag carrier in the bundle' 1 'lacks the drag carrier in Contents/Helpers' "$reader_calls" \
+    verify_signature "$MOCK_APP" "$MOCK_IDENTITY" "$scripts"
+: > "$MOCK_APP/Contents/Helpers/alfonso-desktop-drag"
+chmod +x "$MOCK_APP/Contents/Helpers/alfonso-desktop-drag"
+drag_calls="$reader_calls"$'\ncodesign -dv'
+MOCK_DRAG_SIGNED=no
+run_case 'unsigned drag carrier' 1 'Could not read the drag carrier signature' "$drag_calls" \
+    verify_signature "$MOCK_APP" "$MOCK_IDENTITY" "$scripts"
+MOCK_DRAG_SIGNED=yes MOCK_DRAG_IDENTIFIER=io.cortexkit.alfonso.desktop
+run_case 'drag carrier signed as the app' 1 'must identify io.cortexkit.alfonso.desktop.drag-carrier' "$drag_calls" \
+    verify_signature "$MOCK_APP" "$MOCK_IDENTITY" "$scripts"
+MOCK_DRAG_IDENTIFIER=io.cortexkit.alfonso.desktop.drag-carrier MOCK_DRAG_TEAM=OTHERTEAM0
+run_case 'drag carrier signed for another team' 1 'not signed for the same team as the app' "$drag_calls" \
+    verify_signature "$MOCK_APP" "$MOCK_IDENTITY" "$scripts"
+MOCK_DRAG_TEAM=5R5846NBPW MOCK_DRAG_ENTITLEMENTS="$scripts/../entitlements.plist"
+drag_calls+=$'\ncodesign -d'
+run_case 'drag carrier with entitlements' 1 'drag carrier must claim no entitlements' "$drag_calls" \
+    verify_signature "$MOCK_APP" "$MOCK_IDENTITY" "$scripts"
+MOCK_DRAG_ENTITLEMENTS=/dev/null
+# The Dock plug-in, which the bundle must hold, name and have signed.
+dock_calls="$drag_calls"$'\ncodesign -dv'
+run_case 'missing Dock plug-in in the bundle' 1 'lacks the Dock plug-in in Contents/PlugIns' "$drag_calls" \
     verify_signature "$MOCK_APP" "$MOCK_IDENTITY" "$scripts"
 dock_plug_in="$MOCK_APP/Contents/PlugIns/AlfonsoDockTile.docktileplugin"
 mkdir -p "$dock_plug_in/Contents/MacOS" "$dock_plug_in/Contents/Resources"
 : > "$dock_plug_in/Contents/MacOS/AlfonsoDockTile"
 : > "$dock_plug_in/Contents/Resources/butter.icns"
-run_case 'Dock plug-in the app does not name' 1 'does not name its Dock plug-in' "$reader_calls" \
+run_case 'Dock plug-in the app does not name' 1 'does not name its Dock plug-in' "$drag_calls" \
     verify_signature "$MOCK_APP" "$MOCK_IDENTITY" "$scripts"
 python3 - "$MOCK_APP/Contents/Info.plist" <<'PY'
 from pathlib import Path
@@ -324,11 +358,11 @@ run_case 'Dock plug-in with entitlements' 1 'Dock plug-in must claim no entitlem
 MOCK_DOCK_ENTITLEMENTS=/dev/null
 run_case 'profiled signature CDHash' 0 "$MOCK_SHA" "$dock_calls"$'\ncodesign -d' \
     verify_signature "$MOCK_APP" "$MOCK_IDENTITY" "$scripts"
-# An ad hoc signature has no team, so neither signature's team is compared.
-MOCK_ENTITLEMENTS="$scripts/../entitlements.plist" MOCK_TEAM=OTHERTEAM0 MOCK_HELPER_TEAM=OTHERTEAM0
+# An ad hoc signature reports that the team identifier is not set.
+MOCK_ENTITLEMENTS="$scripts/../entitlements.plist" MOCK_TEAM='not set' MOCK_DRAG_TEAM='not set'
 run_case 'ad hoc signature CDHash' 0 "$MOCK_SHA" "$dock_calls"$'\ncodesign -d' \
     verify_signature "$MOCK_APP" - "$scripts"
-MOCK_TEAM=5R5846NBPW MOCK_HELPER_TEAM=5R5846NBPW
+MOCK_TEAM=5R5846NBPW MOCK_DRAG_TEAM=5R5846NBPW
 
 # Alfonso Setup: its own identifier, no profile and nothing a profile would
 # grant, and the verified ck as the only nested program.
@@ -398,6 +432,8 @@ mkdir -p "$out/Alfonso.app/Contents/Helpers"
 printf 'app fixture\n' > "$out/alfonso-desktop"
 printf 'PDF reader fixture\n' > "$out/alfonso-desktop-pdf"
 printf 'PDF reader from an earlier bundle\n' > "$out/Alfonso.app/Contents/Helpers/alfonso-desktop-pdf"
+printf 'drag carrier fixture\n' > "$out/alfonso-desktop-drag"
+printf 'drag carrier from an earlier bundle\n' > "$out/Alfonso.app/Contents/Helpers/alfonso-desktop-drag"
 printf 'Dock plug-in fixture\n' > "$out/libalfonso_dock_tile.dylib"
 packed_dock="$out/Alfonso.app/Contents/PlugIns/AlfonsoDockTile.docktileplugin/Contents"
 mkdir -p "$packed_dock/Resources"
@@ -407,7 +443,7 @@ notices=THIRD-PARTY-NOTICES.md
 bundled_notices="$out/Alfonso.app/Contents/Resources/$notices"
 mkdir -p "${bundled_notices%/*}"
 printf 'license texts from an earlier bundle\n' > "$bundled_notices"
-chmod +x "$out/alfonso-desktop" "$out/alfonso-desktop-pdf"
+chmod +x "$out/alfonso-desktop" "$out/alfonso-desktop-pdf" "$out/alfonso-desktop-drag"
 # The complete transcript of one bundle.sh run that signs with $sign_identity:
 # the bundle's name and identifier, then any arguments both signatures share.
 bundle_calls() {
@@ -416,6 +452,9 @@ bundle_calls() {
     printf 'uname -s\ncargo metadata\ncodesign --sign\nsigned'
     printf ' %q' --sign "$sign_identity" --force --options runtime --identifier "$id.pdf-renderer" \
         "$@" "$app/Contents/Helpers/alfonso-desktop-pdf"
+    printf '\ncodesign --sign\nsigned'
+    printf ' %q' --sign "$sign_identity" --force --options runtime --identifier "$id.drag-carrier" \
+        "$@" "$app/Contents/Helpers/alfonso-desktop-drag"
     printf '\ncodesign --sign\nsigned'
     printf ' %q' --sign "$sign_identity" --force --options runtime --identifier "$id.dock-tile" \
         "$@" "$app/Contents/PlugIns/AlfonsoDockTile.docktileplugin"
@@ -429,6 +468,9 @@ run_case 'development bundle, ad hoc' 0 "$out/Alfonso.app/Contents/MacOS/alfonso
 cmp "$out/Alfonso.app/Contents/Helpers/alfonso-desktop-pdf" "$out/alfonso-desktop-pdf" ||
     fail 'bundle.sh kept the PDF reader an earlier bundle left'
 [[ -x "$out/Alfonso.app/Contents/Helpers/alfonso-desktop-pdf" ]] || fail 'The bundled PDF reader is not executable'
+cmp "$out/Alfonso.app/Contents/Helpers/alfonso-desktop-drag" "$out/alfonso-desktop-drag" ||
+    fail 'bundle.sh kept the drag carrier an earlier bundle left'
+[[ -x "$out/Alfonso.app/Contents/Helpers/alfonso-desktop-drag" ]] || fail 'The bundled drag carrier is not executable'
 # check_dock_plug_in BUNDLE IDENTIFIER: the plug-in in the bundle that was made last.
 check_dock_plug_in() {
     local app="$out/$1.app/Contents" id=$2 plug_in
@@ -486,7 +528,8 @@ check_setup_bundle() {
     [[ "$(digest "$app/Contents/Helpers/ck")" == "$verified_digest" && -x "$app/Contents/Helpers/ck" ]] ||
         fail 'The setup bundle changed ck'
     [[ "$(digest "$ck")" == "$verified_digest" ]] || fail 'Packing changed the verified ck itself'
-    [[ ! -e "$app/Contents/Helpers/alfonso-desktop-pdf" && ! -e "$app/Contents/PlugIns" && ! -e "$app/Contents/embedded.provisionprofile" ]] ||
+    [[ ! -e "$app/Contents/Helpers/alfonso-desktop-pdf" && ! -e "$app/Contents/Helpers/alfonso-desktop-drag" &&
+        ! -e "$app/Contents/PlugIns" && ! -e "$app/Contents/embedded.provisionprofile" ]] ||
         fail 'The setup bundle carries more than ck'
     cmp "$app/Contents/MacOS/alfonso-desktop" "$out/alfonso-desktop"
     cmp "$app/Contents/Resources/$notices" "$out/$notices" ||
@@ -546,6 +589,10 @@ mv "$out/libalfonso_dock_tile.dylib" "$fixture/plug-in aside"
 run_case 'no Dock plug-in beside the executable' 1 "No built Dock plug-in at $out/libalfonso_dock_tile.dylib" \
     $'uname -s\ncargo metadata' "$scripts/../bundle.sh" --release-id "$out/alfonso-desktop"
 mv "$fixture/plug-in aside" "$out/libalfonso_dock_tile.dylib"
+mv "$out/alfonso-desktop-drag" "$fixture/drag aside"
+run_case 'no drag carrier beside the executable' 1 "No built drag carrier at $out/alfonso-desktop-drag" \
+    $'uname -s\ncargo metadata' "$scripts/../bundle.sh" "$out/alfonso-desktop"
+mv "$fixture/drag aside" "$out/alfonso-desktop-drag"
 rm "$out/alfonso-desktop-pdf"
 run_case 'no PDF reader beside the executable' 1 "No built PDF reader at $out/alfonso-desktop-pdf" \
     $'uname -s\ncargo metadata' "$scripts/../bundle.sh" "$out/alfonso-desktop"
@@ -588,7 +635,7 @@ check_notary_cleanup
 unset APP_STORE_CONNECT_API_KEY APP_STORE_CONNECT_API_KEY_ID APP_STORE_CONNECT_API_ISSUER_ID
 
 # Load only the quoting helper, not the workflow step that imports a certificate.
-python3 - "$scripts/../../.github/workflows/release.yml" "$fixture/quoting.sh" <<'PY'
+python3 - "$scripts/../../.github/workflows/package-release.yml" "$fixture/quoting.sh" <<'PY'
 from pathlib import Path
 import re
 import sys

@@ -47,25 +47,23 @@ pub(crate) fn of(s: &InWindow, pane: u64) -> Vec<Stop> {
     if on {
         stops.extend(limit(s, pane));
     }
-    let compact = own(s, s.id())
-        .open
-        .as_ref()
-        .is_some_and(|place| place.entry.is_none());
-    if !compact {
-        stops.extend(removal::stops(s, pane));
+    if let Some(keys) = recovery::lock_stops(s, pane) {
+        stops.extend(keys.map(Stop::new));
+    } else {
+        let moving = held.recovery.as_ref().is_some_and(|moving| moving.out);
+        let face = recovery::face(s);
+        stops.extend(recovery::more_info(&face, pane).map(|info| Stop::new(info.sign_key())));
+        if face
+            .button
+            .is_some_and(|offer| !(offer == Offer::Move && moving))
+        {
+            stops.push(button("recovery"));
+        }
+        stops.extend(recovery::set_up(s, pane).map(Stop::new));
     }
-    let moving = held.recovery.as_ref().is_some_and(|moving| moving.out);
-    let face = recovery::face(s);
-    stops.extend(recovery::more_info(&face, pane).map(|info| Stop::new(info.sign_key())));
-    if face
-        .button
-        .is_some_and(|offer| !(offer == Offer::Move && moving))
-    {
-        stops.push(button("recovery"));
-    }
-    stops.extend(recovery::set_up(s, pane).map(Stop::new));
-    if compact {
-        stops.extend(removal::stops(s, pane));
+    stops.extend(removal::stops(s, pane));
+    if !alfonso_desktop::area::unpaired_backup_computers(s).is_empty() {
+        stops.push(Stop::new(draw::computers_link_key(pane)));
     }
     stops
 }

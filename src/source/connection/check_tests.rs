@@ -21,6 +21,7 @@ use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 use tokio::runtime::{Builder, Runtime};
 use tokio::sync::watch;
 
+mod pending;
 mod refused;
 mod reopen;
 mod trust;
@@ -1081,11 +1082,11 @@ fn a_service_that_is_still_looking_is_asked_until_it_has_looked() {
     }
 }
 
-/// A service that never makes up its mind keeps nobody waiting for ever:
-/// the workspace opens, as it does with an older one. An answer that names
-/// this app is enough, whatever the service still looks at.
+/// A service that never makes up its mind doesn't stop the app reading the
+/// catalog. An answer that names this app is enough, whatever else the service
+/// still looks at.
 #[test]
-fn a_service_that_never_finishes_looking_opens_the_workspace() {
+fn a_service_that_never_finishes_looking_still_gets_a_catalog() {
     let named = described(json!({
         "operator_app": {"app": "alfonso-desktop", "pid": std::process::id()},
         "check_incomplete": true,
@@ -1096,7 +1097,11 @@ fn a_service_that_never_finishes_looking_opens_the_workspace() {
             let mut tries = Tries::start(daemon.file(), platform, DEFAULT_CALL_TIMEOUT);
             tries.connected();
             let held = daemon.held();
-            assert_eq!(held.requests(DESCRIBE).len(), times, "{platform:?}");
+            assert_eq!(
+                held.asked()[0][..times],
+                vec![DESCRIBE; times],
+                "{platform:?}"
+            );
             assert!(held.requests(LAUNCH).is_empty(), "{platform:?}");
             assert_eq!(held.asked()[0][times], CATALOG, "{platform:?}");
         }

@@ -308,6 +308,66 @@ fn a_service_check_updates_two_windows_without_a_background_request() {
 }
 
 #[test]
+fn updates_check_again_with_the_catalog_answer_held() {
+    use crate::test_support::{rect_of, settle, waiting};
+
+    let mut d = Desktop::new();
+    d.step();
+    d.record("complete-with-offer");
+    d.cursor(0);
+    d.step();
+    d.step();
+    assert!(matches!(d.facts().catalog, Section::Known(ref offers) if !offers.is_empty()));
+    d.app.data.updates.as_mut().unwrap().record = None;
+    d.record("recent");
+    d.record("complete-no-offer");
+    catalog::hold_test_reply(&mut d.app, Op::CatalogCheckUpdates);
+    let calls = d.calls.clone();
+
+    let mut rt = crate::app().headless_runtime((1280., 860.), rune::Env::new(false, 1.));
+    rt.update(|s, tx| {
+        *s = d.app;
+        crate::shell::open_updates(s, tx);
+    });
+    settle(&mut rt, 4);
+    let key = rt
+        .elements()
+        .into_iter()
+        .find_map(|el| {
+            (!el.exiting && el.label.as_deref() == Some("Check again"))
+                .then_some(el.key)
+                .flatten()
+        })
+        .expect("the Updates title has a Check again button");
+    let rect = rect_of(&rt, &key).unwrap();
+    rt.update(|_, tx| crate::ui::focus(tx, &key));
+    settle(&mut rt, 2);
+    let seen = waiting::observe(
+        &mut rt,
+        &key,
+        |_| calls.lock().unwrap().checks == 1,
+        |rt| {
+            assert_eq!(rect_of(rt, &key), Some(rect));
+            rt.key(rune::KeyEvent {
+                key: rune::Key::Enter,
+                mods: rune::Mods::default(),
+            });
+            settle(rt, 2);
+            assert_eq!(calls.lock().unwrap().checks, 1);
+            rt.update(|s, _| catalog::release_test_reply(s));
+        },
+        |rt| matches!(&rt.state.data.updates.as_ref().unwrap().facts.catalog, Section::Known(offers) if offers.is_empty()),
+    );
+    assert!(
+        seen.while_waiting().is_empty(),
+        "{:?}",
+        seen.while_waiting()
+    );
+    assert_eq!(seen.focus_problem(), None);
+    assert_eq!(calls.lock().unwrap().checks, 1);
+}
+
+#[test]
 fn hidden_discovery_waits_for_the_service_and_repeated_manual_refresh_joins() {
     let mut d = Desktop::new();
     d.two_windows();

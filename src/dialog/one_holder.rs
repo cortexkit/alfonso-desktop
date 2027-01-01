@@ -117,6 +117,7 @@ pub enum Held {
     /// Adding a phone. A new code ends the one before it, so one window at
     /// most shows one.
     AddPhone,
+    AddComputer,
     /// Removing a device from the account, by its fingerprint: one window at
     /// most asks for it and follows it.
     AccountRemoval(String),
@@ -180,6 +181,7 @@ impl Dialog {
             Self::RemovalReview(opened) => Some(opened.held()),
             Self::RestartAlfonso(_) => Some(Held::RestartAlfonso),
             Self::AddPhone(_) => Some(Held::AddPhone),
+            Self::AddComputer(_) => Some(Held::AddComputer),
             Self::Doctor(_) => Some(Held::Doctor),
             Self::Of(dialog) => dialog.held(),
             Self::AccountRemoval(opened) => Some(Held::AccountRemoval(opened.device().to_owned())),

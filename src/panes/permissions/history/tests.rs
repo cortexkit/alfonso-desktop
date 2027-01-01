@@ -623,6 +623,89 @@ fn history_window_mounts_only_nearby_rows_and_end_reaches_the_last() {
 }
 
 #[test]
+fn history_rows_stay_in_place_until_the_older_page_answers() {
+    const PAGES: &str = include_str!("../../../../fixtures/answer-history-v1.1/pages.json");
+    let mut rt = window_starting((980., 640.), |s| {
+        set_up(s);
+        let newest = page(&scenes::recorded(s, PAGES, "first page"));
+        assert!(newest.next_before.is_some());
+        show(
+            s,
+            Answers::You,
+            None,
+            vec![(None, "Desk", REACHED, vec![newest])],
+        );
+        // The picture prefetches all pages. Start only the first page so
+        // the next request can follow the test's scroll instead.
+        let query = query_of(&Pick::default(), None);
+        let newest = page(&scenes::recorded(s, PAGES, "first page"));
+        Shown::apply(&mut s.data.answer_history, |held| {
+            let now = std::time::Instant::now();
+            held.lists = Default::default();
+            held.lists.demand([query].into(), &[(None, REACHED)].into());
+            let first = held.lists.starts(&Default::default(), now).remove(0);
+            held.lists.landed(&first, Ok(newest), now)
+        });
+    });
+    let row = row_key(PANE, &lasting());
+    wait(&mut rt, "the first history page", |rt| {
+        rect_of(rt, &row).is_some()
+    });
+    rt.update(|_, tx| ui::focus(tx, part(PANE, "list")));
+    rt.frame(0.);
+    press(&mut rt, Key::End);
+    rt.frame(0.);
+    let displayed = |rt: &Runtime<App>| {
+        let prefix = part(PANE, "row-");
+        rt.elements()
+            .into_iter()
+            .filter(|e| !e.exiting && e.visible[2] > 0. && e.visible[3] > 0.)
+            .filter(|e| e.key.as_deref().is_some_and(|key| key.starts_with(&prefix)))
+            .map(|e| (e.path, e.rect))
+            .collect::<Vec<_>>()
+    };
+    let before = displayed(&rt);
+    assert!(!before.is_empty());
+    let query = query_of(&Pick::default(), None);
+    let mut wanted = None;
+    rt.update(|s, _| {
+        let now = std::time::Instant::now();
+        wanted = s
+            .data
+            .answer_history
+            .lists
+            .starts(&[query.clone()].into(), now)
+            .pop();
+    });
+    let request = wanted.expect("older page is due");
+    assert!(request.before.is_some(), "not another first page");
+    for _ in 0..66 {
+        rt.frame(1. / 60.);
+    }
+    assert_eq!(displayed(&rt), before);
+    rt.update(|s, _| {
+        let answer = page(&scenes::recorded(s, PAGES, "next page"));
+        Shown::apply(&mut s.data.answer_history, |held| {
+            held.lists
+                .landed(&request, Ok(answer), std::time::Instant::now())
+        });
+    });
+    let page_len = page(&scenes::recorded(&rt.state, PAGES, "first page"))
+        .entries
+        .len();
+    wait(&mut rt, "the older page appended", |rt| {
+        rt.state
+            .data
+            .answer_history
+            .lists
+            .list(&query)
+            .unwrap()
+            .count()
+            > page_len
+    });
+}
+
+#[test]
 fn history_try_again_reads_anew_what_failed() {
     let mut rt = window_starting((980., 640.), |s| {
         set_up(s);

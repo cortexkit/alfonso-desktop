@@ -532,3 +532,19 @@ fn the_restarts_question_over_the_page_keeps_the_dialog_the_page_hides() {
     settle(&mut rt, 3);
     assert!(rect_of(&rt, SURFACE).is_some() && says(&rt, "Harbor"));
 }
+
+/// A service that stops while it checks this copy never says what it found.
+/// The page that waits for it has nothing to press.
+#[test]
+fn a_lost_connection_comes_before_the_page_for_a_copy_still_being_checked() {
+    let mut rt = workspace("Fleet");
+    rt.update(|s, _| *s.data.copy_still_checking = true);
+    settle(&mut rt, 3);
+    let checking = crate::module_health::copy_refused::STILL_CHECKING;
+    stands_alone(&rt, checking, "while the service checks");
+    // Only panes are kept for the first moment of a break.
+    breaks(&mut rt);
+    stands_alone(&rt, PAGE, "after a break");
+    returns(&mut rt);
+    stands_alone(&rt, checking, "as the connection is back");
+}

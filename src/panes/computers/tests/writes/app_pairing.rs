@@ -54,6 +54,7 @@ fn readings_of(s: &mut App, target: &str, state: &str) {
     computer.remote_pairing = Some(RemotePairing {
         confirm_classes: vec!["app".into()],
         confirmed_devices: vec![],
+        one_app: false,
     });
     s.data.computers.inventory = Some(Inventory {
         fingerprint: Some("11111111111111111111111111111111".into()),

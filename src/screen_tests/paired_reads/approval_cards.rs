@@ -425,6 +425,69 @@ fn paired_command_setup_is_not_an_answer_and_hides_the_other_grant() {
 }
 
 #[test]
+fn waiting_controls_on_a_paired_approval_while_setup_is_held() {
+    use crate::test_support::waiting;
+    use alfonso_core::approval_registration::{Action, Failure};
+
+    let (mut w, vm) = command_card(true, true);
+    bind(&mut w, false);
+    w.rt.update(|s, _| s.data.approval_keys.manual_replies = true);
+    open_from_the_bar(&mut w);
+    assert_eq!(label(&w.rt, 0).as_deref(), Some("Set up approvals"));
+    let rows = |rt: &rune::Runtime<App>| [rect_of(rt, "option-1"), rect_of(rt, "option-3")];
+    let setup = |rt: &rune::Runtime<App>| {
+        rt.elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some("option-1"))
+            .expect("the setup option")
+    };
+    let before = rows(&w.rt);
+    let path = setup(&w.rt).path;
+    assert!(before.iter().all(Option::is_some));
+    waiting::observe(
+        &mut w.rt,
+        "option-1",
+        |rt| rt.state.data.approval_keys.view(WORKSHOP).busy.is_some(),
+        |rt| {
+            assert_eq!(rows(rt), before);
+            let held = setup(rt);
+            assert_ne!(held.path, path, "old presses still expire at renewal");
+            assert!(
+                held.focused && held.focusable && held.disabled,
+                "renewed option: focused={}, focusable={}, disabled={}; keyboard at {:?}",
+                held.focused,
+                held.focusable,
+                held.disabled,
+                crate::screen_tests::keyboard_at(rt),
+            );
+            assert_eq!(held.opacity, 0.55);
+            rt.update(|_, tx| crate::ui::focus(tx, "option-3"));
+            crate::test_support::settle(rt, 3);
+            assert!(!setup(rt).focused);
+            assert!(
+                rt.elements()
+                    .iter()
+                    .any(|e| { !e.exiting && e.focused && e.key.as_deref() == Some("option-3") })
+            );
+            rt.update(|s, _| {
+                let keys = &mut s.data.approval_keys;
+                let Some(Action::Confirm(ticket, _)) = keys.test_take_action() else {
+                    panic!("expected a setup request, not a command answer");
+                };
+                assert!(keys.registration.is_out(&ticket));
+                keys.test_confirmed(&ticket, Err(Failure::Unreachable));
+            });
+        },
+        |rt| drawn(rt, "can\u{2019}t be reached right now. Nothing changed."),
+    );
+    assert!(
+        !setup(&w.rt).focused,
+        "the renewed card must not take focus again"
+    );
+    assert!(answers(&vm).is_empty());
+}
+
+#[test]
 fn paired_command_setup_waits_for_a_fresh_press_after_registration() {
     use alfonso_core::approval_registration::{Action, Failure};
     use alfonso_core::wire::paired_approval::registration::{ConfirmReply, RegisteredFacts};

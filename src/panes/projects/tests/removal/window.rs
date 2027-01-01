@@ -353,7 +353,7 @@ fn a_review_with_records_reads_previews_removes_and_follows_in_one_offline_windo
     // One press, one write, through the window's gate.
     press(&mut rt, CONFIRM);
     until(&mut rt, |rt| {
-        top_of(rt, "Waiting for you to verify it\u{2019}s you…").is_some()
+        top_of(rt, alfonso_core::panes::computer_check::WAITING).is_some()
     });
     let mut writes = recorder.writes();
     assert_eq!(writes.len(), 1);

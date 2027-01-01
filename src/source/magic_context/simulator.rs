@@ -6,8 +6,11 @@
 //! the tab sends nothing that changes anything, and reads only while a
 //! window shows it.
 
+mod display;
 mod scenes;
 
+pub(super) use display::advance_display;
+pub(crate) use display::retaining;
 pub(crate) use scenes::{Story, scene};
 
 use std::time::{Duration, Instant};
@@ -38,10 +41,7 @@ use serde_json::{Value, json};
 use subc_client_rs::CallError;
 
 use super::{Token, apply_place, page_windows, send, start, view_of};
-use crate::{
-    shown::Shown,
-    state::{App, WindowId, magic_context::Place, window::MagicView},
-};
+use crate::state::{App, WindowId, magic_context::Place, window::MagicView};
 
 /// How many memories' words are read at once.
 const WORDS_AT_ONCE: usize = 12;
@@ -340,7 +340,7 @@ fn apply_ranking(s: &mut App, read: &MountedRead, answer: Result<Vec<u8>, CallEr
         Ok(reply) => {
             driver.logged.retain(|logged| logged != read);
             driver.failed_pages.answered(&page_asked(read));
-            let changed = apply_place(&mut s.data.magic_context, |held| {
+            apply_place(&mut s.data.magic_context, |held| {
                 let held = held.at_mut(place);
                 match &cursor {
                     None => held.simulator.set(
@@ -352,11 +352,7 @@ fn apply_ranking(s: &mut App, read: &MountedRead, answer: Result<Vec<u8>, CallEr
                         .ranking_mut(&query)
                         .is_some_and(|ranking| ranking.append(cursor, reply)),
                 }
-            });
-            if cursor.is_none() {
-                land(s, &query, place);
-            }
-            changed
+            })
         }
         Err(FitFailure::NotReady { retry_after_ms }) => {
             // Magic Context keeps ranking; the list says it is reading and
@@ -410,21 +406,6 @@ fn apply_ranking(s: &mut App, read: &MountedRead, answer: Result<Vec<u8>, CallEr
                 held.why_failed = why;
                 held.simulator.set(query, Answer::Refused(failure))
             })
-        }
-    }
-}
-
-/// Marks `query` as the ranking each window that asked for it shows now.
-fn land(s: &mut App, query: &Query, place: Option<&str>) {
-    for window in page_windows(s) {
-        let asked = shown(s, view_of(s, window))
-            .is_some_and(|shown| shown.query() == query && shown.place() == place);
-        if asked && view_of(s, window).simulator.landed.as_ref() != Some(query) {
-            // Written quietly: the list draws from the held ranking, and
-            // this only names which one to keep on screen later.
-            if let Some(state) = s.windows.live_mut(window) {
-                Shown::quiet(&mut state.magic).simulator.landed = Some(query.clone());
-            }
         }
     }
 }
@@ -492,9 +473,6 @@ pub(super) fn poll(s: &mut App) {
         let Some(seen) = seen(s, view, &shown) else {
             continue;
         };
-        let (_, in_sight) = lines_in_sight(seen, view);
-        let unfolded = |section: Section| view.simulator.unfolded.contains(&section);
-        let wanted = rules::wanted(seen, unfolded, &in_sight);
         // Only the newest ranking reads on; one kept on screen while the
         // newest is read waits.
         let place = shown.place();
@@ -502,10 +480,16 @@ pub(super) fn poll(s: &mut App) {
             .held(s)
             .and_then(|held| held.ranking(shown.query()))
             .is_some_and(|ranking| std::ptr::eq(ranking, seen.shown));
-        if newest && rules::needs_page(seen, wanted) {
+        if !newest {
+            continue;
+        }
+        let (_, in_sight) = lines_in_sight(seen, view);
+        let unfolded = |section: Section| view.simulator.unfolded.contains(&section);
+        let wanted = rules::wanted(seen, unfolded, &in_sight);
+        if rules::needs_page(seen, wanted) {
             pages.extend(next_page(shown.query(), seen.shown, place));
         }
-        if newest && rules::setting_needs_page(seen) {
+        if rules::setting_needs_page(seen) {
             pages.extend(
                 seen.setting
                     .and_then(|setting| next_page(&shown.setting, setting, place)),

@@ -209,7 +209,7 @@ impl Check {
 pub const VERIFY_TO_APPROVE: &str = computer_check::TO_APPROVE;
 
 /// A card's button while this computer's check is open.
-pub const WAITING: &str = computer_check::WAITING;
+pub const WAITING: &str = computer_check::SHORT_WAITING;
 
 /// The colour role of the row's state line.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -857,7 +857,7 @@ fn confirm_refusal(f: &Facts, failure: &Failure<ConfirmReason>) -> Refusal {
 /// introduce apps: the switch is on that computer's Computers page.
 pub fn not_allowed(other: &str, here: &str) -> String {
     format!(
-        "{other} doesn\u{2019}t let this computer add approval keys yet. On {other}, open Alfonso \u{2192} Computers and allow \u{201c}{here}\u{201d} to add desktop apps, or run `ck callosum remote-pair allow {} --classes app` there.",
+        "{other} doesn\u{2019}t let this computer add approval keys yet. On {other}, open Alfonso \u{2192} Computers and allow \u{201c}{here}\u{201d} to add desktop apps, or run `ck callosum remote-pair allow {} --add-classes app` there.",
         super::computers::hub::argument(here)
     )
 }

@@ -58,6 +58,8 @@ pub(crate) enum Page<'a> {
     Welcome(Welcome),
     /// CortexKit refuses what this copy asks for ([`copy_refused`]).
     Refused(&'a Refusal),
+    /// CortexKit hasn't finished checking this copy, and no module has answered it.
+    StillChecking,
     NoLink(NoLink<'a>),
 }
 
@@ -72,7 +74,10 @@ pub(crate) fn page(s: &App) -> Option<Page<'_>> {
         .or_else(|| s.data.machine.shows().then_some(Page::Machine))
         .or_else(|| welcome::shows(s).map(Page::Welcome))
         .or_else(|| copy_refused::stands(s).map(Page::Refused))
+        // A service that stops while it checks this copy never finishes, and
+        // that page has nothing to press. So a lost connection comes first.
         .or_else(|| no_link::stands(s).map(Page::NoLink))
+        .or_else(|| (*s.data.copy_still_checking).then_some(Page::StillChecking))
 }
 
 /// Whether a page takes the window, and the workspace waits behind it.
@@ -132,6 +137,7 @@ fn draw(s: &InWindow, cx: &mut Cx<App>, page: Page<'_>, layer: &mut Vec<El>) -> 
         Page::Machine => machine::draw(s),
         Page::Welcome(welcome) => welcome::draw(s, welcome),
         Page::Refused(refusal) => copy_refused::draw(s, refusal),
+        Page::StillChecking => copy_refused::draw_still_checking(s),
         Page::NoLink(page) => no_link::draw(s, page),
     }
 }
@@ -329,14 +335,12 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
 /// covers opening the installed copy of Alfonso, if Subconscious then says that
 /// it doesn't recognise this one.
 fn start(s: &mut App, tx: &mut Tx) {
-    if !matches!(
-        page(s),
-        Some(Page::NoLink(NoLink::Service(
-            Case::NotRunning | Case::StoppedByPerson | Case::DidntStart | Case::Refused
-        )))
-    ) {
+    let Some(Page::NoLink(NoLink::Service(
+        from @ (Case::NotRunning | Case::StoppedByPerson | Case::DidntStart | Case::Refused),
+    ))) = page(s)
+    else {
         return;
-    }
+    };
     if !s.allows(START_BUTTON, &stack::start_operation(), tx) {
         return;
     }
@@ -346,7 +350,8 @@ fn start(s: &mut App, tx: &mut Tx) {
         crate::instance::Run::current(),
     ) {
         recovery::reopen::allow_after_start(s);
-        crate::ui::focus_when_shown(tx, CANCEL_START);
+        s.outage.starting_from = Some(from);
+        crate::ui::focus_when_shown(tx, START_BUTTON);
     }
 }
 
@@ -356,5 +361,6 @@ fn start(s: &mut App, tx: &mut Tx) {
 fn cancel_start(s: &mut App, tx: &mut Tx) {
     recovery::reopen::forget_start(s);
     s.service.cancel(&mut s.data);
+    s.outage.starting_from = None;
     crate::ui::focus_when_shown(tx, START_BUTTON);
 }

@@ -10,6 +10,28 @@ use alfonso_core::panes::computers::together::KeyAnswer;
 use super::{ApprovalKeys, FIRST_PAUSE, Keys, Planned, StoreChanges, store};
 
 impl ApprovalKeys {
+    pub(in crate::source) fn companion_key_changed(&mut self, computer: &str) {
+        if let Some(held) = self.computers.get_mut(computer) {
+            held.wanted = true;
+        }
+    }
+
+    pub(in crate::source) fn prepare_companion_key(
+        &self,
+        out: super::super::Out,
+    ) -> impl FnOnce() -> Option<ApprovalKey> + use<> {
+        let (changes, store, opener) = (
+            self.changes.clone(),
+            self.store.clone(),
+            self.opener.clone(),
+        );
+        move || {
+            let (approval, found, password_only) = make(&changes, &store, &opener);
+            out.change(move |data| data.approval_keys.looked_at(found, password_only));
+            approval
+        }
+    }
+
     /// The approval key's place in the key store as last looked at, for what
     /// a pairing can take along; none before the first look.
     pub(crate) fn approval_slot(&self) -> Option<&Slot<ApprovalKey>> {

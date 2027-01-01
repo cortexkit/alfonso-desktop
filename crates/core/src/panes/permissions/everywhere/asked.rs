@@ -87,7 +87,7 @@ pub const LIFT_NOT_PREPARED: &str = "Couldn\u{2019}t prepare this.";
 /// plugin that is switched on.
 pub const TURN_ON: &str = "Turn on";
 /// While this computer asks the person.
-pub const WAITING: &str = "Waiting for you to verify it\u{2019}s you\u{2026}";
+pub const WAITING: &str = crate::computer_check::WAITING;
 /// While the signed records are on their way.
 pub const SENDING: &str = "Sending\u{2026}";
 /// No answer says whether the signed records arrived. Nothing goes again.

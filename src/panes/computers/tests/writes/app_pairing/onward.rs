@@ -22,8 +22,8 @@ const READING: &str = "Reading what Test workshop allows…";
 const READY: &str = "Test workshop is ready.";
 const NOT_ALLOWED: &str = "Test workshop doesn’t let Test station add apps yet. Run this on Test \
                            workshop, then press Try again:";
-const ALLOW: &str = "ck callosum remote-pair allow 11111111111111111111111111111111 --classes \
-                     phone,app";
+const ALLOW: &str = "ck callosum remote-pair allow 11111111111111111111111111111111 \
+                     --add-classes phone,app";
 const HERE_ID: &str = "11111111111111111111111111111111";
 const WINDOW: u64 = 77;
 

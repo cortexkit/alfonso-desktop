@@ -421,6 +421,7 @@ fn progress(
         title,
         line: current,
         note,
+        kept_copy,
         close_note,
     } = held.progress.words(facts);
     let phase = held.progress.phase();
@@ -445,6 +446,7 @@ fn progress(
             cut_id: earlier.cut_id.clone(),
             agent_id: earlier.agent_id.clone(),
             state: stage.clone(),
+            kept_chat_copy: false,
         });
         if let Some(line) = earlier.words(facts).line
             && current.as_ref() != Some(&line)
@@ -464,6 +466,9 @@ fn progress(
     let mut body = body().child(steps);
     if let Some(note) = note {
         body = body.child(wrap(note, 13., s.palette.ink));
+    }
+    if let Some(line) = kept_copy.filter(|_| origin.is_none()) {
+        body = body.child(wrap(line, 13., s.palette.ink_2).key("details-archive-kept-copy"));
     }
     // A turn on another computer is never stopped from here: the archive
     // there waits for it to end.

@@ -39,8 +39,8 @@ fn the_reason_is_the_same_in_an_open_and_a_reopened_chat() {
                 Zone::Utc,
                 "this computer",
                 Naming {
-                    computer: None,
                     models: Some(&names),
+                    ..Naming::default()
                 },
                 sentences::Language::English,
             )

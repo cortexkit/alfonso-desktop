@@ -892,9 +892,12 @@ where
     }
     #[cfg(test)]
     if let Some(call) = held.calls.clone() {
-        held.events
-            .push(super::Event::Local(answer(generation, call(request))));
-        s.wake_for_poll();
+        let op = request.op();
+        super::post_test_reply(
+            s,
+            op,
+            super::Event::Local(answer(generation, call(request))),
+        );
         return;
     }
     let (Some(Link::Live(consumer, epoch)), Some(live)) = (&held.local.link, s.live.as_ref())

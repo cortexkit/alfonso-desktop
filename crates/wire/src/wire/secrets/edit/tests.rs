@@ -116,7 +116,7 @@ fn secrets_edit_refusals_do_not_trust_server_words_or_guess_that_a_write_failed(
             KeyUnusable(Some(super::KeyUnusable::TooShort { min_length: 16 })),
         ),
         ("last_website", LastWebsite),
-        ("missing_reviewed_items", Rejected),
+        ("missing_reviewed_items", StatementOutdated),
         ("multi_host_off", Rejected),
         ("pairing_lookup_unavailable", Rejected),
         ("phone_not_paired", Rejected),
@@ -193,6 +193,45 @@ fn secrets_edit_row_change_and_coverage_keep_the_list_projections() {
     let rules = grant.covers.unwrap().rules.unwrap();
     assert_eq!(rules.len(), 1);
     assert_eq!(rules[0].text(), "a.test/reports");
+}
+
+#[test]
+fn secrets_edit_logs_only_recognized_refusal_codes() {
+    let lines = crate::log::capture(|| {
+        for code in [
+            "approval_stale",
+            "statement_outdated",
+            "secret_port_unsupported",
+            "private-code",
+        ] {
+            let body = json!({"error": {
+                "code": code, "message": "private-key", "website": "private.example",
+                "detail": {"name": "private-name", "value": "private-value"},
+            }});
+            assert!(matches!(reply(&body), Reply::Refused(_)));
+            assert!(matches!(
+                Reply::decode(&serde_json::to_vec(&body).unwrap()),
+                Reply::Refused(_)
+            ));
+        }
+    });
+    let labels: Vec<_> = lines
+        .iter()
+        .map(|line| line.split_once("admin.secret_edit: ").unwrap().1.trim())
+        .collect();
+    assert_eq!(
+        labels,
+        [
+            "approval_stale",
+            "approval_stale",
+            "statement_outdated",
+            "statement_outdated",
+            "secret_port_unsupported",
+            "secret_port_unsupported",
+            "unknown",
+            "unknown"
+        ]
+    );
 }
 
 #[test]

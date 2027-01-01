@@ -56,6 +56,8 @@ mod scores;
 pub(crate) mod scores_scenes;
 #[cfg(test)]
 tests_in! { analytics: mod tests; }
+#[cfg(test)]
+tests_in! { analytics: mod worker_folders_tests; }
 
 pub(crate) fn scene_menu(s: &mut App, rows: bool) {
     if let Some((pane, _)) = s
@@ -335,8 +337,15 @@ pub fn pane(s: &InWindow, pane: u64) -> Option<Drawn> {
                 }
             }
             Tab::Explore => {
-                let draw =
-                    || explore::body(s, pane, explore.into_inner().unwrap_or_else(draw_explore));
+                let wide_folders = explore::wide_folder_column(pane);
+                let draw = || {
+                    explore::body(
+                        s,
+                        pane,
+                        explore.into_inner().unwrap_or_else(draw_explore),
+                        wide_folders,
+                    )
+                };
                 if held.display_version() == 0 {
                     draw()
                 } else {
@@ -347,6 +356,7 @@ pub fn pane(s: &InWindow, pane: u64) -> Option<Drawn> {
                             held.display_version(),
                             ring(s, pane),
                             s.panes.analytics.hovered_help.clone(),
+                            wide_folders,
                         ),
                         draw,
                     )

@@ -148,6 +148,29 @@ pub(crate) struct Reads {
     shared: BTreeSet<Identity>,
     /// Each paired computer's own schedule, by machine id.
     paired: paired::Schedules,
+    retry: RetryPresentation,
+}
+
+/// A pressed retry can be queued behind a read that was already on its way.
+/// Only the read started for the queued retry dims the list.
+#[derive(Default)]
+struct RetryPresentation {
+    queued: bool,
+    active: Shown<bool>,
+}
+
+impl RetryPresentation {
+    fn begin(&mut self) {
+        if std::mem::take(&mut self.queued) {
+            *self.active = true;
+        }
+    }
+
+    fn finish(&mut self) {
+        if *Shown::peek(&self.active) {
+            *self.active = false;
+        }
+    }
 }
 
 impl Reads {
@@ -231,6 +254,7 @@ impl Data {
             link: reads.link,
         };
         reads.out = Some((ticket, owed));
+        reads.retry.begin();
         self.first_reads.asked(First::Permissions);
         Some((
             ticket,
@@ -263,6 +287,7 @@ impl Data {
             return;
         }
         self.permission_reads.out = None;
+        self.permission_reads.retry.finish();
         self.first_reads.answered(First::Permissions, read.is_ok());
         self.apply_permission_read(ticket.sequence, read, now);
     }
@@ -325,6 +350,18 @@ impl Data {
             Shown::quiet(&mut self.permissions).read_whole_next();
         }
         self.permission_reads.owed = true;
+    }
+
+    pub(crate) fn retry_permissions_here(&mut self) {
+        self.force_permission_read(false);
+        self.permission_reads.retry.queued = true;
+    }
+
+    pub(crate) fn permissions_retry_waiting(&self, machine: Option<&str>) -> bool {
+        match machine {
+            Some(machine) => self.permission_reads.paired.retry_waiting(machine),
+            None => *self.permission_reads.retry.active,
+        }
     }
 
     /// Records the single-target revoke of `grant` as sent over the current
@@ -411,6 +448,7 @@ pub(super) fn connection_changed(data: &mut Data, state: &ConnectionState) {
         reads.owed = true;
     }
     if let Some((_, owed)) = reads.out.take() {
+        reads.retry.finish();
         // A read owed after a revoke is still owed.
         reads.owed |= owed;
         reads.lost = true;

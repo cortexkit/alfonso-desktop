@@ -634,6 +634,10 @@ fn allowed_now(s: &InWindow, pane: u64) -> Option<Drawn> {
     let alfonso = allowed_fonso(s, window, pane);
     let others = elsewhere::Others::of(s);
     let there = others.there();
+    let rereading = s.data.permissions_retry_waiting(None)
+        || there
+            .iter()
+            .any(|one| s.data.permissions_retry_waiting(Some(one.machine)));
     let order = elsewhere::Order::of(held, &others, state, alfonso, pane, None);
     let reached = if state.led.contains(&pane) {
         order.reached()
@@ -812,7 +816,7 @@ fn allowed_now(s: &InWindow, pane: u64) -> Option<Drawn> {
             .child(list)
     };
     Some(Drawn {
-        body,
+        body: body.opacity(if rereading { 0.55 } else { 1. }),
         count: (!shown.catalog_incomplete).then_some(shown.count),
         bare: false,
         trailing: None,

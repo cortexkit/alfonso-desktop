@@ -7,7 +7,6 @@
 //! `end` lines of `fixtures/ck-setup-stream-v1/choose-not-installed.jsonl`.
 //! Nothing here starts a process.
 
-#[cfg(test)]
 use std::sync::OnceLock;
 
 use alfonso_core::appearance::Theme;
@@ -184,6 +183,34 @@ fn sheet_recording(name: &str) -> Recording {
     }
 }
 
+fn question_after_graphics_notice(s: &mut App) {
+    static STREAM: OnceLock<String> = OnceLock::new();
+    let stdout = STREAM.get_or_init(|| {
+        let mut lines = done().lines().map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap());
+        let mut events = lines.by_ref().take(2).collect::<Vec<_>>();
+        let question = lines.next().unwrap();
+        events.push(serde_json::json!({"type":"notice", "schema":"ck.setup.event/v1", "text":"This computer has no graphics card that the Local AI Engine can use. Search by meaning can run on the processor instead. Voice messages on this computer and better sorted results need a graphics card."}));
+        events.push(lines.next().unwrap());
+        events.push(question);
+        events.into_iter().enumerate().map(|(at, mut event)| {
+            event["seq"] = (at + 1).into();
+            event.to_string()
+        }).collect::<Vec<_>>().join("\n")
+    });
+    let owner = s.windows.first_id();
+    super::begin(
+        s,
+        owner,
+        alfonso_core::setup::inputs::Entry::RunAgain,
+        Some(Recording::Stream {
+            stdout,
+            lines: usize::MAX,
+            exit: None,
+        }),
+    );
+    super::show_full(s, owner);
+}
+
 fn play(s: &mut App, name: &str) {
     super::begin(
         s,
@@ -221,6 +248,10 @@ pub(crate) const SCENES: &[crate::Scene] = &[
     ("operator-prompt-question", |s| {
         play(s, "operator-prompt-question")
     }),
+    (
+        "setup-admin-after-graphics-note",
+        question_after_graphics_notice,
+    ),
     ("operator-prompt-prompt", |s| {
         play(s, "operator-prompt-prompt")
     }),

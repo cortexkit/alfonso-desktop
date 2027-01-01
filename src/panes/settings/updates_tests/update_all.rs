@@ -268,7 +268,11 @@ fn recorded_package_review_opening() {
         wait_for(&mut rt, |rt| enabled(rt, ready));
         let elapsed = before.elapsed();
         if count > 1 {
-            request["params"]["accepts"] = json!(["flow.template_text", "package.changelog"]);
+            request["params"]["accepts"] = json!([
+                "flow.growth_text",
+                "flow.template_text",
+                "package.changelog"
+            ]);
         }
         assert_eq!(*calls.lock().unwrap(), [request["params"].clone()]);
         if count > 1 {
@@ -300,6 +304,31 @@ fn the_button_ends_the_catalog_headings_line() {
         change(&mut rt, listed(&service.packages[..1]));
         wait_for(&mut rt, |rt| rect_of(rt, &all_key(pane)).is_none());
     }
+}
+
+#[test]
+fn waiting_controls_update_all() {
+    let service = Service::new(everything()[..3].to_vec());
+    let mut rt = reviewed((1280., 800.), &service);
+    rt.update(|s, tx| {
+        crate::source::catalog_reads::hold_test_reply(s, Op::CatalogReviewApply);
+        crate::ui::focus(tx, UPDATE);
+    });
+    settle(&mut rt, 3);
+    let seen = crate::test_support::waiting::observe(
+        &mut rt,
+        UPDATE,
+        |_| service.applies() == 1,
+        |rt| rt.update(|s, _| crate::source::catalog_reads::release_test_reply(s)),
+        |rt| has(rt, rules::UPDATING),
+    );
+    assert!(
+        seen.while_waiting().is_empty(),
+        "{:?}",
+        seen.while_waiting()
+    );
+    assert_eq!(seen.focus_problem(), None);
+    assert_eq!(service.applies(), 1);
 }
 
 /// One press on Update: one operation at the gate that names every package

@@ -189,8 +189,8 @@ pub(super) fn run_lines(seen: Seen) -> Vec<TabLine> {
     };
     for at in dreamer::task_runs(page, task) {
         lines.push(TabLine::Run(at));
-        if seen.view.tabs.run == Some(page.runs[at].id)
-            && let Some(detail) = seen.run_detail()
+        if let Some((detail, _, _)) = seen.drawn_run()
+            && detail.run.id == page.runs[at].id
         {
             lines.push(TabLine::Changed);
             lines.extend(
@@ -394,12 +394,20 @@ fn pick(s: &mut App, id: &str, tx: &mut Tx) {
 /// Opens the run `id` in the window `window`, or closes it. The task shown
 /// stays picked, so closing a run never shows another task's runs.
 pub(super) fn toggle_run(s: &mut App, window: crate::state::WindowId, id: u64) {
-    let shown = s.magic_context(window).picked_task().map(str::to_owned);
+    let seen = s.magic_context(window);
+    let shown = seen.picked_task().map(str::to_owned);
+    let held = (seen.view.tabs.run != Some(id))
+        .then(|| {
+            seen.drawn_run()
+                .map(|(detail, reasons, _)| (detail.clone(), reasons.clone()))
+        })
+        .flatten();
     let view = &mut s.windows.get_mut(window).magic;
     if view.tabs.task.is_none() {
         view.tabs.task = shown;
     }
     view.toggle_run(id);
+    view.tabs.run_in_view = held;
     s.wake_for_poll();
 }
 
@@ -738,7 +746,9 @@ fn missing_memory_words(seen: Seen, id: u64) -> &'static str {
 
 fn changed_row(s: &InWindow, project: &str, id: u64) -> El {
     let seen = s.magic();
-    let change = dreamer::change(seen.run_detail().unwrap(), id);
+    let (detail, _, active) = seen.drawn_run().unwrap();
+    let run = detail.run.id;
+    let change = dreamer::change(detail, id);
     let known = seen.held_memory(project, id).is_some();
     let target = dreamer::merge_target(change).map(|id| memory_words(seen, project, id));
     let words = dreamer::changed_words(change, memory_words(seen, project, id), target);
@@ -750,19 +760,25 @@ fn changed_row(s: &InWindow, project: &str, id: u64) -> El {
     let line = styled(&words, BODY, ink).wrap();
     let line = if known {
         let project = project.to_owned();
-        pressable(
-            col()
-                .key(line_key(seen, TabLine::Change(id)))
-                .label(words)
-                .role("button")
-                .focusable(true)
-                .cursor(Cursor::Pointer)
-                .w_full()
-                .min_w(0.)
-                .hover_fill(s.palette.sheet_3)
-                .child(line),
-            move |s, tx| open_memory(s, project.clone(), id, tx),
-        )
+        let link = col()
+            .key(line_key(seen, TabLine::Change(id)))
+            .label(words)
+            .role("button")
+            .focusable(true)
+            .cursor(Cursor::Pointer)
+            .w_full()
+            .min_w(0.)
+            .hover_fill(s.palette.sheet_3)
+            .child(line);
+        if active {
+            pressable(link, move |s, tx| {
+                if s.magic_context(tx.window_key()).view.tabs.run == Some(run) {
+                    open_memory(s, project.clone(), id, tx);
+                }
+            })
+        } else {
+            link.disabled(true).focusable(false)
+        }
     } else {
         line
     };
@@ -776,8 +792,10 @@ pub(super) fn details_key(at: usize) -> String {
 fn not_applied(s: &InWindow, project: &str, at: usize) -> El {
     let seen = s.magic();
     let p = &s.palette;
-    let dropped = &seen.run_detail().unwrap().dropped[at];
-    let open = seen.view.tabs.run_reasons.contains(&at);
+    let (detail, reasons, active) = seen.drawn_run().unwrap();
+    let run = detail.run.id;
+    let dropped = &detail.dropped[at];
+    let open = reasons.contains(&at);
     let memory = dropped
         .memory_id
         .and_then(|id| seen.held_memory(project, id));
@@ -795,26 +813,31 @@ fn not_applied(s: &InWindow, project: &str, at: usize) -> El {
         });
     }
     let disclosure = (!dropped.reason.trim().is_empty()).then(|| {
-        pressable(
-            row()
-                .key(details_key(at))
-                .role("button")
-                .label(spoken::about_text(
-                    "Details",
-                    &text,
-                    sentences::Language::English,
-                ))
-                .expanded(open)
-                .focusable(true)
-                .cursor(Cursor::Pointer)
-                .child(styled("Details", LABEL, p.link_ink).nowrap()),
-            move |s, tx| {
+        let button = row()
+            .key(details_key(at))
+            .role("button")
+            .label(spoken::about_text(
+                "Details",
+                &text,
+                sentences::Language::English,
+            ))
+            .expanded(open)
+            .focusable(true)
+            .cursor(Cursor::Pointer)
+            .child(styled("Details", LABEL, p.link_ink).nowrap());
+        if active {
+            pressable(button, move |s, tx| {
+                if s.magic_context(tx.window_key()).view.tabs.run != Some(run) {
+                    return;
+                }
                 let reasons = &mut s.windows.get_mut(tx.window_key()).magic.tabs.run_reasons;
                 if !reasons.remove(&at) {
                     reasons.insert(at);
                 }
-            },
-        )
+            })
+        } else {
+            button.disabled(true).focusable(false)
+        }
     });
     detail_line(
         col()
@@ -887,6 +910,17 @@ pub(super) fn draw(s: &InWindow, line: TabLine) -> El {
         return el();
     };
     let reading = || styled("Reading…", TEXT, s.palette.ink_3);
+    let drawn_run = seen.drawn_run();
+    let detail = || drawn_run.map(|(detail, _, _)| detail);
+    let replacing_detail = drawn_run.is_some_and(|(_, _, active)| !active)
+        && matches!(
+            line,
+            TabLine::Changed
+                | TabLine::Change(_)
+                | TabLine::Dropped
+                | TabLine::Reason(_)
+                | TabLine::Models
+        );
     let section = match line {
         TabLine::Tasks => tasks_heading(s),
         TabLine::TasksReading => reading().px(S10),
@@ -901,20 +935,23 @@ pub(super) fn draw(s: &InWindow, line: TabLine) -> El {
         TabLine::Changed => caption(
             s,
             dreamer::CHANGED,
-            seen.run_detail()
-                .map_or(0, |detail| detail.changed_memory_ids.len()),
+            detail().map_or(0, |detail| detail.changed_memory_ids.len()),
         ),
         TabLine::Change(id) => changed_row(s, project, id),
         TabLine::Dropped => caption(
             s,
             dreamer::NOT_APPLIED,
-            seen.run_detail().map_or(0, |detail| detail.dropped.len()),
+            detail().map_or(0, |detail| detail.dropped.len()),
         ),
         TabLine::Reason(at) => not_applied(s, project, at),
-        TabLine::Models => model_line(s, &seen.run_detail().unwrap().run.models),
+        TabLine::Models => model_line(s, &detail().unwrap().run.models),
         TabLine::MoreRuns => more_runs(s),
     };
-    col().w_full().min_w(0.).child(section)
+    col()
+        .w_full()
+        .min_w(0.)
+        .opacity(if replacing_detail { 0.55 } else { 1. })
+        .child(section)
 }
 
 /// The Dreamer tab's controls in the order Tab reaches them: the link to
@@ -957,14 +994,15 @@ pub(super) fn controls(s: &InWindow, controls: &mut Vec<(String, Option<&'static
                     controls.push((format!("mc-undo-run-{}", run.id), Some(TAB_LIST)));
                 }
             }
-            TabLine::Change(id) if seen.held_memory(project, id).is_some() => {
+            TabLine::Change(id)
+                if seen.run_detail().is_some() && seen.held_memory(project, id).is_some() =>
+            {
                 controls.push((line_key(seen, line), Some(TAB_LIST)))
             }
             TabLine::Reason(at)
-                if !seen.run_detail().unwrap().dropped[at]
-                    .reason
-                    .trim()
-                    .is_empty() =>
+                if seen
+                    .run_detail()
+                    .is_some_and(|detail| !detail.dropped[at].reason.trim().is_empty()) =>
             {
                 controls.push((details_key(at), Some(TAB_LIST)))
             }

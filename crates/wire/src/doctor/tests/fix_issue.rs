@@ -33,14 +33,16 @@ fn approved_fix_keeps_both_results_and_the_check_after() {
         outcome(0),
         &FixStatus::Result {
             outcome: FixResult::Fixed,
-            sentence: "The module reported the fix was applied.".into()
+            sentence: "The module reported the fix was applied.".into(),
+            part_sentence: None,
         }
     );
     assert_eq!(
         outcome(1),
         &FixStatus::Result {
             outcome: FixResult::Refused,
-            sentence: "The module refused the fix.".into()
+            sentence: "The module refused the fix.".into(),
+            part_sentence: None,
         }
     );
     assert_eq!(
@@ -97,7 +99,10 @@ fn after_check_uses_prior_headings_for_the_groups_it_actually_received() {
                     prompt: "Apply CortexKit doctor fixes: vault/first, vault/second?".into()
                 }
             ),
-            5 => assert_eq!(state.progress.rows[0].status, FixStatus::Started),
+            5 => assert_eq!(
+                state.progress.rows[0].status,
+                FixStatus::Started { step: None }
+            ),
             _ => {}
         }
     });
@@ -187,6 +192,116 @@ fn stale_digest_is_skipped_without_preventing_the_other_fix() {
     ));
     let after = state.after.unwrap();
     assert_eq!(after.groups.last().unwrap().findings[0].key, "vault/first");
+}
+
+#[test]
+fn fix_result_omits_only_an_unreadable_part_sentence() {
+    let result = |value: Value| {
+        line(
+            Mode::Fix,
+            6,
+            "fix_result",
+            json!({
+                "key": "vault/first", "outcome": "fixed",
+                "sentence": "The module reported the fix was applied.", "part_sentence": value,
+            }),
+        )
+        .unwrap()
+    };
+    let full = "é".repeat(600);
+    let reading = result(json!(full));
+    assert!(reading.unreadable_fields.is_empty());
+    assert!(matches!(reading.event, Event::Fix {
+        event: FixEvent::Result { part_sentence: Some(words), .. }, ..
+    } if words == full));
+    for bad in [json!(false), json!("é".repeat(601)), json!("Two\nlines")] {
+        let reading = result(bad);
+        assert_eq!(reading.unreadable_fields, ["part_sentence"]);
+        assert_eq!(
+            reading.event,
+            Event::Fix {
+                command_id: None,
+                event: FixEvent::Result {
+                    key: "vault/first".into(),
+                    outcome: FixResult::Fixed,
+                    sentence: "The module reported the fix was applied.".into(),
+                    part_sentence: None,
+                },
+            }
+        );
+    }
+}
+
+#[test]
+fn fix_progress_reads_a_sentence_and_optional_paired_counts() {
+    let full = "é".repeat(200);
+    for (fields, sentence, count) in [
+        (
+            json!({"key":"vault/first", "sentence":"Reading…", "done":3, "of":5}),
+            "Reading…",
+            Some((3, 5)),
+        ),
+        (
+            json!({"key":"vault/first", "sentence":full}),
+            full.as_str(),
+            None,
+        ),
+    ] {
+        let reading = line(Mode::Fix, 6, "fix_progress", fields).unwrap();
+        assert_eq!(
+            reading.event,
+            Event::Fix {
+                command_id: None,
+                event: FixEvent::Progress {
+                    key: "vault/first".into(),
+                    step: FixStep {
+                        sentence: sentence.into(),
+                        count
+                    }
+                },
+            }
+        );
+    }
+}
+
+#[test]
+fn malformed_fix_progress_costs_only_that_line() {
+    let results = [
+        json!({"key":"vault/first", "sentence":4}),
+        json!({"key":"vault/first", "sentence":"é".repeat(201)}),
+        json!({"key":"vault/first", "sentence":"Two\nlines"}),
+        json!({"key":"vault/first", "sentence":"Reading…", "done":3}),
+        json!({"key":"vault/first", "sentence":"Reading…", "done":6, "of":5}),
+        json!({"key":"vault/first", "sentence":"Reading…", "done":1.5, "of":5}),
+        json!({"key":"vault/first", "sentence":"Reading…", "done":-1, "of":5}),
+    ];
+    for fields in results {
+        let mut state = FixState::new(["vault/first"], Vec::new());
+        for bytes in stdout("fix/approved").lines().take(5) {
+            state.apply(decode_line(Mode::Fix, bytes.as_bytes()));
+        }
+        state.apply(line(Mode::Fix, 6, "fix_progress", fields));
+        assert_eq!(state.run.health.unreadable.len(), 1);
+        assert_eq!(
+            state.progress.rows[0].status,
+            FixStatus::Started { step: None }
+        );
+        state.apply(line(
+            Mode::Fix,
+            7,
+            "fix_result",
+            json!({
+                "key":"vault/first", "outcome":"fixed", "sentence":"Fixed.",
+            }),
+        ));
+        assert!(matches!(
+            state.progress.rows[0].status,
+            FixStatus::Result {
+                outcome: FixResult::Fixed,
+                ..
+            }
+        ));
+    }
 }
 
 fn preview() -> IssuePreview {

@@ -44,6 +44,9 @@ pub(super) fn item(s: &mut App, opens: &Opens, tx: &mut Tx) {
         Opens::ComputerPermissions(feature) => {
             crate::panes::settings::computer_permissions::open_on(s, *feature, tx);
         }
+        Opens::ComputerAdded(request) => {
+            crate::source::computer_add::news::open(s, request, tx);
+        }
         Opens::Notice(id) => {
             let held = s.data.notices.list();
             let said = held

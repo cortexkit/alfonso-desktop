@@ -9,7 +9,247 @@ use alfonso_core::setup::inputs::{Ck, Entry};
 use alfonso_core::setup::open_app::Start;
 
 use super::*;
+use crate::source::setup::enrollment::resume;
 use crate::source::setup::{OpenRequest, Reply};
+
+const RESUMED: &[u8] = include_bytes!(
+    "../../../../../fixtures/login-pair-new-computer-v1/setup-closed-before-continue-then-called-again.jsonl"
+);
+const ADDED_STATUS: &[u8] = include_bytes!(
+    "../../../../../fixtures/login-pair-new-computer-v1.1-pretag/status-before-continue.jsonl"
+);
+
+fn own_setup(s: &mut App) {
+    s.set_run(Run::classify(false, false, false, false, false).with_setup(true));
+}
+
+#[test]
+fn setup_resumes_without_a_code_and_only_a_press_starts_continue_or_undo() {
+    use alfonso_core::add_computer::Program;
+
+    for (control, program) in [
+        ("setup-add-continue", Program::Accept),
+        ("setup-add-undo", Program::Leave),
+    ] {
+        let (mut rt, _) = page(true, System::Linux);
+        let (send, receive) = channel();
+        rt.update(|s, _| {
+            own_setup(s);
+            s.setup_run.enrollment.resume.review_script = Some(receive);
+        });
+        assert!(rect_of(&rt, ALREADY).is_some());
+        send.send(resume::recorded((0, ADDED_STATUS), Some((0, RESUMED))))
+            .unwrap();
+        wait(&mut rt, "no resumed review", |rt| {
+            shows(rt, "This computer is added")
+        });
+        assert!(!shows(&rt, "Verify it’s you") && !shows(&rt, "Add this computer"));
+        assert!(rect_of(&rt, "setup-add-code-place").is_none());
+        assert!(rt.state.setup_run.enrollment.started.is_empty());
+        crate::gate::take_authorized();
+        tap(&mut rt, control);
+        wait(&mut rt, "no action started", |rt| {
+            rt.state.setup_run.enrollment.started == [program]
+        });
+        if program == Program::Accept {
+            press(&mut rt, Key::Enter, Mods::default());
+        } else {
+            rt.update(|s, _| {
+                let flow = &mut s
+                    .data
+                    .setup
+                    .as_mut()
+                    .unwrap()
+                    .enrollment
+                    .as_mut()
+                    .unwrap()
+                    .flow;
+                flow.line(br#"{"event":"done","left":"the-account"}"#, 0);
+                flow.ended(Some(0));
+            });
+            wait(&mut rt, "undo did not return to the installed page", |rt| {
+                rect_of(rt, ALREADY).is_some()
+            });
+        }
+        assert_eq!(rt.state.setup_run.enrollment.started, [program]);
+        assert_eq!(crate::gate::take_authorized().len(), 1);
+        assert!(rt.state.setup_run.invocation.is_none());
+    }
+}
+
+#[test]
+fn setup_keeps_the_installed_page_without_a_review_or_after_the_person_acts() {
+    for reply in [
+        resume::recorded((0, br#"{"signed_in":true,"account_id":"acct"}"#), None),
+        resume::recorded((1, ADDED_STATUS), None),
+        resume::recorded((0, ADDED_STATUS), Some((1, RESUMED))),
+        resume::recorded((0, ADDED_STATUS), Some((0, br#"{"event":"confirm"}"#))),
+    ] {
+        let (mut rt, _) = page(true, System::Linux);
+        let (send, receive) = channel();
+        rt.update(|s, _| {
+            own_setup(s);
+            s.setup_run.enrollment.resume.review_script = Some(receive);
+        });
+        send.send(reply).unwrap();
+        settle(&mut rt, 3);
+        assert!(rect_of(&rt, ALREADY).is_some() && rt.state.data.setup.is_none());
+    }
+
+    let (mut rt, requests) = page(true, System::Linux);
+    let (send, receive) = channel();
+    rt.update(|s, _| {
+        own_setup(s);
+        s.setup_run.enrollment.resume.review_script = Some(receive);
+    });
+    settle(&mut rt, 3);
+    press(&mut rt, Key::Enter, Mods::default());
+    let request = requests.try_recv().expect("Open Alfonso was not sent");
+    assert!(
+        send.send(resume::recorded((0, ADDED_STATUS), Some((0, RESUMED))))
+            .is_err()
+    );
+    settle(&mut rt, 3);
+    assert!(rect_of(&rt, ALREADY).is_some() && rt.state.data.setup.is_none());
+    drop(request);
+}
+
+#[test]
+fn earlier_work_restart_offers_try_now_without_accepting_again() {
+    use alfonso_core::add_computer::Program;
+
+    const ACCEPTED: &[u8] = br#"{"event":"resumed"}
+{"event":"added","account":"acct","by":"Phone","accepted":true,"works_with":[]}
+{"event":"done","account":"acct","by":"Phone","accepted":true,"works_with":[{"name":"Studio","connected":true},{"name":"Field laptop","connected":false}]}"#;
+    for leave in [false, true] {
+        let (mut rt, _) = page(true, System::Linux);
+        let (send, receive) = channel();
+        rt.update(|s, _| {
+            own_setup(s);
+            s.setup_run.enrollment.resume.review_script = Some(receive);
+        });
+        crate::gate::take_authorized();
+        send.send(resume::recorded((0, ADDED_STATUS), Some((0, ACCEPTED))))
+            .unwrap();
+        wait(&mut rt, "no accepted addition", |rt| {
+            shows(
+                rt,
+                "It connects with your other computers by itself, as soon as it can.",
+            )
+        });
+        assert!(shows(&rt, "Studio") && shows(&rt, "Field laptop"));
+        assert!(shows(&rt, "connects by itself when it’s on again"));
+        assert!(rect_of(&rt, "setup-add-continue").is_none());
+        assert!(rect_of(&rt, "setup-add-undo").is_none());
+        assert!(rt.state.setup_run.enrollment.started.is_empty());
+        assert!(crate::gate::take_authorized().is_empty());
+        if leave {
+            press(&mut rt, Key::Escape, Mods::default());
+            wait(
+                &mut rt,
+                "Close did not return to the installed page",
+                |rt| rect_of(rt, ALREADY).is_some(),
+            );
+            assert!(rt.state.setup_run.enrollment.started.is_empty());
+            assert!(crate::gate::take_authorized().is_empty());
+        } else {
+            assert!(shows(&rt, "Try now"));
+            press(&mut rt, Key::Enter, Mods::default());
+            wait(&mut rt, "Try now did not start join", |rt| {
+                rt.state.setup_run.enrollment.started == [Program::Join]
+            });
+            assert_eq!(crate::gate::take_authorized().len(), 1);
+        }
+    }
+}
+
+#[test]
+fn closing_earlier_work_after_a_resumed_continue_does_not_offer_it_again() {
+    use alfonso_core::add_computer::Program;
+
+    let (mut rt, _) = page(true, System::Linux);
+    let (send, receive) = channel();
+    rt.update(|s, _| {
+        own_setup(s);
+        s.setup_run.enrollment.resume.review_script = Some(receive);
+    });
+    send.send(resume::recorded((0, ADDED_STATUS), Some((0, RESUMED))))
+        .unwrap();
+    wait(&mut rt, "no resumed review", |rt| {
+        shows(rt, "This computer is added")
+    });
+    crate::gate::take_authorized();
+    tap(&mut rt, "setup-add-continue");
+    wait(&mut rt, "Continue did not start", |rt| {
+        rt.state.setup_run.enrollment.started == [Program::Accept]
+    });
+    assert_eq!(crate::gate::take_authorized().len(), 1);
+    rt.update(|s, _| {
+        let session = s.data.setup.as_mut().unwrap().enrollment.as_mut().unwrap();
+        assert!(session.flow.line(br#"{"event":"accepted","asks":true}"#, 0));
+        session
+            .flow
+            .line(br#"{"event":"confirm","for":"earlier_work"}"#, 0);
+    });
+    wait(&mut rt, "no earlier-work question", |rt| {
+        rt.elements().iter().any(|e| {
+            !e.exiting
+                && e.key.as_deref() == Some("setup-add-status")
+                && e.text
+                    .as_deref()
+                    .is_some_and(|text| text.contains("This computer was in another account."))
+        })
+    });
+    press(&mut rt, Key::Escape, Mods::default());
+    wait(
+        &mut rt,
+        "closing did not return to the installed page",
+        |rt| rect_of(rt, ALREADY).is_some(),
+    );
+    assert_eq!(rt.state.setup_run.enrollment.closed, 1);
+    assert!(rect_of(&rt, "setup-add-continue").is_none());
+    assert_eq!(rt.state.setup_run.enrollment.started, [Program::Accept]);
+    assert!(crate::gate::take_authorized().is_empty());
+
+    let (mut restarted, _) = page(true, System::Linux);
+    let (send, receive) = channel();
+    restarted.update(|s, _| {
+        own_setup(s);
+        s.setup_run.enrollment.resume.review_script = Some(receive);
+    });
+    // This status has no unused addition or unfinished connection to reopen.
+    send.send(resume::recorded(
+        (0, br#"{"signed_in":true,"account_id":"acct"}"#),
+        None,
+    ))
+    .unwrap();
+    settle(&mut restarted, 3);
+    assert!(rect_of(&restarted, ALREADY).is_some());
+    assert!(rect_of(&restarted, "setup-add-continue").is_none());
+    assert!(restarted.state.setup_run.enrollment.started.is_empty());
+}
+
+#[test]
+fn closing_the_resumed_setup_review_keeps_open_alfonso_available() {
+    let (mut rt, requests) = page(true, System::Linux);
+    let (send, receive) = channel();
+    rt.update(|s, _| {
+        own_setup(s);
+        s.setup_run.enrollment.resume.review_script = Some(receive);
+    });
+    send.send(resume::recorded((0, ADDED_STATUS), Some((0, RESUMED))))
+        .unwrap();
+    wait(&mut rt, "no resumed review", |rt| {
+        shows(rt, "This computer is added")
+    });
+    press(&mut rt, Key::Escape, Mods::default());
+    wait(&mut rt, "no installed page", |rt| {
+        rect_of(rt, ALREADY).is_some()
+    });
+    assert!(rt.state.setup_run.enrollment.started.is_empty());
+    press(&mut rt, Key::Enter, Mods::default());
+    assert_eq!(requests.try_recv().unwrap().start, installed_ck());
+}
 
 /// The page with Alfonso installed or not, on `system`, and what its presses
 /// start.

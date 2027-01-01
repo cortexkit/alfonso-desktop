@@ -89,6 +89,7 @@ impl Play<'_> {
             computers: &self.s.data.computers,
             commands: Some(true),
             ways: &self.ways,
+            arriving: &[],
             in_sight: true,
         });
     }

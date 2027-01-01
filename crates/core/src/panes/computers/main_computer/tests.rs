@@ -18,6 +18,7 @@ struct World {
     now: f64,
     in_sight: bool,
     ways: Vec<String>,
+    arriving: Vec<String>,
     /// Everything the rules asked for.
     asked: Vec<Next>,
     /// How many lines of the run's recording were played.
@@ -68,6 +69,7 @@ impl World {
             now: 100.,
             in_sight: true,
             ways: Vec::new(),
+            arriving: Vec::new(),
             asked: Vec::new(),
             played: 0,
         };
@@ -107,6 +109,7 @@ impl World {
                 local_network_name: None,
                 missing_links: None,
                 introduction_rows_incomplete: false,
+                companion: Default::default(),
             }));
     }
 
@@ -120,6 +123,7 @@ impl World {
             computers: &self.computers,
             commands: Some(true),
             ways: &self.ways,
+            arriving: &self.arriving,
             in_sight: self.in_sight,
         });
         self.take(followed.next.clone());
@@ -689,7 +693,7 @@ fn main_computer_a_press_before_the_question_answers_it() {
 /// come back.
 #[test]
 fn main_computer_cancel_stops_before_anything_changed() {
-    let mut world = World::new();
+    let mut world = World::paired();
     world.follow();
     world.play("both-empty-stays", 3);
     assert_eq!(labels(&world.card()), ["Cancel"]);
@@ -1055,7 +1059,7 @@ fn main_computer_each_main_computer_has_its_card() {
         device(SERVER, "server", Some((SERVER, "server"))),
     ]);
     world.follow();
-    assert_eq!(world.started(), [join_of(SERVER, true)]);
+    assert_eq!(world.started(), [join_of(SERVER, false)]);
     let cards = world.cards();
     assert_eq!(cards.len(), 2);
     assert_eq!(cards[0].pair().unwrap().label, "Pair with studio");
@@ -1078,11 +1082,68 @@ fn main_computer_another_card_takes_the_run() {
         device(SERVER, "server", Some((SERVER, "server"))),
     ]);
     world.follow();
-    assert_eq!(world.started(), [join_of(STUDIO, true)]);
+    assert_eq!(world.started(), [join_of(STUDIO, false)]);
     world.play_to("not-now", "question");
     world.press(Action::Join);
     assert_eq!(world.started()[1..], [join_of(SERVER, false)]);
     assert!(world.answers().is_empty());
     world.play_to("one-stays-one-merges", "question");
     assert_eq!(world.answers(), [Some(0)]);
+}
+
+/// A conflict that the page only comes across, with nobody having paired the two
+/// here, never begins a join by itself: the computer may have got to know this one
+/// through another, and the system's password would come up out of nowhere.
+#[test]
+fn main_computer_found_on_the_page_only_asks() {
+    let mut world = World::new();
+    world.follow();
+    assert_eq!(world.started(), [join_of(SERVER, false)]);
+    assert_eq!(labels(&world.card()), ["Join server"]);
+}
+
+/// A computer that was added with a code says there what becomes of the main
+/// computer it had. Here nothing starts and no card stands meanwhile, and the
+/// card comes when the two still disagree some time after Continue.
+#[test]
+fn main_computer_of_a_computer_being_added_is_settled_there() {
+    let mut world = World::new();
+    world.arriving = vec![SERVER.into()];
+    world.follow();
+    world.after(10. * ARRIVES);
+    assert!(world.started().is_empty());
+    assert!(world.cards().is_empty());
+    world.arriving.clear();
+    let followed = world.follow();
+    assert_eq!(followed.wake, Some(world.now + ARRIVES));
+    world.after(ARRIVES - 1.);
+    assert!(world.started().is_empty());
+    assert!(world.cards().is_empty());
+    assert!(world.after(1.).changed);
+    assert_eq!(world.started(), [join_of(SERVER, false)]);
+    assert_eq!(world.cards().len(), 1);
+
+    let mut settled = World::new();
+    settled.arriving = vec![SERVER.into()];
+    settled.follow();
+    settled.arriving.clear();
+    settled.follow();
+    settled.conflict_gone();
+    settled.after(ARRIVES);
+    assert!(settled.started().is_empty());
+    assert!(settled.cards().is_empty());
+}
+
+/// A program that stands at its question lets go when the computer it is about is
+/// being added.
+#[test]
+fn main_computer_lets_go_of_a_question_about_a_computer_being_added() {
+    let mut world = World::new();
+    world.follow();
+    world.play_to("not-now", "question");
+    world.arriving = vec![SERVER.into()];
+    world.follow();
+    assert_eq!(world.asked.last(), Some(&Next::Close));
+    assert!(world.cards().is_empty());
+    assert!(world.answers().is_empty());
 }

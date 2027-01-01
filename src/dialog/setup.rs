@@ -20,11 +20,13 @@ use rune::{Key, KeyEvent, Mods, Tx};
 use super::{Dialog, SURFACE};
 use crate::shared_clock;
 use crate::shown::Shown;
+use crate::source::setup::enrollment::resume;
 use crate::source::setup::{Driver, Read, Recording, Start};
 use crate::state::{App, Which, WindowId};
 use crate::ui::secret_words::{SecretWords, field_key};
 
 pub(super) mod draw;
+pub(crate) mod enrollment;
 mod safety;
 pub(super) use draw::draw;
 pub(crate) mod full;
@@ -46,6 +48,7 @@ const COPY_FEEDBACK: std::time::Duration = std::time::Duration::from_secs(2);
 const WORDS: &str = "setup-word";
 /// What the keys of the open question's choices start with.
 const CHOICE_PREFIX: &str = "setup-choice-";
+pub(crate) const CONTINUE_ADDED: &str = "Continue…";
 
 pub struct Opened {
     /// A recorded run a scene or a test plays in place of `ck`. Try again
@@ -53,6 +56,9 @@ pub struct Opened {
     recording: Option<Recording>,
     /// The choice the keyboard is on, for the question it belongs to.
     cursor: Option<(Id, usize)>,
+    /// Once an offer leaves a question in the person's hands, moving focus
+    /// out of it doesn't let the offer jump ahead of the answer.
+    waits_for_question: Option<(u64, Id)>,
     /// The ticks on a checklist question, for the question they belong to.
     ticks: Option<(Id, Checklist)>,
     /// The recovery words as typed, for the request they answer.
@@ -102,6 +108,7 @@ impl Opened {
         Self {
             recording,
             cursor: None,
+            waits_for_question: None,
             ticks: None,
             words: SecretWords::default(),
             words_for: None,
@@ -275,6 +282,7 @@ fn open(s: &mut App, entry: Entry, control: &str, full: bool, tx: &mut Tx) {
     let focus = tx.focused().map(str::to_owned);
     if Driver::reopens_current(&s.data) {
         open_sheet(s, which, None, focus);
+        crate::source::setup::enrollment::resume_review(s, which);
         // A sheet is a modal that takes the keyboard as it opens; the
         // whole window is no modal, so it is given the keyboard here.
         if full {
@@ -325,6 +333,7 @@ fn begin_setup(
     pressed_at: Option<f64>,
     focus: Option<String>,
 ) {
+    resume::cancel(s);
     let run = s.run();
     let start = Start {
         entry,
@@ -373,11 +382,19 @@ pub(super) fn close(s: &mut App, which: impl Which) {
         .as_ref()
         .is_some_and(|read| read.entry == Entry::OperatorPrompt);
     let which_id = s.windows.id_of(which);
+    let resumed = resumed_addition(s);
+    if resumed && s.run().is_setup() {
+        // The installed page opens Alfonso without an installer run. Dropping
+        // this review does not un-add the computer; the next launch can read it.
+        crate::source::setup::enrollment::close(s, which_id);
+    } else {
+        crate::source::setup::enrollment::close_setup(s, which_id);
+    }
     Driver::cancel_restart(&mut s.data, which_id);
     if opened(s, which).is_some_and(|opened| opened.hold.is_some()) {
         s.windows.get_mut(which).holds.let_go();
     }
-    if full(s, which) {
+    if full(s, which) && !resumed {
         let finished = step(s) == Step::Done;
         let had_cortexkit = Shown::peek(&s.data.setup)
             .as_ref()
@@ -480,7 +497,12 @@ pub(super) fn act(s: &mut App, act: Act, control: &str, tx: &mut Tx) {
             let focus = tx.focused().map(str::to_owned);
             let now = shared_clock::now(s, tx).seconds();
             begin_setup(s, which, entry, recording, Some(now), focus);
-            crate::ui::focus(tx, SURFACE);
+            let focus = if waiting_for_restart(s) {
+                control
+            } else {
+                SURFACE
+            };
+            crate::ui::focus(tx, focus);
         }
         Act::Start(entry) => {
             if tx.key_repeat()
@@ -730,6 +752,25 @@ pub(super) fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let which = s.windows.id_of(tx.window_key());
     if opened(s, which).is_none() || ev.mods != Mods::default() {
         return false;
+    }
+    if enrollment::page_for(s, which, &step(s)).is_some() {
+        return match ev.key {
+            Key::Enter => enrollment::return_key(s, which, tx),
+            Key::Escape => {
+                if !tx.key_repeat() {
+                    enrollment::back(s, which, tx);
+                }
+                true
+            }
+            Key::PageUp | Key::PageDown => {
+                tx.scroll_page(
+                    "setup-add-body",
+                    if ev.key == Key::PageDown { 1 } else { -1 },
+                );
+                true
+            }
+            _ => false,
+        };
     }
     let fields = opened(s, which).map_or(0, |opened| opened.words.len());
     let in_words = (0..fields).any(|at| tx.focus_within(&field_key(WORDS, at)));
@@ -981,9 +1022,119 @@ fn copied_now(s: &App, which: WindowId) -> bool {
     opened(s, which).is_some_and(|opened| opened.copied_until.is_some())
 }
 
+fn may_offer_code(s: &mut App, which: WindowId, tx: &Tx) -> bool {
+    let Some(opened) = opened(s, which) else {
+        return false;
+    };
+    let Some(read) = Shown::peek(&s.data.setup) else {
+        return false;
+    };
+    if read.enrollment.is_some()
+        || read.state.add_computer != Some(alfonso_core::setup::AddComputerWay::Code)
+    {
+        return false;
+    }
+    let question = match step(s) {
+        Step::Starting | Step::Working | Step::Done => return true,
+        Step::Question(question) | Step::Checklist(question) | Step::Unanswerable(question) => {
+            question
+        }
+        _ => return false,
+    };
+    let focused = tx.focused().is_some_and(|key| {
+        key.starts_with(CHOICE_PREFIX)
+            || draw::foot_rules(s, which)
+                .buttons
+                .iter()
+                .any(|button| key == draw::button_key(&button.act))
+    });
+    let used = opened
+        .cursor
+        .as_ref()
+        .is_some_and(|(id, _)| id == &question.id);
+    let waiting = (read.run, question.id.clone());
+    if opened.waits_for_question.as_ref() == Some(&waiting) {
+        return false;
+    }
+    if focused || used {
+        if let Some(opened) = active_mut(s, which) {
+            opened.waits_for_question = Some(waiting);
+        }
+        return false;
+    }
+    true
+}
+
+fn resumed_addition(s: &App) -> bool {
+    Shown::peek(&s.data.setup)
+        .as_ref()
+        .and_then(|read| read.enrollment.as_ref())
+        .is_some_and(|session| session.flow.resumed_only())
+}
+
+pub(crate) fn open_added_computer(s: &mut App, tx: &mut Tx) {
+    let which = s.windows.id_of(tx.window_key());
+    if tx.key_repeat() || s.windows.get(which).dialog.is_some() {
+        return;
+    }
+    if Driver::reopens_current(&s.data) {
+        if resumed_addition(s) {
+            open_sheet(s, which, None, tx.focused().map(str::to_owned));
+            crate::source::setup::enrollment::resume_review(s, which);
+            show_full(s, which);
+            crate::ui::focus(tx, SURFACE);
+        }
+    } else if resume::ask_for_review(s, which) {
+        s.wake_for_poll();
+    }
+}
+
+fn poll_resume(s: &mut App, which: WindowId, tx: &mut Tx) -> bool {
+    let standalone = s.run().is_setup();
+    let before = crate::shown::write_stamp();
+    let needed = !standalone && s.panes.computers.account.waits_for_setup_continue();
+    resume::poll_status(s, needed);
+    if program::can_resume(s, which) && !Driver::reopens_current(&s.data) {
+        resume::startup(s, which);
+    }
+    if let Some(flow) = resume::take_review(s, which)
+        && s.windows.get(which).dialog.is_none()
+        && (!standalone || program::can_resume(s, which))
+        && s.setup_run.show_resumed(&mut s.data, which, flow)
+    {
+        open_sheet(s, which, None, tx.focused().map(str::to_owned));
+        show_full(s, which);
+        crate::ui::focus(tx, SURFACE);
+    }
+    crate::shown::write_stamp() != before
+}
+
 pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
     let which = s.windows.id_of(tx.window_key());
     let mut changed = s.setup_run.take(&mut s.data);
+    changed |= poll_resume(s, which, tx);
+    let showing_setup = opened(s, which).is_some();
+    let offer = may_offer_code(s, which, tx);
+    changed |= crate::source::setup::enrollment::poll(s, which, showing_setup, offer, tx);
+    if showing_setup
+        && resumed_addition(s)
+        && Shown::peek(&s.data.setup)
+            .as_ref()
+            .and_then(|read| read.enrollment.as_ref())
+            .is_some_and(|session| {
+                session.owner == which
+                    && matches!(
+                        session.flow.page(),
+                        alfonso_core::add_computer::Page::Closed
+                    )
+            })
+    {
+        super::close(s, tx);
+        return true;
+    }
+    if showing_setup {
+        enrollment::announce(s, which, tx);
+    }
     changed |= crate::ui::setup_offer::poll_recheck(s, tx);
     let run = s.run();
     if let Some(owner) = Driver::restart_owner(&s.data) {
@@ -1007,8 +1158,11 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
         }
         changed |= crate::shown::write_stamp() != before;
     }
-    let request = match step(s) {
-        Step::Words(request) => Some((request.id.clone(), request.word_count)),
+    let step = step(s);
+    let request = match step {
+        Step::Words(request) if enrollment::page_for(s, which, &step).is_none() => {
+            Some((request.id.clone(), request.word_count))
+        }
         _ => None,
     };
     // Looked at before it is written: a write builds the sheet again.

@@ -1100,10 +1100,12 @@ fn newest_from_the_top_of_a_long_chat_builds_only_rows_near_its_end() {
         2 * near < rows - at_the_top.len(),
         "{near} rows near the end of {rows} can't tell this trip from one through every row"
     );
+    // The rows that stood at the top may be built once more as they leave:
+    // the press ends the reading place that they were drawn for.
+    let most = 2 * near + at_the_top.len();
     assert!(
-        built <= 2 * near,
-        "Newest built {built} chat rows on its way, expected at most {}",
-        2 * near
+        built <= most,
+        "Newest built {built} chat rows on its way, expected at most {most}"
     );
 }
 

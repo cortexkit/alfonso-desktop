@@ -327,6 +327,7 @@ fn backup_setup_every_recorded_reply_of_turning_on_reads_as_it_means() {
         setup("needs_approval").first_computer,
         Some(First {
             name: Some("Study computer".into()),
+            fingerprint: None,
             since_ms: Some(1_797_930_000_000),
         })
     );
@@ -872,6 +873,21 @@ fn backup_setup_unknown_words_and_unreadable_prices_keep_the_rest() {
     // Another computer is asked even when nothing names it.
     let unnamed = setup(json!({"state": "waiting_for_person", "waitingFor": {}})).unwrap();
     assert_eq!(unnamed.waiting_for.as_deref(), Some(""));
+    assert_eq!(unnamed.waiting_for_id, None);
+    let told = setup(json!({
+        "state": "waiting_for_person",
+        "waitingFor": {"name": "Studio", "fingerprint": "28dd3344abcdef000000000000000000"},
+        "firstComputer": {"name": "Studio", "fingerprint": "66be3652000000000000000000000000"},
+    }))
+    .unwrap();
+    assert_eq!(
+        told.waiting_for_id.as_deref(),
+        Some("28dd3344abcdef000000000000000000")
+    );
+    assert_eq!(
+        told.first_computer.unwrap().fingerprint.as_deref(),
+        Some("66be3652000000000000000000000000")
+    );
 }
 
 #[test]

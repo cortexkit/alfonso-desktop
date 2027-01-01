@@ -323,7 +323,7 @@ pub(crate) fn read(s: &mut App, read: Read) {
             delayed.push(reply);
             return;
         }
-        if matches!(reply, Event::List(ListRead::Refresh, _))
+        if matches!(reply, Event::List(ListRead::Refresh | ListRead::Check, _))
             && let Some(delayed) = &mut held.delayed_refresh
         {
             delayed.push(reply);

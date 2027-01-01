@@ -127,9 +127,11 @@ pub fn accepting_growth_text(request: Request) -> Request {
     accepting(request, ACCEPTED_GROWTH_TEXT)
 }
 
-/// Requests the service's explanation of a changed automation template.
+/// Requests the service's explanation of a changed automation template. The
+/// service gives it only to an app that reads the sentence with an operation
+/// ([`accepting_growth_text`]), too.
 pub fn accepting_template_text(request: Request) -> Request {
-    accepting(request, "flow.template_text")
+    accepting(accepting_growth_text(request), "flow.template_text")
 }
 
 /// Requests publisher notes without changing the review or its approval.

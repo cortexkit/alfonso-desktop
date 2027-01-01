@@ -1,6 +1,9 @@
 //! Draws the update dialog's pages with the setup sheet's rows, bars and
 //! prompt box.
 
+use alfonso_core::panes::settings::updates::{
+    automatic_leftover, leftover_words, leftovers_in_order, unfinished_words, without_command,
+};
 use alfonso_core::panes::setup as setup_rules;
 use alfonso_core::panes::update::{self as rules, Act, Page};
 use alfonso_core::setup::PlanPart;
@@ -9,7 +12,7 @@ use rune::{Color, Cursor, El, ScrollSpec, Tx, col, el, row, text};
 
 use super::{BACKUP, Opened, backup_ticked, key_of, open_settings, settings_key};
 use crate::dialog::setup::draw::{
-    part_row, part_row_saying, part_waiting, prompt, run_in_a_terminal, words,
+    part_row_saying, part_waiting, prompt, run_in_a_terminal, unfinished_part_row, words,
 };
 use crate::dialog::{Foot, FootAction, Frame, Ground, Head, Weight, foot_action};
 use crate::icons;
@@ -23,6 +26,7 @@ const WIDTH: f32 = 560.;
 /// The list of parts, which scrolls by itself once the window is too low
 /// for all of them, so that the lines around it stay in sight.
 pub(super) const PARTS: &str = "update-parts";
+pub(super) const LEFTOVERS: &str = "update-leftovers";
 /// The most of the window's height the list takes.
 const PARTS_SHARE: f32 = 0.45;
 const PARTS_FADE: f32 = 24.;
@@ -36,7 +40,7 @@ pub(super) fn part_key(at: usize) -> String {
 }
 
 fn line(p: &Palette, value: &str) -> El {
-    words(value, TEXT, REGULAR, p.ink_2)
+    words(&without_command(value), TEXT, REGULAR, p.ink_2)
 }
 
 pub(in crate::dialog) fn draw(s: &InWindow, opened: &Opened, window: [f32; 2]) -> Frame {
@@ -52,14 +56,10 @@ pub(in crate::dialog) fn draw(s: &InWindow, opened: &Opened, window: [f32; 2]) -
     foot.cancel = buttons
         .iter()
         .any(|button| button.act == Act::Close && button.label == rules::CANCEL);
-    // On these pages Return presses the main button (`super::key`).
-    if matches!(page, Page::Review { .. } | Page::CutOff(_)) {
-        let main = buttons.last().map(|button| button.label);
-        foot.hints = main
-            .map(|label| (&["Return"][..], label))
-            .into_iter()
-            .collect();
-    }
+    foot.hints = rules::return_button(&page, &buttons)
+        .map(|button| (&["Return"][..], button.label))
+        .into_iter()
+        .collect();
     if matches!(page, Page::Running) {
         foot.note = Some(rules::GOES_ON.into());
         foot.note_wraps = true;
@@ -138,10 +138,24 @@ fn body(s: &InWindow, page: &Page<'_>, height: f32) -> Vec<El> {
         Page::CantPlan(why)
         | Page::MacosTooOld(why)
         | Page::PartlyTold(why)
-        | Page::Failed(why) => vec![line(p, why)],
+        | Page::Failed(why) => {
+            let detail = without_command(why);
+            let detail = if detail.is_empty() {
+                if matches!(page, Page::CantPlan(_)) {
+                    rules::UNREADABLE
+                } else {
+                    rules::STOPPED_SHORT
+                }
+            } else {
+                &detail
+            };
+            vec![line(p, detail)]
+        }
         Page::CutOff(last) => rules::cut_off_lines(last, s.data.update.left.as_ref())
             .iter()
-            .map(|value| line(p, value))
+            .map(|value| without_command(value))
+            .filter(|value| !value.is_empty())
+            .map(|value| line(p, &value))
             .collect(),
         Page::TooOld => vec![
             line(p, rules::TOO_OLD),
@@ -158,6 +172,7 @@ fn body(s: &InWindow, page: &Page<'_>, height: f32) -> Vec<El> {
             let state = &run.state;
             let rows = state.parts.iter().map(|part| {
                 let standing = setup_rules::standing(state);
+                let part = &without_part_commands(part);
                 let wait = s
                     .data
                     .update
@@ -169,22 +184,42 @@ fn body(s: &InWindow, page: &Page<'_>, height: f32) -> Vec<El> {
                         p,
                         part,
                         standing,
-                        &wait.line,
+                        &without_command(&wait.line),
                         wait.key
                             .as_ref()
                             .map(|key| super::drain::row_action(p, key)),
                     ),
-                    None => part_row(p, part, standing),
+                    None => part_row_saying(
+                        p,
+                        part,
+                        standing,
+                        &part_words(part, &setup_rules::part_line(part, standing)),
+                    ),
                 }
             });
             // A prompt's box says what happens now, before the first stage.
-            let waits = state.prompt.is_some() && state.phase.is_none();
+            let question = state
+                .prompt
+                .as_deref()
+                .map(without_command)
+                .filter(|words| !words.is_empty());
+            let waits = question.is_some() && state.phase.is_none();
+            let stage = without_command(rules::stage(state));
             (!waits)
-                .then(|| line(p, rules::stage(state)).role("status"))
+                .then(|| {
+                    line(
+                        p,
+                        if stage.is_empty() {
+                            rules::STARTING
+                        } else {
+                            &stage
+                        },
+                    )
+                    .role("status")
+                })
                 .into_iter()
                 .chain(
-                    state
-                        .prompt
+                    question
                         .as_deref()
                         .map(|sentence| prompt(p, sentence, rules::PROMPT_NOTE)),
                 )
@@ -198,12 +233,37 @@ fn body(s: &InWindow, page: &Page<'_>, height: f32) -> Vec<El> {
         Page::OutOfSight => vec![line(p, rules::LOST_SIGHT)],
         Page::Updated | Page::Partly => run.map_or_else(Vec::new, |run| {
             let rows = run.end_rows().into_iter().map(|part| {
-                let said = rules::end_line(part).unwrap_or_default();
-                part_row_saying(p, part, setup_rules::standing(&run.state), &said)
+                let said =
+                    rules::end_line(part).map_or_else(String::new, |said| part_words(part, &said));
+                part_row_saying(
+                    p,
+                    &without_part_commands(part),
+                    setup_rules::standing(&run.state),
+                    &said,
+                )
+            });
+            let leftovers = rules::end_leftovers(run);
+            // What remains should stay visible even when the completed parts scroll.
+            let remaining = (!leftovers.is_empty()).then(|| {
+                col()
+                    .key(LEFTOVERS)
+                    .role("list")
+                    .w_full()
+                    .min_w(0.)
+                    .children(leftovers_in_order(leftovers).map(|left| {
+                        unfinished_part_row(
+                            p,
+                            &left.name,
+                            &leftover_words(left),
+                            automatic_leftover(left),
+                        )
+                        .px(0.)
+                    }))
             });
             let notes = rules::end_notes(run);
             list(rows, height)
                 .into_iter()
+                .chain(remaining)
                 .chain(notes.iter().map(|note| line(p, note)))
                 .collect()
         }),
@@ -214,7 +274,9 @@ fn body(s: &InWindow, page: &Page<'_>, height: f32) -> Vec<El> {
                 run.map_or_else(Vec::new, |run| {
                     rules::unchanged_lines(run)
                         .iter()
-                        .map(|text| line(p, text))
+                        .map(|text| without_command(text))
+                        .filter(|text| !text.is_empty())
+                        .map(|text| line(p, &text))
                         .collect()
                 })
             }
@@ -226,7 +288,35 @@ fn body(s: &InWindow, page: &Page<'_>, height: f32) -> Vec<El> {
 
 /// `ck`'s notices on a running page, above its parts.
 fn notices(p: &Palette, state: &alfonso_core::setup::state::SetupState) -> Vec<El> {
-    state.notices.iter().map(|notice| line(p, notice)).collect()
+    state
+        .notices
+        .iter()
+        .map(|notice| without_command(notice))
+        .filter(|notice| !notice.is_empty())
+        .map(|notice| line(p, &notice))
+        .collect()
+}
+
+fn part_words(part: &alfonso_core::setup::state::Part, value: &str) -> String {
+    let words = without_command(value);
+    if words.is_empty() && !value.is_empty() {
+        unfinished_words(&part.plan.name)
+    } else {
+        words
+    }
+}
+
+fn without_part_commands(
+    part: &alfonso_core::setup::state::Part,
+) -> alfonso_core::setup::state::Part {
+    let mut part = part.clone();
+    part.plan.limit = part
+        .plan
+        .limit
+        .as_deref()
+        .map(without_command)
+        .filter(|words| !words.is_empty());
+    part
 }
 
 /// The parts in one framed list, or nothing when there are none.
@@ -251,7 +341,9 @@ fn list(rows: impl Iterator<Item = El>, height: f32) -> Option<El> {
 
 fn review(s: &InWindow, plan: &Preview, note: Option<&str>, height: f32) -> Vec<El> {
     let p = &s.palette;
-    note.map(|note| notice(p, note))
+    note.map(without_command)
+        .filter(|note| !note.is_empty())
+        .map(|note| notice(p, &note))
         .into_iter()
         .chain(plan.note.as_deref().map(|note| line(p, note)))
         .chain(list(
@@ -287,6 +379,12 @@ fn stays(p: &Palette, parts: &[NeedsApproval]) -> Option<El> {
             )
             .children(parts.iter().map(|part| {
                 let module = part.module_id.clone();
+                let detail = without_command(&part.sentence);
+                let detail = if detail.is_empty() {
+                    unfinished_words(&part.name)
+                } else {
+                    detail
+                };
                 col()
                     .w_full()
                     .min_w(0.)
@@ -299,7 +397,7 @@ fn stays(p: &Palette, parts: &[NeedsApproval]) -> Option<El> {
                             .min_w(0.)
                             .wrap_anywhere(),
                     )
-                    .child(line(p, &part.sentence))
+                    .child(line(p, &detail))
                     .child(pressable(
                         text(rules::OPEN_SETTINGS)
                             .font(BODY)
@@ -372,7 +470,7 @@ fn backup(s: &InWindow, plan: &Preview) -> El {
     let possible = plan.backup.possible;
     let ticked = possible && backup_ticked(s, s.id());
     let ink: Color = if possible { p.ink } else { p.ink_3 };
-    let value = rules::backup_line(plan);
+    let value = without_command(&rules::backup_line(plan));
     let control = row()
         .key(BACKUP)
         .role("checkbox")

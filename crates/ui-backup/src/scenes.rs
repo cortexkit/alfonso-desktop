@@ -30,6 +30,7 @@ use alfonso_desktop::state::App;
 use alfonso_desktop::ui::setup_offer;
 
 pub(super) mod calmer;
+pub(super) mod recovery_lock;
 pub(super) mod setup;
 
 /// The samples' own instant, Fri 15 Jan 2027 08:00 UTC, and the scenes'
@@ -129,6 +130,22 @@ pub(crate) const SCENES: &[alfonso_desktop::Scene] = &[
     ("backup-recovery-refused", |s| recovery(s, "refused")),
     ("backup-recovery-none", |s| recovery(s, "none")),
     ("backup-recovery-none-local", |s| recovery(s, "none-local")),
+    ("backup-recovery-lock-question", |s| {
+        recovery_lock::show(s, "question")
+    }),
+    ("backup-recovery-lock-not-me", |s| {
+        recovery_lock::show(s, "not-me")
+    }),
+    ("backup-recovery-lock-wrong-entry", |s| {
+        recovery_lock::show(s, "wrong-entry")
+    }),
+    ("backup-recovery-lock-after-yes", |s| {
+        recovery_lock::show(s, "after-yes")
+    }),
+    ("backup-recovery-lock-ends-key", |s| {
+        recovery_lock::show(s, "ends-key")
+    }),
+    ("backup-recovery-lock-setup", recovery_lock::setup_refused),
     ("backup-vault-key-missing", |s| {
         recovery(s, "vault-key-missing")
     }),
@@ -169,6 +186,11 @@ pub(crate) const SCENES: &[alfonso_desktop::Scene] = &[
     ("backup-failed", |s| setup::show(s, "failed")),
     ("backup-other-off", |s| setup::show(s, "other-off")),
     ("backup-other-dialog", |s| setup::show(s, "other-dialog")),
+    ("backup-same-name", setup::same_name),
+    ("backup-unpaired-app", |s| {
+        story(s, "rest");
+        alfonso_desktop::area::sample_app_pairing_missing(s);
+    }),
     ("backup-first-run", |s| setup::show(s, "first-run")),
     ("backup-setup-long", |s| setup::show(s, "long")),
     ("backup-join-ready", |s| setup::show(s, "join-ready")),

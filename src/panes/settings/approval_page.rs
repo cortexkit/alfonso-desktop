@@ -178,22 +178,25 @@ pub(super) fn page(s: &InWindow, pane: u64) -> El {
         Standing::NotKnown => column
             .gap(S12)
             .child(note(rules::NOT_KNOWN, p))
-            .child(row().child(fields::activate(
-                button(
+            .child(row().child({
+                let retry = button(
                     TRY_AGAIN,
                     rules::TRY_AGAIN,
                     Weight::Plain,
                     Size::Form,
-                    state(s).reading(),
+                    false,
                     p,
-                ),
-                TRY_AGAIN,
-                |s: &mut App, _| {
-                    if !state(s).reading() {
-                        source::recheck(s);
-                    }
-                },
-            ))),
+                );
+                if state(s).reading() {
+                    crate::ui::action::dim_waiting(retry)
+                } else {
+                    fields::activate(retry, TRY_AGAIN, |s: &mut App, _| {
+                        if !state(s).reading() {
+                            source::recheck(s);
+                        }
+                    })
+                }
+            })),
         Standing::Off => column.child(about(rules::OFF_ABOUT, p)).child(switch(s)),
         Standing::On => {
             let info = crate::ui::more_info::Info {

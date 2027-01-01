@@ -250,6 +250,13 @@ fn a_removal_ends_removed_or_in_words() {
     let name_of = "@example/fleet-persona";
     let mut removals = planned(name_of, preview_reply(fleet("preview_detach")));
     let digest = removals.of(name_of).unwrap().plan().unwrap().digest.clone();
+    let idle = removal_box(
+        &package(name_of, "persona"),
+        removals.of(name_of).unwrap(),
+        PluginConsequences::default(),
+        name,
+        short,
+    );
     removals.removing(name_of, &digest, "k1".into());
     let busy = removal_box(
         &package(name_of, "persona"),
@@ -258,7 +265,7 @@ fn a_removal_ends_removed_or_in_words() {
         name,
         short,
     );
-    assert_eq!(busy.button, Some((REMOVING.into(), false)));
+    assert_eq!(busy.button, idle.button.map(|(label, _)| (label, false)));
     removals.answered("k1", remove_reply(fleet("step_1_peer")));
     let refused = removal_box(
         &package(name_of, "persona"),

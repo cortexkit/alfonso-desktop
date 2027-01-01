@@ -745,6 +745,15 @@ fn foot_with(
     // offers no setup. That only Decline is offered goes without saying
     // while setup explains why.
     let vault_hold = drawn.and_then(|drawn| drawn.vault_hold.as_deref());
+    let waiting = !on_phone
+        && matches!(
+            drawn.and_then(|drawn| drawn.status),
+            Some(Status::Waiting | Status::Verifying)
+        );
+    let check_slot =
+        (cfg!(target_os = "linux") && (waiting || asked.is_some() && !on_phone && !expired)).then(
+            || super::sections::check_slot(s, waiting.then_some(computer_check::WAITING), STATUS),
+        );
     let status: Option<Cow<'_, str>> = match drawn.and_then(|drawn| drawn.status) {
         _ if on_phone && !expired => Some(ON_YOUR_PHONE.into()),
         Some(Status::NotSent) if vault_hold.is_some() => vault_hold.map(Cow::Borrowed),
@@ -759,6 +768,7 @@ fn foot_with(
             footer::Filed::Here => review::NEEDS_UPDATE.into(),
             footer::Filed::On(other) => review::needs_update_on(other).into(),
         }),
+        Some(Status::Waiting | Status::Verifying) if cfg!(target_os = "linux") => None,
         Some(status) => Some(status.words().into()),
         // A secret card says nothing more than its answers do.
         None if own.is_some() => own.as_mut().and_then(|own| own.notice.take()),
@@ -806,7 +816,7 @@ fn foot_with(
         );
     let (durations, no_answer) = own.map_or((None, None), |own| (own.durations, own.no_answer));
     let notes = no_answer.into_iter().chain(notes);
-    match (choices.is_empty(), again) {
+    let foot = match (choices.is_empty(), again) {
         // Keyed by the review alone: each row carries its own binding in
         // its key (`bound`), so a row whose binding stays keeps its press
         // while the other row comes or goes.
@@ -837,7 +847,8 @@ fn foot_with(
         (true, None) => divide(footer_shell(), p)
             .children(durations)
             .children(notes),
-    }
+    };
+    foot.children(check_slot)
 }
 
 /// How a secret card's Allow stands while the record it picked has no row to

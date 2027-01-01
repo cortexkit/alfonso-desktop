@@ -53,10 +53,22 @@ pub(crate) const COOLDOWN: crate::Scene = ("desktop-join-cooldown", |s| {
 pub(crate) const COOLDOWN_TOMORROW: crate::Scene = ("desktop-join-cooldown-tomorrow", |s| {
     light(s, Step::Cooldown { tomorrow: true })
 });
+pub(crate) const CONTINUE_IN_SETUP: crate::Scene = ("computers-continue-in-setup", |s| {
+    light(s, Step::ContinueInSetup);
+});
+pub(crate) const CONTINUE_IN_SETUP_DARK: crate::Scene = ("computers-continue-in-setup-dark", |s| {
+    s.pick_theme(alfonso_core::appearance::Theme::Dark);
+    show(s, Step::ContinueInSetup);
+});
+pub(crate) const CONTINUE_IN_APP_SETUP: crate::Scene = ("computers-continue-in-app-setup", |s| {
+    light(s, Step::ContinueInAppSetup);
+});
 
 #[derive(Clone, Copy)]
 pub(crate) enum Step {
     NotJoined,
+    ContinueInSetup,
+    ContinueInAppSetup,
     /// Left the account, which may still list this app.
     MayBeListed,
     Choose,
@@ -123,6 +135,14 @@ pub(in crate::panes::computers) struct Pair<'a> {
 }
 
 impl Preview {
+    pub(super) fn continue_in_setup(&self) -> bool {
+        matches!(self.step, Step::ContinueInSetup | Step::ContinueInAppSetup)
+    }
+
+    pub(super) fn can_continue_in_setup(&self) -> bool {
+        matches!(self.step, Step::ContinueInAppSetup)
+    }
+
     pub(super) fn copied(&self) -> bool {
         matches!(self.step, Step::BrowserCopied)
     }
@@ -209,7 +229,9 @@ pub(crate) fn show(s: &mut App, step: Step) {
         })),
     };
     let joining = match step {
-        Step::NotJoined | Step::MayBeListed => Joining::NotJoined { ended: None },
+        Step::NotJoined | Step::MayBeListed | Step::ContinueInSetup | Step::ContinueInAppSetup => {
+            Joining::NotJoined { ended: None }
+        }
         Step::Choose => Joining::Choosing,
         Step::AskingKeyStore => Joining::AskingKeyStore,
         Step::NoKeyStore(store) => Joining::NoKeyStore(store),
@@ -393,8 +415,8 @@ pub(crate) fn joined(s: &mut App) {
     });
 }
 
-/// A connected computer this app can pair with, for the Permissions scenes.
-pub(in crate::panes) fn one_app_pairing_missing(s: &mut App) {
+/// A connected computer this app can pair with, for offline scenes.
+pub(crate) fn one_app_pairing_missing(s: &mut App) {
     use alfonso_core::wire::computers::{Candidate, Candidates, Device};
 
     if !s.sample() {

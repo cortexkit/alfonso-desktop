@@ -389,6 +389,13 @@ impl DetailsCatalog {
         }
     }
 
+    /// Reads a module's advertised capability on the current paired binding.
+    /// This does not authorize or send a request.
+    pub fn provides(&self, current: &Binding, module: &str, capability: &str) -> bool {
+        self.view(current)
+            .is_ok_and(|view| view.provides(module, capability))
+    }
+
     /// Whether this paired computer offers every operation of
     /// [`FOLDER_JOBS`] with its kind, as a Projects form must see before it
     /// offers to make a folder there: `Shared` only when all four are,

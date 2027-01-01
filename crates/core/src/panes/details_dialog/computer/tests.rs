@@ -23,6 +23,73 @@ fn following(record: Move) -> Follow {
     Follow::showing(record)
 }
 
+#[test]
+fn recorded_kept_chat_copy_shows_once_without_repeating_the_title() {
+    let rows: Vec<serde_json::Value> = serde_json::from_str(include_str!(
+        "../../../../../../fixtures/agent-move-v1/kept-chat-copy.json"
+    ))
+    .unwrap();
+    for row in &rows[1..] {
+        let bytes = row["reply_bytes"].as_str().unwrap().as_bytes().to_vec();
+        let record = if row["case"] == "status-released-with-kept-copy" {
+            wire::status_reply(Ok(bytes)).unwrap()
+        } else {
+            wire::moves_reply(Ok(bytes)).unwrap().remove(0)
+        };
+        let Shown::Done {
+            title,
+            banner,
+            notices,
+            kept_copy,
+        } = shown(&following(record.clone()), None)
+        else {
+            panic!("done")
+        };
+        assert_eq!(
+            kept_copy.as_deref(),
+            Some("Computer A kept its own copy of the chats, because it had changed.")
+        );
+        assert!(!kept_copy.as_ref().unwrap().contains(&title));
+        assert!(!kept_copy.as_ref().unwrap().contains(&banner));
+        assert!(
+            notices
+                .iter()
+                .all(|notice| !notice.second.contains("kept its own copy"))
+        );
+        let mut unfinished = record.clone();
+        unfinished.step = "releasing".into();
+        assert!(!matches!(
+            shown(&following(unfinished), None),
+            Shown::Done { .. }
+        ));
+        let mut receiver = record.clone();
+        receiver.side = "receiver".into();
+        if let Shown::Done { kept_copy, .. } = shown(&following(receiver), None) {
+            assert_eq!(kept_copy, None);
+        }
+        let mut missing = record;
+        missing.kept_chat_copy = false;
+        let Shown::Done { kept_copy, .. } = shown(&following(missing), None) else {
+            panic!("done")
+        };
+        assert_eq!(kept_copy, None);
+    }
+    let mut reply: serde_json::Value =
+        serde_json::from_str(rows[1]["reply_bytes"].as_str().unwrap()).unwrap();
+    reply["result"]
+        .as_object_mut()
+        .unwrap()
+        .remove("kept_chat_copy");
+    let decode = |reply: &serde_json::Value| {
+        wire::status_reply(Ok(serde_json::to_vec(reply).unwrap())).unwrap()
+    };
+    assert!(!decode(&reply).kept_chat_copy);
+    for unknown in [json!(null), json!(false), json!(["future form"])] {
+        reply["result"]["kept_chat_copy"] = unknown;
+        assert!(decode(&reply).kept_chat_copy);
+    }
+}
+
 fn place(status: &str) -> Place {
     serde_json::from_value(json!({
         "agent_id": AGENT, "status": status, "holder_name": "Computer B",
@@ -293,6 +360,7 @@ fn each_ending_reads_as_drawn() {
         title,
         banner,
         notices,
+        ..
     } = shown(&following(sample("status-released-unenforced")), None)
     else {
         panic!("done")

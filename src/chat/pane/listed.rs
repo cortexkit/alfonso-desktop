@@ -4,8 +4,10 @@
 //!
 //! [`Screens`]: alfonso_chat::list::screens::Screens
 
+use std::cell::Cell;
 use std::collections::VecDeque;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use alfonso_chat::list::follow::Sees;
 use alfonso_chat::list::screens::{Drawn, Draws, Part};
@@ -16,7 +18,7 @@ use super::super::ring::Controls;
 use super::super::rows::Parts;
 use super::place::Coming;
 use super::shown_rows::next_look;
-use super::{PaneChat, Ran, Synced, Titles};
+use super::{Level, PaneChat, Ran, Synced, Titles};
 use crate::shown::Shown;
 
 /// How many folds of a pane are remembered. The oldest goes first.
@@ -33,6 +35,16 @@ pub(crate) struct Listed {
     pub(crate) coming: Coming,
     /// The chat goes on under the last row.
     goes_on: bool,
+    /// There is still an older part to read above the rows.
+    pub(crate) earlier: bool,
+    pub(crate) fading: bool,
+    pub(crate) bottom: bool,
+    pub(crate) earlier_at: Option<Instant>,
+    pub(crate) earlier_line: bool,
+    pub(crate) room_above: Cell<bool>,
+    pub(crate) known: bool,
+    pub(crate) target_level: Option<Level>,
+    pub(crate) opening: Opening,
     /// The log that the entries of its rows were counted in. A chat gets another
     /// one when its Fonso moves to another computer.
     log: Option<String>,
@@ -47,6 +59,15 @@ impl Listed {
             sight: None,
             coming: Coming::No,
             goes_on: false,
+            earlier: false,
+            fading: false,
+            bottom: false,
+            earlier_at: None,
+            earlier_line: false,
+            room_above: Cell::new(false),
+            known: false,
+            target_level: None,
+            opening: Opening::new(),
             log: None,
             folded: VecDeque::new(),
         }
@@ -66,6 +87,56 @@ impl Listed {
     /// that `keep` names are remembered on.
     pub(super) fn forget_folded(&mut self, keep: impl Fn(&str) -> bool) {
         self.folded.retain(|id| keep(id));
+    }
+}
+
+pub(crate) const EARLIER_DELAY: Duration = Duration::from_millis(300);
+
+/// Measures the visible transition, not just how long the service took to answer.
+pub(crate) struct Opening {
+    since: Instant,
+    first: Cell<Option<Duration>>,
+    full: Cell<Option<Duration>>,
+    logged: bool,
+}
+
+impl Opening {
+    pub(crate) fn new() -> Self {
+        Self {
+            since: Instant::now(),
+            first: Cell::new(None),
+            full: Cell::new(None),
+            logged: false,
+        }
+    }
+
+    pub(crate) fn saw(&self, rows: bool, complete: bool) -> bool {
+        if self.logged || self.full.get().is_some() {
+            return false;
+        }
+        if rows && self.first.get().is_none() {
+            self.first.set(Some(self.since.elapsed()));
+        }
+        if complete {
+            self.full.set(Some(self.since.elapsed()));
+        }
+        complete
+    }
+
+    pub(crate) fn log(&mut self, chat: &alfonso_core::wire::transcript::Key, view: View) {
+        let Some(full) = self.full.get().filter(|_| !self.logged) else {
+            return;
+        };
+        self.logged = true;
+        let first = self
+            .first
+            .get()
+            .map_or_else(|| "none".into(), |t| t.as_millis().to_string());
+        alfonso_core::log_line!(
+            "chat list: {}: pane {view:?} first_ms={first} full_ms={}",
+            alfonso_core::wire::quick_chat::listed_session(chat),
+            full.as_millis()
+        );
     }
 }
 
@@ -95,6 +166,7 @@ impl PaneChat {
             self.stands.at_end |= part == Part::End;
             (self.stands.place, self.stands.moves) = (None, None);
             (listed.coming, listed.draws.part) = (Coming::No, part);
+            listed.bottom = listed.earlier && listed.draws.part == Part::End;
         }
     }
 
@@ -118,7 +190,7 @@ impl PaneChat {
                 between: None,
             };
         };
-        let drawn = drawn.filter(|drawn| self.is_of(drawn) && self.taken != 0);
+        let drawn = drawn.filter(|drawn| self.is_of(drawn) && self.taken != 0 && !listed.fading);
         if let Some(drawn) = drawn {
             let sight = listed.sight.as_ref();
             let sight = sight.filter(|(first, last)| {
@@ -168,7 +240,14 @@ impl PaneChat {
         let news = self.taken != drawn.number();
         let listed = self.listed.as_mut().filter(|_| news);
         let is_another = listed.is_some_and(|listed| listed.has_another_log(held));
+        // A Fonso that something else has woken has said nothing to the person
+        // yet. At a level that hides its work, the line that it works is all
+        // there is to see.
+        let works = drawn.works() && !self.unseen;
         if news {
+            // Said first, so that a turn's first step stands below the line of
+            // the steps before it and doesn't join them.
+            self.view.works_from_now(works);
             let changes = self.view.update(parts, &touched);
             if !changes.is_empty() {
                 // Another level or another part of the chat isn't something that
@@ -191,10 +270,6 @@ impl PaneChat {
             }
             self.taken = drawn.number();
         }
-        // A Fonso that something else has woken has said nothing to the person
-        // yet. At a level that hides its work, the line that it works is all
-        // there is to see.
-        let works = drawn.works() && !self.unseen;
         let any = works || drawn.shown().making().things().next().is_some();
         pane |= self.any != any || self.live != works || !self.settled;
         self.any = any;
@@ -209,6 +284,11 @@ impl PaneChat {
         if let Some(listed) = &mut self.listed {
             pane |= listed.goes_on != goes_on;
             listed.goes_on = goes_on;
+            let earlier = drawn.shown().above() == Edge::More;
+            let known = drawn.shown().above() != Edge::Unknown;
+            pane |= listed.earlier != earlier || listed.known != known;
+            listed.earlier = earlier;
+            listed.known = known;
         }
         // A message that is stored gives an entry its second name without a change
         // of any row.

@@ -6,6 +6,7 @@
 # release build. Builds nothing itself. Prints the bundled executable.
 # The PDF reader `alfonso-desktop-pdf` must be built beside the executable:
 # the bundle carries it in Contents/Helpers, where the app looks for it.
+# The permission card's drag carrier, `alfonso-desktop-drag`, goes there too.
 # So must the library of the Dock plug-in, `libalfonso_dock_tile.dylib`, which
 # shows the picked icon color while the app is closed. The bundle carries it as
 # Contents/PlugIns/AlfonsoDockTile.docktileplugin, with the colors' pictures.
@@ -164,6 +165,11 @@ else
         echo "No built PDF reader at $nested" >&2
         exit 1
     fi
+    drag_binary="$(dirname "$binary")/alfonso-desktop-drag"
+    if [[ ! -f "$drag_binary" || ! -x "$drag_binary" ]]; then
+        echo "No built drag carrier at $drag_binary" >&2
+        exit 1
+    fi
     dock_library="$(dirname "$binary")/libalfonso_dock_tile.dylib"
     if [[ ! -f "$dock_library" ]]; then
         echo "No built Dock plug-in at $dock_library" >&2
@@ -221,6 +227,9 @@ cp "$nested" "$helper"
 # The key in the app's Info.plist that names the Dock plug-in.
 dock_plist=
 if [[ -z "$setup_ck" ]]; then
+    drag_helper="$app/Contents/Helpers/alfonso-desktop-drag"
+    rm -f -- "$drag_helper"
+    cp "$drag_binary" "$drag_helper"
     dock_plug_in="$app/Contents/PlugIns/AlfonsoDockTile.docktileplugin"
     # As with the program above, never copy over a signed library in place.
     rm -rf -- "$app/Contents/PlugIns"
@@ -238,7 +247,8 @@ if [[ -z "$setup_ck" ]]; then
 <dict>
   <key>CFBundleExecutable</key><string>AlfonsoDockTile</string>
   <key>CFBundleIdentifier</key><string>$bundle_id.dock-tile</string>
-  <key>CFBundleName</key><string>AlfonsoDockTile</string>
+  <key>CFBundleName</key><string>Alfonso</string>
+  <key>CFBundleDisplayName</key><string>Alfonso</string>
   <key>CFBundleVersion</key><string>$version</string>
   <key>CFBundleShortVersionString</key><string>$version</string>
   <key>CFBundlePackageType</key><string>BNDL</string>
@@ -302,28 +312,30 @@ PLIST
 #
 # The PDF reader in Contents/Helpers is signed first: the app's signature seals
 # the signatures of the programs nested in it, so they must be final before it
-# is made. The reader is signed by the same identity, keychain and timestamp
-# choice as the app, with the hardened runtime, but with no entitlements, as
-# it needs none of the app's grants (the microphone, the passkey's domain),
-# and with its own identifier, the app's followed by `.pdf-renderer`. The Dock
-# plug-in in Contents/PlugIns is signed in the same way, as `.dock-tile`. The
+# is made. The PDF reader, drag carrier and Dock plug-in are signed by the
+# same identity, keychain and timestamp choice, with the hardened runtime
+# but with none of the app's entitlements. Each has its own identifier. The
 # setup bundle's `ck` keeps the signature it was released with, which the
 # bundle's own signature seals.
 sign_args=(--sign "$identity" --force --options runtime --identifier "$bundle_id" --entitlements "$entitlements")
 helper_sign_args=(--sign "$identity" --force --options runtime --identifier "$bundle_id.pdf-renderer")
+drag_sign_args=(--sign "$identity" --force --options runtime --identifier "$bundle_id.drag-carrier")
 dock_sign_args=(--sign "$identity" --force --options runtime --identifier "$bundle_id.dock-tile")
 if [[ ( "$release_id" == true || -n "$setup_ck" ) && "$identity" != - ]]; then
     sign_args+=(--timestamp)
     helper_sign_args+=(--timestamp)
+    drag_sign_args+=(--timestamp)
     dock_sign_args+=(--timestamp)
 fi
 if [[ -n "$keychain" ]]; then
     sign_args+=(--keychain "$keychain")
     helper_sign_args+=(--keychain "$keychain")
+    drag_sign_args+=(--keychain "$keychain")
     dock_sign_args+=(--keychain "$keychain")
 fi
 if [[ -z "$setup_ck" ]]; then
     codesign "${helper_sign_args[@]}" "$helper" >&2
+    codesign "${drag_sign_args[@]}" "$drag_helper" >&2
     codesign "${dock_sign_args[@]}" "$dock_plug_in" >&2
 fi
 codesign "${sign_args[@]}" "$app" >&2

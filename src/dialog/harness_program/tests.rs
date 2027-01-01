@@ -297,6 +297,41 @@ fn a_switched_off_program_opens_everywhere_even_from_project_settings() {
 }
 
 #[test]
+fn waiting_controls_remove_the_settings_program() {
+    let mut rt = window("harness-settings");
+    let pane = rt
+        .state
+        .shown_panes(crate::state::FIRST)
+        .into_iter()
+        .find(|(_, part)| *part == alfonso_core::views::Component::Settings)
+        .unwrap()
+        .0;
+    let remove = crate::panes::settings::programs::button_key(pane, CLAUDE_CODE, Opens::Remove);
+    press(&mut rt, &remove);
+    assert!(shows(&rt, "Remove CortexKit’s Claude Code?"));
+    rt.update(|_, tx| crate::ui::focus(tx, MAIN));
+    settle(&mut rt);
+    let seen = crate::test_support::waiting::observe(
+        &mut rt,
+        MAIN,
+        |rt| !writes(rt).is_empty(),
+        |rt| {
+            press(rt, MAIN);
+            assert_eq!(writes(rt), [(Write::Remove, CLAUDE_CODE.to_owned())]);
+            answer(rt, Answer::Row(row(MISSING)));
+        },
+        |rt| !is_open(rt) && shows(rt, "Not on this computer"),
+    );
+    assert!(
+        seen.while_waiting().is_empty(),
+        "{:?}",
+        seen.while_waiting()
+    );
+    assert_eq!(seen.focus_problem(), None);
+    assert_eq!(writes(&rt), [(Write::Remove, CLAUDE_CODE.to_owned())]);
+}
+
+#[test]
 fn the_settings_list_the_programs_and_remove_only_cortexkits_copy() {
     let mut rt = window("harness-settings");
     let pane = rt

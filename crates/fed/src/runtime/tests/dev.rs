@@ -67,6 +67,7 @@ impl Fixture {
             control_url: rdv.url.clone(),
             push_seal_pubkey_hex: None,
             join: false,
+            add_computer_pin: None,
         };
         self.secrets()
             .write_pending(&serde_json::to_vec(&record).unwrap())

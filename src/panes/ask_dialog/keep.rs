@@ -423,22 +423,22 @@ pub(super) fn note_actions(s: &App, sending: bool) -> [FootAction; 2] {
         s,
         KEEP_SEND,
         rules::KEEP_FOR_LATER,
-        if sending {
-            Weight::Preparing
-        } else {
-            Weight::Primary
-        },
+        Weight::Primary,
         Some(&icons::BOOKMARK),
     )
-    .bind(|button| {
-        button
+    .bind(move |button| {
+        let button = button
             .focusable(true)
-            .keyboard_focus_only()
-            .cursor(Cursor::Pointer)
-            .on_press(|s: &mut App, tx: &mut Tx| {
+            .focus_on_press()
+            .cursor(Cursor::Pointer);
+        if sending {
+            crate::ui::action::dim_waiting(button)
+        } else {
+            button.on_press(|s: &mut App, tx: &mut Tx| {
                 let press = s.press_kind(KEEP_SEND, tx);
                 send_keep(s, press, tx);
             })
+        }
     });
     [cancel, keep]
 }

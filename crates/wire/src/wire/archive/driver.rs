@@ -104,6 +104,9 @@ pub struct Status {
     pub cut_id: String,
     pub agent_id: String,
     pub state: Stage,
+    /// Older services omit this member; only its presence is meaningful.
+    #[serde(default, deserialize_with = "super::super::agent_move::member_present")]
+    pub kept_chat_copy: bool,
 }
 
 /// Cancel replies report the same state but do not name an agent.

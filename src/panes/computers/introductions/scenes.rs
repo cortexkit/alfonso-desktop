@@ -79,6 +79,7 @@ fn computer(id: &str, name: &str) -> Device {
         remote_pairing: Some(RemotePairing {
             confirm_classes: vec!["phone".into()],
             confirmed_devices: Vec::new(),
+            one_app: false,
         }),
         ..Device::default()
     }

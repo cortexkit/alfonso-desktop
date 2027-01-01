@@ -23,11 +23,11 @@ use std::borrow::Cow;
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use alfonso_chat::list::chats::{Chats, Room, Step};
 use alfonso_chat::list::follow::{
-    Ask, AskId, Event, Failure, Follow, Found, Limits, Millis, Need, Screen, Sees, Target, What,
+    Ask, AskId, Event, Failure, Follow, Found, Limits, Millis, Need, Of, Screen, Sees, Target, What,
 };
 use alfonso_chat::list::{
     shared::{Held, Kind, View},
@@ -47,12 +47,15 @@ use crate::instance::Run;
 use crate::shown::{Shown, ShownBy};
 use crate::state::now_ms;
 
+mod ahead;
 mod clock;
 mod kept;
 #[cfg(not(any(test, feature = "tooling")))]
 mod no_sample;
 #[cfg(any(test, feature = "tooling"))]
 mod sample;
+mod timing;
+pub(crate) use ahead::{AheadPane, AheadScreens};
 #[cfg(any(test, feature = "tooling"))]
 pub(crate) use alfonso_chat::list::sample::Sample;
 #[cfg(not(any(test, feature = "tooling")))]
@@ -124,6 +127,7 @@ pub(crate) struct Lists {
     tasks: HashMap<(Key, AskId), Task>,
     /// The reads that wait for their turn.
     waiting: Vec<Waiting>,
+    ahead: ahead::Ahead,
     /// What the tasks brought since the last poll.
     arrived: Vec<Arrived>,
     /// Places to go to in chats that aren't held yet.
@@ -163,6 +167,7 @@ struct Chat {
     opening: bool,
     /// When a screen last showed another part of it.
     touched: u64,
+    visit: u64,
     wake_at: Option<Millis>,
     finding: Option<FindId>,
     found: Option<(FindId, Found)>,
@@ -181,6 +186,9 @@ struct Chat {
     changed: bool,
     /// Rises with every change of its list.
     revision: u64,
+    short_simple: Option<(u64, bool)>,
+    water: Option<timing::Water>,
+    early: Vec<timing::Early>,
     /// It is gone, or no app may read it: no copy of it is written.
     barred: bool,
     /// It is no longer there, so it is held only while a screen shows it.
@@ -204,6 +212,7 @@ impl Chat {
             quick,
             opening: false,
             touched: 0,
+            visit: 0,
             wake_at: None,
             finding: None,
             found: None,
@@ -214,6 +223,9 @@ impl Chat {
             lost: false,
             changed: false,
             revision: 0,
+            short_simple: None,
+            water: None,
+            early: Vec::new(),
             barred: false,
             gone: false,
             fonso: None,
@@ -270,12 +282,15 @@ struct Task {
     /// It is a watch that has said something, so it stands. One that Chat Views is
     /// about to refuse says something first, too, and doesn't.
     opened: bool,
+    dropped: bool,
+    what: What,
     handle: AbortHandle,
 }
 
 struct Waiting {
     chat: Key,
     ask: Ask,
+    since: Instant,
 }
 
 enum Arrived {
@@ -287,6 +302,7 @@ enum Arrived {
         task: u64,
         event: Event,
         trouble: Option<Box<Trouble>>,
+        timing: Option<timing::Turnaround>,
     },
 }
 
@@ -309,6 +325,7 @@ impl Default for Lists {
             seen: None,
             tasks: HashMap::new(),
             waiting: Vec::new(),
+            ahead: ahead::Ahead::default(),
             arrived: Vec::new(),
             finds: HashMap::new(),
             again: Vec::new(),
@@ -430,6 +447,8 @@ impl Lists {
     fn end(&mut self, chat: &Key) {
         if let Some(record) = self.by.get_mut(chat) {
             record.told = false;
+            record.water = None;
+            record.early.clear();
         }
         self.waiting.retain(|waiting| waiting.chat != *chat);
         self.tasks.retain(|(of, _), task| {
@@ -448,6 +467,12 @@ impl Lists {
         self.waiting
             .retain(|waiting| waiting.chat != *chat || waiting.ask.id != id);
         let key = (chat.clone(), id);
+        if let Some(task) = self.tasks.get_mut(&key) {
+            task.dropped = true;
+        }
+        if let Some(record) = self.by.get_mut(chat) {
+            record.early.retain(|early| early.id != id);
+        }
         if self
             .tasks
             .get(&key)
@@ -497,7 +522,17 @@ impl Lists {
             let Some(route) = &chat.route else {
                 continue;
             };
-            let rank = (waiting.ask.need, Reverse(chat.touched));
+            let need = if self.ahead.owns(&waiting.chat, waiting.ask.id)
+                && !self
+                    .screens
+                    .iter()
+                    .any(|(_, key, sees)| key == &waiting.chat && sees.view == View::Simple)
+            {
+                Need::Later
+            } else {
+                waiting.ask.need
+            };
+            let rank = (need, Reverse(chat.touched));
             if best.as_ref().is_none_or(|(_, than)| rank < *than) && out(route.paired()) < READS {
                 best = Some((at, rank));
             }
@@ -939,15 +974,14 @@ impl Live {
         data: &mut Data,
         screens: &[(Screen, Key, Sees)],
         quick: &QuickRoutes,
+        ahead: Option<AheadScreens<'_>>,
     ) {
         let inputs = data.chat_list_inputs(self.here_conn().is_some());
         let lists = ShownBy::quiet(&mut data.chat_lists);
         let routes_stay = lists.seen == Some(inputs) && same_routes(&lists.quick, quick);
         let screens_changed = lists.screens != screens;
         let nothing_waits = lists.arrived.is_empty() && lists.again.is_empty();
-        if routes_stay && !screens_changed && nothing_waits && !lists.is_due() {
-            return;
-        }
+        let due = lists.is_due();
         if !routes_stay {
             lists.quick.clone_from(quick);
             self.reroute_chat_lists(data, screens, false);
@@ -959,11 +993,14 @@ impl Live {
         } else if screens_changed {
             self.reroute_chat_lists(data, screens, true);
         }
-        self.leave_refused_chats(data);
-        if ShownBy::peek(&data.chat_lists).screens != screens {
-            self.rescreen_chat_lists(data, screens);
+        if !routes_stay || screens_changed || !nothing_waits || due {
+            self.leave_refused_chats(data);
+            if ShownBy::peek(&data.chat_lists).screens != screens {
+                self.rescreen_chat_lists(data, screens);
+            }
+            self.tick_chat_lists(data);
         }
-        self.tick_chat_lists(data);
+        self.read_chat_ahead(data, ahead);
     }
 
     /// Goes to a place in `chat`. What became of it is said by
@@ -1083,26 +1120,46 @@ impl Live {
                     task,
                     event,
                     trouble,
+                    timing,
                 } => {
-                    let lists = ShownBy::quiet(&mut data.chat_lists);
                     let key = (chat, id);
+                    let was_ahead = ShownBy::peek(&data.chat_lists).ahead.owns(&key.0, id);
+                    let speculative_failure = was_ahead
+                        && match &event {
+                            Event::Answer(_, Ok(bytes)) => wire::answer(bytes).is_err(),
+                            Event::Answer(_, Err(_)) => true,
+                            _ => false,
+                        };
+                    let ahead = self.finish_ahead_read(data, &key, &event, speculative_failure);
+                    let lists = ShownBy::quiet(&mut data.chat_lists);
                     if lists.tasks.get(&key).is_none_or(|open| open.number != task) {
                         continue;
                     }
                     let is_notice = matches!(event, Event::Notice(..));
+                    let trace = lists.trace(&key, &event, timing, was_ahead);
                     if !is_notice {
                         lists.tasks.remove(&key);
                     }
                     let chat = &key.0;
-                    lists.heard(chat, trouble);
+                    let event = if ahead && speculative_failure {
+                        // A speculative failure says nothing about whether the visible chat can be read.
+                        Event::Answer(id, Err(Failure::Other("read ahead ended".into())))
+                    } else {
+                        lists.heard(chat, trouble);
+                        event
+                    };
                     let now = lists.clock.now();
                     let steps = lists.chats.handle(chat, event, now);
+                    let copied_early = lists.note_trace(chat, trace, &steps);
                     let follow = lists.chats.of(chat);
                     let fails = follow.is_some_and(|follow| follow.trouble().is_some());
                     if let Some(watch) = lists.tasks.get_mut(&key) {
                         watch.opened |= !fails;
                     }
                     self.do_chat_steps(data, steps);
+                    if was_ahead || copied_early {
+                        data.write_chat_copy(chat);
+                    }
                     let lists = ShownBy::quiet(&mut data.chat_lists);
                     if let Some(record) = lists.by.get_mut(chat) {
                         record.told |= is_notice;
@@ -1258,6 +1315,12 @@ impl Live {
         let lists = ShownBy::quiet(&mut data.chat_lists);
         let before = std::mem::replace(&mut lists.screens, screens.to_vec());
         let now = lists.clock.now();
+        if let Some(active) = &lists.ahead.active
+            && !screens.iter().any(|(_, key, _)| key == &active.chat)
+        {
+            // The real screen must leave last: it decides the order in which watches are kept.
+            self.leave_chat_ahead(data);
+        }
         for (screen, chat, _) in &before {
             if screens
                 .iter()
@@ -1283,6 +1346,9 @@ impl Live {
             let touched = lists.next();
             if let Some(record) = lists.by.get_mut(chat) {
                 record.touched = touched;
+                if !before.iter().any(|(_, key, _)| key == chat) {
+                    record.visit = touched;
+                }
             }
             if lists.chats.of(chat).is_some() {
                 let steps = lists.chats.show(*screen, chat, sees.clone(), || None, now);
@@ -1420,7 +1486,11 @@ impl Live {
                     What::Read { .. } => {
                         let chat = chat.clone();
                         let lists = ShownBy::quiet(&mut data.chat_lists);
-                        lists.waiting.push(Waiting { chat, ask });
+                        lists.waiting.push(Waiting {
+                            chat,
+                            ask,
+                            since: Instant::now(),
+                        });
                     }
                 }
             }
@@ -1452,7 +1522,7 @@ impl Live {
             let Some(at) = lists.next_read() else {
                 return;
             };
-            let Waiting { chat, ask } = lists.waiting.remove(at);
+            let Waiting { chat, ask, since } = lists.waiting.remove(at);
             let Some(route) = lists.by.get(&chat).and_then(|chat| chat.route.as_ref()) else {
                 continue;
             };
@@ -1466,8 +1536,13 @@ impl Live {
             let number = lists.next();
             let told = Told::new(&self.out, &chat, ask.id, number);
             let read = self.runtime.spawn(async move {
+                let sent = Instant::now();
                 let answer = conn.call(op, &params, options).await;
-                told.end(answer, Event::Answer);
+                told.end(
+                    answer,
+                    Event::Answer,
+                    Some(timing::Turnaround::new(since, sent)),
+                );
             });
             lists.tasks.insert(
                 (chat, ask.id),
@@ -1475,6 +1550,8 @@ impl Live {
                     number,
                     read_over: Some(over),
                     opened: false,
+                    dropped: false,
+                    what: ask.what,
                     handle: read.abort_handle(),
                 },
             );
@@ -1489,8 +1566,10 @@ impl Live {
         let conn = route.conn.clone();
         let (op, params) = request(chat, &ask.what);
         let number = lists.next();
+        let what = ask.what.clone();
         let told = Told::new(&self.out, chat, ask.id, number);
         let watch = self.runtime.spawn(async move {
+            let sent = Instant::now();
             let options = SubscribeOptions {
                 event_buffer: NOTICES,
                 ..Default::default()
@@ -1499,8 +1578,12 @@ impl Live {
             // a refusal is how the watch ends.
             let ended = match conn.watch(op, &params, options).await {
                 Ok(mut watch) => {
+                    let mut first = true;
                     while let Some(notice) = watch.next().await {
-                        if !told.tell(Event::Notice(told.id, notice), None) {
+                        if std::mem::take(&mut first) {
+                            timing::note_watch(&told.chat, &what, sent, &notice);
+                        }
+                        if !told.tell(Event::Notice(told.id, notice), None, None) {
                             return;
                         }
                     }
@@ -1508,7 +1591,7 @@ impl Live {
                 }
                 Err(error) => Err(error),
             };
-            told.end(ended, Event::Ended);
+            told.end(ended, Event::Ended, None);
         });
         lists.tasks.insert(
             (chat.clone(), ask.id),
@@ -1516,6 +1599,8 @@ impl Live {
                 number,
                 read_over: None,
                 opened: false,
+                dropped: false,
+                what: ask.what,
                 handle: watch.abort_handle(),
             },
         );
@@ -1530,6 +1615,7 @@ impl Live {
             chat.wake_at.into_iter().chain(still)
         });
         let next = next.min();
+        let next = next.into_iter().chain(lists.ahead.due).min();
         match (&lists.alarm, next) {
             (None, None) => return,
             (Some((at, Some(_))), Some(next)) if *at == next => return,
@@ -1629,13 +1715,19 @@ impl Told {
     }
 
     /// False once the window is gone.
-    fn tell(&self, event: Event, trouble: Option<Box<Trouble>>) -> bool {
+    fn tell(
+        &self,
+        event: Event,
+        trouble: Option<Box<Trouble>>,
+        timing: Option<timing::Turnaround>,
+    ) -> bool {
         let arrived = Arrived::Said {
             chat: self.chat.clone(),
             id: self.id,
             task: self.task,
             event,
             trouble,
+            timing,
         };
         self.out.change(move |data| data.chat_list_arrived(arrived))
     }
@@ -1644,6 +1736,7 @@ impl Told {
         &self,
         result: Result<T, CallError>,
         event: impl FnOnce(AskId, Result<T, Failure>) -> Event,
+        timing: Option<timing::Turnaround>,
     ) {
         let (result, trouble) = match result {
             Ok(answer) => (Ok(answer), None),
@@ -1656,7 +1749,7 @@ impl Told {
                 (Err(failure), Some(Box::new(trouble)))
             }
         };
-        self.tell(event(self.id, result), trouble);
+        self.tell(event(self.id, result), trouble, timing);
     }
 }
 

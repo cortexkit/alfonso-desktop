@@ -95,6 +95,10 @@ impl Window {
         self.open.is_some()
     }
 
+    pub(crate) fn searches(&self) -> bool {
+        self.draft().is_some()
+    }
+
     /// Closes the panel without giving the keyboard anywhere, as leaving
     /// the page does.
     pub(crate) fn close(&mut self) {

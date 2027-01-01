@@ -41,7 +41,7 @@ fn a_saved_grants_unverified_reader_is_named_on_the_workshop() {
     w.idle();
     assert_eq!(
         reads(&workshop, CHOICES),
-        [json!({"ability": CALENDAR, "agent_id": agent})],
+        [json!({"ability": CALENDAR, "agent_id": agent, "ask": false})],
         "read once"
     );
     assert!(!shows(&w.rt, CALENDAR, "reads"));

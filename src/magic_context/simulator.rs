@@ -62,8 +62,11 @@ const SETTING_KEY: &str = "mc-sim-setting";
 const LIMIT_ERROR: &str = "mc-sim-limit-error";
 const BAND: &str = "mc-sim-band";
 const BAND_HEAD: &str = "mc-sim-band-head";
+const LIMIT_HEADING: &str = "mc-sim-limit-heading";
+const LIMIT_CAPTION: &str = "mc-sim-limit-caption";
 const POOL: &str = "mc-sim-pool";
 const READING_KEY: &str = "mc-sim-reading";
+const READING_ROOM: f32 = 58.;
 
 /// Split the tab 2:3 until the controls reach their cap. A remaining
 /// grow factor below one would leave part of the free width unused.
@@ -195,7 +198,7 @@ fn side(s: &InWindow, picked: Option<&Picked>) -> El {
                 .pb(S24)
                 .child(caption(rules::SEEN_BY))
                 .child(who_button(s).mt(S6))
-                .child(caption(rules::LIMIT).mt(SIDE_GAP))
+                .child(limit_heading(s, caption(rules::LIMIT)).mt(SIDE_GAP))
                 .child(
                     row()
                         .w_full()
@@ -213,9 +216,61 @@ fn side(s: &InWindow, picked: Option<&Picked>) -> El {
                     let computer = picked_agent(s)
                         .filter(|_| there)
                         .map(|agent| super::home::computer(s, agent));
-                    band(s, seen, computer.as_deref())
+                    busy(
+                        s,
+                        band(s, seen, computer.as_deref()),
+                        "Simulation summary, busy",
+                    )
                 })),
         )
+}
+
+fn busy(s: &InWindow, content: El, label: &'static str) -> El {
+    let Some(wait) = &s.magic().view.simulator.rank_wait else {
+        return content;
+    };
+    content
+        .role("group")
+        .label(label)
+        .opacity(if wait.faded { 0.55 } else { 1. })
+}
+
+fn limit_heading(s: &InWindow, caption: El) -> El {
+    let heading = row()
+        .key(LIMIT_HEADING)
+        .w_full()
+        .child(caption.key(LIMIT_CAPTION));
+    let named = s
+        .magic()
+        .view
+        .simulator
+        .rank_wait
+        .as_ref()
+        .is_some_and(|wait| wait.named);
+    if !named {
+        return heading;
+    }
+    let span = |key| rune::memo::layout_with(key, |rect| rect);
+    let Some(([left, _, width, height], [caption_x, _, caption_width, _])) =
+        span(LIMIT_HEADING).zip(span(LIMIT_CAPTION))
+    else {
+        return heading;
+    };
+    // The limit field can wrap on a narrow side. The cue only uses measured
+    // room in the caption's line and never takes space from the field or band.
+    if left + width - caption_x - caption_width < READING_ROOM {
+        return heading;
+    }
+    heading.child(
+        row()
+            .absolute(width - READING_ROOM, 0.)
+            .w(READING_ROOM)
+            .h(height)
+            .justify_end()
+            .center_y()
+            .a11y_hidden()
+            .child(words("Reading…", META, s.palette.ink_3).nowrap()),
+    )
 }
 
 /// The project's saved limit beside the field, numbered as the band numbers
@@ -552,42 +607,44 @@ fn list(s: &InWindow, picked: Option<&Picked>) -> El {
     let unfolded = |section: Section| view.simulator.unfolded.contains(&section);
     let lines: Rc<Vec<Line>> = Rc::new(rules::lines(seen, unfolded));
     let keys = lines.clone();
-    pane.scroll(ScrollSpec::default()).child(
-        col()
-            .w_full()
-            .min_w(0.)
-            .px(S24)
-            .pt(LIST_TOP)
-            .pb(S24)
-            .growth(GrowthSpec::default())
-            .virtual_rows(
-                lines.len(),
-                ROW_ESTIMATE,
-                move |_: &App, at| format!("slot-{}", keys[at].key()).into(),
-                move |s: &App, at| {
-                    // Rune builds the rows in sight later, handing each the app.
-                    let s = &InWindow::new(s, window);
-                    list_line(s, lines[at])
-                },
-            )
-            .virtual_rows_version((
-                Shown::version(&s.data.magic_context),
-                Shown::version(&s.window().magic),
-                s.model.now,
-            ))
-            // Rows just past the end are built too, so a section's end
-            // stands where it will when the person scrolls to it.
-            .virtual_overscan(0.3, 0.2)
-            .on_visible_rows(move |s: &mut App, range| {
-                if let Some(state) = s.windows.live_mut(window)
-                    && state.magic.simulator.sight != range
-                {
-                    Shown::quiet(&mut state.magic).simulator.sight = range;
-                    s.wake_for_poll();
-                }
-                false
-            }),
-    )
+    busy(s, pane, "Ranked memories, busy")
+        .scroll(ScrollSpec::default())
+        .child(
+            col()
+                .w_full()
+                .min_w(0.)
+                .px(S24)
+                .pt(LIST_TOP)
+                .pb(S24)
+                .growth(GrowthSpec::default())
+                .virtual_rows(
+                    lines.len(),
+                    ROW_ESTIMATE,
+                    move |_: &App, at| format!("slot-{}", keys[at].key()).into(),
+                    move |s: &App, at| {
+                        // Rune builds the rows in sight later, handing each the app.
+                        let s = &InWindow::new(s, window);
+                        list_line(s, lines[at])
+                    },
+                )
+                .virtual_rows_version((
+                    Shown::version(&s.data.magic_context),
+                    Shown::version(&s.window().magic),
+                    s.model.now,
+                ))
+                // Rows just past the end are built too, so a section's end
+                // stands where it will when the person scrolls to it.
+                .virtual_overscan(0.3, 0.2)
+                .on_visible_rows(move |s: &mut App, range| {
+                    if let Some(state) = s.windows.live_mut(window)
+                        && state.magic.simulator.sight != range
+                    {
+                        Shown::quiet(&mut state.magic).simulator.sight = range;
+                        s.wake_for_poll();
+                    }
+                    false
+                }),
+        )
 }
 
 fn list_line(s: &InWindow, line: Line) -> El {
@@ -754,6 +811,9 @@ fn to_settings(s: &App) -> El {
                     .truncate(),
             ),
         |s, tx| {
+            if source::retaining(s, s.windows.id_of(tx.window_key())) {
+                return;
+            }
             crate::panes::settings::open_at(
                 s,
                 Page::Module(MAGIC_CONTEXT.into()),
@@ -825,12 +885,13 @@ fn fold(s: &InWindow, line: Line, section: Section, words_text: String) -> El {
 }
 
 fn unfold(s: &mut App, section: Section, tx: &mut Tx) {
-    if s.windows
-        .get(tx.window_key())
-        .magic
-        .simulator
-        .unfolded
-        .contains(&section)
+    if source::retaining(s, s.windows.id_of(tx.window_key()))
+        || s.windows
+            .get(tx.window_key())
+            .magic
+            .simulator
+            .unfolded
+            .contains(&section)
     {
         return;
     }

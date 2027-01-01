@@ -595,6 +595,7 @@ fn line(operation: &Operation) -> Option<Line> {
         "sync.resolve" => Says("Choose which version of a key to keep"),
         "recovery.key_create_prepare" => Says("Create a recovery key"),
         "recovery.key_create_confirm" => Says("Start using the new recovery key"),
+        "recovery.lock_confirm" => Says(crate::panes::backup::recovery::lock_gate_words(choice)),
         "recovery.key_change_discard" => Says("Discard the new recovery key"),
         "recovery.passkey_prepare" => Says("Make a passkey file for the recovery key"),
         "recovery.password_file_create" => Says("Make a password file for the recovery key"),
@@ -704,6 +705,11 @@ fn line(operation: &Operation) -> Option<Line> {
         }
         "callosum.pairing_qr_open" => Says("Add a phone"),
         "callosum.pairing_qr_confirm" => Says("Pair the phone that shows this code"),
+        "callosum.computer_add_open" => Says("Continue with this code"),
+        "callosum.computer_add_confirm" if choice == "review" => Says("Add it anyway"),
+        "callosum.computer_add_confirm" => Says("Add the computer shown"),
+        "callosum.computer_add_decline" => Says("Don’t add this computer"),
+        "callosum.computer_add_take_back" => Says("Remove this computer"),
         "account.add_computer" if choice == "resume" => {
             Says("Show the code to approve this computer")
         }
@@ -746,6 +752,24 @@ fn line(operation: &Operation) -> Option<Line> {
         "app.open" => Says("Open Alfonso again"),
         "app.trust" => Says("Trust this build of Alfonso"),
         "setup.start" => Says("Set up CortexKit"),
+        "setup.add_computer.continue" | "add_computer.continue" => {
+            Says("Connect this computer to your other computers")
+        }
+        "setup.add_computer.sign_in" | "add_computer.sign_in" => Says("Sign in on this computer"),
+        "setup.add_computer.undo" | "add_computer.undo" => {
+            Says("Take this computer out of the account")
+        }
+        "setup.add_computer.retry" | "add_computer.retry" => Says("Try adding this computer again"),
+        "setup.add_computer.open_browser" | "add_computer.open_browser" => {
+            Says("Open the sign-in in your browser")
+        }
+        "setup.add_computer.reopen" | "add_computer.reopen" => Says("Add this computer"),
+        "setup.add_computer.hub_review" | "add_computer.hub_review" => {
+            Says("Look at what changes when this computer joins")
+        }
+        "setup.add_computer.hub_answer" => {
+            Says("Answer the question about joining your other computers’ message hub")
+        }
         "setup.answer" | "setup.words" => Says("Answer a question of the setup"),
         "setup.stop" => Says("Stop the setup"),
         "setup.open_app" => Says("Open Alfonso"),

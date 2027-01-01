@@ -318,8 +318,10 @@ fn the_served_cedar_header_and_sending_computer_come_from_the_card_and_route() {
         assert!(w.shows(&text_of(name)));
         assert!(w.allow_answerable());
         assert!(w.answered().is_empty());
+        // The question names the app. Only where the app is on another
+        // computer does a line of its own say so.
         assert_eq!(w.shows("Apple Mail on Studio"), there.is_some());
-        assert_eq!(w.shows("Apple Mail"), there.is_none());
+        assert!(!w.shows("Apple Mail"));
     }
 }
 

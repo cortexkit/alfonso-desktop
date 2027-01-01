@@ -27,7 +27,7 @@ use crate::shown::{Shown, ShownBy};
 
 mod magic_view;
 mod pane_views;
-pub(crate) use magic_view::MagicView;
+pub(crate) use magic_view::{MagicView, RankingWait};
 pub(crate) use pane_views::PaneViews;
 pub(crate) mod boxes;
 
@@ -624,6 +624,13 @@ pub struct WindowState {
     /// shows them. They wipe themselves when they go, which they do as soon
     /// as the dialog moves past them or closes.
     pub(crate) recovery_words: Option<alfonso_core::wire::recovery::Words>,
+    /// Why the last yes on this window's Recovery card couldn't go ahead.
+    pub(crate) vault_lock_notice: Shown<
+        Option<(
+            alfonso_core::panes::backup::recovery::LockQuestion,
+            alfonso_core::panes::backup::recovery::LockNotice,
+        )>,
+    >,
     /// The least size this window's own poll last asked the system to keep
     /// the window at, and the size it worked that out from before the
     /// screen's room capped it. Read and written only by that poll.
@@ -770,6 +777,7 @@ impl WindowState {
             notice_clicks: Vec::new(),
             sign_ins_due: false,
             recovery_words: None,
+            vault_lock_notice: Shown::default(),
             least_size: None,
             native_dark: None,
             analytics_switches: 0,
@@ -802,6 +810,7 @@ impl WindowState {
     /// once it shows another.
     pub(crate) fn leave_view(&mut self) {
         self.departures += 1;
+        self.clear_vault_lock_notice();
         self.work_search.leave();
         self.areas.leave_view();
         if self.chat_detail_open.is_some() {
@@ -839,6 +848,15 @@ impl WindowState {
         if self.rail_panel.is_open() {
             self.rail_panel.close();
         }
+    }
+
+    pub(crate) fn clear_vault_lock_notice(&mut self) -> bool {
+        let mut cleared = false;
+        Shown::apply(&mut self.vault_lock_notice, |notice| {
+            cleared = notice.take().is_some();
+            cleared
+        });
+        cleared
     }
 }
 
@@ -913,6 +931,7 @@ impl WindowState {
             writing,
             history_observed,
             magic,
+            vault_lock_notice,
             quick_sessions,
             quick_visit,
             quick_title_edit,

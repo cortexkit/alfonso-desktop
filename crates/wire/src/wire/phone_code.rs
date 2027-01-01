@@ -15,7 +15,7 @@
 //! link. The contract is Connected Devices'
 //! [push-wire.md](https://github.com/cortexkit/callosum), "Local QR pairing";
 //! its samples are `fixtures/pairing-qr-ops-v2`, `fixtures/pairing-qr-watch-v3`
-//! and `fixtures/pairing-qr-open-refusals-v1-pretag`.
+//! and `fixtures/pairing-qr-open-refusals-v1`.
 //!
 //! The code's text holds a secret that lets a phone in, and the four words
 //! prove which phone it is. Both travel as [`Secret`]s here, and nothing in

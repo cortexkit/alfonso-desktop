@@ -419,6 +419,74 @@ fn a_hint_of_the_held_or_a_newer_revision_reads_again() {
     }
 }
 
+#[test]
+fn always_on_tools_join_a_later_read_without_a_control_or_moving_the_persona_rows() {
+    use crate::screen_tests::rect_of;
+
+    let (mut rt, id, calls) = crate::dialog::details::tests::window();
+    let seen = calls.clone();
+    rt.update(|s, _| {
+        s.data.agent_dialogs.calls = Some(Box::new(move |op, params| {
+            if op != Op::CoreAgentConfiguration {
+                return default_reply(&seen, op, params);
+            }
+            let mut reply = scenes::tools_read();
+            if !sent(&seen, op).is_empty() {
+                reply["result"]["alwaysOn"] = scenes::always_on_groups();
+            }
+            seen.borrow_mut().push((op, params));
+            Ok(reply.to_string().into_bytes())
+        }));
+    });
+    show(&mut rt, &id);
+    open_page(&mut rt);
+    let board = Item::capability("prefrontal:board/v1");
+    let board_row = control_key(&board, "row");
+    let existing = control_key(&Item::capability("code.read/v1"), "row");
+    let headings = [
+        "persona-config-section-tools",
+        "persona-config-section-other-tools",
+    ];
+    let before = headings.map(|key| rect_of(&rt, key).unwrap());
+    let existing_before = rect_of(&rt, &existing).unwrap();
+    assert!(rect_of(&rt, &board_row).is_none());
+
+    let hint = Hint {
+        agent: id,
+        kind: HintKind::Changed,
+        revision: Some(0),
+    };
+    rt.update(|s, _| source::hinted(&mut s.data, &hint));
+    wait_for(&mut rt, "the group and its warning", |rt| {
+        text(rt, "Always on")
+            && text(
+                rt,
+                "room_wait is missing in this chat for now. If it doesn’t come back by itself, update CortexKit.",
+            )
+    });
+    assert_eq!(rect_of(&rt, &existing), Some(existing_before));
+    assert_eq!(rect_of(&rt, headings[0]), Some(before[0]));
+    let added = rect_of(&rt, "persona-config-section-always-on").unwrap();
+    let after = rect_of(&rt, headings[1]).unwrap();
+    assert_eq!(after[0], before[1][0]);
+    assert!(before[0][1] < added[1] && added[1] < after[1]);
+    let group = element(&rt, |e| e.key.as_deref() == Some(&board_row)).unwrap();
+    assert_eq!(group.label.as_deref(), Some("Board, always on"));
+    assert!(!group.focusable);
+    for kind in ["check", "open", "delivery"] {
+        assert!(rect_of(&rt, &control_key(&board, kind)).is_none());
+    }
+    crate::gate::take_attempted();
+    press_row(&mut rt, &board_row);
+    assert!(
+        !draft_for_test(&rt.state, crate::state::FIRST)
+            .unwrap()
+            .dirty()
+    );
+    assert!(crate::gate::take_attempted().is_empty());
+    assert!(sent(&calls, Op::CoreAgentConfigure).is_empty());
+}
+
 /// Opening a capability lists its single tools; unchecking one is a change.
 #[test]
 fn an_opened_capability_unchecks_a_single_tool() {

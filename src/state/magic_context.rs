@@ -300,6 +300,8 @@ pub(crate) struct ProjectTabs {
     pub task: Option<String>,
     pub run: Option<u64>,
     pub run_reasons: BTreeSet<usize>,
+    /// The previous detail still drawn under its own row while another run loads.
+    pub run_in_view: Option<(RunDetail, BTreeSet<usize>)>,
     pub older: dreamer::OlderRuns,
     /// The rows in sight of the list of runs.
     pub sight: Range<usize>,
@@ -318,6 +320,7 @@ impl ProjectTabs {
         self.task = Some(id.to_owned());
         self.run = None;
         self.run_reasons.clear();
+        self.run_in_view = None;
         self.older = dreamer::OlderRuns::Unread;
         self.sight = 0..0;
         true
@@ -683,6 +686,16 @@ impl<'a> Seen<'a> {
             .run_details
             .get(self.project()?)?
             .get(&self.view.tabs.run?)
+    }
+
+    /// The drawn detail, its disclosures, and whether it is still the chosen run.
+    pub fn drawn_run(&self) -> Option<(&'a RunDetail, &'a BTreeSet<usize>, bool)> {
+        if let Some(detail) = self.run_detail() {
+            return Some((detail, &self.view.tabs.run_reasons, true));
+        }
+        self.view.tabs.run.as_ref()?;
+        let (detail, reasons) = self.view.tabs.run_in_view.as_ref()?;
+        Some((detail, reasons, false))
     }
 
     pub fn page(&self, category: Option<&str>) -> Option<&'a PageRows> {

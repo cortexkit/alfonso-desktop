@@ -607,12 +607,6 @@ fn command_shortcut(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return false;
     }
     match ev.key {
-        Key::Command('k') => {
-            if !tx.key_repeat() {
-                tx.instant();
-                panes::commands::open(s, tx.window_key());
-            }
-        }
         Key::Command(',') => panes::commands::press_settings(s, tx),
         _ => return false,
     }
@@ -830,6 +824,22 @@ use panes::document::scenes as documents;
 use dialog::call::scenes::shells as shells_scene;
 /// Named starting states for pictures: `--scene collapsed --snap rail.png`.
 use panes::computers::desktop::scenes::{Step as DesktopStep, show as desktop_scene};
+
+macro_rules! calm_card_scene {
+    ($scene:literal, $card:literal) => {
+        ($scene, |s| {
+            panes::ask_dialog::calm_card_scenes::draw(
+                s,
+                $card,
+                include_str!(concat!(
+                    "../fixtures/cerebellum-calm-cards-v1-pretag/served/",
+                    $card,
+                    ".json"
+                )),
+            )
+        })
+    };
+}
 
 const SCENES: &[Scene] = &[
     ("chat-start-failed", start_scenes::failed),
@@ -2100,6 +2110,14 @@ const SCENES: &[Scene] = &[
         dialog::doctor::scenes::show(s, "doctor-fix-fixed")
     }),
     #[cfg(any(feature = "tooling", test))]
+    ("doctor-fix-progress", |s| {
+        dialog::doctor::scenes::show(s, "doctor-fix-progress")
+    }),
+    #[cfg(any(feature = "tooling", test))]
+    ("doctor-fix-part-result", |s| {
+        dialog::doctor::scenes::show(s, "doctor-fix-part-result")
+    }),
+    #[cfg(any(feature = "tooling", test))]
     ("doctor-fix-changed", |s| {
         dialog::doctor::scenes::show(s, "doctor-fix-changed")
     }),
@@ -2589,6 +2607,10 @@ const SCENES: &[Scene] = &[
     ("projects-missing-folder", |s| {
         panes::projects::scene(s, "missing-folder")
     }),
+    ("projects-missing-folder-checking", |s| {
+        panes::projects::scene(s, "missing-folder");
+        s.data.projects.list_pending = Some(source::projects::ListRead::Check);
+    }),
     ("projects-replaced-folder", |s| {
         panes::projects::scene(s, "replaced-folder")
     }),
@@ -2979,6 +3001,12 @@ const SCENES: &[Scene] = &[
         crate::panes::ask_dialog::picture_vault(s, crate::state::SCENE, None, true);
     }),
     ("approval-long", |s| approval_scene(s, ApprovalScene::Long)),
+    calm_card_scene!("approval-calm-one-site", "website-edit"),
+    calm_card_scene!("approval-calm-four-sites", "websites-mixed"),
+    calm_card_scene!("approval-calm-ten-sites", "websites-too-long-mixed"),
+    calm_card_scene!("approval-calm-twenty-one-sites", "websites-too-many"),
+    calm_card_scene!("approval-calm-app", "app-with-a-long-name"),
+    calm_card_scene!("approval-calm-sign-in", "login-capture-with-other-pages"),
     ("approval-flow", |s| approval_scene(s, ApprovalScene::Flow)),
     ("approval-flow-details", |s| {
         approval_scene(s, ApprovalScene::Flow);
@@ -3293,6 +3321,9 @@ const SCENES: &[Scene] = &[
     ("pane-analytics", |s| pane_alone(s, Component::Analytics)),
     ("pane-computers", |s| pane_alone(s, Component::Computers)),
     ("pane-computers-live", live_computers_scene),
+    panes::computers::desktop::scenes::CONTINUE_IN_SETUP,
+    panes::computers::desktop::scenes::CONTINUE_IN_SETUP_DARK,
+    panes::computers::desktop::scenes::CONTINUE_IN_APP_SETUP,
     ("desktop-not-joined", |s| {
         desktop_scene(s, DesktopStep::NotJoined)
     }),

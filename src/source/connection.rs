@@ -2,8 +2,8 @@
 //! expire without sending anything to the window or starting a call.
 //!
 //! Each new connection is first asked whether Subconscious recognises this
-//! copy of Alfonso ([`Opened::check`]). If the check is still pending when
-//! the startup wait ends, the workspace opens without assuming recognition.
+//! copy of Alfonso ([`Opened::check`]). If the check is still pending when the
+//! startup wait ends, modules can be read without assuming recognition.
 //!
 //! The connection a try made is kept for as long as the app runs, and the
 //! client makes it anew by itself after a drop. The service may have restarted
@@ -123,6 +123,15 @@ const LOOK_LATER: Duration = Duration::from_millis(if cfg!(any(test, feature = "
     3_000
 });
 
+/// Give the first module reads time to answer before showing a page, then
+/// check just as often so the page goes promptly after the person's answer.
+const CHECKING_PAUSE: Duration =
+    Duration::from_millis(if cfg!(any(test, feature = "test-support")) {
+        100
+    } else {
+        2_000
+    });
+
 /// The app's one connection, once a try has made it. Reads and writes borrow
 /// it from here, so none leaves once Subconscious no longer recognises this
 /// copy: every module would refuse it.
@@ -130,8 +139,7 @@ const LOOK_LATER: Duration = Duration::from_millis(if cfg!(any(test, feature = "
 pub(crate) struct Slot {
     made: OnceLock<Arc<SubcConsumer>>,
     refused: AtomicBool,
-    /// The connection dropped, and whether this copy is still recognised over
-    /// the one that follows isn't known yet.
+    /// Messages wait until the check or the modules say this copy can send.
     asking: AtomicBool,
     /// The connection a macOS development build can ask for trust over, which
     /// is never this app's connection.
@@ -413,7 +421,22 @@ pub(super) struct Again {
     known: bool,
     turned_away: bool,
     showing: bool,
-    access: changes::Receiver<Option<(u64, copy_refused::ModuleAccess)>>,
+    pending: Option<PendingCheck>,
+    access: changes::Receiver<(u64, Access)>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PendingCheck {
+    Grace,
+    Showing,
+}
+
+/// A normal reply rules out the waiting page, but doesn't undo a refusal if
+/// recognition later confirms that this copy was turned away.
+#[derive(Clone, Copy, Default)]
+struct Access {
+    answered: bool,
+    refused: bool,
 }
 
 impl Again {
@@ -428,21 +451,28 @@ impl Again {
         {
             return None;
         }
-        let (send, access) = changes::channel(None);
+        let (send, access) = changes::channel((0, Access::default()));
         copy_refused::watch_access(consumer, move |epoch, access| {
-            send.send_if_modified(|held| {
-                // A refusal counts even if another module answered normally.
-                if held.is_some_and(|(was, before)| {
-                    was > epoch
-                        || was == epoch
-                            && (before == access || before == copy_refused::ModuleAccess::Refused)
-                }) {
+            send.send_if_modified(|(was, held)| {
+                if *was > epoch {
                     return false;
                 }
-                *held = Some((epoch, access));
-                true
+                if *was < epoch {
+                    *was = epoch;
+                    *held = Access::default();
+                }
+                let seen = match access {
+                    copy_refused::ModuleAccess::Answered => &mut held.answered,
+                    copy_refused::ModuleAccess::Refused => &mut held.refused,
+                };
+                !std::mem::replace(seen, true)
             });
         });
+        let pending = (!first.finished).then_some(PendingCheck::Grace);
+        if pending.is_some() {
+            // Hold waiting messages before the slot is given to readers.
+            slot.asking.store(true, Ordering::Release);
+        }
         Some(Self {
             platform,
             slot: slot.clone(),
@@ -450,6 +480,7 @@ impl Again {
             known: first.recognised,
             turned_away: first.turned_away,
             showing: false,
+            pending,
             access,
         })
     }
@@ -477,10 +508,15 @@ impl Again {
         self.unfinished = answer
             .as_ref()
             .is_some_and(|a| !a.checked.finished || self.known && a.checked.turned_away);
+        if self.pending.is_some() && (self.unfinished || self.turned_away) {
+            // Keep the page in place across a drop until the new check or a
+            // module on the replacement connection can settle it.
+            return true;
+        }
         if !self.known && self.turned_away {
             // The look that follows can stand alongside module reads. Don't
             // release queued sends while a refusal page still stands.
-            if self.showing || self.access_on(epoch) == Some(copy_refused::ModuleAccess::Refused) {
+            if self.showing || self.access_on(epoch).refused {
                 return true;
             }
         } else if self.waiting_for_access(answer.as_ref()) {
@@ -490,11 +526,22 @@ impl Again {
         self.report(out, answer.as_ref(), true)
     }
 
-    fn access_on(&mut self, epoch: u64) -> Option<copy_refused::ModuleAccess> {
-        self.access
-            .borrow_and_update()
-            .filter(|(link, _)| *link == epoch)
-            .map(|(_, access)| access)
+    fn access_on(&mut self, epoch: u64) -> Access {
+        let (link, access) = *self.access.borrow_and_update();
+        if link == epoch {
+            access
+        } else {
+            Access::default()
+        }
+    }
+
+    fn pending_after_grace(&mut self, out: &Out, epoch: u64) {
+        // A module may have answered as the grace period ended.
+        self.release_pending_on_access(out, epoch);
+        if self.pending == Some(PendingCheck::Grace) {
+            self.pending = Some(PendingCheck::Showing);
+            out.change(|data| *data.copy_still_checking = true);
+        }
     }
 
     /// A replacement link should not expose an empty workspace while it
@@ -509,12 +556,16 @@ impl Again {
             return;
         }
         self.showing = true;
+        let was_pending = self.pending.take() == Some(PendingCheck::Showing);
         let refusal = if self.known {
             copy_refused::Refusal::after_restart()
         } else {
             copy_refused::Refusal::unrecognised()
         };
         out.change(move |data| {
+            if was_pending {
+                *data.copy_still_checking = false;
+            }
             Shown::apply(&mut data.copy_refused, |held| {
                 let changed = *held != Some(refusal.clone());
                 *held = Some(refusal);
@@ -528,21 +579,27 @@ impl Again {
     /// asks again only if they refuse it or a refusal page is already showing.
     pub(super) async fn finish(&mut self, consumer: &SubcConsumer, out: &Out, epoch: u64) -> bool {
         let same = |cut_off: bool| !cut_off && consumer.current_epoch() == epoch;
-        let mut pause = LOOK_LATER;
-        let mut next = tokio::time::Instant::now() + pause;
+        let start = tokio::time::Instant::now();
+        let grace = start + CHECKING_PAUSE;
+        let mut pause = match self.pending {
+            // Ask during the grace period so recognition can avert the page.
+            Some(PendingCheck::Grace) => CHECKING_PAUSE / 2,
+            Some(PendingCheck::Showing) => CHECKING_PAUSE,
+            None => LOOK_LATER,
+        };
+        let mut next = start + pause;
         while self.unfinished || (!self.known && self.turned_away) {
             if !same(false) {
                 return false;
             }
             let checks_access = !self.known && self.turned_away;
             if checks_access {
-                match self.access_on(epoch) {
-                    Some(copy_refused::ModuleAccess::Refused) => self.show_refusal(out),
-                    Some(copy_refused::ModuleAccess::Answered) if self.showing => {
-                        self.report(out, None, true);
-                        self.unfinished = false;
-                    }
-                    _ => {}
+                let access = self.access_on(epoch);
+                if access.refused {
+                    self.show_refusal(out);
+                } else if self.pending.is_some() || (self.showing && access.answered) {
+                    self.report(out, None, true);
+                    self.unfinished = false;
                 }
                 if !self.showing {
                     if self.access.changed().await.is_err() {
@@ -551,15 +608,37 @@ impl Again {
                     next = tokio::time::Instant::now() + pause;
                     continue;
                 }
+            } else {
+                self.release_pending_on_access(out, epoch);
             }
             tokio::select! {
+                biased;
                 _ = tokio::time::sleep_until(next) => {}
-                change = self.access.changed(), if checks_access => {
+                _ = tokio::time::sleep_until(grace), if self.pending == Some(PendingCheck::Grace) => {
+                    self.pending_after_grace(out, epoch);
+                    continue;
+                }
+                change = self.access.changed(), if checks_access || self.pending.is_some() => {
                     if change.is_err() { return true; }
                     continue;
                 }
             }
-            match ask_once(consumer, self.platform, &same).await {
+            let ask = ask_once(consumer, self.platform, &same);
+            tokio::pin!(ask);
+            let reply = loop {
+                tokio::select! {
+                    biased;
+                    reply = &mut ask => break reply,
+                    _ = tokio::time::sleep_until(grace), if self.pending == Some(PendingCheck::Grace) => {
+                        self.pending_after_grace(out, epoch);
+                    }
+                    change = self.access.changed(), if self.pending.is_some() => {
+                        if change.is_err() { return true; }
+                        self.release_pending_on_access(out, epoch);
+                    }
+                }
+            };
+            match reply {
                 // The service may only have been starting at the first answer.
                 Ok(answer) if answer.checked.turned_away => {
                     self.turned_away = true;
@@ -578,10 +657,20 @@ impl Again {
                 }
                 _ => {}
             }
-            pause = (pause * 2).min(Duration::from_secs(60));
+            pause = if self.pending.is_some() {
+                CHECKING_PAUSE
+            } else {
+                (pause * 2).min(Duration::from_secs(60))
+            };
             next = tokio::time::Instant::now() + pause;
         }
         true
+    }
+
+    fn release_pending_on_access(&mut self, out: &Out, epoch: u64) {
+        if self.pending.is_some() && self.access_on(epoch).answered {
+            self.report(out, None, true);
+        }
     }
 
     fn report(&mut self, out: &Out, answer: Option<&Asked>, resumed: bool) -> bool {
@@ -594,6 +683,7 @@ impl Again {
         }
         let refused = answer.is_some_and(|a| a.verdict == Verdict::Recovery(Recovery::Installed));
         let recognised = answer.is_some_and(|a| a.checked.recognised);
+        let was_pending = self.pending.take() == Some(PendingCheck::Showing);
         self.known |= recognised;
         if refused {
             alfonso_core::log_line!(
@@ -608,6 +698,9 @@ impl Again {
             false
         };
         out.change(move |data| {
+            if was_pending {
+                *data.copy_still_checking = false;
+            }
             if refused || recognised || cleared {
                 Shown::apply(&mut data.copy_refused, |held| held.take().is_some());
             }
@@ -726,6 +819,7 @@ pub(super) fn changed(data: &mut Data, state: ConnectionState, asks: bool) {
         history.connection_changed(restored)
     });
     if restored {
+        data.read_local_details_over();
         reads_go_again(data);
         data.reset_chat_refusals();
         if !asks {

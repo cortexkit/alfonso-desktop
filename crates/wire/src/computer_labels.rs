@@ -361,6 +361,12 @@ impl<'a> Machines<'a> {
         self.or_sent(machine, sent).map(Called::into_label)
     }
 
+    /// The label by the id that Connected Devices itself has for the computer.
+    /// One it doesn't know stays another computer, whatever it's called.
+    pub fn label_by_key(&self, id: &str, sent: Option<&str>) -> Option<String> {
+        self.names.or_sent(id, sent).map(Called::into_label)
+    }
+
     /// [`Names::unnamed`], by machine id.
     pub fn unnamed<'b>(&'b self, machine: &'b str, others: impl Iterator<Item = &'b str>) -> String
     where

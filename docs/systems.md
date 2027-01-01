@@ -18,6 +18,10 @@ Closing a window asks first when that would lose something (`src/dialog/before_c
 
 ## Alfonso Setup
 
+When Setup reports that it can add this computer by a code, the window runs the installed `ck account login --pair --json --new` while installation continues. A newer code replaces the old one; the code goes away when it is used, expires, or the window ends the run. Live codes stay out of Setup’s stream, saved files, and windows a script drives. If Setup sends no offer or says to sign in the older way, the original progress and ending stay as they are.
+
+The account and approving device are shown beside **Continue** before this computer connects to its peers. That press runs the account acceptance; the hub step waits for Setup’s `end`. If the hub step asks what to do with local work, the window can open the same review as Computers, for a computer named in that reply. Skipping that review leaves the computer added. The existing sign-in alternative on the code page opens only the account program’s one-use loopback address, and waits for the code process to exit before starting sign-in.
+
 **Alfonso Setup** installs CortexKit and Alfonso together. Each release builds a first-install download and a separate app update for each system. Setup uses a copy of the app executable. On macOS, `script/release/mac-setup-program.py` gives the copy a different build UUID before signing, so local network prompts name the app that asked. It also sets a marker that makes the copy exit if it runs outside the Setup bundle. On Windows and Linux only the executable's name changes. `is_setup_program` in `crates/wire/src/instance.rs` tells which one is running from how it is packed:
 
 | System | The setup program | Its `ck` |

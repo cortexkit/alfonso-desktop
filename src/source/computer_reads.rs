@@ -37,10 +37,13 @@ impl Demand {
             .ids()
             .into_iter()
             .any(|window| Self::visible(s, window) == Self::All)
-            || (s.model.source == Source::Live && s.data.approvals.holds_elsewhere())
+            || (s.model.source == Source::Live
+                && (s.data.approvals.holds_elsewhere()
+                    || super::computer_add::news::wants_account(s)))
         {
             Self::All
-        } else if super::permission_reads::wants_computer_names(s)
+        } else if super::desktop_account::companion::wants_devices(s)
+            || super::permission_reads::wants_computer_names(s)
             || crate::panes::settings::computer_permissions::wants_local_network(s)
             || s.panes.computers.account.needs_name()
             // A move waits for a computer that isn't connected, and its page
@@ -67,11 +70,9 @@ impl Demand {
 
     pub(crate) fn visible(s: &App, which: impl Which) -> Self {
         if s.model.source == Source::Live
-            && (s
-                .shown_panes(which)
-                .iter()
-                .any(|(_, component)| *component == Component::Computers)
-                || crate::panes::sign_ins::wants_home_name(s, which))
+            && (s.shown_panes(which).iter().any(|(_, component)| {
+                matches!(component, Component::Computers | Component::Backup)
+            }) || crate::panes::sign_ins::wants_home_name(s, which))
         {
             Self::All
         } else {
@@ -211,8 +212,13 @@ impl Live {
                 .spawn(computers::watch_devices(consumer.clone(), wanted, events));
             let out = self.out.clone();
             self.runtime.spawn(async move {
-                while let Some(event) = incoming.recv().await {
-                    if !out.change(move |data| data.apply_computer_devices(event)) {
+                while let Some((event, change)) = incoming.recv().await {
+                    if !out.change(move |data| {
+                        if change {
+                            data.companion_watch_change += 1;
+                        }
+                        data.apply_computer_devices(event);
+                    }) {
                         break;
                     }
                 }

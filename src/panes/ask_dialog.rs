@@ -74,6 +74,8 @@ pub(crate) use approval_view::permission_scenes;
 pub(crate) use send::option_as_drawn;
 #[cfg(test)]
 tests_in! { ask_dialog: mod chat_tests; }
+mod calm_card_samples;
+pub(crate) mod calm_card_scenes;
 mod closed_draft;
 pub(crate) mod closed_draft_scenes;
 #[cfg(test)]
@@ -992,6 +994,9 @@ pub struct Opened {
     )>,
     flow_keys: Option<alfonso_core::panes::ask_dialog::approval::flow_keys::CheckedFlowKeys>,
     approval_revision: Cell<u64>,
+    /// The focused command option whose press started approval setup.
+    /// Consumed when the replacement button first mounts in the renewed footer.
+    command_setup_focus: Option<(usize, Option<String>)>,
     folders: approval_view::folder::State,
     /// How far the person has come with reading the card in this window.
     pub(crate) sight: sight::Sight,
@@ -1324,6 +1329,7 @@ impl Opened {
             flow_filing: None,
             flow_keys: None,
             approval_revision: Cell::new(0),
+            command_setup_focus: None,
             folders: approval_view::folder::State::default(),
             sight: Default::default(),
             form_sight: Default::default(),

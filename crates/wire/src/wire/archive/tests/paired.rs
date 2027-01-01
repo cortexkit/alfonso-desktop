@@ -116,6 +116,7 @@ fn done() -> Status {
         cut_id: CUT.into(),
         agent_id: AGENT.into(),
         state: Stage::Done,
+        kept_chat_copy: false,
     }
 }
 

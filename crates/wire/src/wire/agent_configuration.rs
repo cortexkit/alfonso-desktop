@@ -134,6 +134,33 @@ pub struct Tool {
     pub unticked: bool,
 }
 
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct AlwaysOnTool {
+    #[serde(deserialize_with = "non_blank")]
+    pub name: String,
+    pub in_chat: Option<bool>,
+}
+
+/// A group of tools every Fonso has, outside the editable configuration.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct AlwaysOn {
+    #[serde(deserialize_with = "non_blank")]
+    pub tag: String,
+    #[serde(deserialize_with = "non_blank")]
+    pub title: String,
+    #[serde(deserialize_with = "non_blank")]
+    pub summary: String,
+    pub tools: Vec<AlwaysOnTool>,
+}
+
+fn non_blank<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let text = String::deserialize(d)?;
+    if text.trim().is_empty() {
+        return Err(serde::de::Error::custom("expected non-blank text"));
+    }
+    Ok(text)
+}
+
 /// One capability: tools grouped by what they do, whichever module serves
 /// them.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
@@ -339,6 +366,8 @@ pub struct Configuration {
     pub autonomy: Autonomy,
     /// What the persona lists.
     pub listed: Lists,
+    /// What every Fonso gets. Older services leave the member out.
+    pub always_on: Option<Box<[AlwaysOn]>>,
     /// The persona's options, such as how it replies. `None` when the reply
     /// leaves the member out (an older prefrontal), which isn't the same as
     /// a persona with no options.
@@ -393,6 +422,8 @@ struct Raw {
     revision: Option<u64>,
     capabilities: Vec<Value>,
     flows: Vec<Value>,
+    #[serde(rename = "alwaysOn")]
+    always_on: Option<Value>,
     /// Left out by a prefrontal from before personas had options.
     #[serde(default)]
     options: Option<Vec<Value>>,
@@ -432,6 +463,16 @@ fn lists(capabilities: Vec<Value>, flows: Vec<Value>, skills: Vec<Value>) -> Lis
         capabilities: rows(capabilities, "capability", "tag"),
         flows: rows(flows, "flow", "package"),
         skills: rows(skills, "skill", "id"),
+    }
+}
+
+fn always_on(value: Value) -> Option<Box<[AlwaysOn]>> {
+    match value {
+        Value::Array(values) => Some(rows(values, "always-on group", "tag").into_boxed_slice()),
+        _ => {
+            log_line!("configuration: alwaysOn is not a list");
+            None
+        }
     }
 }
 
@@ -482,6 +523,7 @@ fn decode_configuration(body: &[u8], target: ReadFor) -> Result<Configuration, S
             Autonomy::Unavailable
         },
         listed: lists(raw.capabilities, raw.flows, skills),
+        always_on: raw.always_on.and_then(always_on),
         options: raw
             .options
             .map(|options| rows(options, "option", "id").into_boxed_slice()),

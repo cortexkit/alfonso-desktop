@@ -149,6 +149,7 @@ fn show(s: &mut App, scene: Scene) {
                 vec!["phone".into(), "app".into()]
             },
             confirmed_devices: vec![PHONE.into(), APP.into()],
+            one_app: false,
         });
         let mut office = device(
             if old_key { OLD_OFFICE } else { OFFICE },

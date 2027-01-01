@@ -50,6 +50,10 @@ pub(crate) const FILE_OPEN_LABEL: TextStyle = TextStyle::new(11., MEDIUM).lh(14.
 pub(crate) const FILE_OPEN_ICON: f32 = 11.;
 /// Supplementary counts in a file card's head.
 pub(crate) const FILE_CHANGE_NOTE: TextStyle = TextStyle::new(11., REGULAR).lh(16.);
+/// A repair step occupies the same line box as the doctor's waiting text.
+pub(crate) const DOCTOR_PROGRESS_HEIGHT: f32 = 17.;
+pub(crate) const DOCTOR_PROGRESS: TextStyle =
+    TextStyle::new(12., REGULAR).lh(DOCTOR_PROGRESS_HEIGHT);
 pub(crate) const ACTION_ROW_INSET: f32 = 9.;
 pub(crate) const ACTION_MAX_WIDTH: f32 = 280.;
 /// The words of a question in a small dialog.
@@ -109,6 +113,10 @@ pub const RESTORE_HEADING: TextStyle = TextStyle::new(20., SEMIBOLD).lh(26.);
 pub(crate) const FIGURE: TextStyle = TextStyle::new(30., SEMIBOLD).lh(30. * LINE_HEIGHT);
 /// Commands, paths and code.
 pub const CODE: TextStyle = TextStyle::new(12., REGULAR).mono().lh(18.);
+/// A code read from this screen and typed on another computer.
+pub(crate) const COMPUTER_ADD_CODE: TextStyle = TextStyle::new(26., SEMIBOLD).mono().lh(34.);
+/// The field where a code displayed on another computer is entered.
+pub(crate) const COMPUTER_ADD_CODE_FIELD: f32 = 48.;
 /// Commands, paths and code set small, beside smaller words.
 pub(crate) const CODE_SMALL: TextStyle = TextStyle::new(11., REGULAR).mono().lh(16.);
 

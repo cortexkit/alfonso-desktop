@@ -108,8 +108,12 @@ fn action(s: &App, machine: &str, pick: Pick, root: Option<&str>) -> Option<Acti
     if s.panes.projects.prompted_write_pending() || s.panes.projects.folder_review.is_some() {
         return None;
     }
+    offered(s, machine, &pick, root)
+}
+
+fn offered(s: &App, machine: &str, pick: &Pick, root: Option<&str>) -> Option<Action> {
     Some(Action::ApproveThere(Box::new(Folder::new(
-        s, machine, &pick, root,
+        s, machine, pick, root,
     )?)))
 }
 
@@ -119,6 +123,36 @@ pub(super) fn project(s: &App, machine: &str, id: &str, path: &str) -> Option<Ac
 
 pub(super) fn workspace(s: &App, machine: &str, id: &str) -> Option<Action> {
     action(s, machine, Pick::Workspace(id.into()), None)
+}
+
+/// Keeps the folder controls in place, without offering another write. The
+/// action list used by the keyboard still comes from `project` or `workspace`.
+fn waiting(s: &App, machine: &str, pick: &Pick, path: Option<&str>) -> Option<Action> {
+    let Some(Target::PairedApproval(folder)) = &s.panes.projects.sending else {
+        return None;
+    };
+    if folder.machine == machine
+        && &folder.pick == pick
+        && path.is_none_or(|path| folder.path == path)
+    {
+        Some(Action::ApproveThere(folder.clone()))
+    } else {
+        offered(s, machine, pick, path)
+    }
+}
+
+pub(super) fn keeps_workspace_controls(s: &App, workspace: &str) -> bool {
+    matches!(&s.panes.projects.sending, Some(Target::PairedApproval(folder))
+        if matches!(&folder.pick, Pick::Workspace(id) if id == workspace))
+}
+
+pub(super) fn draw_project(s: &App, machine: &str, id: &str, path: &str) -> Option<Action> {
+    project(s, machine, id, path)
+        .or_else(|| waiting(s, machine, &Pick::Project(id.into()), Some(path)))
+}
+
+pub(super) fn draw_workspace(s: &App, machine: &str, id: &str) -> Option<Action> {
+    workspace(s, machine, id).or_else(|| waiting(s, machine, &Pick::Workspace(id.into()), None))
 }
 
 pub(super) fn project_controls(s: &App, id: &str) -> Vec<Action> {
@@ -147,7 +181,15 @@ pub(super) fn button(s: &InWindow, pane: u64, action: Action) -> El {
         unreachable!()
     };
     let label = format!("Approve {} on {}", folder.path, folder.label);
-    draw::button(s, pane, "Approve…", action, draw::Tone::Strong, true).label(label)
+    draw::button(
+        s,
+        pane,
+        "Approve…",
+        action,
+        draw::Tone::Strong,
+        !s.panes.projects.prompted_write_pending(),
+    )
+    .label(label)
 }
 
 pub(super) fn approve(s: &mut App, pane: u64, folder: Box<Folder>, tx: &mut Tx) {

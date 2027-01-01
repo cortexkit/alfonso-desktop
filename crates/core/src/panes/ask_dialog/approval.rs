@@ -604,7 +604,10 @@ pub struct Headline<'a> {
 }
 
 /// A prompt that contains a line break or exceeds [`HEADLINE_LINES`]
-/// goes under the title, but only when the card has a distinct title.
+/// goes under the title, but only when the card has a distinct title. So
+/// does one that only explains what the title asks: "Allow access to
+/// Editor?" over "Covers reading and acting inside this app." Where both
+/// ask, the prompt alone is the headline, or the card would ask twice.
 /// Otherwise the prompt stays in the headline, however long it is.
 pub fn headline<'a>(card: &'a Card, lines: impl FnOnce(&str) -> usize) -> Headline<'a> {
     if let Some((title, _)) = card.grant_text() {
@@ -622,13 +625,14 @@ pub fn headline<'a>(card: &'a Card, lines: impl FnOnce(&str) -> usize) -> Headli
         };
     }
     let long = || prompt.contains(['\n', '\r']) || lines(prompt) > HEADLINE_LINES;
+    let explains = title.ends_with('?') && !prompt.ends_with('?');
     // On a budget card the title distinguishes a single step from a run.
     // That scope must remain visible even if the question fits on two lines.
     let budget = card
         .spend_scope
         .as_ref()
         .is_some_and(|scope| matches!(scope.kind, crate::wire::consent::Spending::Limit(_)));
-    if !title.is_empty() && title != prompt && (budget || long()) {
+    if !title.is_empty() && title != prompt && (budget || explains || long()) {
         Headline {
             headline: title,
             body: Some(prompt),
@@ -639,6 +643,25 @@ pub fn headline<'a>(card: &'a Card, lines: impl FnOnce(&str) -> usize) -> Headli
             body: None,
         }
     }
+}
+
+/// Whether `headline` already names `target`, so that the line under it
+/// needn't. Only the whole name counts: "example.com" isn't named by
+/// "shop.example.com" or "example.com.evil.test".
+pub fn names_target(headline: &str, target: &str) -> bool {
+    let part = |c: char| c.is_alphanumeric() || matches!(c, '-' | '_' | '/' | ':' | '@');
+    !target.is_empty()
+        && headline.match_indices(target).any(|(at, _)| {
+            let before = headline[..at].chars().next_back();
+            let mut after = headline[at + target.len()..].chars();
+            let ends = match after.next() {
+                // A full stop ends a sentence, or goes on with a longer name.
+                Some('.') => !after.next().is_some_and(char::is_alphanumeric),
+                Some(c) => !part(c),
+                None => true,
+            };
+            ends && !before.is_some_and(|c| part(c) || c == '.')
+        })
 }
 
 pub use crate::wire::consent::ON_YOUR_PHONE;

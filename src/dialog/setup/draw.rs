@@ -195,6 +195,7 @@ pub(in crate::dialog) fn draw(s: &InWindow, opened: &Opened, window: [f32; 2]) -
             .map(|(keys, label)| (*keys, lasting(label)))
             .collect::<Vec<_>>(),
     );
+    foot.leading = super::enrollment::reopen(s, &step);
     if let Some(label) = spec.escape_hint(&step) {
         foot.escape_action(lasting(label));
     } else {
@@ -229,16 +230,21 @@ pub(in crate::dialog) fn draw(s: &InWindow, opened: &Opened, window: [f32; 2]) -
 }
 
 pub(super) fn action(s: &InWindow, which: WindowId, button: &rules::Button) -> FootAction {
+    let retrying = button.act == Act::TryAgain && button.weight == rules::Weight::Waiting;
     let weight = match button.weight {
         rules::Weight::Plain => Weight::Plain,
         rules::Weight::PlainDanger => Weight::PlainDanger,
         rules::Weight::Primary => Weight::Primary,
         rules::Weight::Danger => Weight::Danger,
+        rules::Weight::Waiting if retrying => Weight::Primary,
         rules::Weight::Waiting => Weight::Preparing,
     };
     let key = button_key(&button.act);
     let act = button.act.clone();
     let control = foot_action(s, key, &button.label, weight);
+    if retrying {
+        return control.bind(|control| crate::ui::action::dim_waiting(control.focusable(true)));
+    }
     if act == Act::Stop {
         let progress = super::stop_progress(s, which);
         let p = &s.palette;
@@ -396,12 +402,7 @@ fn part_row_with(
         .grow(1.)
         .shrink()
         .gap(1.)
-        .child(
-            frame_text(part.plan.name.clone(), 13., 18., MEDIUM, p.ink)
-                .min_w(0.)
-                .shrink()
-                .truncate(),
-        )
+        .child(part_name(p, &part.plan.name))
         .children(
             line.map(|line| words(line, 12., REGULAR, if failed { p.danger } else { p.ink_3 })),
         )
@@ -411,7 +412,16 @@ fn part_row_with(
                 .filter(|_| mark.is_none())
                 .map(|done| bar(p, done, 4.).mt(5.)),
         );
-    let row = row()
+    let row = part_frame(spoken, body, glyph, ink)
+        .children(size.map(|size| frame_text(size, 12., 16., REGULAR, p.ink_3).a11y_hidden()));
+    match action {
+        Some(action) => row.items_center().child(action),
+        None => row.items_baseline(),
+    }
+}
+
+fn part_frame(spoken: String, body: El, glyph: &'static rune::Icon, ink: Color) -> El {
+    row()
         .role("listitem")
         .label(spoken)
         .w_full()
@@ -426,11 +436,48 @@ fn part_row_with(
                 .a11y_hidden(),
         )
         .child(body.a11y_hidden())
-        .children(size.map(|size| frame_text(size, 12., 16., REGULAR, p.ink_3).a11y_hidden()));
-    match action {
-        Some(action) => row.items_center().child(action),
-        None => row.items_baseline(),
-    }
+}
+
+fn part_name(p: &Palette, name: &str) -> El {
+    frame_text(name, 13., 18., MEDIUM, p.ink)
+        .min_w(0.)
+        .shrink()
+        .truncate()
+}
+
+pub(in crate::dialog) fn unfinished_part_row(
+    p: &Palette,
+    name: &str,
+    detail: &str,
+    note: Option<&str>,
+) -> El {
+    let quiet = |value: &str| {
+        text(value)
+            .font(scale::TEXT)
+            .color(p.ink_3)
+            .w_full()
+            .min_w(0.)
+            .wrap()
+    };
+    let body = col()
+        .min_w(0.)
+        .grow(1.)
+        .shrink()
+        .gap(1.)
+        .child(part_name(p, name))
+        .child(quiet(detail))
+        .children(note.map(quiet));
+    part_frame(
+        [Some(name), Some(detail), note]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .sentences(),
+        body,
+        &icons::CIRCLE_DASHED,
+        p.ink_4,
+    )
+    .items_baseline()
 }
 
 pub(in crate::dialog) fn bar(p: &Palette, done: f32, height: f32) -> El {
@@ -682,10 +729,10 @@ pub(super) fn right(s: &InWindow, opened: &Opened, step: &Step<'_>, state: &Setu
                 rules::protection_line(state)
                     .map(|line| words(&line, ABOUT_A_PART, REGULAR, p.ink_2)),
             )
-            .children(next(p, step, state)),
+            .children(next(s, step, state)),
         Step::Stopped | Step::Unfinished => column
             .children(rules::stopped_line(state).map(|line| words(&line, SAYS, REGULAR, p.ink_2)))
-            .children(next(p, step, state)),
+            .children(next(s, step, state)),
         Step::PartFailed(part) => column.children(
             rules::failure_line(part, state).map(|text| words(text, 14., REGULAR, p.ink_2)),
         ),
@@ -739,12 +786,8 @@ pub(super) fn right(s: &InWindow, opened: &Opened, step: &Step<'_>, state: &Setu
             p.ink_2,
         )),
     };
-    // Setup's notices stay in sight whatever it shows.
     column = column.children(
-        state
-            .notices
-            .iter()
-            .map(|line| notice(p, line, p.ink_3, &icons::CIRCLE_ALERT)),
+        rules::notices(step, state).map(|line| notice(p, line, p.ink_3, &icons::CIRCLE_ALERT)),
     );
     if foot_rules(s, s.id())
         .buttons
@@ -851,8 +894,12 @@ fn named(p: &Palette, name: &str, text: &str) -> El {
 }
 
 /// Setup's follow-ups for the closing summary, under the "Next" heading.
-fn next(p: &Palette, step: &Step<'_>, state: &SetupState) -> Option<El> {
-    let mut notes = rules::follow_ups(step, state).peekable();
+fn next(s: &App, step: &Step<'_>, state: &SetupState) -> Option<El> {
+    let p = &s.palette;
+    let hide_join = super::enrollment::hides_join_note(s);
+    let mut notes = rules::follow_ups(step, state)
+        .filter(|note| !hide_join || note.kind != alfonso_core::setup::NoteKind::JoinComputers)
+        .peekable();
     notes.peek().is_some().then(|| {
         col()
             .w_full()

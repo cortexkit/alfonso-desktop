@@ -136,7 +136,7 @@ fn doctor_fix_closing_an_applying_fix_only_closes_stdin_and_detaches() {
             .progress
             .rows
             .iter()
-            .any(|row| row.status == FixStatus::Started)
+            .any(|row| matches!(row.status, FixStatus::Started { .. }))
     );
     driver.close(&mut data);
     assert_eq!(driver.fix.closed_stdin, 1);

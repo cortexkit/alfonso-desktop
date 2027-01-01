@@ -229,7 +229,7 @@ pub(super) fn settle(s: &App, opened: &Opened, foot: &mut sheet::Foot<'_>) {
                 if by_press {
                     row.state = sheet::ChoiceState::Sending;
                 } else {
-                    row.label = computer_check::WAITING.into();
+                    row.label = computer_check::SHORT_WAITING.into();
                 }
                 by_press
             }

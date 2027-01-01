@@ -75,6 +75,7 @@ impl Op {
             | Op::VaultSecretApproveBatch
             | Op::VaultRecoveryPrepare
             | Op::VaultRecoveryConfirm
+            | Op::VaultRecoveryLockConfirm
             | Op::VaultRecoveryDiscard
             | Op::VaultRecoveryPasskeySeal
             | Op::VaultRecoveryPasswordFileCreate
@@ -97,6 +98,7 @@ impl Op {
             | Op::CallosumStartAnew
             | Op::CallosumSharedPermissionsUse
             | Op::CallosumPhoneCodeConfirm
+            | Op::CallosumComputerAddConfirm
             | Op::CallosumVaultHoldClear
             | Op::CallosumDeviceAccessSave
             | Op::CallosumDeviceAccessReset
@@ -435,6 +437,12 @@ impl Op {
             | Op::CallosumPhoneCodeOpen
             | Op::CallosumPhoneCodeWatch
             | Op::CallosumPhoneCodeCancel
+            | Op::CallosumComputerAddOpen
+            | Op::CallosumCompanionAuthorize
+            | Op::CallosumComputerAddDecline
+            | Op::CallosumComputerAddRead
+            | Op::CallosumComputerAddWatch
+            | Op::CallosumComputerAddTakeBack
             | Op::CallosumDeviceRemovalOtherStart
             | Op::CallosumDeviceRemovalOtherState
             | Op::CallosumDeviceRemovalOtherConfirm
@@ -626,6 +634,7 @@ mod tests {
             Op::VaultSecretApproveBatch,
             Op::VaultRecoveryPrepare,
             Op::VaultRecoveryConfirm,
+            Op::VaultRecoveryLockConfirm,
             Op::VaultRecoveryDiscard,
             Op::VaultRecoveryPasskeySeal,
             Op::VaultRecoveryPasswordFileCreate,

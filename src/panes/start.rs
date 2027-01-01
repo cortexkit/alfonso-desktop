@@ -157,17 +157,19 @@ fn ready(s: &App) -> Ready {
     rules::ready(&s.data.start.models(), plan(s), registry)
 }
 
-/// Whether this app is in an account, or on its way into one.
+/// Whether this computer or this app is in an account, or on its way into one.
 fn in_account(s: &App) -> bool {
-    matches!(
-        s.panes.computers.account.joining(None),
-        Some(
-            Joining::Approving { .. }
-                | Joining::Unproven(_)
-                | Joining::Installing
-                | Joining::Joined { .. }
+    let account = &s.panes.computers.account;
+    account.computer_has_account()
+        || matches!(
+            account.joining(None),
+            Some(
+                Joining::Approving { .. }
+                    | Joining::Unproven(_)
+                    | Joining::Installing
+                    | Joining::Joined { .. }
+            )
         )
-    )
 }
 
 fn links(s: &App, page: Page) -> Vec<Later> {

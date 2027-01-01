@@ -118,9 +118,13 @@ pub(crate) fn shown(s: &App, window: WindowId, pane: u64) -> bool {
 /// whether or not that window has drawn since.
 pub(crate) fn drop_drafts(s: &mut App) {
     for window in s.windows.ids() {
-        if s.windows.get(window).runs_filter.opened.is_some() {
-            s.windows.get_mut(window).runs_filter.opened = None;
-        }
+        dismiss(s, window);
+    }
+}
+
+pub(crate) fn dismiss(s: &mut App, which: impl crate::state::Which) {
+    if s.windows.get(which).runs_filter.opened.is_some() {
+        s.windows.get_mut(which).runs_filter.opened = None;
     }
 }
 

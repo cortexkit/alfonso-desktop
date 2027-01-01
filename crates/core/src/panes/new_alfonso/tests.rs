@@ -4,6 +4,7 @@ use serde_json::{Value, json};
 use subc_client_rs::CallError;
 
 use super::*;
+use crate::wire::fleet::Fleet;
 use crate::wire::projects::{Listing, Pending};
 
 const WRITES: &str = include_str!("../../../../../fixtures/projects-place-v1/project-writes.json");
@@ -62,6 +63,43 @@ fn studio() -> Space {
         id: "wk-studio".into(),
         name: "Studio".into(),
     }
+}
+
+/// Two workspaces may have the same name. The shared list tells them apart by
+/// these names.
+#[test]
+fn a_workspace_is_known_by_its_fonsos_and_without_one_by_its_projects() {
+    let known_by = |fleet: &Fleet| -> Vec<Vec<String>> {
+        let picker::List::Read(spaces) = picker::workspaces(Some(&listing()), false, fleet) else {
+            panic!("the list was read")
+        };
+        spaces.into_iter().map(|space| space.known_by).collect()
+    };
+    let mut fleet = Fleet::default();
+    assert_eq!(known_by(&fleet), vec![Vec::<String>::new(); 3]);
+
+    let fonso = |id: &str, name: &str, role: &str| {
+        json!({"agentId": id, "displayName": name, "tag": "", "labels": [], "role": role,
+            "workspace": {"id": "wk-studio", "name": "Studio"},
+            "project": {"id": "pj-atlas", "name": "Atlas", "canonicalRoot": "/fixture/atlas"}})
+    };
+    let body = json!({"result": {"generation": 1, "incarnation": "test", "logPosition": 0,
+        "token": "test:1", "unchanged": false,
+        "agents": [fonso("a-clio", "Clio", "hiree"), fonso("a-reed", "Reedling", "head")]}});
+    let reply: cortexkit_agent_identity::AgentFleetIdentityReply =
+        crate::wire::decode(&serde_json::to_vec(&body).unwrap()).unwrap();
+    let cortexkit_agent_identity::Presence::Present(agents) = reply.agents else {
+        panic!("the fleet is complete")
+    };
+    fleet.replace(agents);
+    assert_eq!(
+        known_by(&fleet),
+        [
+            vec!["Reedling", "Clio"],
+            vec!["beehives-web"],
+            vec!["Field Notes"]
+        ]
+    );
 }
 
 #[test]

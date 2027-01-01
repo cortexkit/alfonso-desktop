@@ -441,6 +441,42 @@ struct RawStatus<'a> {
     // Keep an unreadable request from making the outer status unreadable.
     #[serde(borrow, default, deserialize_with = "joining_field")]
     joining: Option<&'a serde_json::value::RawValue>,
+    #[serde(borrow)]
+    added_not_used: Option<&'a serde_json::value::RawValue>,
+}
+
+impl RawStatus<'_> {
+    fn succeeded(&self, exit: Option<i32>) -> bool {
+        exit == Some(0)
+            && self.error.is_none()
+            && !self
+                .computer
+                .as_ref()
+                .is_some_and(|computer| computer.revoked)
+    }
+}
+
+/// A computer was added to the account but has not started connecting to the others.
+#[derive(Debug, PartialEq, Eq, Deserialize)]
+pub struct AddedNotUsed {
+    pub by: Option<String>,
+    pub by_fingerprint: Option<String>,
+    pub at_ms: Option<i64>,
+}
+
+/// Reads the optional marker in the same status response as [`status`]. A
+/// response without it, or a failed read, cannot tell Setup to resume enrollment.
+pub fn added_not_used(exit: Option<i32>, stdout: &[u8]) -> Option<AddedNotUsed> {
+    let status: RawStatus<'_> = serde_json::from_slice(stdout).ok()?;
+    if !status.succeeded(exit) {
+        return None;
+    }
+    let raw = status.added_not_used?;
+    // The marker is an object, not just any value serde can read into a struct.
+    if !raw.get().starts_with('{') {
+        return None;
+    }
+    serde_json::from_str(raw.get()).ok()
 }
 
 fn joining_field<'de, D: serde::Deserializer<'de>>(
@@ -529,10 +565,7 @@ pub fn status(exit: Option<i32>, stdout: &[u8]) -> Option<Standing> {
             .filter(|id| !id.trim().is_empty())
             .map(Standing::Removed);
     }
-    if exit != Some(0)
-        || status.error.is_some()
-        || status.computer.is_some_and(|computer| computer.revoked)
-    {
+    if !status.succeeded(exit) {
         return None;
     }
     if !status.signed_in {

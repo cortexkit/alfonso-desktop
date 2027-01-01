@@ -183,6 +183,7 @@ pub enum Refusal {
     ApprovalDeclined,
     ApprovalUnavailable,
     ApprovalStale,
+    StatementOutdated,
     Conflict,
     UpdateNeeded,
     QuestionTooLong,
@@ -231,34 +232,45 @@ impl Reply {
     fn refusal(code: &str, error: &Value) -> Self {
         use Refusal::*;
 
-        Self::Refused(match code {
-            "row_changed" => return Self::Changed(member(error, "row")),
-            "sync_replacement_pending" => return Self::Waiting(member(error, "computer")),
-            "store_error" => return Self::Unanswered,
-            "approval_declined" => ApprovalDeclined,
-            "approval_unavailable" => ApprovalUnavailable,
-            "approval_stale" => ApprovalStale,
-            "sync_conflict_unresolved" => Conflict,
-            "sync_update_needed" => UpdateNeeded,
-            "limit_exceeded" if error["reason"] == "question_too_long" => QuestionTooLong,
-            "last_website" => LastWebsite,
-            "secret_key_unusable" => KeyUnusable(super::key_unusable(code, error)),
-            "deposit_conflict"
-            | "invalid_params"
-            | "limit_exceeded"
-            | "not_found"
-            | "op_version_unsupported"
-            | "pairing_unavailable"
-            | "phone_not_attested"
-            | "phone_not_registered"
-            | "secret_basic_auth_disabled"
-            | "secret_home_elsewhere"
-            | "secret_multi_host_disabled"
-            | "secret_port_unsupported"
-            | "secret_remote_setup_incomplete"
-            | "statement_outdated" => Rejected,
-            _ => Unknown,
-        })
+        let reply = match code {
+            "row_changed" => Self::Changed(member(error, "row")),
+            "sync_replacement_pending" => Self::Waiting(member(error, "computer")),
+            "store_error" => Self::Unanswered,
+            _ => Self::Refused(match code {
+                "approval_declined" => ApprovalDeclined,
+                "approval_unavailable" => ApprovalUnavailable,
+                "approval_stale" => ApprovalStale,
+                "statement_outdated" => StatementOutdated,
+                "sync_conflict_unresolved" => Conflict,
+                "sync_update_needed" => UpdateNeeded,
+                "limit_exceeded" if error["reason"] == "question_too_long" => QuestionTooLong,
+                "last_website" => LastWebsite,
+                "secret_key_unusable" => KeyUnusable(super::key_unusable(code, error)),
+                "deposit_conflict"
+                | "invalid_params"
+                | "limit_exceeded"
+                | "not_found"
+                | "op_version_unsupported"
+                | "pairing_unavailable"
+                | "phone_not_attested"
+                | "phone_not_registered"
+                | "secret_basic_auth_disabled"
+                | "secret_home_elsewhere"
+                | "secret_multi_host_disabled"
+                | "secret_port_unsupported"
+                | "secret_remote_setup_incomplete" => Rejected,
+                _ => Unknown,
+            }),
+        };
+        // Only protocol codes recognized above are safe to log. An arbitrary
+        // string in the code field can itself contain private information.
+        let label = if reply == Self::Refused(Unknown) {
+            "unknown"
+        } else {
+            code
+        };
+        crate::log_line!("{OP}: {label}");
+        reply
     }
 }
 

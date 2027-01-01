@@ -69,8 +69,9 @@ impl Data {
         crate::shown::ShownBy::apply_key(&mut self.sessions, agent, |held| {
             held.agent(agent).apply(event)
         });
-        if previous.is_some() && self.sessions.head_of(agent) != previous {
-            self.leave_chat(agent);
+        if paired {
+            let current = self.sessions.head_of(agent);
+            self.home_changed(agent, previous.as_ref(), current.as_ref());
         }
     }
 
@@ -220,14 +221,37 @@ impl Live {
         if self.here_conn().is_none() {
             return;
         }
-        let changed: Vec<_> = data.context_moves.take_changed().collect();
-        for (session, at) in changed {
+        let changed: Vec<_> = data
+            .context_moves
+            .take_changed()
+            .map(|(computer, from, to)| (computer.map(str::to_owned), from, to))
+            .collect();
+        let homes = homes(data, shown);
+        for (computer, session, at) in changed {
             ShownBy::quiet(&mut data.breakdowns).read_if_moved(&session, &at);
             ShownBy::quiet(&mut data.metas).read_if_moved(&session, &at);
             ShownBy::quiet(&mut data.summarizers).read_if_moved(&session, &at);
+            if session.harness != at.harness {
+                let key = (session.harness, session.session);
+                let agent = homes
+                    .iter()
+                    .find(|home| {
+                        home.key == key
+                            && data.write_place(&home.agent).fingerprint() == computer.as_deref()
+                    })
+                    .map(|home| home.agent.as_str())
+                    .or_else(|| {
+                        data.chat_agent(&key).filter(|agent| {
+                            data.chat_of(agent).as_ref() == Some(&key)
+                                && data.write_place(agent).fingerprint() == computer.as_deref()
+                        })
+                    });
+                if let Some(agent) = agent.map(str::to_owned) {
+                    data.redirected_home(&agent, &key);
+                }
+            }
         }
         let now = Instant::now();
-        let homes = homes(data, shown);
         // Demand must be renewed even when a quiet window receives no notices.
         if self.renew_sessions_at.is_none_or(|at| now >= at) {
             self.renew_sessions_at = None;

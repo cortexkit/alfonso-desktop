@@ -235,7 +235,7 @@ impl Line {
         match self {
             Self::Permission(items) => row_key(&items[0]),
             Self::Workers(_) => WORKERS.to_owned(),
-            Self::Retry => RETRY.to_owned(),
+            Self::Retry => format!("{RETRY}-row"),
             _ => format!("details-permissions-line-{at}"),
         }
     }
@@ -377,7 +377,8 @@ fn controls(s: &App, opened: &Opened, window: WindowId) -> Vec<(String, Option<S
                     keys.push((format!("{line}-{focus}"), Some(key.clone())));
                 }
             }
-            Line::Workers(_) | Line::Retry => keys.push((key.clone(), Some(key))),
+            Line::Workers(_) => keys.push((key.clone(), Some(key))),
+            Line::Retry => keys.push((RETRY.into(), Some(key))),
             _ => {}
         }
     }
@@ -464,6 +465,9 @@ pub(super) fn scene(s: &mut App, revoke: bool) {
 pub(super) fn content(s: &InWindow, shown: &Opened, name: &str, width: f32, tab: i32) -> El {
     let lines = Rc::new(lines(s, shown, name, s.id()));
     let keys = lines.clone();
+    let rereading = s
+        .data
+        .permissions_retry_waiting(machine(&s.data, shown.agent()));
     let window = s.id();
     let pressed = Pressed::new(s, shown, String::new());
     let query = display::Query::new(query(s, shown));
@@ -480,6 +484,7 @@ pub(super) fn content(s: &InWindow, shown: &Opened, name: &str, width: f32, tab:
             move |s: &App, at| {
                 let s = InWindow::new(s, window);
                 let line = &lines[at];
+                let retry_row = matches!(line, Line::Retry);
                 let item = match line {
                     Line::Text(words) => cards::under(&s, words.clone()),
                     Line::Removal(notice) => place::notice(&s, notice),
@@ -488,10 +493,22 @@ pub(super) fn content(s: &InWindow, shown: &Opened, name: &str, width: f32, tab:
                     }
                     Line::Workers(workers) => worker_control(&s, workers, tab),
                     Line::Retry => {
-                        draw::quiet(&s, RETRY, "Try again", s.palette.ink_2, true, tab, retry)
+                        let button =
+                            draw::quiet(&s, RETRY, "Try again", s.palette.ink_2, true, tab, retry)
+                                .focus_on_press();
+                        if rereading {
+                            ui::action::dim_waiting(button)
+                        } else {
+                            button
+                        }
                     }
                 };
-                col().w_full().min_w(0.).pb(S8).child(item)
+                col()
+                    .w_full()
+                    .min_w(0.)
+                    .pb(S8)
+                    .opacity(if rereading && !retry_row { 0.55 } else { 1. })
+                    .child(item)
             },
         );
     col()
@@ -534,7 +551,7 @@ fn retry(s: &mut App, tx: &mut Tx) {
     if let Some(machine) = machine(&s.data, opened.agent()).map(str::to_owned) {
         s.data.retry_paired_permissions(&machine);
     } else if matches!(s.data.shown_source(opened.agent()), ShownSource::Local) {
-        s.data.force_permission_read(false);
+        s.data.retry_permissions_here();
     }
     s.wake_for_poll();
 }

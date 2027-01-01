@@ -107,6 +107,7 @@ enum Content {
 pub(crate) enum Pending {
     Approvals,
     Phone(alfonso_core::panes::computers::add_phone::Availability),
+    AddComputer,
     /// A command in the window's command list or workspace picker.
     Command(Action),
     ArtifactsFilter(PlaceFilter),
@@ -398,10 +399,24 @@ pub(crate) fn reopen_with_picker_problem(
     }
 }
 
-/// Opens the window's list if no other dialog holds the keyboard.
+/// A menu or a dialog that holds a form keeps its keyboard.
+pub(crate) fn can_open(s: &App, which: impl Which) -> bool {
+    let window = s.windows.get(which);
+    window.menu.is_none()
+        && (!window.rail_panel.is_open() || window.rail_panel.searches())
+        && crate::dialog::yields_to_commands(s, which)
+}
+
+/// Replaces any open list before giving the keyboard to Commands.
 pub fn open(s: &mut App, which: impl Which) {
-    if s.windows.get(which).dialog.is_some() {
+    if !can_open(s, which) {
         return;
+    }
+    crate::ui::picker::dismiss(s, which);
+    crate::panes::analytics::runs_filters::dismiss(s, which);
+    crate::magic_context::dismiss_projects(s, which);
+    if s.windows.get(which).rail_panel.searches() {
+        s.windows.get_mut(which).rail_panel.close();
     }
     let needs = views::NEEDS_PLACE;
     let views: Vec<_> = s
@@ -685,6 +700,13 @@ pub(crate) fn sync_window_choices(s: &mut App, which: impl Which) -> bool {
             }
         });
     let phone_changed = phone.map(|(action, _)| action) != had_phone;
+    let add_computer = s.data.computer_add.shows_offer();
+    let add_changed = add_computer
+        != list
+            .full
+            .iter()
+            .flat_map(|section| &section.entries)
+            .any(|row| matches!(row.action, Pending::AddComputer));
     let chat_changed = list.chat_commands != section;
     let detail_reviews = detail_reviews(s, list.details_agent.as_deref());
     let reviews_changed = list.detail_reviews != detail_reviews;
@@ -701,6 +723,7 @@ pub(crate) fn sync_window_choices(s: &mut App, which: impl Which) -> bool {
     if !chat_changed
         && !reviews_changed
         && !phone_changed
+        && !add_changed
         && approvals == had_approvals
         && settings.is_none()
     {
@@ -749,6 +772,18 @@ pub(crate) fn sync_window_choices(s: &mut App, which: impl Which) -> bool {
         app.entries.splice(at..at, settings);
     }
     for rows in [&mut list.full, &mut list.brief] {
+        if add_changed
+            && let Some(app) = rows.iter_mut().find(|section| section.title == Some("App"))
+        {
+            app.entries
+                .retain(|row| !matches!(row.action, Pending::AddComputer));
+            if add_computer {
+                app.entries.push(agent_command(
+                    alfonso_core::panes::computers::add_computer::OPEN.into(),
+                    Pending::AddComputer,
+                ));
+            }
+        }
         if phone_changed
             && let Some(app) = rows.iter_mut().find(|section| section.title == Some("App"))
         {
@@ -1142,6 +1177,14 @@ fn picked(s: &mut App, action: Pending, tx: &mut Tx) {
         tx.instant();
         return;
     }
+    if let Pending::AddComputer = action {
+        if !s.data.computer_add.offered() {
+            return;
+        }
+        s.close_dialog(tx.window_key());
+        crate::dialog::add_computer::open(s, tx);
+        return;
+    }
     if let Pending::Command(Action::Hold {
         agent,
         kind,
@@ -1324,7 +1367,7 @@ fn run_pending_in(s: &mut App, tx: &mut Tx, after_arrivals: bool) -> bool {
             return true;
         }
         // Picked in place, never after the list closes.
-        Pending::NewAlfonso(_) | Pending::Phone(_) => return false,
+        Pending::NewAlfonso(_) | Pending::Phone(_) | Pending::AddComputer => return false,
         Pending::NewProject(picked) => {
             new_project::run(s, picked, tx);
             return true;
@@ -1497,6 +1540,10 @@ pub fn draw(s: &InWindow, list: &Opened, height: f32, cx: &Cx<App>) -> Frame {
         })
         .on_input_change(changed)
         .on_input_key(key);
+    if list.flow.is_some() {
+        // The same field searches the list and names a new place.
+        field = field.max_len(alfonso_core::panes::new_alfonso::picker::LONGEST_NAME);
+    }
     if let Some(line) = list.selected_line() {
         field = field.active_descendant(&line.key);
     }
@@ -1683,6 +1730,7 @@ fn draw_line(s: &InWindow, list: &Opened, at: usize) -> El {
     };
     let pick = *pick;
     let selected = list.selected == Some(pick);
+    let enabled = !matches!(entry.action, Pending::AddComputer) || s.data.computer_add.offered();
     let creature = match &entry.lead {
         Lead::Creature(id) => s.agent(id).map(|a| avatar(s, a, 20.)),
         _ => None,
@@ -1748,7 +1796,12 @@ fn draw_line(s: &InWindow, list: &Opened, at: usize) -> El {
     } else {
         entry.label.clone()
     };
-    let title = label(&shown_label, 13.5, MEDIUM, p.ink);
+    let title = label(
+        &shown_label,
+        13.5,
+        MEDIUM,
+        if enabled { p.ink } else { p.ink_3 },
+    );
     // A filter's or a step's names can be long: they give way, with their
     // row, rather than push its end out of sight.
     let filter_row = matches!(
@@ -1810,7 +1863,8 @@ fn draw_line(s: &InWindow, list: &Opened, at: usize) -> El {
         })
         .role("option")
         .label(shown_label)
-        .focusable(true)
+        .disabled(!enabled)
+        .focusable(enabled)
         .tab_index(-1)
         .keyboard_focus_only()
         .preserve_focus_on_press(true)

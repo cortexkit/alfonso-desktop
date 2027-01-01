@@ -89,6 +89,10 @@ fn key(rt: &mut Runtime<App>, key: Key) {
     settle(rt, 3);
 }
 
+fn a_second_later(rt: &mut Runtime<App>) {
+    rt.frame(1.);
+}
+
 fn tab_to(rt: &mut Runtime<App>, name: &str) {
     for _ in 0..48 {
         let there = rt
@@ -227,6 +231,24 @@ fn no_other_answer_quits_and_each_leaves_words_or_closes() {
     settle(&mut rt, 3);
     assert_eq!(rt.shell_request, None);
     assert!(!asks(&rt), "nothing waits any more");
+}
+
+#[test]
+fn return_goes_on_with_the_restart_unless_something_would_be_lost() {
+    let (mut rt, recorder) = waiting();
+    ask(&mut rt);
+    a_second_later(&mut rt);
+    key(&mut rt, Key::Enter);
+    assert_eq!(recorder.count(), 1);
+    assert!(says(&rt, rules::RESTARTING));
+
+    let (mut rt, recorder) = waiting();
+    rt.update(|s, _| crate::dialog::restart::scenes::record(s));
+    ask(&mut rt);
+    a_second_later(&mut rt);
+    key(&mut rt, Key::Enter);
+    assert_eq!(recorder.count(), 0, "a recording would be lost");
+    assert!(!asks(&rt), "the keyboard was on Later");
 }
 
 #[test]
@@ -384,15 +406,14 @@ fn the_keyboard_opens_answers_and_leaves_the_question() {
     tab_to(&mut rt, &row);
     key(&mut rt, Key::Enter);
     assert!(asks(&rt));
-    // Later holds the keyboard first, so a second Return in a row restarts
-    // nothing.
+    // Restart holds the keyboard, but the second of two quick Returns was
+    // meant for the page.
     assert_eq!(
         crate::screen_tests::keyboard_at(&rt).as_deref(),
-        Some(LEAVE)
+        Some(RESTART)
     );
     key(&mut rt, Key::Enter);
-    assert!(!asks(&rt) && recorder.count() == 0);
-    ask(&mut rt);
+    assert!(asks(&rt) && recorder.count() == 0);
     key(&mut rt, Key::Escape);
     assert!(!asks(&rt), "Escape is Later");
 
@@ -404,6 +425,7 @@ fn the_keyboard_opens_answers_and_leaves_the_question() {
     ] {
         let (mut rt, recorder) = waiting();
         ask(&mut rt);
+        a_second_later(&mut rt);
         tab_to(&mut rt, button);
         key(&mut rt, press);
         assert_eq!(asks(&rt), button == RESTART);

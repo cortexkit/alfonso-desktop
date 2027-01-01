@@ -83,9 +83,8 @@ pub struct Cover {
     pub source: bool,
     /// A higher dialog stands over the reader.
     pub dialog: bool,
-    /// A sheet or panel stands over the reader: the Notices panel, or for a
-    /// page in a pane the Approvals panel too, which opens only while no
-    /// dialog does.
+    /// A panel stands over the reader: Notices, Approvals or one of the
+    /// rail's. Only a page in a pane can stand under one.
     pub sheet: bool,
     /// A menu is open over the reader.
     pub menu: bool,

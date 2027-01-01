@@ -519,6 +519,48 @@ fn settings_approval_not_known_offers_only_to_read_again() {
 }
 
 #[test]
+fn settings_approval_retry_keeps_its_place_while_checking() {
+    let mut rt = approval_window("settings-approval-not-known");
+    let serial = *reads(&rt).last().unwrap();
+    rt.update(|s, _| {
+        take_read(
+            &mut s.data,
+            serial,
+            Read {
+                status: Err("no answer".into()),
+                ..status(stamp_sample!("status-stamped.json"))
+            },
+        )
+    });
+    wait_for(&mut rt, |rt| !off(rt, TRY_AGAIN));
+    tab_to(&mut rt, TRY_AGAIN);
+    let before = reads(&rt).len();
+    let seen = crate::test_support::waiting::observe(
+        &mut rt,
+        TRY_AGAIN,
+        |rt| reads(rt).len() > before,
+        |rt| {
+            assert_eq!(reads(rt).len(), before + 1);
+            let serial = reads(rt)[before];
+            rt.update(|s, _| {
+                take_read(
+                    &mut s.data,
+                    serial,
+                    status(stamp_sample!("status-unstamped.json")),
+                )
+            });
+        },
+        |rt| has(rt, rules::OFF_ABOUT),
+    );
+    assert!(
+        seen.while_waiting().is_empty(),
+        "{:?}",
+        seen.while_waiting()
+    );
+    assert_eq!(seen.focus_problem(), None);
+}
+
+#[test]
 fn settings_approval_offers_only_the_identity_check_when_the_service_can_set_it_up() {
     use crate::dialog::setup::operator_prompt_scenes as cut;
     use crate::panes::settings::approval_page::SET_UP_CHECK;

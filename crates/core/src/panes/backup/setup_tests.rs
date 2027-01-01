@@ -37,6 +37,7 @@ fn existing(computers: Vec<PairedComputer>) -> Setup {
         state: State::NeedsApproval,
         first_computer: Some(First {
             name: Some("Studio".into()),
+            fingerprint: None,
             since_ms: Some(DECEMBER_3),
         }),
         computers: Some(computers),
@@ -219,6 +220,7 @@ fn backup_setup_waiting_running_and_first_backup_have_their_own_faces() {
         confirm_by_ms: Some(DECEMBER_3 + (14 * 60 + 32) * 60_000),
         first_computer: Some(First {
             name: Some("Studio".into()),
+            fingerprint: None,
             since_ms: None,
         }),
         ..Setup::default()
@@ -548,6 +550,7 @@ fn backup_setup_c_handles_a_missing_name() {
     let setup = Setup {
         first_computer: Some(First {
             name: None,
+            fingerprint: None,
             since_ms: Some(DECEMBER_3),
         }),
         ..existing(Vec::new())
@@ -638,6 +641,7 @@ fn backup_setup_join_waiting_has_a_calendar_deadline() {
         confirm_by_ms: Some(NOW + DAY - 28 * 60_000),
         first_computer: Some(First {
             name: Some("Studio".into()),
+            fingerprint: None,
             since_ms: None,
         }),
         computers: Some(vec![paired(
@@ -1622,4 +1626,41 @@ fn an_account_that_was_turned_down_reads_why_and_isnt_offered_another_try() {
     let words = "Cloud backup isn\u{2019}t open to your account yet.".to_owned();
     assert_eq!(card.body, Body::Message(words, Tone::Danger));
     assert!(card.buttons.is_empty());
+}
+
+/// engram 0.1.10 says which computer it means. Two that are called "Studio" read
+/// apart then, and one that isn't paired here is never taken for the paired one.
+#[test]
+fn backup_setup_tells_two_computers_with_one_name_apart() {
+    use crate::computer_labels::{Known, Machines, Names};
+    const PAIRED: &str = "66be3652000000000000000000000000";
+    const OTHER: &str = "28dd3344abcdef000000000000000000";
+    let names = Names::new(
+        None,
+        [Known {
+            id: PAIRED,
+            name: Some("Studio"),
+            live: true,
+        }],
+    );
+    let called = Machines::new(&names, []);
+    let says = |id: Option<&str>| {
+        let setup = Setup {
+            waiting_for: Some("Studio".into()),
+            waiting_for_id: id.map(Into::into),
+            first_computer: Some(First {
+                name: Some("Studio".into()),
+                fingerprint: id.map(Into::into),
+                since_ms: None,
+            }),
+            ..Setup::default()
+        };
+        let setup = labelled(&setup, &called);
+        let first = setup.first_computer.and_then(|first| first.name);
+        assert_eq!(first, setup.waiting_for);
+        first.unwrap()
+    };
+    assert_eq!(says(Some(OTHER)), "Studio \u{b7} 28dd3344");
+    assert_eq!(says(Some(PAIRED)), "Studio");
+    assert_eq!(says(None), "Studio");
 }

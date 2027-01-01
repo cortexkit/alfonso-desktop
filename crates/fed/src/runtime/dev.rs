@@ -23,9 +23,9 @@ use crate::{
 };
 
 use super::{
-    AccountProxyFault, CancelEnrollment, EnrollmentEnd, JoinInput, JoinPlatform, LeaveEnd, Link,
-    ListedComputer, PairedComputer, PairingTarget, PendingApproval, RuntimeError, RuntimeState,
-    StoppedJoin,
+    AccountProxyFault, CancelEnrollment, CompanionKeys, EnrollmentEnd, JoinInput, JoinPlatform,
+    JoinProof, LeaveEnd, Link, ListedComputer, PairedComputer, PairingTarget, PendingApproval,
+    RuntimeError, RuntimeState, StoppedJoin,
 };
 
 mod activation;
@@ -430,6 +430,36 @@ impl Runtime {
             .map_err(|_| Failure::Transport)?
     }
 
+    /// Save an identity before returning the two public keys. A lost reply
+    /// cannot cause the next attempt to present a different app to the service.
+    pub(super) async fn companion_keys(&self) -> Result<CompanionKeys, RuntimeError> {
+        let _turn = self.stopping_join.lock().await;
+        let admission = self.shared.admission();
+        admission.admit()?;
+        if !matches!(&*self.shared.state.borrow(), RuntimeState::NotJoined { .. }) {
+            return Err(RuntimeError::Busy);
+        }
+        let custody = self.open_custody()?;
+        let key = enrollment::prepare_start(
+            &self.store,
+            &custody.secrets,
+            &custody.device_key,
+            std::time::Instant::now(),
+            None,
+        )
+        .map_err(|failure| failure.1)?;
+        CompanionKeys::of(&key).ok_or(RuntimeError::Unavailable)
+    }
+
+    fn open_custody(&self) -> Result<&Custody, RuntimeError> {
+        if self.custody.get().is_none() && matches!(self.marker, leave::Marker::System) {
+            let custody =
+                Custody::open(self.store.clone()).map_err(|_| RuntimeError::Unavailable)?;
+            let _ = self.custody.set(custody);
+        }
+        self.custody.get().ok_or(RuntimeError::Unavailable)
+    }
+
     pub(super) async fn start(&self, input: JoinInput) -> Result<(), RuntimeError> {
         let turn = self.stopping_join.lock().await;
         let result = {
@@ -445,13 +475,8 @@ impl Runtime {
                 RuntimeState::Unavailable => return Err(RuntimeError::Unavailable),
             }
             let signed_in_at = input.signed_in_at;
-            let request = validate(input, self.control_url.clone())?;
-            // A desktop with no account work opens the key store only when the person joins.
-            if self.custody.get().is_none() && matches!(self.marker, leave::Marker::System) {
-                let custody =
-                    Custody::open(self.store.clone()).map_err(|_| RuntimeError::Unavailable)?;
-                let _ = self.custody.set(custody);
-            }
+            let (request, identity) = validate(input, self.control_url.clone())?;
+            self.open_custody()?;
             let (reply, result) = oneshot::channel();
             self.shared.publish(RuntimeState::Starting);
             self.shared.set_key_unproven(false);
@@ -459,6 +484,7 @@ impl Runtime {
             admission.stopped_start = false;
             admission.enrollment = Some(self.spawn(enrollment::Job::Start {
                 request,
+                identity,
                 signed_in_at,
                 reply,
             }));
@@ -796,7 +822,10 @@ fn saved_pending(secrets: &Secrets) -> Result<Option<EnrollmentView>, RuntimeErr
         .transpose()
 }
 
-fn validate(input: JoinInput, control_url: String) -> Result<StartEnrollment, RuntimeError> {
+fn validate(
+    input: JoinInput,
+    control_url: String,
+) -> Result<(StartEnrollment, Option<CompanionKeys>), RuntimeError> {
     if input.signed_in_at.elapsed() >= SIGN_IN_LIFETIME {
         return Err(RuntimeError::SignInExpired);
     }
@@ -809,17 +838,40 @@ fn validate(input: JoinInput, control_url: String) -> Result<StartEnrollment, Ru
         JoinPlatform::Windows => "windows",
         JoinPlatform::Linux => "linux",
     };
-    let account_id = account_id(&input.account_jwt).ok_or(RuntimeError::InvalidAccount)?;
-    Ok(StartEnrollment {
-        control_url,
-        account_id,
-        account_token: input.account_jwt.to_string(),
-        device_name,
-        platform: platform.into(),
-        capabilities: vec![],
-        signin_context: Some(input.signin_context.to_string()),
-        dev_operator_secret: None,
-    })
+    let (account_id, account_token, signin_context, identity) = match input.proof {
+        JoinProof::SignIn {
+            account_jwt,
+            signin_context,
+        } => (
+            account_id(&account_jwt).ok_or(RuntimeError::InvalidAccount)?,
+            account_jwt.to_string(),
+            Some(signin_context.to_string()),
+            None,
+        ),
+        JoinProof::Companion {
+            account,
+            authorization,
+            identity,
+        } => {
+            if account.is_empty() {
+                return Err(RuntimeError::InvalidAccount);
+            }
+            (account, authorization.to_string(), None, Some(identity))
+        }
+    };
+    Ok((
+        StartEnrollment {
+            control_url,
+            account_id,
+            account_token,
+            device_name,
+            platform: platform.into(),
+            capabilities: vec![],
+            signin_context,
+            dev_operator_secret: None,
+        },
+        identity,
+    ))
 }
 
 /// The id of the account an account token is for, as the token says it.

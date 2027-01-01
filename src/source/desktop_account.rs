@@ -31,6 +31,7 @@ use crate::instance::Run;
 use crate::state::App;
 
 mod batch;
+pub(super) mod companion;
 pub(crate) mod deletion;
 mod host;
 mod key_store;
@@ -163,6 +164,7 @@ pub(crate) struct Driver {
     purpose: Purpose,
     /// Deleting the account, when the person has started to.
     pub(crate) deletion: deletion::Deletion,
+    companion: companion::Companion,
     state: Option<RuntimeState>,
     host: host::Registration,
     pub(crate) ended: Option<AccountEnded>,
@@ -332,7 +334,7 @@ enum Event {
     /// The service says the account was deleted.
     AccountDeleted,
     AccountEnded(AccountEnded),
-    EndedAccountForgotten(Result<(), RuntimeError>),
+    EndedAccountForgotten(Result<(), RuntimeError>, bool),
     /// The control connection brought a notice that the deletion changed.
     DeletionNotice,
     /// Whether the provider of the sign-in with this number has answered
@@ -488,6 +490,8 @@ impl Driver {
                 }
             });
             let mut driver = Self::default();
+            driver.companion =
+                companion::Companion::open(alfonso_core::instance::desktop_config_dir());
             driver.opening = opening;
             driver.connection = Some(Connection {
                 runtime,
@@ -606,6 +610,16 @@ impl Driver {
         })
     }
 
+    pub(crate) fn waits_for_setup_continue(&self) -> bool {
+        self.is_in_none() && self.sign_in.is_none() && self.companion.waiting()
+    }
+
+    /// Whether the computer itself was added to an account, as Connected
+    /// Devices last said. Alfonso then signs in by itself a little later.
+    pub(crate) fn computer_has_account(&self) -> bool {
+        self.companion.computer_has_account()
+    }
+
     /// The id of the account the app is joined to, once it could be read.
     pub(crate) fn account_id(&self) -> Option<&str> {
         match self.state.as_ref()? {
@@ -681,6 +695,32 @@ impl Driver {
 
     pub(crate) fn paired(&self, fingerprint: &str) -> bool {
         !self.pairings_ended.contains(fingerprint) && self.paired.iter().any(|id| id == fingerprint)
+    }
+
+    pub(crate) fn companion_pairing(&self) -> Option<&str> {
+        self.companion.pairing.active()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn show_companion_continue_for_test(&mut self, account: &str) {
+        self.companion.show_continue_for_test(account);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn read_companion_continue_for_test(data: &mut super::Data) {
+        data.companion_offer = Some(companion::Offer {
+            epoch: 1,
+            target: subc_client_rs::RouteTargetPin {
+                incarnation: "sample".into(),
+                spawn: 1,
+            },
+            pairs: false,
+        });
+        data.computers
+            .inventory
+            .as_mut()
+            .expect("computer inventory")
+            .companion = alfonso_core::wire::companion::Readiness::Continue;
     }
 
     /// Whether the app is paired with any other computer, so that it shows
@@ -794,6 +834,7 @@ impl Driver {
     /// arrived, and one the account keeps would let this app in by itself
     /// after a while: such a request is withdrawn as soon as its answer comes.
     fn stop_join(&mut self) {
+        self.companion.manual_join = false;
         self.new_sign_in(None);
         self.state = Some(RuntimeState::NotJoined { reason: None });
         self.settling += 1;
@@ -815,6 +856,7 @@ impl Driver {
     /// address comes after such a pick. A sign-in to delete the account keeps
     /// nothing.
     pub(crate) fn sign_in(&mut self, way: Way, address: Option<String>) {
+        self.companion.stop_for_sign_in();
         let second = if self.purpose == Purpose::Join && way == Way::Email && address.is_some() {
             self.second_account
         } else {
@@ -984,6 +1026,10 @@ impl Driver {
         if self.busy {
             return;
         }
+        if leave && self.companion.sign_out().is_err() {
+            self.refusal = Some(refusal_words(&RuntimeError::Unavailable));
+            return;
+        }
         self.busy = true;
         self.refusal = None;
         let out = connection.out.clone();
@@ -1010,6 +1056,19 @@ impl Driver {
         if self.ended != Some(reason) || self.busy {
             return;
         }
+        if self.connection.is_none() || self.runtime.is_none() {
+            return;
+        }
+        if self.companion.person_forgets_ended_account().is_err() {
+            self.refusal = Some(refusal_words(&RuntimeError::Unavailable));
+            return;
+        }
+        self.begin_forget_ended_account(false);
+    }
+
+    /// Once the same computer is added anew, only what this app saved from
+    /// the ended account is removed. No request goes to the account service.
+    fn begin_forget_ended_account(&mut self, added_again: bool) {
         let (Some(connection), Some(runtime)) = (&self.connection, self.runtime.clone()) else {
             return;
         };
@@ -1019,6 +1078,7 @@ impl Driver {
         connection.runtime.spawn(async move {
             out.send(Event::EndedAccountForgotten(
                 runtime.forget_ended_account().await,
+                added_again,
             ));
         });
     }
@@ -1342,7 +1402,8 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> (bool, bool) {
         s.data.approval_keys.links_lost(&lost);
     }
     host::poll(s, tx);
-    (synced || changed || batch, machine_ids_changed)
+    let companion = companion::poll(s, tx);
+    (synced || changed || batch || companion, machine_ids_changed)
 }
 
 pub(crate) fn observe_shared_permissions(s: &mut App) {
@@ -1713,6 +1774,9 @@ impl Driver {
                     ..
                 } = state
                 {
+                    if self.companion.manual_join {
+                        self.companion.signed_in();
+                    }
                     self.read_targets(device_list_revision);
                     if !matches!(self.state, Some(RuntimeState::Joined { .. })) {
                         self.may_be_listed = MayBeListed::No;
@@ -1844,12 +1908,24 @@ impl Driver {
             }
             Event::Deletion(number, reply) => self.deletion_replied(number, reply),
             Event::AccountDeleted => self.account_deleted(),
-            Event::AccountEnded(reason) => self.ended = Some(reason),
-            Event::EndedAccountForgotten(result) => {
+            Event::AccountEnded(reason) => {
+                if reason == AccountEnded::Removed {
+                    let _ = self.companion.removed();
+                }
+                self.ended = Some(reason);
+            }
+            Event::EndedAccountForgotten(result, added_again) => {
                 self.busy = false;
-                match result {
-                    Ok(()) => self.ended = None,
-                    Err(error) => self.refusal = Some(refusal_words(&error)),
+                if result.is_ok() {
+                    self.ended = None;
+                }
+                let result = if added_again {
+                    self.companion.finished_cleanup(result)
+                } else {
+                    result
+                };
+                if let Err(error) = result {
+                    self.refusal = Some(refusal_words(&error));
                 }
             }
             Event::DeletionNotice => self.refresh_deletion(),
@@ -2110,6 +2186,7 @@ impl Driver {
             return;
         };
         self.handle = None;
+        self.companion.manual_join = true;
         self.page = None;
         self.refusal = None;
         self.sign_in = Some(Joining::Sending);

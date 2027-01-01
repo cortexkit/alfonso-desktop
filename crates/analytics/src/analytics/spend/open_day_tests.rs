@@ -375,6 +375,7 @@ fn a_time_zone_with_a_half_hour_reads_single_days_by_the_day() {
         origin: Some(Origin::CortexKit),
         filters: vec![],
         row_use: RowUse::Buckets,
+        worker_folders: false,
     };
     let zone = "Asia/Kolkata";
     let mut reports = Reports::default();

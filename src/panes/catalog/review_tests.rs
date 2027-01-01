@@ -463,6 +463,45 @@ fn check_status_stays_reachable_when_the_installed_list_changes_after_a_lost_ans
 }
 
 #[test]
+fn waiting_controls_catalog_review_comparison() {
+    use super::install_tests::Entorhinal;
+
+    const FILE: &str = include_str!("../../../fixtures/catalog-review-v2/in-use.json");
+    const COMPARE: &str = "catalog-review-compare";
+    let mut rt = showing(|s| scenes::recorded(s, Look::UpdateClipped));
+    let service = Entorhinal::default();
+    service.answer(FILE, "app-compare-clipped-users");
+    rt.update(|s, _| service.install(s));
+    settle(&mut rt, 3);
+    super::tests::press(&mut rt, "catalog-update-details");
+    settle(&mut rt, 3);
+    rt.update(|s, tx| {
+        crate::source::catalog_reads::hold_test_reply(s, Op::CatalogReviewCompare);
+        crate::ui::focus(tx, COMPARE);
+    });
+    settle(&mut rt, 3);
+    let seen = crate::test_support::waiting::observe(
+        &mut rt,
+        COMPARE,
+        |_| !service.sent(Op::CatalogReviewCompare).is_empty(),
+        |rt| rt.update(|s, _| crate::source::catalog_reads::release_test_reply(s)),
+        |rt| {
+            rt.elements()
+                .iter()
+                .any(|e| !e.exiting && e.text.as_deref() == Some("257 things use this package."))
+        },
+    );
+    assert!(
+        seen.while_waiting().is_empty(),
+        "{:?}",
+        seen.while_waiting()
+    );
+    assert_eq!(seen.focus_problem(), None);
+    assert_eq!(service.sent(Op::CatalogReviewCompare).len(), 1);
+    assert!(service.sent(Op::CatalogReviewApply).is_empty());
+}
+
+#[test]
 fn clipping_users_does_not_hide_the_total_or_claim_that_files_are_missing() {
     use super::install_tests::Entorhinal;
     const FILE: &str = include_str!("../../../fixtures/catalog-review-v2/in-use.json");
@@ -624,6 +663,42 @@ fn a_held_pointer_on_install_never_approves_a_choice_made_after_it_went_down() {
 #[test]
 fn a_held_pointer_on_update_never_approves_a_choice_made_after_it_went_down() {
     held_pointer("update", |s| scenes::recorded(s, Look::UpdateWithPicks));
+}
+
+#[test]
+fn waiting_controls_catalog_update_of_one_package() {
+    use crate::test_support::waiting;
+
+    let mut rt = showing(|s| scenes::many::update_notes(s, false, true));
+    let sent = recording(&mut rt);
+    let update = super::review::INSTALL;
+    rt.update(|s, tx| {
+        crate::source::catalog_reads::hold_test_reply(s, Op::CatalogReviewApply);
+        crate::ui::focus(tx, update);
+        crate::test_support::gate_later(s, 1.);
+    });
+    settle(&mut rt, 3);
+    let count = || {
+        sent.lock()
+            .unwrap()
+            .iter()
+            .filter(|(op, _)| *op == Op::CatalogReviewApply)
+            .count()
+    };
+    let seen = waiting::observe(
+        &mut rt,
+        update,
+        |_| count() == 1,
+        |rt| rt.update(|s, _| crate::source::catalog_reads::release_test_reply(s)),
+        |rt| crate::screen_tests::rect_of(rt, update).is_none(),
+    );
+    assert!(
+        seen.while_waiting().is_empty(),
+        "{:?}",
+        seen.while_waiting()
+    );
+    assert_eq!(seen.focus_problem(), None);
+    assert_eq!(count(), 1);
 }
 
 #[test]

@@ -229,7 +229,8 @@ impl View<'_> {
             && !review.sibling_claims(&self.s.data.settings, self.key)
             && self.s.data.settings.show_pairs.contains_key(self.key)
             && editing::allowed_field(self.schema(), &self.key.level, path).is_some()
-            && !review.locked_for(self.key, Driver::owner(self.s, self.window))
+            && (!review.locked_for(self.key, Driver::owner(self.s, self.window))
+                || super::review::quiet_behind_apply(self.s, self.window, self.key))
             // AI Model Routing's own page holds a change of these settings.
             && !super::routing_page::locks(self.s, self.key)
             // A setting that needs what this computer lacks keeps its value
@@ -1712,12 +1713,15 @@ pub(super) fn tag_of(s: &App, tag: Option<&rows::Tag>) -> Option<El> {
 /// the module for a screen reader.
 pub(super) fn read_again(s: &App, key: &DraftKey, id: String, module: &str) -> El {
     let p = &s.palette;
-    let key = key.clone();
     let face = super::toolbar::styled(words::READ_AGAIN, scale::LABEL, p.link_ink)
         .role("link")
         .label(words::read_again_named(module))
         .focusable(true)
         .cursor(Cursor::Pointer);
+    if Driver::level_retry_waiting(&s.data, key) {
+        return crate::ui::action::dim_waiting(face.key(id));
+    }
+    let key = key.clone();
     activate(face, id, move |s, tx| {
         Driver::read_again(s, tx.window_key(), &key)
     })

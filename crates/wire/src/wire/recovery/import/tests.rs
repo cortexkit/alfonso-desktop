@@ -132,6 +132,8 @@ fn kept() -> Status {
         passkey_file_older_key: false,
         password_file_made_at_ms: crate::wire::recovery::FileMade::None,
         recovery_opens_with: None,
+        recovery_lock: None,
+        recovery_lock_waiting: None,
     }
 }
 

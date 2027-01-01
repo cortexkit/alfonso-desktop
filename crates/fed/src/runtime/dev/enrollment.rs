@@ -33,6 +33,7 @@ type StartReply = oneshot::Sender<Result<(), RuntimeError>>;
 pub(super) enum Job {
     Start {
         request: StartEnrollment,
+        identity: Option<crate::CompanionKeys>,
         signed_in_at: Instant,
         reply: StartReply,
     },
@@ -66,12 +67,19 @@ impl Task {
             let (key, first, mut reply) = match job {
                 Job::Start {
                     request,
+                    identity,
                     signed_in_at,
                     reply,
                 } => {
-                    let key = prepare_start(&store, &secrets, &device_key, signed_in_at);
+                    let key = prepare_start(
+                        &store,
+                        &secrets,
+                        &device_key,
+                        signed_in_at,
+                        identity.as_ref(),
+                    );
                     match key {
-                        Ok(key) => (key, First::Start(request), Some(reply)),
+                        Ok(key) => (key, First::Start(request, identity.is_some()), Some(reply)),
                         Err(failure) => {
                             let (state, error) = *failure;
                             finish(&shared, state, Some(reply), Err(error), |_| {});
@@ -137,11 +145,12 @@ impl Task {
     }
 }
 
-fn prepare_start(
+pub(super) fn prepare_start(
     store: &FedStore,
     secrets: &Secrets,
     device_key: &KeyItem,
     signed_in_at: Instant,
+    identity: Option<&crate::CompanionKeys>,
 ) -> Result<Arc<DeviceKeypair>, Box<(RuntimeState, RuntimeError)>> {
     let unavailable = || Box::new((RuntimeState::Unavailable, RuntimeError::Unavailable));
     let pending = secrets.read_pending().map_err(|_| unavailable())?;
@@ -158,10 +167,16 @@ fn prepare_start(
     // store stays, as on a computer restored from a backup. The store is
     // emptied before the key is made: stopped in between, the next start
     // finds no key and empties it again.
-    if device_key::load(device_key)
-        .map_err(|_| unavailable())?
-        .is_none()
-    {
+    let saved = device_key::load(device_key).map_err(|_| unavailable())?;
+    if let Some(identity) = identity {
+        // The authorization was issued for these exact keys. Never replace
+        // the saved key while spending it, even if the key store lost it.
+        return saved
+            .filter(|key| crate::CompanionKeys::of(key).as_ref() == Some(identity))
+            .filter(|_| signed_in_at.elapsed() < SIGN_IN_LIFETIME)
+            .ok_or_else(|| Box::new((not_joined(), RuntimeError::Unavailable)));
+    }
+    if saved.is_none() {
         store.reset().map_err(|_| unavailable())?;
     }
     let key = device_key::load_or_create(device_key).map_err(|_| unavailable())?;
@@ -173,7 +188,7 @@ fn prepare_start(
 }
 
 enum First {
-    Start(StartEnrollment),
+    Start(StartEnrollment, bool),
     Resume(Option<Pending>),
 }
 
@@ -225,12 +240,13 @@ type Completion = (RuntimeState, Result<(), RuntimeError>);
 impl Runner<'_> {
     async fn run(&self, first: First, start_reply: &mut Option<StartReply>) -> Completion {
         let mut looked = Looked::default();
-        if matches!(first, First::Start(_)) && self.cancelled_during_lookup(&mut looked, true).await
+        if matches!(first, First::Start(..))
+            && self.cancelled_during_lookup(&mut looked, true).await
         {
             return (self.state_without_enrollment(), Ok(()));
         }
         let (mut pending, mut deadline, mut errors, mut recovering) = match first {
-            First::Start(request) => match self.client.start(request).await {
+            First::Start(request, companion) => match self.client.start(request).await {
                 Ok(EnrollmentOutcome::Active { .. }) => return (RuntimeState::joined(), Ok(())),
                 Ok(EnrollmentOutcome::Pending {
                     enrollment,
@@ -245,7 +261,13 @@ impl Runner<'_> {
                     (Some(pending), deadline, poll_errors, false)
                 }
                 Err(error) => {
-                    warn_start_error(&error);
+                    // This proof was delivered to the app by another service.
+                    // Don't echo any text a server reports about it.
+                    if companion {
+                        tracing::warn!("companion enrollment did not start");
+                    } else {
+                        warn_start_error(&error);
+                    }
                     let result = Err(start_error(&error));
                     match self.saved_work() {
                         Ok((pending, recovering)) if pending.is_some() || recovering => {
@@ -767,6 +789,56 @@ mod account_key_tests {
     use cortexkit_fed_client::{control::Fault, enrollment::UnprovenReason};
 
     use super::*;
+
+    #[test]
+    fn companion_enrollment_spends_the_proof_only_with_the_saved_identity() {
+        use crate::secrets::CustodyItems;
+        use crate::{CompanionKeys, JoinInput, JoinPlatform};
+        use zeroize::Zeroizing;
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(FedStore::open(dir.path().join("fed.db")).unwrap());
+        let item = |name| Arc::new(KeyItem::mock(name));
+        let saved = item("key");
+        let (secrets, ..) = Secrets::with_custody(store.clone(), || {
+            Ok(CustodyItems {
+                device_key: saved.clone(),
+                token: item("token"),
+                pending: item("pending"),
+                transition: item("transition"),
+                leave_marker: item("marker"),
+            })
+        })
+        .unwrap();
+        let read = |identity| prepare_start(&store, &secrets, &saved, Instant::now(), identity);
+        let keys = CompanionKeys::of(&read(None).unwrap()).unwrap();
+        assert!(
+            CompanionKeys::of(&read(None).unwrap()).as_ref() == Some(&keys),
+            "a lost reply keeps both keys"
+        );
+
+        let proof = "ck-companion-v1.test-not-a-bearer";
+        let input = JoinInput::from_companion(
+            "the-computer-account".into(),
+            Zeroizing::new(proof.into()),
+            keys,
+            Instant::now(),
+            JoinPlatform::Linux,
+            "Test Alfonso".into(),
+        );
+        let (request, identity) =
+            super::super::validate(input, "https://example.test".into()).unwrap();
+        assert_eq!(request.account_id, "the-computer-account");
+        assert!(request.account_token == proof);
+        assert!(request.signin_context.is_none());
+        assert!(read(identity.as_ref()).is_ok());
+        device_key::delete(&saved).unwrap();
+        assert!(read(identity.as_ref()).is_err());
+        assert!(
+            device_key::load(&saved).unwrap().is_none(),
+            "a missing key isn't regenerated while spending a proof"
+        );
+    }
 
     #[test]
     fn an_unproven_account_key_says_nothing_was_saved_and_never_unknown_outcome() {

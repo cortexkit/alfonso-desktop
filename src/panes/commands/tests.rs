@@ -147,6 +147,64 @@ fn shortcut_and_title_button_focus_the_first_command_without_replacing_an_ask() 
 }
 
 #[test]
+fn commands_replace_a_standalone_model_list_and_return_to_the_page() {
+    let mut rt = window();
+    rt.update(|s, _| {
+        crate::dialog::agent_scenes::model(s, crate::dialog::agent_scenes::Model::Rest);
+    });
+    let page = rt.state.view_of(crate::state::FIRST).id.clone();
+    settle(&mut rt, 3);
+    let search = crate::dialog::model::SEARCH;
+    assert!(rect_of(&rt, search).is_some());
+    rt.update(|_, tx| crate::ui::focus(tx, search));
+    settle(&mut rt, 1);
+    assert_eq!(
+        keyboard_at(&rt).as_deref(),
+        Some(crate::dialog::model::SEARCH)
+    );
+
+    press(&mut rt, Key::Command('k'));
+    assert_eq!(keyboard_at(&rt).as_deref(), Some(FIELD));
+    assert!(rect_of(&rt, crate::dialog::model::SEARCH).is_none());
+    type_text(&mut rt, "zz-no-such-command");
+    assert_eq!(
+        opened(&rt.state, crate::state::FIRST).unwrap().edit.text,
+        "zz-no-such-command"
+    );
+    press(&mut rt, Key::Escape);
+    press(&mut rt, Key::Escape);
+    assert!(rt.state.windows.first().dialog.is_none());
+    assert_eq!(rt.state.view_of(crate::state::FIRST).id, page);
+}
+
+#[test]
+fn commands_take_the_keyboard_from_the_rail_filter_search() {
+    let mut rt = window();
+    let filter = crate::rail::panel::FILTER_BUTTON;
+    let button = rect_of(&rt, filter).expect("the rail's Filter and sort button");
+    click(&mut rt, button);
+    settle(&mut rt, 3);
+    assert!(rt.state.windows.first().rail_panel.is_open());
+    assert_eq!(
+        keyboard_at(&rt).as_deref(),
+        Some(crate::rail::panel::filter::SEARCH)
+    );
+
+    press(&mut rt, Key::Command('k'));
+    assert_eq!(keyboard_at(&rt).as_deref(), Some(FIELD));
+    assert!(!rt.state.windows.first().rail_panel.is_open());
+    type_text(&mut rt, "zz-no-such-command");
+    assert_eq!(
+        opened(&rt.state, crate::state::FIRST).unwrap().edit.text,
+        "zz-no-such-command"
+    );
+    press(&mut rt, Key::Escape);
+    press(&mut rt, Key::Escape);
+    assert!(rt.state.windows.first().dialog.is_none());
+    assert!(!rt.state.windows.first().rail_panel.is_open());
+}
+
+#[test]
 fn brief_lists_five_asks_then_the_asks_page_but_typing_puts_alfonsos_first() {
     let mut rt = window();
     rt.update(|s, _| {

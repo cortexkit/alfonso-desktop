@@ -28,7 +28,7 @@ use crate::panes::document;
 use crate::panes::stops::Stop;
 use crate::panes::{Drawn, computers, sign_ins};
 use crate::state::window::WindowState;
-use crate::state::{App, InWindow, WindowId};
+use crate::state::{App, InWindow, Which, WindowId};
 use crate::views::Component;
 
 #[cfg(test)]
@@ -399,6 +399,56 @@ pub fn reread_vault_recovery(s: &mut App, tx: &mut Tx) {
     sign_ins::recovery::read(s, tx);
 }
 
+/// Keeps the question as it was drawn while the vault checks the person's yes.
+pub fn confirming_vault_lock(
+    s: &App,
+) -> Option<&alfonso_core::panes::backup::recovery::LockQuestion> {
+    s.panes
+        .sign_ins
+        .recovery
+        .lock_confirming
+        .as_ref()
+        .map(|press| &press.question)
+}
+
+/// A press from Backup & Restore, bound to the entry that card drew.
+pub fn confirm_vault_lock(
+    s: &mut App,
+    drawn: &alfonso_core::panes::backup::recovery::LockQuestion,
+    control: &str,
+    tx: &mut Tx,
+) {
+    sign_ins::recovery::confirm_lock(s, drawn, control, tx);
+}
+
+pub fn vault_lock_notice<'a>(
+    s: &'a App,
+    which: impl Which,
+    drawn: &alfonso_core::panes::backup::recovery::LockQuestion,
+) -> Option<&'a alfonso_core::panes::backup::recovery::LockNotice> {
+    s.windows
+        .get(which)
+        .vault_lock_notice
+        .as_ref()
+        .filter(|(question, _)| question == drawn)
+        .map(|(_, notice)| notice)
+}
+
+pub fn clear_vault_lock_notice(s: &mut App, which: impl Which) {
+    s.windows.get_mut(which).clear_vault_lock_notice();
+}
+
+/// Shows a recorded refusal in an offline scene without sending a confirmation.
+pub fn sample_vault_lock_notice(s: &mut App, failure: &alfonso_core::wire::recovery::Failure) {
+    use alfonso_core::panes::backup::recovery::{lock_notice, lock_question};
+    if let Some(question) = lock_question(vault_recovery(s))
+        && let Some(notice) = lock_notice(failure)
+    {
+        let window = s.windows.first_id();
+        *s.windows.get_mut(window).vault_lock_notice = Some((question, notice));
+    }
+}
+
 /// Puts a recorded vault answer into the app for an offline scene.
 pub fn sample_vault_recovery(s: &mut App, reply: &[u8]) {
     sign_ins::recovery::known(s, alfonso_core::wire::recovery::decode_status(Ok(reply)));
@@ -412,6 +462,38 @@ pub enum Computers {
     Account,
     /// The row of one paired computer, by its fingerprint, opened.
     Computer(String),
+}
+
+/// Computers whose backups aren't listed and that the Computers page knows
+/// are paired with this computer, but not with the app.
+pub fn unpaired_backup_computers(s: &App) -> Vec<(&str, &str)> {
+    let names = s.data.computer_names();
+    let machines = s.data.machines();
+    computers::unpaired_with_app(s)
+        .filter(|id| {
+            !s.data.backup.computers.iter().flatten().any(|computer| {
+                !computer.only_points_left()
+                    && computer.fingerprint.as_deref().or_else(|| {
+                        computer
+                            .machine
+                            .as_deref()
+                            .and_then(|machine| machines.id_of(machine))
+                    }) == Some(*id)
+            })
+        })
+        .map(|id| {
+            (
+                id,
+                names
+                    .label(id)
+                    .unwrap_or(alfonso_core::panes::computers::UNNAMED),
+            )
+        })
+        .collect()
+}
+
+pub fn sample_app_pairing_missing(s: &mut App) {
+    computers::desktop::scenes::one_app_pairing_missing(s);
 }
 
 /// Goes where `to` says, in the window `tx` runs in. It opens and shows, and

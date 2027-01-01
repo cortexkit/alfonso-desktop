@@ -12,6 +12,44 @@ fn changed(change: impl FnOnce(&mut Value)) -> Planned {
 }
 
 #[test]
+fn leftover_rows_keep_old_new_and_unrecognized_members() {
+    let rows = serde_json::json!([
+        {"code":"chrome_extension", "module_id":"cerebellum", "name":"Browser", "sentence":"Old"},
+        {"code":"chrome_extension", "module_id":"cerebellum", "name":"Browser and Computer Use", "sentence":"The extension for your own Chrome isn’t up to date yet.", "fix":"upgrade", "future":{}},
+        {"name":"Two", "sentence":"Old", "fix":"setup", "part":"cerebellum", "message":"New"},
+        {"name":"Three", "sentence":"Old", "fix":"setup"},
+        {"name":"Four", "sentence":"Old", "fix":"future", "part":7, "message":[]},
+    ]);
+    let rows = still_to_do(Some(&rows));
+    let [old, upgrade, setup, missing, other] = &rows[..] else {
+        panic!("optional members must not cost any row");
+    };
+    assert_eq!(old.code.as_deref(), Some("chrome_extension"));
+    assert_eq!(old.module_id.as_deref(), Some("cerebellum"));
+    assert_eq!(
+        (old.fix, old.part.as_deref(), old.message.as_deref()),
+        (None, None, None)
+    );
+    assert_eq!(upgrade.fix, Some(Fix::Upgrade));
+    assert_eq!(
+        upgrade.sentence,
+        "The extension for your own Chrome isn’t up to date yet."
+    );
+    assert_eq!(upgrade.message, None);
+    assert_eq!(setup.fix, Some(Fix::Setup));
+    assert_eq!(setup.part.as_deref(), Some("cerebellum"));
+    assert_eq!(setup.message.as_deref(), Some("New"));
+    assert_eq!(missing.fix, Some(Fix::Setup));
+    assert_eq!(missing.part, None);
+    assert_eq!(other.fix, Some(Fix::Other));
+    assert_eq!(
+        (other.part.as_deref(), other.message.as_deref()),
+        (None, None)
+    );
+    assert!(still_to_do(None).is_empty());
+}
+
+#[test]
 fn stop_replies_confirm_the_named_run_or_give_a_refusal() {
     let id = "20261222T160000Z-4f9a";
     assert_eq!(stop_args(id).unwrap(), ["--json", "upgrade", "--stop", id]);

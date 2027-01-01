@@ -54,8 +54,8 @@ use crate::ui::scale::{RADIUS_CARD, S2, S8, S12, TEXT, TITLE};
 #[cfg(feature = "test-support")]
 pub(crate) use driver::receive as receive_for_test;
 pub(crate) use driver::{
-    Answer, Call, Purpose, can_send, check_notice, check_ready, known, make_passkey, next_attempt,
-    now, poll, read, reveal, send, send_after, shown_now,
+    Answer, Call, Purpose, can_send, check_notice, check_ready, confirm_lock, known, make_passkey,
+    next_attempt, now, poll, read, reveal, send, send_after, shown_now,
 };
 pub(crate) use import::open_passkey_file;
 
@@ -70,6 +70,7 @@ pub(crate) const STRIP_ACTION: &str = "recovery-strip-action";
 pub(crate) struct Page {
     pub(crate) known: Known,
     pub(crate) driver: driver::Driver,
+    pub(crate) lock_confirming: Option<driver::LockPress>,
     pub(crate) transfer: Shown<transfer::Receiving>,
     /// The other computers' key beside which the person chose to make a
     /// second one, by its id, so that the vault's answers don't ask again.

@@ -49,6 +49,10 @@ pub const VERIFIES: &[Unasked] = &[
         "The giving vault must advertise this method on the current connection. It asks the person \
          itself, naming what is given to whom, so a press by another program gives nothing away.",
     ),
+    every(
+        "recovery.lock_confirm",
+        "The vault asks ‘Verify it’s you’ at every safety level before it accepts the entry.",
+    ),
     every("fleet_secret_card.allow", SIGNS),
     every("settings_card.approve", SIGNS),
     every("lasting_card.allow", SIGNS),
@@ -104,6 +108,14 @@ pub const WITHOUT_CONNECTION: &[Unasked] = &[
     every("setup.words", SETUP),
     every("setup.stop", SETUP),
     every("setup.open_app", SETUP),
+    every("setup.add_computer.continue", ADDING_COMPUTER),
+    every("setup.add_computer.sign_in", ADDING_COMPUTER),
+    every("setup.add_computer.undo", ADDING_COMPUTER),
+    every("setup.add_computer.retry", ADDING_COMPUTER),
+    every("setup.add_computer.open_browser", ADDING_COMPUTER),
+    every("setup.add_computer.reopen", ADDING_COMPUTER),
+    every("setup.add_computer.hub_review", ADDING_COMPUTER),
+    every("setup.add_computer.hub_answer", ADDING_COMPUTER),
     every(
         "doctor.fix",
         "A fix may be what brings the connection back. It runs the installed command, which any \
@@ -113,6 +125,10 @@ pub const WITHOUT_CONNECTION: &[Unasked] = &[
 
 const SETUP: &str = "The first setup runs before there is a service to ask. It runs the \
                      installed command, which any program of this person can run.";
+
+const ADDING_COMPUTER: &str = "Setup has no service connection to ask through. Accept asks \
+    nothing itself, and any program of this person can run the installed command. Undo still \
+    lets CortexKit verify it’s the person.";
 
 /// Operations that change nothing outside this app's own window, whatever
 /// the connection.
@@ -144,10 +160,21 @@ pub const CANCELS_REMOVAL: &[Unasked] = &[every(
     "It stops a removal that hasn’t been confirmed. It can’t remove a device.",
 )];
 
+/// A pending computer addition expires with the same result as this no.
+pub const DECLINES_ADDITION: &[Unasked] = &[Unasked {
+    kind: "callosum.computer_add_decline",
+    choice: Some("decline"),
+    why: "It declines just the displayed request; it cannot add or take back a computer.",
+}];
+
 /// Why an assistive press may do `operation` unasked, if it may.
 /// `connected`: whether the app has its connection now, at the press.
 pub fn why(operation: &Operation, connected: bool) -> Option<&'static str> {
-    let always = VERIFIES.iter().chain(THIS_APP).chain(CANCELS_REMOVAL);
+    let always = VERIFIES
+        .iter()
+        .chain(THIS_APP)
+        .chain(CANCELS_REMOVAL)
+        .chain(DECLINES_ADDITION);
     let unconnected = WITHOUT_CONNECTION.iter().filter(|_| !connected);
     always
         .chain(unconnected)
@@ -194,13 +221,38 @@ mod tests {
 
     #[test]
     fn no_kind_has_two_reasons() {
-        let mut kinds: Vec<_> = [VERIFIES, WITHOUT_CONNECTION, THIS_APP, CANCELS_REMOVAL]
-            .into_iter()
-            .flatten()
-            .map(|row| row.kind)
-            .collect();
+        let mut kinds: Vec<_> = [
+            VERIFIES,
+            WITHOUT_CONNECTION,
+            THIS_APP,
+            CANCELS_REMOVAL,
+            DECLINES_ADDITION,
+        ]
+        .into_iter()
+        .flatten()
+        .map(|row| row.kind)
+        .collect();
         kinds.sort_unstable();
         assert!(kinds.windows(2).all(|pair| pair[0] != pair[1]), "{kinds:?}");
+    }
+
+    #[test]
+    fn recovery_lock_alone_can_use_the_vaults_own_assistive_check() {
+        use crate::wire::Op;
+        assert!(
+            why(
+                &operation(Op::VaultRecoveryLockConfirm.name(), "digest"),
+                true
+            )
+            .is_some()
+        );
+        for op in [
+            Op::VaultRecoveryPrepare,
+            Op::VaultRecoveryConfirm,
+            Op::VaultRecoveryDiscard,
+        ] {
+            assert!(why(&operation(op.name(), "digest"), true).is_none());
+        }
     }
 
     #[test]
@@ -227,6 +279,26 @@ mod tests {
                 )
                 .is_none()
             );
+        }
+    }
+
+    #[test]
+    fn computer_add_only_lets_decline_pass_without_assistive_confirmation() {
+        use crate::wire::Op;
+        assert!(
+            why(
+                &operation(Op::CallosumComputerAddDecline.name(), "decline"),
+                true
+            )
+            .is_some()
+        );
+        for (op, choice) in [
+            (Op::CallosumComputerAddDecline, "confirm"),
+            (Op::CallosumComputerAddConfirm, "review"),
+            (Op::CallosumComputerAddConfirm, "confirm"),
+            (Op::CallosumComputerAddTakeBack, "take-back"),
+        ] {
+            assert!(why(&operation(op.name(), choice), true).is_none());
         }
     }
 }

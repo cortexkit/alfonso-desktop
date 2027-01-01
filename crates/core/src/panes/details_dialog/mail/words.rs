@@ -33,6 +33,10 @@ pub const SAVE: &str = "Save";
 pub const CONFIRM_UNASSIGN: &str = "Unassign";
 pub const UNKNOWN: &str = "This address can’t be checked right now.";
 pub const READ_FAILED: &str = "Mail couldn’t be read right now.";
+/// While this computer has lost its main one, which has the last word on who
+/// gets which mail. Without it, nothing here can be changed.
+pub const OFFLINE: &str =
+    "This computer can’t reach your main computer. Until it does, mail can’t be changed here.";
 pub const DISMISS_GAP: &str = "Dismiss: checks may have missed mail";
 
 pub fn away(name: &str, computer: &str) -> String {
@@ -702,6 +706,7 @@ impl Refusal {
             Self::Changed => "Something changed. Check it before trying again.".into(),
             Self::Expired => "This review ended. Check the change again.".into(),
             Self::NotVerified => "You weren’t verified. Nothing changed.".into(),
+            Self::Offline => OFFLINE.into(),
             Self::TooMany(max) => format!("At most {max} addresses."),
             Self::NotAnAddress => "From has an address that wasn’t accepted.".into(),
             Self::SubjectTooLong(max) => format!("At most {max} characters."),

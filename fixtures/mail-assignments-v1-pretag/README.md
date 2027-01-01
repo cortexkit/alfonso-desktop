@@ -4,7 +4,7 @@ Byte-exact served request and reply recordings from `ProjectsHandler::handle_ser
 
 Caller admission rules reflected by these recordings:
 
-- Operator routes (`mail.prepare`, `mail.commit`, `mail.result`, `mail.assignments_read`, `mail.assignments_watch`): require unscoped local `Principal::Direct` with the daemon-verified `operator_app` stamp `alfonso-desktop`. Plain `Direct`, other apps, paired routes, scoped routes, and modules are refused with `caller_forbidden`.
+- Desktop operator routes (`mail.prepare`, `mail.commit`, `mail.result`, `mail.assignments_read`, `mail.assignments_watch`): require unscoped local `Principal::Direct` with the daemon-verified `operator_app` stamp `alfonso-desktop`. Plain `Direct`, other apps, scoped routes, and modules are refused with `caller_forbidden`. [Paired phone recordings](../mail-assignments-phone-v1/) cover the corresponding proven phone routes.
 - Provider routes (`mail.restrictions`, `mail.access`, `mail.restriction_ack`): require unscoped local `reserved:<module_id>` declaring `mail-source/v1`.
 - Active-owner feed (`mail.active`): requires unscoped local `reserved:basal` or `reserved:prefrontal`.
 
@@ -21,6 +21,8 @@ Caller admission rules reflected by these recordings:
 - `prepare-apple-mail-plexus-too-old.json`: `too_old` refusal with `detail.module_id: "plexus"` when assigning an Apple Mail address while installed `plexus` does not declare `mail-source/v1`.
 - `commit-pending.json`: first commit recorded as `pending` until every live provider acknowledges the restriction.
 - `commit-active.json`: commit immediately `active` (`effective_ms` set) once the Fonso's restriction is already confirmed.
+- `commit-move.json`, `commit-edit.json`: another Fonso takes the address, and a narrower rule.
+- `commit-unassign.json`, `result-unassign-done.json`: a finished removal. `revision` is the one that was removed, and `state` is `removed`.
 - `result-done.json`: `mail.result` returning `{status: "done", ...}` for an applied request.
 - `result-not-done.json`: `mail.result` returning `{status: "not_done", code: "changed_since_review"}` after a mid-commit mismatch.
 - `result-unknown.json`: `mail.result` returning `{status: "unknown"}` for an unseen `request_id`.
@@ -68,6 +70,14 @@ Caller admission rules reflected by these recordings:
 - `commit-assign-after-lift.json`: a new assignment is pending while providers confirm the new restriction at revision `"3"`.
 - `restrictions-re-restricted.json`: the restriction snapshot reports explicit true at revision `"3"`.
 
+### Offline, pending and unverified (5 additional recordings)
+
+- `restrictions-shared.json`: a computer in a group names it in `fleet_id`. The member is absent while there is no group.
+- `restrictions-offline.json`: the same rows after the hub's subscription was lost, with `sync_state: "offline"`. It stays `offline` until everything the hub held at the new connection is applied.
+- `access-pending-apple-mail.json`: a pending assignment has no `effective_ms` and an empty `history`.
+- `commit-not-verified-declined.json`: the person declined; `detail.cause` is `operator_declined`.
+- `commit-not-verified-not-shown.json`: no answer came from the person; `detail.cause` is `operator_presence_unavailable`, with `reason` when one is known. A closed route answers `route_closed`.
+
 ## Regenerating
 
 ```sh
@@ -75,3 +85,7 @@ ENTO_WRITE_SERVED_VECTORS=1 cargo nextest run --workspace --locked --bin ck-ento
 ```
 
 Check `SHA256SUMS` from this directory with `sha256sum -c SHA256SUMS`.
+
+`mail.assignments_read` answers `sync_state` `current` or `offline` only. The reads of the mail providers
+also have `stale`: connected, but some entries of the shared list are still to be applied. After a refused
+`mail.assignments_read`, an open `mail.assignments_watch` sends its notice again five seconds later.

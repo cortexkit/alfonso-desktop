@@ -43,6 +43,8 @@ pub struct Opened {
     harness: String,
     write: Write,
     opening: Opening,
+    /// The confirmation stays drawn until the removal has an answer.
+    removing: Option<Page>,
     /// "Signed in as …", over the question at the end of a sign-in.
     signed_in: Option<String>,
     /// The control that opened it, for the keyboard once it closes.
@@ -88,6 +90,7 @@ pub(crate) fn open(
             fresh: false,
         },
         signed_in: None,
+        removing: None,
         return_focus: Some(from.to_owned()),
     }));
     forget_trouble(s, harness);
@@ -120,6 +123,7 @@ pub(crate) fn follow_sign_in(s: &mut App, window: WindowId, harness: &str, name:
                 signed_in: true,
                 fresh: !runs,
             },
+            removing: None,
             signed_in,
             return_focus: None,
         })),
@@ -220,14 +224,22 @@ fn write(s: &mut App, harness: &str, write: Write, tx: &mut Tx) {
     {
         return;
     }
+    let showing = if write == Write::Remove {
+        opened(s, tx.window_key()).and_then(|opened| opened.page(s))
+    } else {
+        None
+    };
     source::send(s, write, harness);
+    let holds_main =
+        showing.is_some() && s.data.harness_programs.programs.sending(harness) == Some(write);
     if let Some(Dialog::HarnessProgram(opened)) = &mut *s.windows.get_mut(tx.window_key()).dialog {
         // From here on the page says what became of this press.
         opened.opening.fresh = false;
         opened.signed_in = None;
+        opened.removing = showing;
     }
-    // The button that was pressed is gone, so the dialog holds the keyboard.
-    crate::ui::focus(tx, SURFACE);
+    // Keep focus on Remove while it stays visible; otherwise the dialog takes it.
+    crate::ui::focus(tx, if holds_main { MAIN } else { SURFACE });
     tx.instant();
 }
 
@@ -252,7 +264,13 @@ pub(super) fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
 
 pub(super) fn draw(s: &InWindow, opened: &Opened) -> Frame {
     let p = &s.palette;
-    let page = opened.page(s).unwrap_or_else(Page::gone);
+    let removing = opened.removing.as_ref().filter(|_| {
+        s.data.harness_programs.programs.sending(&opened.harness) == Some(Write::Remove)
+    });
+    let page = removing
+        .cloned()
+        .or_else(|| opened.page(s))
+        .unwrap_or_else(Page::gone);
     let covers = !s.window().covered_dialogs.is_empty();
     let mut foot = Foot::new(if page.return_presses {
         vec![(&["Return"][..], rules::DONE)]
@@ -278,7 +296,7 @@ pub(super) fn draw(s: &InWindow, opened: &Opened) -> Frame {
     foot.actions = buttons
         .iter()
         .enumerate()
-        .map(|(at, button)| action(s, &opened.harness, *button, at == last))
+        .map(|(at, button)| action(s, &opened.harness, *button, at == last, removing.is_some()))
         .collect();
     let line = |words: &str, ink: Color| {
         text(words.to_owned())
@@ -380,7 +398,7 @@ fn terms_line(s: &App, terms: &'static str, url: &'static str) -> El {
         .child(text("apply.").font(BODY).color(p.ink_2).nowrap())
 }
 
-fn action(s: &App, harness: &str, button: Button, last: bool) -> FootAction {
+fn action(s: &App, harness: &str, button: Button, last: bool, removing: bool) -> FootAction {
     let (key, main) = match button.act {
         Act::Close => (CLOSE, last),
         _ => (MAIN, true),
@@ -388,12 +406,15 @@ fn action(s: &App, harness: &str, button: Button, last: bool) -> FootAction {
     let weight = if main { Weight::Primary } else { Weight::Plain };
     let harness = harness.to_owned();
     foot_action(s, key, button.label, weight).bind(move |control| {
-        crate::ui::pressable(
-            control
-                .focusable(true)
-                .keyboard_focus_only()
-                .tab_index(super::BODY_TAB),
-            move |s: &mut App, tx: &mut Tx| press(s, &harness, button.act, tx),
-        )
+        let control = control
+            .focusable(true)
+            .keyboard_focus_only()
+            .tab_index(super::BODY_TAB);
+        if removing && button.act == Act::Remove {
+            return crate::ui::action::dim_waiting(control);
+        }
+        crate::ui::pressable(control, move |s: &mut App, tx: &mut Tx| {
+            press(s, &harness, button.act, tx)
+        })
     })
 }

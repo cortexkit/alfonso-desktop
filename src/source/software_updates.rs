@@ -6,6 +6,9 @@ use alfonso_core::wire::updates::{Feed, Report};
 use super::catalog_reads;
 use crate::{shown::Shown, state::App};
 
+#[cfg(test)]
+tests_in! { source: mod tests; }
+
 fn eligible(s: &App) -> bool {
     Shown::peek(&s.data.updates).is_some()
         && s.windows.iter().next().is_some()

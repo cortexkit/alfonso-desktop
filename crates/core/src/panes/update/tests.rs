@@ -25,6 +25,20 @@ fn ready(preview: Preview) -> Plan {
     }
 }
 
+#[test]
+fn a_plan_with_only_automatic_leftovers_needs_no_press() {
+    let plan = preview(|answer| {
+        answer["plan"]["parts"] = json!([]);
+        answer["plan"]["still_to_do"] = json!([
+            {"code":"chrome_extension", "module_id":"cerebellum", "name":"Browser and Computer Use", "sentence":"The extension for your own Chrome isn’t up to date yet.", "fix":"upgrade"},
+        ]);
+    });
+    let read = ready(plan);
+    assert!(!read.may_start(DIGEST, false));
+    assert!(!read.may_start(DIGEST, true));
+    assert_eq!(page(&read, None), Page::UpToDate);
+}
+
 /// The draft run up to its line `through`.
 fn run(through: usize) -> Run {
     let mut run = Run::started(DIGEST);
@@ -164,7 +178,7 @@ fn the_outside_line_says_how_far_the_run_is() {
         lines,
         [
             "Starting…",
-            "Waiting for you to verify it\u{2019}s you",
+            crate::computer_check::waiting_with("Waiting for you to verify it\u{2019}s you"),
             "Downloading, 0 B of 156 MB",
             "Downloading, 61 MB of 156 MB",
             "Backing up",
@@ -1138,36 +1152,42 @@ fn a_review_in_place_says_chats_go_on() {
     }));
 }
 
-/// What an update couldn't finish by itself stands among the end's quiet
-/// notes, once, also when a notice of the run said the same.
+/// A leftover has its own row and isn't repeated among the quiet notes.
 #[test]
-fn what_an_update_left_to_do_is_a_note_on_a_good_end() {
-    const SENTENCE: &str = "Open Chrome once, so that its extension can be put in.";
+fn what_an_update_left_to_do_has_its_own_row_on_a_good_end() {
+    const SENTENCE: &str = "The extension for your own Chrome couldn't be checked or was changed by hand; run ck setup cerebellum.";
+    const WORDS: &str =
+        "The extension for your own Chrome couldn’t be checked or was changed by hand.";
     let lines = recorded("updated.jsonl");
     let (before, end) = lines.trim_end().rsplit_once('\n').unwrap();
     let mut end: Value = serde_json::from_str(end).unwrap();
     end["upgrade"]["still_to_do"] = json!([
         {"code": "chrome_extension", "module_id": "cerebellum",
-         "name": "Browser and Computer Use", "sentence": SENTENCE},
+         "name": "Browser and Computer Use", "sentence": SENTENCE,
+         "fix": "setup", "part": "cerebellum"},
     ]);
     let run = played(&format!("{before}\n{end}"));
     assert_eq!(shown(&run), Page::Updated);
-    let said = |run: &Run| {
-        end_notes(run)
-            .iter()
-            .filter(|note| *note == SENTENCE)
-            .count()
-    };
-    assert_eq!(said(&run), 1);
+    let rows = end_leftovers(&run);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(leftover_words(&rows[0]), WORDS);
+    let buttons = buttons(&shown(&run), Some(&run), false);
+    let main = return_button(&Page::Updated, &buttons).unwrap();
+    assert_eq!(main.label, OPEN_SETUP);
+    assert_eq!(main.act, Act::OpenSetup);
 
     let mut noticed = run;
     noticed.state.notices.push(SENTENCE.into());
-    assert_eq!(said(&noticed), 1);
+    assert!(
+        !end_notes(&noticed)
+            .iter()
+            .any(|note| note.contains("ck setup"))
+    );
+    assert!(!end_notes(&noticed).iter().any(|note| note == WORDS));
 }
 
 #[test]
 fn a_module_not_running_after_the_update_is_named_once_on_a_good_end() {
-    const SENTENCE: &str = "Context and Memory Manager still isn't running, as before the update.";
     let run = ran("updated-one-not-running.jsonl");
     let page = shown(&run);
     assert_eq!(page, Page::Updated);
@@ -1196,7 +1216,10 @@ fn a_module_not_running_after_the_update_is_named_once_on_a_good_end() {
     for part in &mut silent.state.parts {
         part.text = Some("updated".into());
     }
-    assert_eq!(end_notes(&silent), [SENTENCE.to_owned()]);
+    assert_eq!(
+        end_notes(&silent),
+        ["Context and Memory Manager still isn’t running, as before the update."]
+    );
 
     // Runs without the new members keep only their notices.
     let plain = ran("updated.jsonl");

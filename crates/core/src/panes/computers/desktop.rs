@@ -782,7 +782,10 @@ pub const LEAVE: Button = button(
 );
 pub const REMOVE_SAVED_ACCOUNT: Button = button(LEAVE_ID, "Remove them", Look::Hold, Action::Leave);
 pub const ACCOUNT_ENDED: &str = "No longer in your account";
-pub const ACCOUNT_REMOVED_REASON: &str = "Your account no longer lists this app.";
+pub const APP_REMOVED_REASON: &str = "Your account no longer lists Alfonso on this computer.";
+/// In the place of [`APP_REMOVED_REASON`] when the computer itself isn't in an
+/// account any more either.
+pub const COMPUTER_REMOVED_REASON: &str = "Your account no longer lists this computer.";
 pub const SIGN_IN_ENDED_REASON: &str = "This app’s sign-in ended.";
 pub const JOIN_AGAIN: &str = "Join again…";
 pub const REMOVE_BEFORE_JOIN: &str = "The old pairings no longer work, so they have to go first.";
@@ -1142,6 +1145,21 @@ fn line(words: impl Into<String>, tone: Tone) -> Part {
         words: words.into(),
         tone,
     })
+}
+
+pub fn continue_in_setup() -> Line {
+    Line {
+        words: "Press Continue in Alfonso Setup to finish adding this computer.".into(),
+        tone: Tone::Soft,
+    }
+}
+
+/// Beside the button that opens the approval again.
+pub fn continue_here() -> Line {
+    Line {
+        words: "This computer is in your account now. Continue to connect it with your other computers.".into(),
+        tone: Tone::Soft,
+    }
 }
 
 pub fn code_label(code: &str) -> String {

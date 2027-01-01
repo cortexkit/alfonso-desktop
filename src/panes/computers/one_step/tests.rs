@@ -492,6 +492,7 @@ fn a_linux_computer_and_a_phone_on_every_computer_offer_no_card() {
             device.remote_pairing = Some(alfonso_core::wire::computers::RemotePairing {
                 confirm_classes: vec!["phone".into()],
                 confirmed_devices: vec![PHONE.into()],
+                one_app: false,
             });
         }
     });

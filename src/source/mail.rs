@@ -2,7 +2,7 @@
 //! takes these requests and delivers the matching replies on the app thread.
 //! This module never makes its own service connection.
 
-mod live;
+pub(crate) mod live;
 mod result;
 pub(super) use live::catalog;
 pub(crate) use live::poll;
@@ -90,6 +90,8 @@ impl Sent {
 #[derive(Clone, Default, PartialEq, Eq)]
 pub(crate) struct Inbox {
     pub assignments: Read<Assignments>,
+    /// The last answer was that this computer can't reach the main one.
+    pub offline: bool,
     sources: Sources,
     pub overview: Option<Overview>,
     pub addresses: Addresses,
@@ -353,7 +355,7 @@ impl Data {
         self.addresses(agent);
     }
 
-    fn addresses_from(&mut self, agent: &str, source: Source) {
+    pub(crate) fn addresses_from(&mut self, agent: &str, source: Source) {
         self.read(
             agent,
             Request::Addresses {
@@ -492,6 +494,8 @@ impl Data {
 
     pub(crate) fn assignment_answer(&mut self, agent: &str, answer: Result<Assignments, Refusal>) {
         self.revise(agent, |inbox| {
+            let offline = matches!(answer, Err(Refusal::Offline));
+            let other = std::mem::replace(&mut inbox.offline, offline) != offline;
             let mut changed = inbox.assignments.hold(answer);
             if changed {
                 inbox.assignments_stamp += 1;
@@ -501,11 +505,25 @@ impl Data {
                     .join(&inbox.assignments, inbox.overview.as_ref());
                 inbox.keep_automation();
             }
-            if inbox.assignments.known() && matches!(inbox.sent, Some(Sent::Refreshing(_))) {
-                inbox.sent = None;
-                changed = true;
+            if let Read::Known(current) = &inbox.assignments {
+                let done = match &inbox.sent {
+                    Some(Sent::Refreshing(_)) => true,
+                    // An answer that got lost or can't be read mustn't hold
+                    // the page once the list shows what it would have said.
+                    Some(Sent::Checking(commit, _) | Sent::Uncertain(commit))
+                        if commit.stands_in(current) =>
+                    {
+                        inbox.result = Some((commit.request_id.clone(), Outcome::Done));
+                        true
+                    }
+                    _ => false,
+                };
+                if done {
+                    inbox.sent = None;
+                    changed = true;
+                }
             }
-            changed
+            changed | other
         });
     }
 
@@ -633,6 +651,11 @@ impl Data {
         });
         if outcome != Outcome::Unknown {
             self.replace_reads(agent);
+        } else if matches!(
+            self.inbox(agent).and_then(|inbox| inbox.sent.as_ref()),
+            Some(Sent::Uncertain(_))
+        ) {
+            self.overview(agent);
         }
     }
 }

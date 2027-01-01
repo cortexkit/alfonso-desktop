@@ -4,7 +4,8 @@
 use super::account_line;
 use crate::module_names::{made_of_id, plain};
 use crate::panes::backup::of;
-use crate::wire::restore_run::{Action, Part, Run, Snapshot};
+use crate::wire::restore_run::{Action, Part, Run, Snapshot, recovery_cause_words};
+use serde_json::{Map, Value};
 
 #[derive(Debug)]
 pub struct Report {
@@ -27,6 +28,18 @@ fn name(id: &str) -> String {
     plain(id)
         .map(str::to_owned)
         .unwrap_or_else(|| made_of_id(id))
+}
+
+fn recovery_note(code: &str, group: &str, values: Option<&Map<String, Value>>) -> Option<String> {
+    let words = recovery_cause_words(code, group, values)?;
+    let says = sentences::text(&words.says);
+    Some(
+        std::iter::once(says)
+            .chain(words.help.as_ref().map(sentences::text))
+            .chain(words.command.map(|command| command.into_owned()))
+            .collect::<Vec<_>>()
+            .join("\n"),
+    )
 }
 
 impl Row {
@@ -81,7 +94,8 @@ impl Report {
                 .filter(|task| !task.done)
                 .map(|task| Row {
                     name: name(&task.module),
-                    status: "Review needed".into(),
+                    status: recovery_note(&task.code, &task.group, Some(&task.values))
+                        .unwrap_or_else(|| "Review needed".into()),
                     complete: false,
                 })
                 .collect(),
@@ -130,6 +144,17 @@ impl Report {
         } else if run.state == "partial" && cause("update_required") {
             notes.push("Update CortexKit to restore the remaining parts.".into());
         }
+        for cause in run.causes.iter().chain(
+            run.modules
+                .iter()
+                .flat_map(|part| part.causes.iter().flatten()),
+        ) {
+            if let Some(note) = recovery_note(&cause.code, &cause.group, cause.values.as_ref())
+                && !notes.contains(&note)
+            {
+                notes.push(note);
+            }
+        }
         Self {
             heading,
             computer: computer.clone(),
@@ -145,6 +170,78 @@ impl Report {
                 run.modules.iter().map(Row::part).collect()
             },
             actions,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn restore_report_shows_the_vaults_five_recovery_key_causes() {
+        let id = "0123456789abcdef0123456789abcdef";
+        let cases = [
+            (
+                "recovery_key_earlier",
+                "input",
+                serde_json::json!({"needs_key_id": {"id": id}}),
+                "open only with an earlier recovery key",
+                id,
+            ),
+            (
+                "restore_earlier_recovery_key",
+                "sign_in",
+                serde_json::json!({"needs_key_id": {"id": id}}),
+                "weren’t restored",
+                id,
+            ),
+            (
+                "recovery_lock_needs_person",
+                "settings",
+                serde_json::json!({}),
+                "doesn’t open the sign-ins and keys",
+                "ck auth recovery-key cover",
+            ),
+            (
+                "recovery_lock_mismatch",
+                "settings",
+                serde_json::json!({}),
+                "Nothing changes on this computer",
+                "check the computers in your backup",
+            ),
+            (
+                "recovery_lock_wrong_entry",
+                "settings",
+                serde_json::json!({"own_words": "open"}),
+                "Somebody may control one of your computers",
+                "Your 24 words still open",
+            ),
+        ];
+        let causes: Vec<_> = cases
+            .iter()
+            .map(|(code, group, values, _, _)| {
+                serde_json::json!({
+                    "code": code, "group": group, "values": values, "module": "claustrum",
+                })
+            })
+            .collect();
+        let snapshot: Snapshot = serde_json::from_value(serde_json::json!({
+            "run": { "run": "test-restore", "state": "partial", "lost": {"name": "Studio", "this_computer": false},
+                "changed": true, "lost_removed": false, "alive": false, "modules": [
+                    {"module": "claustrum", "state": "left_out", "causes": causes}
+                ], "causes": [], "can": [] }, "recent": []
+        })).unwrap();
+        let report = Report::from_snapshot(&snapshot).unwrap();
+        for (_, _, _, say, help) in cases {
+            assert!(
+                report
+                    .notes
+                    .iter()
+                    .any(|note| note.contains(say) && note.contains(help)),
+                "{say}: {:?}",
+                report.notes
+            );
         }
     }
 }

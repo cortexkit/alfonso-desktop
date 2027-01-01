@@ -75,7 +75,10 @@ fn sign_ins_secret_edit_scope_diffs_legible_addresses_not_list_order() {
             .is_none()
     );
     let changed = websites(&shown, &["x.test/one", "x.test/three"], false);
-    assert!(changed.added && changed.removed);
+    assert!(
+        changed.added.is_empty() && changed.removed.is_empty(),
+        "a path change does not add or remove a host"
+    );
     let after: Entry = serde_json::from_value(samples["after"]["row"].clone()).unwrap();
     let change = changed.change.unwrap();
     assert!(change.observed(&shown.target, &after));
@@ -116,13 +119,13 @@ fn sign_ins_secret_edit_refusals_use_approved_words_or_specific_row_actions() {
         ),
         ("key_too_short", Some(super::super::TOO_SHORT)),
         ("last_website", Some("A key needs at least one website.")),
-        ("missing_reviewed_items", Some(no_change)),
+        ("missing_reviewed_items", None),
         ("multi_host_off", Some(no_change)),
         ("pairing_lookup_unavailable", Some(no_change)),
         ("phone_not_paired", Some(no_change)),
         ("phone_not_production", Some(no_change)),
         ("port_or_address_unsupported", Some(no_change)),
-        ("stale_admission", Some(no_change)),
+        ("stale_admission", None),
         ("unknown_or_corrupt_row", Some(no_change)),
         (
             "unreadable_sync_item",

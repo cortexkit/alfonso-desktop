@@ -143,7 +143,10 @@ pub(super) fn asked_once(w: &mut Window, prompt: &Prompt) {
         prompt.asked() == 1 && drawn(s).is_some_and(|drawn| drawn.status == Some(Status::Verifying))
     });
     w.rt.frame(0.);
-    assert_eq!(status(w).as_deref(), Some(VERIFYING));
+    assert_eq!(
+        status(w).as_deref(),
+        Some(alfonso_core::panes::computer_check::waiting_with(VERIFYING))
+    );
     assert!(rect_of(&w.rt, "permission-answer-1").is_none());
     assert!(rect_of(&w.rt, "permission-answer-2").is_none());
 }

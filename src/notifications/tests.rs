@@ -487,10 +487,11 @@ fn notification_bundles_declare_only_their_ids_and_no_link_scheme_document_type_
             "<key>CFBundleIdentifier</key><string>$bundle_id</string>",
             r#"sign_args=(--sign "$identity" --force --options runtime --identifier "$bundle_id" --entitlements "$entitlements")"#,
             r#"helper_sign_args=(--sign "$identity" --force --options runtime --identifier "$bundle_id.pdf-renderer")"#,
+            r#"drag_sign_args=(--sign "$identity" --force --options runtime --identifier "$bundle_id.drag-carrier")"#,
             r#"dock_sign_args=(--sign "$identity" --force --options runtime --identifier "$bundle_id.dock-tile")"#,
         ],
-        "only the app and its Dock plug-in declare a bundle identifier; the plug-in and the \
-         renderer have the app's with a suffix of their own"
+        "only the app and its Dock plug-in declare a bundle identifier; the plug-in, the \
+         renderer and the drag carrier have the app's with a suffix of their own"
     );
     for key in ["CFBundleURLTypes", "CFBundleDocumentTypes", "NSServices"] {
         assert!(!script.contains(key), "the macOS bundle declares {key}");
@@ -505,8 +506,8 @@ fn notification_bundles_declare_only_their_ids_and_no_link_scheme_document_type_
 /// claims the recovery passkey's domain and the app and team identifiers;
 /// script/release/entitlements.py writes that list from the profile and
 /// checks it, so the profile's other grants are never claimed. The PDF
-/// renderer and the Dock plug-in are signed first, with the same identity but
-/// no entitlements.
+/// renderer, the drag carrier and the Dock plug-in are signed first, with the
+/// same identity but no entitlements.
 #[test]
 fn notification_bundles_are_signed_with_the_hardened_runtime_and_only_the_microphone_entitlement() {
     let entitlements = include_str!("../../script/entitlements.plist");
@@ -530,18 +531,24 @@ fn notification_bundles_are_signed_with_the_hardened_runtime_and_only_the_microp
         signs,
         [
             r#"codesign "${helper_sign_args[@]}" "$helper" >&2"#,
+            r#"codesign "${drag_sign_args[@]}" "$drag_helper" >&2"#,
             r#"codesign "${dock_sign_args[@]}" "$dock_plug_in" >&2"#,
             r#"codesign "${sign_args[@]}" "$app" >&2"#,
         ],
-        "the outer signature must seal the already signed renderer and Dock plug-in"
+        "the outer signature must seal the already signed renderer, drag carrier and Dock plug-in"
     );
     let args: Vec<&str> = script
         .lines()
         .map(str::trim)
         .filter(|line| {
-            ["sign_args", "helper_sign_args", "dock_sign_args"]
-                .iter()
-                .any(|name| line.starts_with(name))
+            [
+                "sign_args",
+                "helper_sign_args",
+                "drag_sign_args",
+                "dock_sign_args",
+            ]
+            .iter()
+            .any(|name| line.starts_with(name))
         })
         .collect();
     assert_eq!(
@@ -549,15 +556,18 @@ fn notification_bundles_are_signed_with_the_hardened_runtime_and_only_the_microp
         [
             r#"sign_args=(--sign "$identity" --force --options runtime --identifier "$bundle_id" --entitlements "$entitlements")"#,
             r#"helper_sign_args=(--sign "$identity" --force --options runtime --identifier "$bundle_id.pdf-renderer")"#,
+            r#"drag_sign_args=(--sign "$identity" --force --options runtime --identifier "$bundle_id.drag-carrier")"#,
             r#"dock_sign_args=(--sign "$identity" --force --options runtime --identifier "$bundle_id.dock-tile")"#,
             "sign_args+=(--timestamp)",
             "helper_sign_args+=(--timestamp)",
+            "drag_sign_args+=(--timestamp)",
             "dock_sign_args+=(--timestamp)",
             r#"sign_args+=(--keychain "$keychain")"#,
             r#"helper_sign_args+=(--keychain "$keychain")"#,
+            r#"drag_sign_args+=(--keychain "$keychain")"#,
             r#"dock_sign_args+=(--keychain "$keychain")"#,
         ],
-        "all three use the hardened runtime and the same release options; only the app \
+        "all four use the hardened runtime and the same release options; only the app \
          receives the entitlements"
     );
     let chosen: Vec<&str> = script

@@ -133,7 +133,7 @@ fn no_account_key_and_command_open_sign_in_instead_of_sending_a_code() {
 
 fn recorded_refusal(id: &str) -> Answer {
     let vectors: Value = serde_json::from_str(include_str!(
-        "../../../../fixtures/pairing-qr-open-refusals-v1-pretag/cases.json"
+        "../../../../fixtures/pairing-qr-open-refusals-v1/cases.json"
     ))
     .unwrap();
     let case = vectors["cases"]

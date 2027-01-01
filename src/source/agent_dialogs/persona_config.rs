@@ -51,8 +51,10 @@ use crate::source::reach::Reached;
 use crate::source::{Data, Live};
 use crate::state::{App, Which};
 
+mod choice_reads;
 mod currency;
 mod paired;
+use choice_reads::{ChoiceMode, ChoiceRead};
 mod signed;
 mod unconfirmed;
 
@@ -180,6 +182,8 @@ pub(crate) struct Followed {
     pub choices_read: BTreeMap<String, u64>,
     /// The abilities whose choices wait to be read.
     choices_due: BTreeSet<String>,
+    choices_pressed: BTreeSet<String>,
+    choices_fallback: BTreeMap<String, ChoiceRead>,
     /// The abilities whose choices are being read, each with the number its
     /// read was started under. An answer lands only while its number is
     /// still here: a list that says the ability stopped running, no longer
@@ -635,6 +639,8 @@ fn forget_choices(held: &mut Followed, ability: &str) {
     held.choices.remove(ability);
     held.choices_read.remove(ability);
     held.choices_due.remove(ability);
+    held.choices_pressed.remove(ability);
+    held.choices_fallback.remove(ability);
     held.choices_in_flight.remove(ability);
     held.unsettled.remove(ability);
 }
@@ -646,6 +652,8 @@ fn forget_all_choices(held: &mut Followed) {
     held.choices.clear();
     held.choices_read.clear();
     held.choices_due.clear();
+    held.choices_pressed.clear();
+    held.choices_fallback.clear();
     held.choices_in_flight.clear();
     held.unsettled.clear();
     held.rechecked.clear();
@@ -708,13 +716,29 @@ fn apply_abilities(
     });
 }
 
-/// Takes a read of `ability`'s choices started as number `read_number`.
-/// Says whether anything changed: what the page shows, or a read due.
 fn land_choices(
     followed: &mut Followed,
     ability: &str,
     read_number: u64,
     read: Result<abilities_wire::Choices, AbilityRefusal>,
+) -> bool {
+    land_choice_state(
+        followed,
+        ability,
+        read_number,
+        match read {
+            Ok(choices) => ChoicesRead::Read(choices),
+            Err(refusal) => ChoicesRead::Refused(refusal),
+        },
+    )
+}
+
+/// Takes a read of `ability`'s choices started as number `read_number`.
+fn land_choice_state(
+    followed: &mut Followed,
+    ability: &str,
+    read_number: u64,
+    now: ChoicesRead,
 ) -> bool {
     if followed.choices_in_flight.get(ability) != Some(&read_number) {
         // A list since said the ability stopped running, was gone or was
@@ -723,21 +747,17 @@ fn land_choices(
         return false;
     }
     followed.choices_in_flight.remove(ability);
-    if let Ok(choices) = &read
+    if let ChoicesRead::Read(choices) = &now
         && other_version(followed, ability, choices)
     {
         return mismatched(followed, ability);
     }
     followed.rechecked.remove(ability);
-    if read.is_ok() {
+    if matches!(now, ChoicesRead::Read(_)) {
         followed
             .choices_read
             .insert(ability.to_owned(), read_number);
     }
-    let now = match read {
-        Ok(choices) => ChoicesRead::Read(choices),
-        Err(refusal) => ChoicesRead::Refused(refusal),
-    };
     // The same refusal again still ends the check that its row shows.
     let checked = matches!(now, ChoicesRead::Refused(_));
     let changed = followed.choices.get(ability) != Some(&now);
@@ -781,25 +801,6 @@ fn mismatched(followed: &mut Followed, ability: &str) -> bool {
             .insert(ability.to_owned(), ChoicesRead::Outdated);
     }
     true
-}
-
-/// Ignore replies once we stop following the agent or a newer read starts,
-/// and replies read anywhere else than where the list held was read.
-/// A version mismatch invalidates the old choices without installing new ones.
-fn apply_choices(
-    data: &mut Data,
-    agent: &str,
-    ability: &str,
-    read_number: u64,
-    at: &AccessAt,
-    read: Result<abilities_wire::Choices, AbilityRefusal>,
-) {
-    Shown::apply(&mut data.configurations, |held| {
-        held.reads.get_mut(agent).is_some_and(|followed| {
-            followed.abilities_at.as_ref() == Some(at)
-                && land_choices(followed, ability, read_number, read)
-        })
-    });
 }
 
 /// A recorded call has no live watch. Tests can deliver a hint separately.
@@ -1116,6 +1117,7 @@ fn choices_due(data: &mut Data, agent: &str, ability: &str, keeps_refusal: bool)
                 return false;
             }
             let mut changed = followed.choices_due.insert(ability.to_owned());
+            changed |= followed.choices_pressed.insert(ability.to_owned());
             changed |= followed.rechecked.remove(ability);
             changed |= followed.unsettled.remove(ability).is_some();
             let stands = match followed.choices.get(ability) {
@@ -1336,8 +1338,17 @@ pub(crate) fn poll(s: &mut App) -> bool {
             due.then(|| (agent.clone(), at))
         })
         .collect();
-    let choices_due: Vec<(String, String, AccessAt)> = pages
+    // Older services can raise the macOS permission question on a new Mac.
+    let showing_abilities: BTreeSet<_> = s
+        .windows
+        .ids()
+        .into_iter()
+        .filter_map(|window| crate::dialog::persona_config::abilities_shown(s, window))
+        .collect();
+    let data = &s.data;
+    let choices_due: Vec<(String, String, ChoiceRead)> = pages
         .iter()
+        .filter(|agent| showing_abilities.contains(agent.as_str()))
         .filter_map(|agent| {
             let place = ability_place(&s.data, agent).filter(|place| place.choices)?;
             let followed = held.reads.get(agent)?;
@@ -1349,9 +1360,15 @@ pub(crate) fn poll(s: &mut App) -> bool {
                 .then_some((agent, followed, place.at))
         })
         .flat_map(|(agent, followed, at)| {
-            choices_to_read(followed)
-                .into_iter()
-                .map(move |ability| (agent.clone(), ability, at.clone()))
+            choices_to_read(followed).into_iter().map(move |ability| {
+                let mode = if followed.choices_pressed.contains(&ability) {
+                    ChoiceMode::Pressed
+                } else {
+                    ChoiceMode::Quiet
+                };
+                let read = ChoiceRead::due(data, followed, &ability, &at, mode);
+                (agent.clone(), ability, read)
+            })
         })
         .collect();
     if left.is_empty()
@@ -1440,14 +1457,16 @@ pub(crate) fn poll(s: &mut App) -> bool {
                 followed.abilities_tried = Some(at.clone());
             }
         }
-        for (agent, ability, at) in &choices_due {
+        for (agent, ability, read) in &choices_due {
             if let Some(followed) = held.reads.get_mut(agent) {
                 held.serial += 1;
                 followed.choices_due.remove(ability);
+                followed.choices_pressed.remove(ability);
+                followed.choices_fallback.remove(ability);
                 followed
                     .choices_in_flight
                     .insert(ability.clone(), held.serial);
-                started.push((agent.clone(), ability.clone(), held.serial, at.clone()));
+                started.push((agent.clone(), ability.clone(), held.serial, read.clone()));
             }
         }
         shows
@@ -1467,8 +1486,8 @@ pub(crate) fn poll(s: &mut App) -> bool {
     for (agent, at) in abilities_due {
         read_abilities(s, agent, at);
     }
-    for (agent, ability, read_number, at) in started {
-        read_ability_choices(s, agent, ability, read_number, at);
+    for (agent, ability, number, read) in started {
+        read.start(s, agent, ability, number);
     }
     changed || crate::shown::write_stamp() != before
 }
@@ -1669,50 +1688,6 @@ fn read_abilities(s: &mut App, agent: String, at: AccessAt) {
             followed.abilities_ended.now();
         }
     }
-}
-
-/// Reads what `ability` may reach for `agent` where `at` says, which may
-/// wait while this computer asks the person to let the ability in; the
-/// answer lands in [`Held`] while the read, number `read_number`, is still
-/// on its way there.
-fn read_ability_choices(
-    s: &mut App,
-    agent: String,
-    ability: String,
-    read_number: u64,
-    at: AccessAt,
-) {
-    let request = abilities_wire::choices(&agent, &ability);
-    if let AccessAt::Paired(at) = at {
-        paired::read_choices(s, agent, ability, read_number, at);
-        return;
-    }
-    #[cfg(test)]
-    if let Some(calls) = &mut s.data.agent_dialogs.calls {
-        let result = abilities_wire::choices_reply(calls(request.op(), request.params().clone()));
-        let apply = move |data: &mut Data| {
-            apply_choices(data, &agent, &ability, read_number, &AccessAt::Here, result)
-        };
-        match &mut s.data.agent_dialogs.held_choices {
-            Some(held) => held.push(Box::new(apply)),
-            None => apply(&mut s.data),
-        }
-        return;
-    }
-    read_bound(
-        s,
-        &agent,
-        true,
-        |conn| async move {
-            abilities_wire::choices_reply(
-                conn.call(request.op(), request.params(), request.options())
-                    .await,
-            )
-        },
-        move |data, agent, result| {
-            apply_choices(data, agent, &ability, read_number, &AccessAt::Here, result)
-        },
-    );
 }
 
 /// Opens `agent`'s watch, whose hints make a read due, on the computer that

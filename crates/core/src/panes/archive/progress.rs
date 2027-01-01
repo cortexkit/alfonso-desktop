@@ -18,6 +18,7 @@ pub struct Progress {
     stage: Option<Stage>,
     import_modules: Vec<String>,
     cancel_too_late: bool,
+    kept_chat_copy: bool,
 }
 
 impl Progress {
@@ -29,11 +30,21 @@ impl Progress {
             stage: None,
             import_modules: Vec::new(),
             cancel_too_late: false,
+            kept_chat_copy: false,
         }
     }
 
     pub fn apply_status(&mut self, status: Status) -> bool {
-        status.cut_id == self.cut_id && status.agent_id == self.agent_id && self.apply(status.state)
+        if status.cut_id != self.cut_id || status.agent_id != self.agent_id {
+            return false;
+        }
+        let kept = self.kind == Kind::Archive
+            && matches!(status.state, Stage::Done)
+            && status.kept_chat_copy;
+        let changed = self.apply(status.state);
+        let newly_kept = kept && matches!(self.stage(), Some(Stage::Done)) && !self.kept_chat_copy;
+        self.kept_chat_copy |= newly_kept;
+        changed || newly_kept
     }
 
     pub fn apply_cancel(&mut self, reply: Cancelled) -> bool {
@@ -146,6 +157,7 @@ impl Progress {
             },
             line: None,
             note: None,
+            kept_copy: None,
             close_note: Some(match kind {
                 Kind::Archive => "You can close this. The archive goes on.",
                 Kind::Restore => "You can close this. Bringing it back goes on.",
@@ -176,6 +188,11 @@ impl Progress {
                 }
             }
             Stage::Done => {
+                if self.kept_chat_copy && kind == Kind::Archive {
+                    words.kept_copy = Some(format!(
+                        "{computer} kept its own copy of the chats, because it had changed."
+                    ));
+                }
                 words.close_note = None;
                 (words.title, words.note) = match kind {
                     Kind::Archive => (
@@ -259,6 +276,7 @@ pub struct ProgressWords {
     pub title: String,
     pub line: Option<String>,
     pub note: Option<String>,
+    pub kept_copy: Option<String>,
     pub close_note: Option<&'static str>,
 }
 

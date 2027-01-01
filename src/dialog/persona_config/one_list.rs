@@ -981,6 +981,20 @@ fn turn(s: &mut App, id: &Id, drawn: &AccessAt, tx: &mut Tx) {
     if !page.list.open.remove(id) {
         page.list.open.insert(id.clone());
         shows_lists(s, id, drawn, tx);
+        if id.0 == Kind::Own
+            && let Some((agent, list)) = ability_list_at(s, drawn, tx)
+            && list
+                .iter()
+                .any(|a| a.ability == id.1 && a.state == ability_access::State::Granted)
+            && s.data.configurations.of(&agent).is_some_and(|held| {
+                matches!(
+                    held.choices.get(&id.1),
+                    None | Some(ability_rules::ChoicesRead::SetupNotAsked)
+                )
+            })
+        {
+            super::source::read_choices(&mut s.data, &agent, &id.1);
+        }
     }
     tx.instant();
 }

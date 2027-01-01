@@ -104,7 +104,12 @@ fn notice(epoch: u64, current: u64, bytes: Option<&[u8]>) -> Notice {
     // An event cannot supply a row; it only asks for another read. A stream
     // ending on the current connection may also have missed an invalidation.
     if bytes.is_none_or(|bytes| {
-        mail::decode::<serde_json::Map<String, serde_json::Value>>(bytes).is_ok()
+        type Map = serde_json::Map<String, serde_json::Value>;
+        // The two sources, and the register's watch for every Fonso, wrap a
+        // notice as a reply. Its watch for one Fonso sends it as it is.
+        mail::decode::<Map>(bytes).is_ok()
+            || serde_json::from_slice::<Map>(bytes)
+                .is_ok_and(|notice| notice.get("kind").is_some_and(|kind| kind.is_string()))
     }) {
         Notice::Read
     } else {
@@ -118,6 +123,26 @@ fn mail_watch_notices_end_and_reconnect_are_distinct() {
     assert_eq!(notice(3, 3, Some(br#"{"result":{}}"#)), Notice::Read);
     assert_eq!(notice(3, 3, None), Notice::Read);
     assert_eq!(notice(3, 3, Some(b"{}")), Notice::Ignore);
+    assert_eq!(
+        notice(3, 3, Some(br#"{"error":{"code":"x","message":"y"}}"#)),
+        Notice::Ignore
+    );
+    for watch in [
+        include_str!(
+            "../../../../fixtures/mail-assignments-v1-page-all-pretag/assignments-watch-all.json"
+        ),
+        include_str!(
+            "../../../../fixtures/mail-assignments-v1-page-all-pretag/assignments-watch.json"
+        ),
+    ] {
+        let recorded: serde_json::Value = serde_json::from_str(watch).unwrap();
+        let notices = recorded["notices"].as_array().unwrap();
+        assert_eq!(notices.len(), 2);
+        for recorded in notices {
+            let bytes = recorded.to_string().into_bytes();
+            assert_eq!(notice(3, 3, Some(&bytes)), Notice::Read);
+        }
+    }
     assert_eq!(notice(3, 4, Some(br#"{"result":{}}"#)), Notice::Reconnected);
     assert_eq!(notice(3, 4, None), Notice::Reconnected);
     assert_eq!(notice(4, 4, Some(br#"{"result":{}}"#)), Notice::Read);

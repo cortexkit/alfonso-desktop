@@ -992,6 +992,9 @@ fn menu(
 }
 
 fn open_harnesses(s: &mut App, tx: &mut Tx) {
+    if let Some(place) = super::opened(s, tx.window_key()).map(super::Opened::program_place) {
+        crate::source::programs::look(s, &place);
+    }
     let Some(opened) = super::opened(s, tx.window_key())
         .filter(|opened| opened.stale(s).is_none() && !opened.checking())
     else {

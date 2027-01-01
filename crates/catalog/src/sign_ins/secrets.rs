@@ -124,6 +124,15 @@ impl State {
         }
     }
 
+    /// Whether a background read agrees with the saved-key listing already shown.
+    pub fn shows_list(&self, list: &Listing) -> bool {
+        self.list_error.is_none()
+            && self.rows.as_ref() == Some(&list.secrets)
+            && self.rule_ports == list.rule_ports
+            && self.there == list.there
+            && self.fleet == list.fleet
+    }
+
     pub fn change_home(&mut self, failure: &Failure) -> bool {
         if let Failure::Refused {
             code,

@@ -10,8 +10,12 @@
 
 use crate::app_update::Placement;
 use crate::clock::Zone;
+use crate::setup::upgrade::{Fix, StillToDo};
+
+mod served_words;
 use crate::versions::newer;
 use serde::Deserialize;
+pub use served_words::without_command;
 
 /// The page's title, its entry in the list of Settings pages, and the
 /// title bar's entry.
@@ -82,6 +86,41 @@ pub const NOT_INCLUDED: &str = "Not included in this update";
 pub const SKIPPED: &str = "Skipped";
 /// The heading over what an update couldn't finish by itself.
 pub const STILL_TO_DO: &str = "Still to do";
+pub const STILL_TO_COME: &str = "Still to come";
+pub const AUTOMATIC_LEFTOVERS: &str = "CortexKit does this by itself.";
+pub const OPEN_SETUP: &str = "Open Setup";
+
+pub fn leftover_setup(row: &StillToDo) -> Option<&str> {
+    row.part.as_deref().filter(|_| row.fix == Some(Fix::Setup))
+}
+
+pub fn unfinished_words(name: &str) -> String {
+    format!("{name} isn’t finished yet.")
+}
+
+pub fn leftover_words(row: &StillToDo) -> String {
+    let words = without_command(row.message.as_deref().unwrap_or(&row.sentence));
+    if words.is_empty() {
+        if row.code.as_deref() == Some("chrome_extension") {
+            "The extension for your own Chrome doesn’t have its new version yet.".into()
+        } else {
+            unfinished_words(&row.name)
+        }
+    } else {
+        words
+    }
+}
+
+pub fn automatic_leftover(row: &StillToDo) -> Option<&'static str> {
+    (row.fix == Some(Fix::Upgrade)).then_some(AUTOMATIC_LEFTOVERS)
+}
+
+/// Put what the person might need to do before what CortexKit will do.
+pub fn leftovers_in_order(rows: &[StillToDo]) -> impl Iterator<Item = &StillToDo> {
+    rows.iter()
+        .filter(|row| automatic_leftover(row).is_none())
+        .chain(rows.iter().filter(|row| automatic_leftover(row).is_some()))
+}
 
 /// What the facts say about one of the page's sections.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -162,7 +201,7 @@ pub struct Computer {
     pub skipped: Vec<Skipped>,
     /// What the last update couldn't finish by itself, each with what to do.
     /// The software is current all the same.
-    pub still_to_do: Vec<Skipped>,
+    pub still_to_do: Vec<StillToDo>,
 }
 
 /// The installation of a new version of Alfonso does not depend on the
@@ -447,6 +486,7 @@ pub enum Action {
     UpdateThisComputer,
     /// Show the update of this computer that runs now. It starts nothing.
     ShowUpdate,
+    OpenSetup(String),
     /// Restart Alfonso to finish an installed update.
     RestartAlfonso,
     /// Review one catalog package's update.
@@ -656,19 +696,42 @@ impl Updates {
         })
     }
 
-    /// What the last update couldn't finish by itself, each with its sentence
-    /// and nothing to press. None while there is nothing.
+    /// What the last update couldn't finish by itself. None while there is nothing.
     pub fn still_to_do(&self) -> Option<Shown> {
         let Section::Known(found) = &self.computer else {
             return None;
         };
         (!found.still_to_do.is_empty()).then(|| Shown {
-            heading: STILL_TO_DO,
+            heading: if found
+                .still_to_do
+                .iter()
+                .all(|row| automatic_leftover(row).is_some())
+            {
+                STILL_TO_COME
+            } else {
+                STILL_TO_DO
+            },
             all: None,
             caption: None,
             pending: Vec::new(),
-            rows: found.still_to_do.iter().map(left_row).collect(),
+            rows: leftovers_in_order(&found.still_to_do)
+                .map(|left| Row {
+                    title: Some(left.name.clone()),
+                    detail: leftover_words(left),
+                    action: leftover_setup(left)
+                        .map(|part| (OPEN_SETUP, Action::OpenSetup(part.into()))),
+                })
+                .collect(),
         })
+    }
+
+    pub fn leftover_captions(&self) -> Vec<Option<&'static str>> {
+        let Section::Known(computer) = &self.computer else {
+            return Vec::new();
+        };
+        leftovers_in_order(&computer.still_to_do)
+            .map(automatic_leftover)
+            .collect()
     }
 
     /// The Catalog section. An incomplete check lists the updates it could

@@ -632,7 +632,9 @@ fn foot(s: &App, view: &ReviewView) -> Foot {
     let mut foot = Foot::new(hints);
     foot.fill = Some(p.raised);
     foot.cancel = true;
-    if view.waiting {
+    if cfg!(target_os = "linux") && (view.waiting || view.operation.is_some()) {
+        foot.over = Some(checking_line(s, WAITING, view.waiting));
+    } else if view.waiting {
         let waits = computer_check::WAITING;
         let words = rune::text::measure(waits, &[], TEXT, None).0.ceil();
         // The mark and the room after it.
@@ -722,4 +724,20 @@ fn foot(s: &App, view: &ReviewView) -> Foot {
             }
         }));
     foot
+}
+
+/// Keep room across the footer, not beside the buttons where the Linux
+/// direction would be cut short or push the commands out of sight.
+pub(super) fn checking_line(s: &App, key: &'static str, waiting: bool) -> El {
+    let text = text(computer_check::WAITING)
+        .font(TEXT)
+        .color(s.palette.ink_3)
+        .min_w(0.)
+        .w_full()
+        .wrap_anywhere();
+    if waiting {
+        text.key(key).role("status").label(computer_check::WAITING)
+    } else {
+        text.opacity(0.).a11y_hidden()
+    }
 }

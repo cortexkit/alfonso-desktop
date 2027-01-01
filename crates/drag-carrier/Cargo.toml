@@ -1,0 +1,30 @@
+[package]
+name = "alfonso-drag-carrier"
+version = "0.1.0"
+edition = "2024"
+license.workspace = true
+publish = false
+
+[[bin]]
+name = "alfonso-desktop-drag"
+path = "src/main.rs"
+
+[[test]]
+name = "window"
+path = "tests/window.rs"
+# AppKit has to make the panel on the process's main thread.
+harness = false
+
+[dependencies]
+base64.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+dispatch2 = "0.3"
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = [
+    "std", "NSDragging", "NSDraggingSession", "NSPanel", "NSResponder", "NSView", "NSWindow",
+] }
+objc2-core-foundation = "0.3"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSObject", "NSString"] }

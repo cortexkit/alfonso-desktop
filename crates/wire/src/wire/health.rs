@@ -16,6 +16,7 @@ pub use subc_control::SupervisorHealthReport;
 use subc_control::{SupervisorHealthStatus, TerminalExitKind};
 use subc_protocol::session::Causes;
 
+use super::analytics::report::WORKER_FOLDERS_CAPABILITY;
 use super::setting_status::fleet_computers::{LIST_CAPABILITY, READ_CAPABILITY};
 use super::shared_permissions_use;
 use super::start_anew::{IdentityError, Report as IdentityReport};
@@ -44,6 +45,7 @@ pub struct ModuleNames {
     routing_page: bool,
     analytics_origin: bool,
     shared_credit_history: bool,
+    report_worker_folders: bool,
     tracker_spawn: Option<u64>,
     start_anew: bool,
     shared_permissions_use: bool,
@@ -57,6 +59,7 @@ pub struct ModuleNames {
     vault_signs_lifts: bool,
     rules_prepare: bool,
     settings_approval: Option<bool>,
+    backup_enable: Option<bool>,
     setting_lists: bool,
     fleet_computers_read: bool,
     media_providers: Option<BTreeSet<String>>,
@@ -150,6 +153,8 @@ impl ModuleNames {
                 .is_ok_and(|id| id == super::Op::SpendReport.module()),
             shared_credit_history: super::provider_of(catalog, "shared-credit-history/v1")
                 .is_ok_and(|id| id == super::Op::SpendReport.module()),
+            report_worker_folders: super::provider_of(catalog, WORKER_FOLDERS_CAPABILITY)
+                .is_ok_and(|id| id == super::Op::SpendReport.module()),
             tracker_spawn: catalog
                 .modules
                 .iter()
@@ -174,6 +179,7 @@ impl ModuleNames {
                 super::provider_of(catalog, crate::settings_card_approval::CAPABILITY)
                     .is_ok_and(|id| id == super::Op::ConsentAnswer.module()),
             ),
+            backup_enable: Some(super::served::serves(catalog, super::Op::BackupEnable)),
             setting_lists: super::provider_of(catalog, LIST_CAPABILITY)
                 .is_ok_and(|id| id == super::Op::FleetSettingPublish.module()),
             fleet_computers_read: super::provider_of(catalog, READ_CAPABILITY)
@@ -285,6 +291,10 @@ impl ModuleNames {
         self.shared_credit_history
     }
 
+    pub fn report_worker_folders(&self) -> bool {
+        self.report_worker_folders
+    }
+
     pub fn start_anew(&self) -> bool {
         self.start_anew && !self.relisting
     }
@@ -330,6 +340,11 @@ impl ModuleNames {
     /// nothing either way.
     pub fn settings_approval(&self) -> Option<bool> {
         self.settings_approval
+    }
+
+    /// What the catalog says about turning on backups; none before it answers.
+    pub fn backup_enable(&self) -> Option<bool> {
+        self.backup_enable
     }
 
     /// Only ask about the account's readers if both local services support lists.

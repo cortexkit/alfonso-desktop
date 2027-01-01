@@ -75,6 +75,30 @@ pub struct WiderAccess {
 pub struct Commit {
     pub review: ReviewKey,
     pub request_id: String,
+    /// What was asked for, to recognize it in the list when no answer says
+    /// what became of it.
+    pub change: Change,
+}
+
+impl Commit {
+    /// Whether `current`, a complete list, shows that the change was made.
+    pub fn stands_in(&self, current: &Assignments) -> bool {
+        let rows = &current.rows;
+        match &self.change {
+            Change::Assign { address, rule } | Change::Move { address, rule, .. } => rows
+                .iter()
+                .any(|row| row.mailbox.address == *address && row.rule == *rule),
+            Change::Rules { assignment, rule } => rows.iter().any(|row| {
+                row.key.assignment_id == assignment.assignment_id
+                    && row.key.revision != assignment.revision
+                    && row.rule == *rule
+            }),
+            Change::Unassign { assignment } => rows
+                .iter()
+                .all(|row| row.key.assignment_id != assignment.assignment_id),
+            Change::LiftLimit => !current.limit.active,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -106,12 +130,16 @@ pub enum Request {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Refusal {
-    AddressTaken { owner: String },
+    AddressTaken {
+        owner: String,
+    },
     AssignmentsPresent(Vec<String>),
     NotRestricted,
     Changed,
     Expired,
     NotVerified,
+    /// The service has lost the main computer and can't say how things stand.
+    Offline,
     TooMany(usize),
     NotAnAddress,
     SubjectTooLong(usize),
@@ -300,6 +328,7 @@ impl Review {
         (self == drawn && self.facts == facts && now < self.prepared.expires_ms).then(|| Commit {
             review: self.prepared.key.clone(),
             request_id: id(),
+            change: self.prepared.request.change.clone(),
         })
     }
 }

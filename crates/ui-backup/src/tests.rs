@@ -33,6 +33,7 @@ mod commands;
 mod dialogs;
 mod other_computers;
 mod recovery;
+mod recovery_lock;
 mod removal;
 mod removed;
 mod replacement;
@@ -495,8 +496,10 @@ struct Engram {
     watch: Arc<Mutex<Option<&'static str>>>,
     /// The overview the watch gives instead of a sample.
     overview: Arc<Mutex<Option<Value>>>,
+    overview_read: Arc<Mutex<Option<Value>>>,
     /// The v5 sample `backup.computers` answers; `computers` when unset.
     computers: Arc<Mutex<Option<&'static str>>>,
+    computer_reply: Arc<Mutex<Option<Value>>>,
 }
 
 fn refusal(name: &str) -> CallError {
@@ -506,6 +509,25 @@ fn refusal(name: &str) -> CallError {
         message: reply["message"].as_str().unwrap().into(),
         detail: Some(reply["detail"].clone()),
     })
+}
+
+/// What engram answers `method` with on an invited computer that isn't in a
+/// backup yet.
+fn before_the_first(method: &str) -> Result<Value, CallError> {
+    let recorded: Value = serde_json::from_str(include_str!(
+        "../../../fixtures/engram-before-first-backup-v1-pretag/before-the-first-backup.json"
+    ))
+    .unwrap();
+    let said = &recorded["replies"][method];
+    let reply = &said["reply"];
+    match said["frame"].as_str().unwrap() {
+        "error" => Err(CallError::Module(subc_protocol::ErrorBody {
+            code: reply["code"].as_str().unwrap().into(),
+            message: reply["message"].as_str().unwrap().into(),
+            detail: Some(reply["detail"].clone()),
+        })),
+        _ => Ok(reply["result"].clone()),
+    }
 }
 
 fn refused(code: &str) -> CallError {
@@ -560,16 +582,22 @@ impl Engram {
                     Op::BackupUsage | Op::BackupComputers | Op::BackupHistory | Op::BackupList
                         if *engram.outside.lock().unwrap() =>
                     {
-                        Err(refused("not_enrolled"))
+                        Err(before_the_first(op.name()).unwrap_err())
                     }
                     Op::BackupOverviewWatch if engram.overview.lock().unwrap().is_some() => {
                         Ok(serde_json::to_vec(&*engram.overview.lock().unwrap()).unwrap())
+                    }
+                    Op::BackupOverview if engram.overview_read.lock().unwrap().is_some() => {
+                        Ok(serde_json::to_vec(&*engram.overview_read.lock().unwrap()).unwrap())
                     }
                     Op::BackupOverviewWatch => Ok(match *engram.watch.lock().unwrap() {
                         Some(name) => scenes::v5_reply(name),
                         None => reply("overview-watch"),
                     }),
                     Op::BackupUsage => Ok(reply("usage")),
+                    Op::BackupComputers if engram.computer_reply.lock().unwrap().is_some() => {
+                        Ok(serde_json::to_vec(&*engram.computer_reply.lock().unwrap()).unwrap())
+                    }
                     Op::BackupComputers => Ok(scenes::v5_reply(
                         engram.computers.lock().unwrap().unwrap_or("computers"),
                     )),
@@ -733,6 +761,102 @@ fn backup_reads_only_while_in_sight_and_watches_what_changes() {
     assert_eq!(engram.sent(Op::BackupList).len(), 1);
 }
 
+#[test]
+fn backup_sees_another_computers_first_backup_without_leaving() {
+    let engram = Engram::default();
+    let mut computers: Value = serde_json::from_slice(&scenes::v5_reply("computers")).unwrap();
+    let other = json!({
+        "computer": "second", "thisComputer": false, "name": "Second Desk",
+        "state": "behind", "lastBackupAt": null, "restorePoints": 0
+    });
+    let rows = computers["result"]["items"].as_array_mut().unwrap();
+    rows.truncate(1);
+    rows.push(other);
+    *engram.computer_reply.lock().unwrap() = Some(computers.clone());
+    let mut rt = live(&engram);
+    assert_shows(&rt, &["No backup yet · 0 restore points"]);
+
+    computers["result"]["items"][1]["lastBackupAt"] = json!(scenes::SAMPLED);
+    computers["result"]["items"][1]["restorePoints"] = json!(1);
+    *engram.computer_reply.lock().unwrap() = Some(computers);
+    let mut list: Value = serde_json::from_slice(&scenes::v5_reply("restore-points")).unwrap();
+    let rows = list["result"]["items"].as_array_mut().unwrap();
+    let mut point = rows[0].clone();
+    point["computer"] = json!("second");
+    point["thisComputer"] = json!(false);
+    rows.push(point);
+    *engram.point_reply.lock().unwrap() = Some(list);
+
+    rt.frame(8.);
+    settle(&mut rt, 3);
+    assert_eq!(engram.sent(Op::BackupList).len(), 1);
+    rt.frame(2.1);
+    until(&mut rt, |rt| {
+        rt.state
+            .data
+            .backup
+            .points
+            .as_ref()
+            .is_some_and(|points| points.len() == 2)
+            && rt
+                .state
+                .data
+                .backup
+                .computers
+                .as_ref()
+                .is_some_and(|computers| {
+                    computers.iter().any(|computer| {
+                        computer.computer == "second" && computer.restore_points == Some(1)
+                    })
+                })
+    });
+    assert_eq!(engram.sent(Op::BackupOverviewWatch).len(), 1);
+    assert_eq!(engram.sent(Op::BackupComputers).len(), 2);
+    assert_eq!(engram.sent(Op::BackupList).len(), 2);
+    rt.frame(30.);
+    settle(&mut rt, 3);
+    assert_eq!(
+        engram.sent(Op::BackupList).len(),
+        2,
+        "the first backup is no longer pending"
+    );
+    rt.update(|s, _| s.show_view_keyed("Flows"));
+    settle(&mut rt, 3);
+    rt.frame(61.);
+    assert_eq!(engram.sent(Op::BackupList).len(), 2, "the page is hidden");
+}
+
+#[test]
+fn backup_reads_again_when_engram_is_still_checking_the_account() {
+    let engram = Engram::default();
+    *engram.outside.lock().unwrap() = true;
+    engram.overview(json!({"state": "off", "setup": {"state": "off", "checking": true}}));
+    let mut rt = window_of((1400., 900.));
+    rt.update(|s, _| {
+        engram.install(s);
+        s.show_view_keyed(alfonso_core::panes::backup::TITLE);
+    });
+    settle(&mut rt, 8);
+    assert_eq!(
+        rt.elements()
+            .iter()
+            .filter(|el| el.text.as_deref() == Some("Reading…") && !el.exiting)
+            .count(),
+        1
+    );
+    assert!(!shows(&rt, "Backups aren’t set up for this account yet."));
+    assert!(engram.sent(Op::BackupOverview).is_empty());
+
+    *engram.overview_read.lock().unwrap() = Some(json!({"result": {"state": "off", "setup": {
+        "state": "off", "invitation": "invited"
+    }}}));
+    rt.frame(10.1);
+    until(&mut rt, |rt| boxed(rt, "button:setup-turn-on").is_some());
+    assert!(!shows(&rt, "Reading…"));
+    assert_eq!(engram.sent(Op::BackupOverview).len(), 1);
+    assert_eq!(engram.sent(Op::BackupOverviewWatch).len(), 1);
+}
+
 /// The next pages of restore points asked for.
 fn next_pages(engram: &Engram) -> usize {
     engram
@@ -747,6 +871,8 @@ fn next_pages(engram: &Engram) -> usize {
 #[test]
 fn backup_a_refused_next_page_waits_says_so_and_goes_on_try_again() {
     use alfonso_core::panes::backup::OLDER_UNREAD;
+    use alfonso_desktop::source::backup::{hold_test_reply, release_test_reply};
+    use alfonso_desktop::test_support::waiting;
     let engram = Engram::default();
     *engram.older.lock().unwrap() = Some(Some("store_error"));
     let mut rt = live(&engram);
@@ -767,18 +893,32 @@ fn backup_a_refused_next_page_waits_says_so_and_goes_on_try_again() {
 
     *engram.older.lock().unwrap() = Some(None);
     let again = format!("backup-{}-older-again", pane(&rt));
-    let rect = rect_of(&rt, &again).expect("Try again on the line");
-    click(&mut rt, rect);
-    until(&mut rt, |rt| !shows(rt, OLDER_UNREAD));
+    rt.update(|s, _| hold_test_reply(s, Op::BackupList));
+    let seen = waiting::observe(
+        &mut rt,
+        &again,
+        |_| next_pages(&engram) == 3,
+        |rt| {
+            assert!(shows(rt, OLDER_UNREAD));
+            rt.update(|s, _| release_test_reply(s));
+        },
+        |rt| !shows(rt, OLDER_UNREAD),
+    );
+    assert!(
+        seen.while_waiting().is_empty(),
+        "{:?}",
+        seen.while_waiting()
+    );
+    assert_eq!(seen.focus_problem(), None);
     assert_eq!(next_pages(&engram), 3);
     assert_eq!(rt.state.data.backup.points.as_ref().unwrap().len(), 2);
-    for _ in 0..10 {
-        rt.frame(100.);
+    for _ in 0..20 {
+        rt.frame(1.);
     }
     assert_eq!(
         next_pages(&engram),
         3,
-        "an answered page was asked for again"
+        "an answered page was asked for again before the next refresh"
     );
 }
 
@@ -809,8 +949,8 @@ fn arrived_too_early() -> (Runtime<App>, Engram) {
     (rt, engram)
 }
 
-/// What the place reads once on arriving is read again after a pause while
-/// it fails, and no more once it answered.
+/// The reads made when Backup & Restore opens are retried after a pause while they fail.
+/// Only the account lists have a scheduled refresh once they answer.
 #[test]
 fn backup_reads_that_failed_on_arriving_are_read_again_while_it_shows() {
     let (mut rt, engram) = arrived_too_early();
@@ -827,11 +967,19 @@ fn backup_reads_that_failed_on_arriving_are_read_again_while_it_shows() {
     until(&mut rt, |rt| shows(rt, "Today 08:00"));
     let held = &rt.state.data.backup;
     assert!(held.usage.is_some() && held.computers.is_some() && held.history.is_some());
-    for _ in 0..10 {
-        rt.frame(100.);
+    for _ in 0..20 {
+        rt.frame(1.);
     }
     for op in ON_ARRIVING {
         assert_eq!(engram.sent(op).len(), 2, "{op:?}");
+    }
+    rt.frame(10.);
+    settle(&mut rt, 3);
+    for op in [Op::BackupUsage, Op::BackupHistory] {
+        assert_eq!(engram.sent(op).len(), 2, "{op:?} is not an account list");
+    }
+    for op in [Op::BackupComputers, Op::BackupList] {
+        assert_eq!(engram.sent(op).len(), 3, "{op:?} refreshes after a minute");
     }
 }
 
@@ -891,6 +1039,33 @@ fn backup_damaged_overview_keeps_the_page_and_clears_on_the_next_overview() {
         deliver_for_test(s, Event::Overview(overview));
     });
     until(&mut rt, |rt| !shows(rt, words));
+}
+
+/// Backup and Restore still answers over its damaged database. Its sentence
+/// stands there once, with the way to the doctor.
+#[test]
+fn backup_a_damaged_database_in_the_overview_leads_to_the_doctor() {
+    let words = "The database of Backup and Restore is damaged, so nothing is backed up right now. It can be repaired.";
+    let mut rt = scene("rest");
+    let damaged = |rt: &mut Runtime<App>, damaged: bool| {
+        rt.update(move |s, _| {
+            let mut overview = s.data.backup.overview.clone().unwrap();
+            overview.code = damaged.then(|| "store_damaged".into());
+            overview.sentence = damaged.then(|| words.into());
+            if damaged {
+                overview.state = alfonso_core::wire::backup::State::Failing;
+            }
+            deliver_for_test(s, Event::Overview(overview));
+        });
+    };
+    damaged(&mut rt, true);
+    until(&mut rt, |rt| shows(rt, words));
+    settle(&mut rt, 3);
+    assert!(shows(&rt, "Call the doctor"));
+    assert!(boxed(&rt, "notice").is_none(), "the sentence stands twice");
+    damaged(&mut rt, false);
+    until(&mut rt, |rt| !shows(rt, words));
+    assert!(!shows(&rt, "Call the doctor"));
 }
 
 /// A new link to engram ends the pause.
@@ -1235,12 +1410,27 @@ fn dialog_open(engram: &Engram) -> Runtime<App> {
 
 #[test]
 fn backup_restore_starts_once_and_the_job_line_follows_it_to_its_end() {
+    use alfonso_desktop::source::backup::{hold_test_reply, release_test_reply};
+    use alfonso_desktop::test_support::waiting;
+
     let engram = Engram::default();
     let mut rt = dialog_open(&engram);
     engram.answer(Ok(reply("restore-start")));
     take_authorized();
-    let at = boxed(&rt, "button:restore").unwrap();
-    click(&mut rt, at);
+    rt.update(|s, _| hold_test_reply(s, Op::BackupRestoreStart));
+    let seen = waiting::observe(
+        &mut rt,
+        super::dialog::RESTORE,
+        |_| engram.sent(Op::BackupRestoreStart).len() == 1,
+        |rt| rt.update(|s, _| release_test_reply(s)),
+        |rt| shows(rt, "Restore cancelled"),
+    );
+    assert!(
+        seen.while_waiting().is_empty(),
+        "{:?}",
+        seen.while_waiting()
+    );
+    assert_eq!(seen.focus_problem(), None);
     // The dialog closes once the restore has started, and the job line
     // follows the job's watch: the sample's watch ends it cancelled.
     until(&mut rt, |rt| shows(rt, "Restore cancelled"));

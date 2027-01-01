@@ -517,6 +517,148 @@ fn the_filter_uses_core_order_and_words_narrows_the_list_and_can_clear_it() {
 }
 
 #[test]
+fn selecting_an_artifact_keeps_the_previous_file_until_its_bytes_arrive() {
+    artifact_reader_with_its_replacement_held(false);
+}
+
+#[test]
+fn selecting_an_unreadable_artifact_replaces_the_old_title_and_body_together() {
+    artifact_reader_with_its_replacement_held(true);
+}
+
+fn artifact_reader_with_its_replacement_held(failed: bool) {
+    use crate::source::reader_reads;
+    use alfonso_core::wire::artifacts::Content;
+    use std::{sync::Arc, time::Instant};
+
+    const FIRST: &str = "art_waiting_first";
+    const NEXT: &str = "art_waiting_next";
+    const OLD: &str = "Contents of the first file";
+    const NEW: &str = "Contents of the second file";
+    const FAILURE: &str = "The second file could not be read.";
+    let content = |words: &str| Content::Bytes {
+        mime: "text/plain".into(),
+        bytes: Arc::new(words.as_bytes().to_vec()),
+        sealed: true,
+        at: Instant::now(),
+    };
+    let mut rt = window_of((1728., 1080.));
+    let file = |id: &str, title: &str, at: i64| {
+        let mut file = crate::pinned_reply(include_str!(
+            "../../../fixtures/artifact-reader-v1/get-file.json"
+        ))["result"]
+            .clone();
+        file["artifact_id"] = id.into();
+        file["title"] = title.into();
+        file["created_at"] = at.into();
+        file
+    };
+    rt.update(|s, _| {
+        crate::place_pages(
+            s,
+            vec![
+                file(FIRST, "First file.txt", 1_700_000_100_000),
+                file(NEXT, "Second file.txt", 1_700_000_099_000),
+            ],
+        );
+        s.show_view_keyed("Artifacts");
+    });
+    settle(&mut rt, 4);
+    let key = place_key(&rt.state, crate::state::FIRST);
+    let id = |rt: &Runtime<App>, artifact| {
+        rt.state.data.artifacts.by_agent[&key]
+            .rows
+            .iter()
+            .find(|row| {
+                row.artifact
+                    .as_ref()
+                    .is_some_and(|record| record.artifact_id == artifact)
+            })
+            .unwrap()
+            .id
+            .clone()
+    };
+    let (initial, next) = (id(&rt, FIRST), id(&rt, NEXT));
+    let initial_card =
+        rect_of(&rt, &card_key(PLACE_LIST, &initial)).expect("the first file is listed");
+    click(&mut rt, initial_card);
+    settle(&mut rt, 4);
+    rt.update(|s, _| {
+        let wants = crate::panes::reader::wanted(s);
+        assert!(wants.content.iter().any(|id| id == FIRST));
+        s.data.artifacts.showing_content(&wants.content);
+        s.data.apply_reader_content(FIRST.into(), content(OLD));
+    });
+    settle(&mut rt, 4);
+    assert!(top_of(&rt, OLD).is_some());
+    let list = crate::holder::pane_key(PLACE_LIST);
+    let next_card = card_key(PLACE_LIST, &next);
+    let in_reader = |rt: &Runtime<App>, words: &str| {
+        rt.elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.path.contains("-of-") && e.text.as_deref() == Some(words))
+    };
+    let bounds = |rt: &Runtime<App>| [rect_of(rt, &list), rect_of(rt, &next_card)];
+    rt.update(|_, tx| tx.scroll_into_view_in(viewport(PLACE_LIST, &key), &next_card));
+    settle(&mut rt, 3);
+    let before = bounds(&rt);
+    let old_text = in_reader(&rt, OLD).unwrap();
+    let old_title = in_reader(&rt, "First file.txt").unwrap();
+    assert_eq!(old_text.opacity, 1.);
+    click(&mut rt, before[1].expect("next file is listed"));
+    settle(&mut rt, 4);
+    assert_eq!(
+        rt.state.windows.first().panes.artifacts.held(&key),
+        Some(next.as_str())
+    );
+    let wants = crate::panes::reader::wanted(&rt.state);
+    let due = reader_reads::due(&rt.state.data, &wants, None);
+    assert!(
+        due.content
+            .iter()
+            .any(|address| address.artifact_id() == NEXT)
+    );
+    rt.update(|s, _| {
+        s.data.artifacts.showing_content(&wants.content);
+        reader_reads::begin(&mut s.data, &due);
+    });
+    for _ in 0..66 {
+        rt.frame(1. / 60.);
+        let body = in_reader(&rt, OLD).expect("the first file's body is still shown");
+        let title = in_reader(&rt, "First file.txt").expect("its own title stays with it");
+        assert_eq!(
+            (body.path, body.rect, body.opacity),
+            (old_text.path.clone(), old_text.rect, 0.55)
+        );
+        assert_eq!(
+            (title.path, title.rect, title.opacity),
+            (old_title.path.clone(), old_title.rect, 0.55)
+        );
+        assert!(in_reader(&rt, "Second file.txt").is_none());
+    }
+    assert_eq!(bounds(&rt), before);
+    let reply = if failed {
+        Content::Failed {
+            reason: FAILURE.into(),
+            at: Instant::now(),
+        }
+    } else {
+        content(NEW)
+    };
+    rt.update(|s, _| s.data.apply_reader_content(NEXT.into(), reply));
+    settle(&mut rt, 4);
+    assert_eq!(
+        in_reader(&rt, if failed { FAILURE } else { NEW })
+            .unwrap()
+            .opacity,
+        1.
+    );
+    assert!(in_reader(&rt, "Second file.txt").is_some());
+    assert!(in_reader(&rt, OLD).is_none());
+    assert!(in_reader(&rt, "First file.txt").is_none());
+}
+
+#[test]
 fn the_artifacts_filter_keeps_the_old_list_and_reader_until_the_new_list_answers() {
     let mut rt = window_of((1728., 1080.));
     rt.update(|s, tx| {

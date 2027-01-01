@@ -27,7 +27,7 @@ target=$(cargo metadata --locked --format-version 1 --no-deps |
     python3 -c 'import json, sys; print(json.load(sys.stdin)["target_directory"])')
 mkdir "$work/development" "$work/release"
 for kind in development release; do
-    for program in alfonso-desktop alfonso-desktop-pdf; do
+    for program in alfonso-desktop alfonso-desktop-pdf alfonso-desktop-drag; do
         cc -x c -o "$work/$kind/$program" - <<'C'
 int main(void) { return 0; }
 C
@@ -36,7 +36,8 @@ C
 done
 printf 'license texts fixture\n' > "$work/release/THIRD-PARTY-NOTICES.md"
 if [[ -n "$app" ]]; then
-    cp "$app" "$(dirname "$app")/alfonso-desktop-pdf" "$(dirname "$app")/libalfonso_dock_tile.dylib" "$work/development/"
+    cp "$app" "$(dirname "$app")/alfonso-desktop-pdf" "$(dirname "$app")/alfonso-desktop-drag" \
+        "$(dirname "$app")/libalfonso_dock_tile.dylib" "$work/development/"
 fi
 script/bundle.sh "$work/development/alfonso-desktop" > /dev/null
 script/bundle.sh --release-id "$work/release/alfonso-desktop" > /dev/null

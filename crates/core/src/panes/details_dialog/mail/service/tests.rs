@@ -483,7 +483,7 @@ fn mail_automation_source_reads_recorded_states() {
         ($name:literal) => {
             include_bytes!(concat!(
                 env!("CARGO_MANIFEST_DIR"),
-                "/../../fixtures/permission-mail-automation-v1-pretag/",
+                "/../../fixtures/permission-mail-automation-v1/",
                 $name
             ))
         };
@@ -671,6 +671,10 @@ fn mail_registry_refusals_and_uncertain_commit_outcomes_use_page_words() {
     for (file, expected) in [
         ("commit-active.json", Outcome::Done),
         ("commit-pending.json", Outcome::Done),
+        ("commit-move.json", Outcome::Done),
+        ("commit-edit.json", Outcome::Done),
+        ("commit-unassign.json", Outcome::Done),
+        ("result-unassign-done.json", Outcome::Done),
         ("result-done.json", Outcome::Done),
         (
             "result-not-done.json",
@@ -687,6 +691,32 @@ fn mail_registry_refusals_and_uncertain_commit_outcomes_use_page_words() {
         outcome(MIRA, Err(wire::Error::Unreadable), &NamesRead),
         Outcome::Unknown
     );
+}
+
+/// The first form is what Fonsos and Projects 0.1.189 sent in its trial.
+#[test]
+fn an_unassigned_address_is_done_in_both_forms_of_the_answer() {
+    let done = |more: Value| {
+        let mut answer = json!({
+            "status": "done", "change_kind": "unassign",
+            "assignment_id": "assignment_01", "restriction_revision": "1"
+        });
+        let fields = more.as_object().unwrap().clone();
+        answer.as_object_mut().unwrap().extend(fields);
+        outcome(MIRA, decode(&json!({"result": answer})), &NamesRead)
+    };
+    assert_eq!(done(json!({"removed": true})), Outcome::Done);
+    assert_eq!(
+        done(json!({"revision": "2", "state": "removed", "removed": true})),
+        Outcome::Done
+    );
+    for unclear in [
+        json!({}),
+        json!({"removed": false}),
+        json!({"state": "active", "removed": true}),
+    ] {
+        assert_ne!(done(unclear), Outcome::Done);
+    }
 }
 
 #[test]
@@ -732,11 +762,34 @@ fn mail_only_blames_verification_when_the_reply_names_a_decline_or_failed_check(
             );
         }
     }
+    // As the service has answered them, with the cause in `detail`.
+    for (file, expected) in [
+        ("commit-not-verified-declined.json", Refusal::NotVerified),
+        ("commit-not-verified-not-shown.json", Refusal::Other),
+    ] {
+        assert_eq!(
+            outcome(MIRA, decode(&registry(file)["reply"]), &NamesRead),
+            Outcome::NotDone(Some(expected)),
+            "{file}"
+        );
+    }
     let reply = json!({"error":{"code":"operator_summary_invalid", "message":"Do not show this"}});
     assert_eq!(
         outcome(MIRA, decode(&reply), &NamesRead),
         Outcome::NotDone(Some(Refusal::Other))
     );
+}
+
+#[test]
+fn mail_says_when_this_computer_has_lost_the_main_one() {
+    let mut reply = registry("assignments-read.json")["reply"].clone();
+    let agent = reply["result"]["agent_id"].as_str().unwrap().to_owned();
+    let read = |reply: &Value| assignments(&agent, decode(reply).unwrap(), &NamesRead);
+    assert!(read(&reply).is_ok());
+    for (state, refusal) in [("offline", Refusal::Offline), ("stale", Refusal::Other)] {
+        reply["result"]["sync_state"] = json!(state);
+        assert_eq!(read(&reply), Err(refusal), "{state}");
+    }
 }
 
 #[test]

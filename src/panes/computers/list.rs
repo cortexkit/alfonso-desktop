@@ -22,6 +22,9 @@ use crate::ui::{MEDIUM, REGULAR, SEMIBOLD, icon, key_cap, pressable};
 
 const HEAD: f32 = 38.;
 pub(super) const INSET: f32 = 14.;
+const DISCLOSURE_WIDTH: f32 = 14.;
+const MARK_WIDTH: f32 = 8.;
+pub(super) const NAME_INSET: f32 = INSET + DISCLOSURE_WIDTH + S8 + MARK_WIDTH + S8;
 pub(super) const DETAIL_INSET: f32 = 37.;
 const REMOVED: &str = "removed-computers";
 
@@ -29,6 +32,7 @@ enum Entry {
     Here(ThisComputer),
     Account(Candidate),
     AccountOnly(String, Row),
+    Adding(String, Box<alfonso_core::wire::computer_add::Row>),
     Removed(String, Fold),
 }
 
@@ -38,6 +42,7 @@ impl Entry {
             Self::Here(_) => rules::LOCAL_ROW,
             Self::Account(c) => &c.fingerprint,
             Self::AccountOnly(id, _) => id,
+            Self::Adding(id, _) => id,
             Self::Removed(..) => REMOVED,
         }
     }
@@ -105,13 +110,34 @@ pub(super) fn rows(
     let mut account_computers = account_computers
         .iter()
         .map(|one| Entry::AccountOnly(account_only::row_id(one), one.clone()));
+    let mut adding: Vec<_> = super::added::entries(s, &shown)
+        .into_iter()
+        .map(|one| {
+            let id = one
+                .fingerprint
+                .clone()
+                .unwrap_or_else(|| format!("adding-{}", one.request));
+            Entry::Adding(id, Box::new(one))
+        })
+        .collect();
     for computer in shown {
         if computer.state == "unavailable" {
+            entries.append(&mut adding);
             entries.extend(&mut account_computers);
             entries.extend(removed.take());
         }
-        entries.push(Entry::Account(computer));
+        // A provisional row uses the computer's own slot as soon as the
+        // service lists it, and becomes the ordinary row under the same key.
+        if let Some(at) = adding
+            .iter()
+            .position(|row| row.id() == computer.fingerprint)
+        {
+            entries.push(adding.remove(at));
+        } else {
+            entries.push(Entry::Account(computer));
+        }
     }
+    entries.append(&mut adding);
     entries.extend(account_computers);
     entries.extend(removed);
     if entries.is_empty() {
@@ -142,6 +168,7 @@ pub(super) fn rows(
     // does removing the computer from the account.
     let _ = &*s.data.computer_pairing;
     let _ = &*s.data.device_removal;
+    let _ = &*s.data.computer_add_news;
     // This computer's open row shows its name and the field that renames
     // it, from the rename's state and the field's text.
     if s.window().panes.computers.open(pane) == Some(rules::LOCAL_ROW) {
@@ -223,6 +250,7 @@ pub(super) fn rows(
                             account_row(s, head, computer, narrow, approval_room)
                         }
                         Entry::AccountOnly(_, one) => account_only::draw_row(s, pane, one),
+                        Entry::Adding(_, one) => super::added::list_row(s, one, HEAD),
                         Entry::Removed(heading, fold) => removed_row(s, pane, heading, fold),
                     };
                     let item = if i != 0 {
@@ -302,7 +330,7 @@ impl Head<'_> {
                     } else {
                         &CHEVRON_RIGHT
                     },
-                    14.,
+                    DISCLOSURE_WIDTH,
                     p.ink_3,
                 )
                 .a11y_hidden(),
@@ -320,7 +348,7 @@ impl Head<'_> {
 }
 
 fn status_mark(mark: Option<Mark>, p: &Palette) -> El {
-    let dot = el().size(8., 8.).radius(4.);
+    let dot = el().size(MARK_WIDTH, MARK_WIDTH).radius(MARK_WIDTH / 2.);
     match mark {
         Some(Mark::Paired(link)) => dot.fill(match link {
             Link::Up => p.ok,

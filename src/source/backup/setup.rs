@@ -7,7 +7,7 @@
 //! itself.
 //!
 //! While the place is in sight, each paired computer with a link has one
-//! watch of its own overview, of which only the setup is used. A computer
+//! watch of its own overview, for setup and signs of a backup. A computer
 //! that turns the watch down isn't asked again until its link is replaced.
 
 use std::collections::BTreeMap;
@@ -21,7 +21,7 @@ use alfonso_core::wire::{REOPEN_AFTER, call_options, operation_options, outbox, 
 use subc_client_rs::{CallError, SubscribeOptions};
 use tokio::task::AbortHandle;
 
-use super::{Event, Held, call, deliver, replace};
+use super::{Again, Event, Held, call, deliver, replace};
 use crate::shown::Shown;
 use crate::source::Out;
 use crate::source::computer_lists::paired_conn;
@@ -47,6 +47,8 @@ pub(super) struct Followed {
     number: u64,
     /// None once the computer turned the watch down.
     watch: Option<AbortHandle>,
+    last_backup: Option<Option<i64>>,
+    backup_expected: bool,
 }
 
 /// The watches of the paired computers, by fingerprint. No pane draws them.
@@ -57,6 +59,122 @@ const ANOTHER_COMPUTER: &str = "Another computer";
 
 /// The paired computers, by the fingerprint of their pairing.
 pub type Peers = BTreeMap<String, Peer>;
+
+#[derive(PartialEq, Eq)]
+struct SetupFacts {
+    account: Option<String>,
+    account_reading: bool,
+    can_enable: Option<bool>,
+    // A replacement may have the same capabilities as the old process.
+    module_version: Option<String>,
+}
+
+#[derive(Default)]
+pub(super) struct Probe {
+    facts: Option<SetupFacts>,
+    started_at: Option<f64>,
+    asked: bool,
+    out: bool,
+    superseded: bool,
+    reading: bool,
+    settled: bool,
+}
+
+impl Probe {
+    pub(super) fn reading(&self) -> bool {
+        self.reading
+    }
+
+    pub(super) fn watch_answered(&mut self) {
+        if self.out {
+            self.superseded = true;
+        }
+    }
+}
+
+/// A separate overview read is needed if the account or the service changes
+/// without the overview watch sending an event. Engram can also explicitly
+/// say that it hasn't heard whether the account has a backup yet.
+pub(super) fn probe(s: &mut App, now: f64) -> (bool, Option<f64>) {
+    let account = &s.panes.computers.account;
+    let catalog = &s.data.module_names;
+    let facts = SetupFacts {
+        account: account.account_id().map(str::to_owned),
+        account_reading: account.expects_opening_state() && !account.settled(),
+        can_enable: catalog.backup_enable(),
+        module_version: catalog
+            .running_version(alfonso_core::wire::Op::BackupEnable.module())
+            .map(str::to_owned),
+    };
+    let held = Shown::quiet(&mut s.data.backup);
+    let probe = &mut held.setup_probe;
+    if probe.facts.as_ref() != Some(&facts) {
+        if probe.facts.is_some() {
+            probe.asked = true;
+            probe.superseded |= probe.out;
+            held.again.all_at_once();
+        }
+        probe.facts = Some(facts);
+    }
+    let facts = probe.facts.as_ref().unwrap();
+    let incomplete = held.overview.as_ref().is_some_and(|overview| {
+        overview.setup.as_ref().is_some_and(|setup| setup.checking)
+            || (held.not_in_backup
+                && overview.setup.is_none()
+                && (facts.account_reading || facts.can_enable == Some(true)))
+    });
+    let reading = !probe.settled && incomplete;
+    let changed = probe.reading != reading;
+    if changed {
+        probe.reading = reading;
+    }
+    if !incomplete && held.page_ready() {
+        held.setup_probe.settled = true;
+    }
+    let probe = &mut held.setup_probe;
+    if probe.out || (!probe.asked && !incomplete) {
+        return (changed, None);
+    }
+    let read = Again::SetupOverview;
+    if !held.again.may_ask(&read, now) {
+        return (changed, held.again.pause_ends(&read));
+    }
+    let at = *probe.started_at.get_or_insert(now);
+    if !probe.asked && now < at + 10. {
+        return (changed, Some(at + 10.));
+    }
+    probe.started_at = Some(now);
+    probe.asked = false;
+    probe.out = true;
+    held.again.begin(&read);
+    call(s, backup::overview(), |result| {
+        Event::SetupOverview(backup::answer(result, "overview"))
+    });
+    (changed, None)
+}
+
+pub(super) fn probe_reply(
+    held: &mut Held,
+    result: Result<Overview, Failure>,
+    now: f64,
+) -> Option<Overview> {
+    held.setup_probe.out = false;
+    let read = Again::SetupOverview;
+    if std::mem::take(&mut held.setup_probe.superseded) {
+        held.again.answered(&read);
+        return None;
+    }
+    match result {
+        Ok(overview) => {
+            held.again.answered(&read);
+            Some(overview)
+        }
+        Err(_) => {
+            held.again.failed(read, now);
+            None
+        }
+    }
+}
 
 /// How turning on backup stands on `computer`: a paired one's fingerprint,
 /// or none for this computer.
@@ -182,7 +300,15 @@ pub(super) fn follow(s: &mut App, visible: bool) -> bool {
             };
             let task = watch(conn, live.out.clone(), computer.clone(), number);
             let watch = Some(live.runtime.spawn(task).abort_handle());
-            opened.push((computer.clone(), Followed { number, watch }));
+            opened.push((
+                computer.clone(),
+                Followed {
+                    number,
+                    watch,
+                    last_backup: None,
+                    backup_expected: false,
+                },
+            ));
         }
         Shown::quiet(&mut s.data.backup).links.extend(opened);
     }
@@ -274,9 +400,24 @@ pub(super) fn peer_overview(
     overview: Overview,
     now: Instant,
 ) -> bool {
-    if held.links.get(&computer).map(|link| link.number) != Some(number) {
+    let Some(link) = held
+        .links
+        .get_mut(&computer)
+        .filter(|link| link.number == number)
+    else {
         return false;
+    };
+    if link
+        .last_backup
+        .is_some_and(|last| last != overview.last_backup_at)
+        && overview.last_backup_at.is_some()
+    {
+        // The local overview does not speak for this computer. Ask for the
+        // account lists now rather than waiting for the next timed read.
+        held.account_lists_at = Some(f64::NEG_INFINITY);
     }
+    link.last_backup = Some(overview.last_backup_at);
+    link.backup_expected = super::backup_expected(&overview);
     let setup = rules::shown(overview.setup);
     if let Some(peer) = held.peers.get_mut(&computer) {
         return peer.standing.notice_at(setup, now);
@@ -299,11 +440,18 @@ pub(super) fn peer_overview(
     true
 }
 
+pub(super) fn peer_backup_expected(held: &Held) -> bool {
+    held.links.values().any(|link| link.backup_expected)
+}
+
 /// A paired computer turned its watch down; true when what a window draws
 /// changed.
 pub(super) fn peer_declined(held: &mut Held, computer: &str, number: u64) -> bool {
     match held.links.get_mut(computer) {
-        Some(followed) if followed.number == number => followed.watch = None,
+        Some(followed) if followed.number == number => {
+            followed.watch = None;
+            followed.backup_expected = false;
+        }
         _ => return false,
     }
     held.peers.remove(computer).is_some()
@@ -358,7 +506,7 @@ pub(super) fn read(
         // The rest of this computer's overview is as new as its setup.
         Ok(overview) if computer.is_none() => {
             let cleared = held.overview_failure.take().is_some();
-            let healed = held.overview_damage.take().is_some();
+            let healed = super::take_damage(held, &overview);
             replace(&mut held.overview, overview) || changed || healed || cleared
         }
         _ => changed,

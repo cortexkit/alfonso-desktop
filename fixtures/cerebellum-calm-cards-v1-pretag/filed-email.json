@@ -1,0 +1,345 @@
+{
+  "email": {
+    "default": "deny",
+    "expires_in_ms": 10000,
+    "kind": "consent",
+    "late_execution": "notify_only",
+    "material_damage": true,
+    "on_expiry": "deny",
+    "options": [
+      {
+        "effect": "grant",
+        "id": "approve",
+        "label": "Send",
+        "once": true
+      },
+      {
+        "effect": "decline",
+        "id": "deny",
+        "label": "Don't send"
+      }
+    ],
+    "prompt": "Send this email with Apple Mail?",
+    "requester_ref": "00000000000000000000000000000001",
+    "scope": {
+      "operation": "mail.send"
+    },
+    "target": {
+      "kind": "app",
+      "label": "Apple Mail"
+    },
+    "title": "Send email with Apple Mail",
+    "transient_preview": {
+      "complete": true,
+      "label": "Email",
+      "text": "From: ada@example.com\nTo: anna@example.com\nSubject: Apples\n\nTwelve."
+    },
+    "urgency": "high"
+  },
+  "email-always": {
+    "default": "deny",
+    "expires_in_ms": 10000,
+    "kind": "consent",
+    "late_execution": "notify_only",
+    "material_damage": true,
+    "on_expiry": "deny",
+    "options": [
+      {
+        "effect": "grant",
+        "id": "approve",
+        "label": "Send",
+        "once": true
+      },
+      {
+        "effect": "grant",
+        "id": "always_exact",
+        "label": "Send, and always allow Cedar to email anna@example.com",
+        "require_presence": true
+      },
+      {
+        "effect": "decline",
+        "id": "deny",
+        "label": "Don't send"
+      }
+    ],
+    "prompt": "Send this email with Apple Mail?",
+    "requester_ref": "00000000000000000000000000000001",
+    "scope": {
+      "operation": "mail.send"
+    },
+    "target": {
+      "kind": "app",
+      "label": "Apple Mail"
+    },
+    "title": "Send email with Apple Mail",
+    "transient_preview": {
+      "complete": true,
+      "label": "Email",
+      "text": "From: ada@example.com\nTo: anna@example.com\nSubject: Apples\n\nTwelve."
+    },
+    "urgency": "high"
+  },
+  "email-always-on-all-computers": {
+    "default": "deny",
+    "expires_in_ms": 10000,
+    "kind": "consent",
+    "late_execution": "notify_only",
+    "material_damage": true,
+    "on_expiry": "deny",
+    "options": [
+      {
+        "effect": "grant",
+        "id": "approve",
+        "label": "Send",
+        "once": true
+      },
+      {
+        "effect": "grant",
+        "grant": {
+          "computers": [
+            "studio",
+            "laptop"
+          ]
+        },
+        "id": "always_exact",
+        "label": "Send, and always allow Cedar to email anna@example.com",
+        "local_label": "Send, and always allow Cedar to email anna@example.com, on this computer only",
+        "require_presence": true
+      },
+      {
+        "effect": "decline",
+        "id": "deny",
+        "label": "Don't send"
+      }
+    ],
+    "prompt": "Send this email with Apple Mail?",
+    "requester_ref": "00000000000000000000000000000001",
+    "scope": {
+      "operation": "mail.send"
+    },
+    "target": {
+      "kind": "app",
+      "label": "Apple Mail"
+    },
+    "title": "Send email with Apple Mail",
+    "transient_preview": {
+      "complete": true,
+      "label": "Email",
+      "text": "From: ada@example.com\nTo: anna@example.com\nSubject: Apples\n\nTwelve."
+    },
+    "urgency": "high"
+  },
+  "email-always-on-this-computer": {
+    "default": "deny",
+    "expires_in_ms": 10000,
+    "kind": "consent",
+    "late_execution": "notify_only",
+    "material_damage": true,
+    "on_expiry": "deny",
+    "options": [
+      {
+        "effect": "grant",
+        "id": "approve",
+        "label": "Send",
+        "once": true
+      },
+      {
+        "effect": "grant",
+        "id": "always_exact",
+        "label": "Send, and always allow Cedar to email anna@example.com, on this computer only",
+        "require_presence": true
+      },
+      {
+        "effect": "decline",
+        "id": "deny",
+        "label": "Don't send"
+      }
+    ],
+    "prompt": "Send this email with Apple Mail?",
+    "requester_ref": "00000000000000000000000000000001",
+    "scope": {
+      "operation": "mail.send"
+    },
+    "target": {
+      "kind": "app",
+      "label": "Apple Mail"
+    },
+    "title": "Send email with Apple Mail",
+    "transient_preview": {
+      "complete": true,
+      "label": "Email",
+      "text": "From: ada@example.com\nTo: anna@example.com\nSubject: Apples\n\nTwelve."
+    },
+    "urgency": "high"
+  },
+  "email-always-without-a-name": {
+    "default": "deny",
+    "expires_in_ms": 10000,
+    "kind": "consent",
+    "late_execution": "notify_only",
+    "material_damage": true,
+    "on_expiry": "deny",
+    "options": [
+      {
+        "effect": "grant",
+        "id": "approve",
+        "label": "Send",
+        "once": true
+      },
+      {
+        "effect": "grant",
+        "id": "always_exact",
+        "label": "Send, and always allow this Fonso to email anna@example.com",
+        "require_presence": true
+      },
+      {
+        "effect": "decline",
+        "id": "deny",
+        "label": "Don't send"
+      }
+    ],
+    "prompt": "Send this email with Apple Mail?",
+    "requester_ref": "00000000000000000000000000000001",
+    "scope": {
+      "operation": "mail.send"
+    },
+    "target": {
+      "kind": "app",
+      "label": "Apple Mail"
+    },
+    "title": "Send email with Apple Mail",
+    "transient_preview": {
+      "complete": true,
+      "label": "Email",
+      "text": "From: ada@example.com\nTo: anna@example.com\nSubject: Apples\n\nTwelve."
+    },
+    "urgency": "high"
+  },
+  "email-reply": {
+    "default": "deny",
+    "expires_in_ms": 10000,
+    "kind": "consent",
+    "late_execution": "notify_only",
+    "material_damage": true,
+    "on_expiry": "deny",
+    "options": [
+      {
+        "effect": "grant",
+        "id": "approve",
+        "label": "Send the reply",
+        "once": true
+      },
+      {
+        "effect": "decline",
+        "id": "deny",
+        "label": "Don't send the reply"
+      }
+    ],
+    "prompt": "Send this reply with Apple Mail?",
+    "requester_ref": "00000000000000000000000000000001",
+    "scope": {
+      "operation": "mail.reply"
+    },
+    "target": {
+      "kind": "app",
+      "label": "Apple Mail"
+    },
+    "title": "Reply to this email?",
+    "transient_preview": {
+      "complete": true,
+      "label": "Email",
+      "text": "From: ada@example.com\nTo: anna@example.com\nSubject: Apples\n\nTwelve."
+    },
+    "urgency": "high"
+  },
+  "email-reply-not-proven": {
+    "default": "deny",
+    "expires_in_ms": 10000,
+    "facts": [
+      {
+        "label": "Note",
+        "value": "Alfonso can't tell whether this email really comes from this address."
+      }
+    ],
+    "kind": "consent",
+    "late_execution": "notify_only",
+    "material_damage": true,
+    "on_expiry": "deny",
+    "options": [
+      {
+        "effect": "grant",
+        "id": "approve",
+        "label": "Send the reply",
+        "once": true
+      },
+      {
+        "effect": "decline",
+        "id": "deny",
+        "label": "Don't send the reply"
+      }
+    ],
+    "prompt": "Send this reply with Apple Mail?",
+    "requester_ref": "00000000000000000000000000000001",
+    "scope": {
+      "operation": "mail.reply"
+    },
+    "target": {
+      "kind": "app",
+      "label": "Apple Mail"
+    },
+    "title": "Reply to this email?",
+    "transient_preview": {
+      "complete": true,
+      "label": "Email",
+      "text": "From: ada@example.com\nTo: anna@example.com\nSubject: Apples\n\nTwelve."
+    },
+    "urgency": "high"
+  },
+  "email-reply-with-notes": {
+    "default": "deny",
+    "expires_in_ms": 10000,
+    "facts": [
+      {
+        "label": "Note",
+        "value": "This email was already answered. Alfonso couldn't check this email. It may be faked or already answered. This looks like an automatic email. Maybe nobody reads the answer."
+      },
+      {
+        "label": "Original email",
+        "value": "Mail adds it below the reply."
+      }
+    ],
+    "kind": "consent",
+    "late_execution": "notify_only",
+    "material_damage": true,
+    "on_expiry": "deny",
+    "options": [
+      {
+        "effect": "grant",
+        "id": "approve",
+        "label": "Send the reply",
+        "once": true
+      },
+      {
+        "effect": "decline",
+        "id": "deny",
+        "label": "Don't send the reply"
+      }
+    ],
+    "prompt": "Send this reply with Apple Mail?",
+    "requester_ref": "00000000000000000000000000000001",
+    "scope": {
+      "operation": "mail.reply"
+    },
+    "target": {
+      "kind": "app",
+      "label": "Apple Mail"
+    },
+    "title": "Reply to this email?",
+    "transient_preview": {
+      "complete": true,
+      "label": "Email",
+      "text": "From: ada@example.com\nTo: anna@example.com\nSubject: Apples\n\nTwelve."
+    },
+    "urgency": "high"
+  }
+}

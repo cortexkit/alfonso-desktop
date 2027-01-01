@@ -142,6 +142,13 @@
     "text_file": "three-js.txt"
   },
   {
+    "name": "Unicode CLDR country names",
+    "version": "49.1.0",
+    "license": "Unicode-3.0",
+    "source": "https://github.com/cortexkit/alfonso-rules/blob/1c661fddc7656d5091aafee1442033e9054c5a7d/crates/country-names/LICENSE-UNICODE",
+    "text_file": "cldr-country-names.txt"
+  },
+  {
     "name": "Wayland core protocol",
     "version": "as packed in wayland-client 0.31.15",
     "license": "MIT",

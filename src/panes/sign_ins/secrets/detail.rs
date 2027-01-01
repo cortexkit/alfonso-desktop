@@ -30,11 +30,24 @@ pub(super) fn draw(
     let page = &s.panes.sign_ins.secrets;
     let now = s.fleet_model().now;
     let name = &entry.name;
+    // The first active permission replaces the summary at the top of the
+    // key. Leave its old line's room so the permission list below keeps still.
+    let no_access = match no_access {
+        Some(words) => Some(note(s, words)),
+        None if page
+            .book
+            .own_grants(entry)
+            .is_some_and(|grants| !grants.is_empty()) =>
+        {
+            Some(note(s, rules::NONE_LISTED_HERE).opacity(0.).a11y_hidden())
+        }
+        None => None,
+    };
     let mut details = column()
         .child(super::edit::view::used_on(s, window, entry, destination))
         .children(rules::location(entry).map(|location| fact(s, "Key goes", &location)))
         .children(super::edit::view::key_fact(s, window, entry))
-        .children(no_access.map(|words| note(s, words)));
+        .children(no_access.map(|line| line.key("secrets-access-summary")));
     let asked = match &page.question {
         Some(Question::Delete {
             entry: chosen,

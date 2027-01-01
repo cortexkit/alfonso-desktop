@@ -278,6 +278,9 @@ impl Policy {
                     let picture = PictureFor::Notice(&notice.sender);
                     (notice_words(notice), Some(picture))
                 }),
+            // Connected Devices' news is posted separately from the service's
+            // approval and notice feeds.
+            Opens::ComputerAdded(_) => None,
             // Subconscious doesn't say which Fonso asked, so it has no
             // picture.
             Opens::ComputerPermissions(feature) => items
@@ -422,6 +425,7 @@ impl App {
         if self.notifications.is_none() || self.live.is_none() {
             return left;
         }
+        let zone = self.zone();
         // The driver's state (what it follows, when it last asked for the
         // system's permission, the replies it waits to announce) is
         // bookkeeping: no draw reads `notifications`. What a draw shows of it,
@@ -475,6 +479,56 @@ impl App {
             |id, at| self.panes.needs.reply_seen(id, at),
             &mut driver.platform,
         );
+        if self.windows.iter().any(|window| !window.gate.looks_only()) {
+            let news = &*self.data.computer_add_news;
+            let current: std::collections::HashSet<_> =
+                news.announcements().map(|row| &row.request).collect();
+            let withdrawn: Vec<_> = driver
+                .policy
+                .posted
+                .iter()
+                .filter_map(|opens| match opens {
+                    Opens::ComputerAdded(request) if !current.contains(request) => {
+                        Some(opens.clone())
+                    }
+                    _ => None,
+                })
+                .collect();
+            for opens in withdrawn {
+                driver.policy.remove(&opens, &mut driver.platform);
+            }
+            let pending: Vec<_> = news
+                .announcements()
+                .filter(|row| !news.announced(&row.request))
+                .map(|row| row.request.clone())
+                .collect();
+            let mut announced = Vec::new();
+            for request in pending {
+                let opens = Opens::ComputerAdded(request.clone());
+                if !driver.policy.off && !driver.policy.posted.contains(&opens) {
+                    // This news comes from Connected Devices, not from an Alfonso.
+                    let Some(row) = news.announcements().find(|row| row.request == request) else {
+                        continue;
+                    };
+                    let (title, body, _) =
+                        crate::source::computer_add::news::words_of(row, self.model.now, &zone);
+                    if driver.platform.post(Post {
+                        key: opens.key(),
+                        run: driver.policy.run.clone(),
+                        title,
+                        body,
+                        picture: None,
+                    }) {
+                        driver.policy.posted.insert(opens);
+                        announced.push(request);
+                    }
+                }
+            }
+            let news = crate::shown::Shown::quiet(&mut self.data.computer_add_news);
+            for request in announced {
+                news.announce(&request);
+            }
+        }
         permission_changed || left
     }
 }

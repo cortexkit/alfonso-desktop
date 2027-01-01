@@ -119,6 +119,7 @@ pub(super) struct Schedule {
     /// usual time: a reply came back after the pairing changed, or a window
     /// newly wants the list.
     soon: bool,
+    retry: super::RetryPresentation,
     interest: HashSet<Interest>,
     details: HashSet<WindowId>,
     sending: Vec<Sending>,
@@ -329,11 +330,18 @@ impl Schedule {
         };
         self.began_over = Some(link);
         self.out = Some((ticket.clone(), route.clone()));
+        self.retry.begin();
         Some((ticket, since))
     }
 }
 
 impl Schedules {
+    pub(super) fn retry_waiting(&self, machine: &str) -> bool {
+        self.machines
+            .get(machine)
+            .is_some_and(|schedule| *schedule.retry.active)
+    }
+
     #[cfg(test)]
     fn interested(&self) -> bool {
         self.machines.values().any(Schedule::visible)
@@ -368,6 +376,7 @@ impl Data {
     pub(crate) fn retry_paired_permissions(&mut self, machine: &str) {
         if let Some(schedule) = self.permission_reads.paired.machines.get_mut(machine) {
             schedule.soon = true;
+            schedule.retry.queued = true;
         }
     }
 
@@ -638,6 +647,7 @@ fn landed(
         );
         return;
     };
+    schedule.retry.finish();
     let same = link.as_ref() == Some(&ticket.link);
     let reply = if same {
         reply

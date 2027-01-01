@@ -136,14 +136,20 @@ fn inventory(s: &mut App, conflict: bool) {
             local_network_name: None,
             missing_links: None,
             introduction_rows_incomplete: false,
+            companion: Default::default(),
         }));
 }
 
 /// laptop, paired with server, each its own main computer, with the page
 /// shown, a program to play and the keyboard on the pane.
 fn window() -> Runtime<App> {
+    window_with(|_| {})
+}
+
+fn window_with(before: impl FnOnce(&mut App)) -> Runtime<App> {
     let mut rt = window_of((1440., 900.));
     rt.update(|s, _| {
+        before(s);
         crate::pane_alone(s, Component::Computers);
         s.data.computers.apply_read(Ok((
             Candidates {
@@ -212,7 +218,7 @@ fn asked() -> Runtime<App> {
     let mut rt = window();
     assert_eq!(
         script(&rt).started,
-        [["hub", "join", SERVER, "--stream", "--yes-if-empty"].map(str::to_owned)]
+        [["hub", "join", SERVER, "--stream"].map(str::to_owned)]
     );
     play(&mut rt, "one-stays-one-merges", 0, 3);
     shown(&mut rt, rules::TITLE);
@@ -360,4 +366,37 @@ fn main_computer_a_sample_window_starts_no_program() {
     rt.update(|s, _| s.main_computer_run.script = None);
     settle(&mut rt, 3);
     assert_eq!(rt.state.main_computer_run.live_attempts, 0);
+}
+
+/// This computer added another with a code, and nobody has pressed Continue there
+/// yet. Its own main computer starts nothing here, over the window that says it is
+/// added. Afterwards the page's card only asks.
+#[test]
+fn main_computer_starts_nothing_for_a_computer_being_added() {
+    let row = |waiting_there: bool| {
+        alfonso_core::wire::computer_add::adds(
+            serde_json::json!({"offered": true, "adds": [{
+                "request": "01J00000000000000000000002", "name": "server",
+                "fingerprint": SERVER, "step": "added", "waiting_there": waiting_there,
+            }]})
+            .to_string()
+            .as_bytes(),
+        )
+        .unwrap()
+    };
+    let mut rt = window_with(|s| s.data.computer_add.adds = Some(row(true)));
+    rt.frame(30.);
+    settle(&mut rt, 3);
+    assert!(script(&rt).started.is_empty());
+    assert!(labelled(&rt, JOIN).is_none());
+    rt.update(|s, _| s.data.computer_add.adds = Some(row(false)));
+    settle(&mut rt, 3);
+    assert!(script(&rt).started.is_empty());
+    rt.frame(121.);
+    settle(&mut rt, 3);
+    assert_eq!(
+        script(&rt).started,
+        [["hub", "join", SERVER, "--stream"].map(str::to_owned)]
+    );
+    assert!(script(&rt).written.is_empty());
 }

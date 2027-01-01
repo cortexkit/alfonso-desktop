@@ -14,6 +14,9 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
+use alfonso_core::panes::backup::recovery::{
+    LockNotice, LockQuestion, lock_notice, lock_operation, lock_question,
+};
 use alfonso_core::sign_ins::passkey_file::{self as passkey_rules, Ask, Made};
 use alfonso_core::sign_ins::recovery::{self as rules, Step};
 use alfonso_core::sign_ins::state::WriteBody;
@@ -54,6 +57,7 @@ pub(crate) enum Purpose {
         window: WindowId,
         sent_at_ms: i64,
     },
+    LockConfirm,
     Discard(WindowId),
     Restart(WindowId),
     /// A read while the vault restarts, with how many more may follow.
@@ -114,8 +118,12 @@ pub(crate) struct Driver {
     /// …and another is due once it answers, because something changed
     /// after it went.
     again: bool,
+    /// Keep the question still until a status requested after the write answers.
+    lock_refresh: Option<LockRefresh>,
     #[cfg(feature = "test-support")]
     pub(crate) hold_status: bool,
+    #[cfg(feature = "test-support")]
+    pub(crate) held_lock_calls: Vec<Request>,
     /// Distinguishes replies for a closed dialog or an earlier try.
     choice_attempt: u64,
     check_until_ms: Option<i64>,
@@ -134,6 +142,17 @@ pub(crate) struct Driver {
     /// system's file browser.
     #[cfg(test)]
     pub(crate) revealed: Vec<PathBuf>,
+}
+
+pub(crate) struct LockPress {
+    pub(crate) question: LockQuestion,
+    window: WindowId,
+    departures: u64,
+}
+
+enum LockRefresh {
+    Quiet,
+    Notice(LockNotice),
 }
 
 /// The vault's connection as the page uses it, or none while there is no
@@ -238,6 +257,7 @@ pub(crate) fn poll(s: &mut App, showing: bool, tx: &mut Tx) -> bool {
             driver.reading = false;
             driver.superseded = false;
             driver.again = false;
+            driver.lock_refresh = None;
         }
     }
     let mut changed = recovery_choice::update(s, disconnected);
@@ -246,6 +266,7 @@ pub(crate) fn poll(s: &mut App, showing: bool, tx: &mut Tx) -> bool {
     let mut refresh_page =
         (opened || backup_due || (showing || backup) && reconnected) && epoch.is_some();
     if disconnected {
+        changed |= stop_confirming_lock(s);
         changed |= link_lost(s, epoch.is_some(), &mut refresh_page, tx);
         if backup && epoch.is_none() {
             known(s, Err(Failure::NotSent));
@@ -321,6 +342,65 @@ pub(crate) fn read(s: &mut App, tx: &mut Tx) {
     send(s, Call::Vault(wire::status_request()), Purpose::Status, tx);
 }
 
+pub(crate) fn confirm_lock(s: &mut App, drawn: &LockQuestion, control: &str, tx: &mut Tx) {
+    if Shown::peek(&s.panes.sign_ins)
+        .recovery
+        .lock_confirming
+        .is_some()
+        || !can_send(s)
+    {
+        return;
+    }
+    let Some(operation) = lock_operation(crate::area::vault_recovery(s), drawn) else {
+        return;
+    };
+    if !s.allows(control, &operation, tx) {
+        return;
+    }
+    let window = s.windows.id_of(tx.window_key());
+    let state = s.windows.get_mut(window);
+    let departures = state.departures();
+    state.clear_vault_lock_notice();
+    s.panes.sign_ins.recovery.lock_confirming = Some(LockPress {
+        question: drawn.clone(),
+        window,
+        departures,
+    });
+    send(
+        s,
+        Call::Vault(wire::lock_confirm_request(&drawn.pair)),
+        Purpose::LockConfirm,
+        tx,
+    );
+}
+
+fn stop_confirming_lock(s: &mut App) -> bool {
+    if Shown::peek(&s.panes.sign_ins)
+        .recovery
+        .lock_confirming
+        .is_none()
+    {
+        return false;
+    }
+    s.panes.sign_ins.recovery.lock_confirming = None;
+    true
+}
+
+fn finish_lock_read(s: &mut App, refresh: LockRefresh) {
+    if let LockRefresh::Notice(notice) = refresh
+        && let Some(press) = Shown::peek(&s.panes.sign_ins)
+            .recovery
+            .lock_confirming
+            .as_ref()
+        && s.windows.has(press.window)
+        && s.windows.get(press.window).departures() == press.departures
+        && lock_question(crate::area::vault_recovery(s)).as_ref() == Some(&press.question)
+    {
+        *s.windows.get_mut(press.window).vault_lock_notice = Some((press.question.clone(), notice));
+    }
+    stop_confirming_lock(s);
+}
+
 /// Takes one answer.
 pub(crate) fn receive(s: &mut App, purpose: Purpose, answer: Answer, tx: &mut Tx) {
     let vault = |answer| match answer {
@@ -334,13 +414,42 @@ pub(crate) fn receive(s: &mut App, purpose: Purpose, answer: Answer, tx: &mut Tx
         Purpose::Status => {
             let driver = &mut Shown::quiet(&mut s.panes.sign_ins).recovery.driver;
             driver.reading = false;
-            let again = std::mem::take(&mut driver.again);
-            if !std::mem::take(&mut driver.superseded) {
+            let superseded = std::mem::take(&mut driver.superseded);
+            let again =
+                std::mem::take(&mut driver.again) || (superseded && driver.lock_refresh.is_some());
+            if !superseded {
+                let lock_refresh = std::mem::take(&mut driver.lock_refresh);
                 let reply = vault(answer);
                 known(s, wire::decode_status(reply.as_deref()));
+                if let Some(refresh) = lock_refresh {
+                    finish_lock_read(s, refresh);
+                }
             }
             if again {
                 read(s, tx);
+            }
+        }
+        Purpose::LockConfirm => {
+            let reply = vault(answer);
+            let result = wire::decode_lock_confirm(reply.as_deref());
+            log_failure(
+                "open this backup with the account’s key",
+                result.as_ref().err(),
+            );
+            if alfonso_core::panes::backup::recovery::lock_read_after(&result) {
+                let driver = &mut Shown::quiet(&mut s.panes.sign_ins).recovery.driver;
+                driver.lock_refresh = Some(
+                    result
+                        .as_ref()
+                        .err()
+                        .and_then(lock_notice)
+                        .map_or(LockRefresh::Quiet, LockRefresh::Notice),
+                );
+                // A read already in flight can predate the vault's decision.
+                driver.superseded |= driver.reading;
+                read(s, tx);
+            } else {
+                stop_confirming_lock(s);
             }
         }
         Purpose::Prepare(window) => {
@@ -692,6 +801,16 @@ pub(crate) fn known(s: &mut App, answer: Result<Status, Failure>) {
     Shown::apply(&mut s.panes.sign_ins, |page| {
         page.recovery.known.answered(answer)
     });
+    let question = lock_question(crate::area::vault_recovery(s));
+    for window in s.windows.ids() {
+        let state = s.windows.get_mut(window);
+        if Shown::peek(&state.vault_lock_notice)
+            .as_ref()
+            .is_some_and(|(drawn, _)| Some(drawn) != question.as_ref())
+        {
+            state.clear_vault_lock_notice();
+        }
+    }
     crate::dialog::recovery_manage::status_read(s);
 }
 
@@ -759,6 +878,19 @@ pub(crate) fn send_after(s: &mut App, call: Call, purpose: Purpose, pause: Durat
         run(s, call, purpose, tx);
         return;
     }
+    #[cfg(feature = "test-support")]
+    if purpose == Purpose::LockConfirm && Shown::peek(&s.panes.sign_ins).recovery.driver.hold_status
+    {
+        let Call::Vault(request) = call else {
+            unreachable!()
+        };
+        Shown::quiet(&mut s.panes.sign_ins)
+            .recovery
+            .driver
+            .held_lock_calls
+            .push(request);
+        return;
+    }
     let Some((consumer, epoch)) = super::super::route::consumer(s) else {
         return clear_reading(s, purpose);
     };
@@ -820,6 +952,7 @@ pub(super) fn plain_options(purpose: Purpose) -> CallOptions {
     let op = match purpose {
         Purpose::Prepare(_) | Purpose::Choice(_, _, Reply::Prepare) => Op::VaultRecoveryPrepare,
         Purpose::Confirm { .. } | Purpose::Choice(_, _, Reply::Confirm) => Op::VaultRecoveryConfirm,
+        Purpose::LockConfirm => Op::VaultRecoveryLockConfirm,
         Purpose::Discard(_) => Op::VaultRecoveryDiscard,
         Purpose::PasskeySeal(..) | Purpose::Choice(_, _, Reply::PasskeySeal) => {
             Op::VaultRecoveryPasskeySeal

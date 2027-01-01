@@ -1152,6 +1152,8 @@ pub(super) fn close_or_quit(s: &mut App, tx: &mut rune::Tx) {
     }
     // The person's words first, whatever becomes of the rest.
     keep_words(s, key);
+    let owner = s.windows.id_of(key);
+    crate::source::setup::enrollment::close(s, owner);
     s.drafts.flush_pending(s.windows.get(key).gate.looks_only());
     s.flush_chat_moves(key);
     crate::panes::sign_ins::retire_window(s, tx);
@@ -1255,6 +1257,7 @@ pub(crate) fn quit(s: &mut App, tx: &mut rune::Tx) {
         s.windows.get_mut(key).native_pages.close();
     }
     crate::source::account_login::quitting(s);
+    crate::source::setup::enrollment::quitting(s);
     crate::source::own_bot::quitting(s);
     crate::source::connect_github::quitting(s);
     crate::source::phone_code::quitting(s);

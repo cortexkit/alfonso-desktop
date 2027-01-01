@@ -136,21 +136,50 @@ pub struct NotRunning {
 }
 
 /// Something the update couldn't do by itself, such as giving Chrome the new
-/// version of its extension. It is no failure and no new version. `code` is
-/// left out because it is open: the sentence says what to do for all of them.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+/// version of its extension. It is no failure and no new version.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StillToDo {
+    pub code: Option<String>,
+    pub module_id: Option<String>,
     pub name: String,
     pub sentence: String,
+    pub fix: Option<Fix>,
+    pub part: Option<String>,
+    pub message: Option<String>,
 }
 
-/// The rows of `ck`'s list `still_to_do`, from a run's end or a check. It is
-/// absent when nothing is left, and a row that can't be read falls away alone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fix {
+    Upgrade,
+    Setup,
+    Other,
+}
+
+/// The rows of `ck`'s list `still_to_do`, from a check or a run's end.
 pub fn still_to_do(list: Option<&Value>) -> Vec<StillToDo> {
     let rows = list.and_then(Value::as_array).into_iter().flatten();
-    rows.filter_map(|row| serde_json::from_value::<StillToDo>(row.clone()).ok())
-        .filter(|row| !row.sentence.trim().is_empty())
-        .collect()
+    rows.filter_map(|row| {
+        let text = |key| {
+            row.get(key)
+                .and_then(Value::as_str)
+                .filter(|text| !text.trim().is_empty())
+                .map(str::to_owned)
+        };
+        Some(StillToDo {
+            code: text("code"),
+            module_id: text("module_id"),
+            name: row.get("name")?.as_str()?.to_owned(),
+            sentence: text("sentence")?,
+            fix: row.get("fix").map(|fix| match fix.as_str() {
+                Some("upgrade") => Fix::Upgrade,
+                Some("setup") => Fix::Setup,
+                _ => Fix::Other,
+            }),
+            part: text("part"),
+            message: text("message"),
+        })
+    })
+    .collect()
 }
 
 impl Ended {

@@ -847,12 +847,20 @@ fn command_pressed(
                 // This row is Set up approvals, not a command answer. Once
                 // registered, only a new press can approve the command.
                 use crate::source::approval_key::owner::{Seat, Surface};
+                let focus = (tx.focused() == Some(control.as_str())
+                    || (press == Press::Direct && !tx.by_keys()))
+                .then(|| (row, tx.focused_path().map(str::to_owned)));
                 let seat = Seat {
                     window,
                     surface: Surface::Card(card.id.clone()),
                     control,
                 };
                 crate::source::approval_key::presses::set_up(s, seat, &there.computer, press);
+                let focus =
+                    focus.filter(|_| s.data.approval_keys.view(&there.computer).busy.is_some());
+                if let Some(opened) = waiting(s, window) {
+                    opened.command_setup_focus = focus;
+                }
                 return;
             }
             _ => return,

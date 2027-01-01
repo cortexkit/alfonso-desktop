@@ -184,7 +184,7 @@ pub(super) const PINS: &[Pin] = &[
     Pin {
         // Handed over by Approvals before its tag: requests that close because
         // the person stopped the Fonso.
-        dir: "consent-person-stopped-v1-pretag",
+        dir: "consent-person-stopped-v1",
         manifests: &[(
             "SHA256SUMS",
             "dfe0557126ec5df179cfaa0cdcfc72b77074f45bd678f3052bf347ababc8f6a0",
@@ -317,6 +317,38 @@ pub(super) const PINS: &[Pin] = &[
         manifests: &[(
             "SHA256SUMS",
             "cf6371346f467fe71897bd3d1149940c6b46e733c183bc918be38cd4563b6ba3",
+        )],
+        archived: &[],
+    },
+    Pin {
+        dir: "ck-setup-join-v1.1-pretag",
+        manifests: &[(
+            "SHA256SUMS",
+            "39de9a3cd7d9a3f18f5055ca56f65678b0adfadd75e94cd797411212b7698789",
+        )],
+        archived: &[],
+    },
+    Pin {
+        dir: "login-pair-new-computer-v1",
+        manifests: &[(
+            "SHA256SUMS",
+            "2930da3c2a9ce61cfd91c7a16d94ee73140a9f2722a7e7969509d2919b71cb27",
+        )],
+        archived: &[],
+    },
+    Pin {
+        dir: "login-pair-new-computer-v1.1-pretag",
+        manifests: &[(
+            "SHA256SUMS",
+            "20669c7e2dc5038325d754edf786d82dce84d70997181a08920528a1715d6068",
+        )],
+        archived: &[],
+    },
+    Pin {
+        dir: "login-pair-sign-in-json-v1",
+        manifests: &[(
+            "SHA256SUMS",
+            "04d7644fdd2fc8d6e4bad0307998a2f853ecfc8b134471a4eaf16ea92bade43d",
         )],
         archived: &[],
     },

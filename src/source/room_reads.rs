@@ -1003,6 +1003,135 @@ mod tests {
     }
 
     #[test]
+    fn a_rooms_background_reread_keeps_its_posts_at_full_opacity() {
+        const ROOM: &str = "rm_verified_words";
+        let mut rt = window_of((1440., 860.));
+        rt.update(|s, _| {
+            crate::live_room_posts_readings(s);
+            s.show_view_keyed("Rooms");
+        });
+        settle(&mut rt, 4);
+        let post = |rt: &rune::Runtime<_>| {
+            rt.elements()
+                .into_iter()
+                .find(|e| !e.exiting && e.text.as_deref() == Some("Ordinary progress update."))
+        };
+        let before = post(&rt).expect("the room has already answered");
+        assert_eq!(before.opacity, 1.);
+        let answer = rt.state.data.room_feed(ROOM).read.clone().unwrap().unwrap();
+        let mut request = None;
+        rt.update(|s, _| {
+            s.data.refresh_room(ROOM);
+            request = s.data.begin_room(ROOM);
+        });
+        let request = request.expect("the refresh has a pending read");
+        for _ in 0..66 {
+            rt.frame(1. / 60.);
+            let held = post(&rt).expect("the old post is still visible");
+            assert_eq!(held.path, before.path);
+            assert_eq!(held.rect, before.rect);
+            assert_eq!(held.opacity, 1.);
+        }
+        rt.update(move |s, _| {
+            s.data.update_room_feed(ROOM, |feed, writes| {
+                feed.apply_follow(writes, ROOM, Ok((answer, Vec::new())), request.catch_up)
+            });
+        });
+        settle(&mut rt, 4);
+        assert!(post(&rt).is_some());
+    }
+
+    #[test]
+    fn opening_a_rooms_unread_history_does_not_show_the_previous_rooms_posts() {
+        use crate::screen_tests::{click, rect_of, top_of};
+        use crate::views::Component;
+
+        const FIRST_ROOM: &str = "rm_verified_words";
+        const NEXT_ROOM: &str = "rm_new_history";
+        const TITLE: &str = "Another room’s history";
+        const OLD: &str = "Ordinary progress update.";
+        const NEW: &str = "A post from the selected room.";
+        let mut rt = window_of((1440., 860.));
+        rt.update(|s, _| {
+            crate::live_room_posts_readings(s);
+            s.show_view_keyed("Rooms");
+            let mut other = s.data.rooms.rows[FIRST_ROOM].clone();
+            other.id = NEXT_ROOM.into();
+            other.title = TITLE.into();
+            other.updated_at = Some(s.model.now + 1);
+            s.data.rooms.rows.insert(other.id.clone(), other);
+            *s.data.room_rows_version += 1;
+        });
+        settle(&mut rt, 4);
+        assert!(top_of(&rt, OLD).is_some());
+        let mut answer = rt
+            .state
+            .data
+            .room_feed(FIRST_ROOM)
+            .read
+            .as_ref()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .clone();
+        let post = answer
+            .events
+            .iter_mut()
+            .find(|event| matches!(&event.what, rooms::Happening::Post { text, .. } if text == OLD))
+            .unwrap();
+        let rooms::Happening::Post { text, .. } = &mut post.what else {
+            unreachable!();
+        };
+        *text = NEW.into();
+        answer.events = vec![post.clone()];
+        let root = &rt.state.view_of(crate::state::FIRST).root;
+        let pane = |kind| {
+            root.panes()
+                .into_iter()
+                .find(|(_, part)| *part == kind)
+                .unwrap()
+                .0
+        };
+        let list = pane(Component::RoomList);
+        let room = crate::holder::pane_key(pane(Component::Room));
+        let next = format!("room-card-{list}-{NEXT_ROOM}");
+        let bounds = |rt: &rune::Runtime<_>| [rect_of(rt, &next), rect_of(rt, &room)];
+        let before = bounds(&rt);
+        click(&mut rt, before[0].expect("next room is listed"));
+        settle(&mut rt, 4);
+        assert_eq!(
+            rt.state.picked_room_id(crate::state::FIRST),
+            Some(NEXT_ROOM)
+        );
+        let request = rt
+            .state
+            .data
+            .begin_room(NEXT_ROOM)
+            .expect("first read for that room");
+        assert_eq!(request.params["roomId"], NEXT_ROOM);
+        for _ in 0..66 {
+            rt.frame(1. / 60.);
+            assert!(top_of(&rt, OLD).is_none());
+            assert!(top_of(&rt, NEW).is_none());
+        }
+        assert_eq!(bounds(&rt), before);
+
+        rt.update(move |s, _| {
+            s.data.update_room_feed(NEXT_ROOM, |feed, writes| {
+                feed.apply_follow(
+                    writes,
+                    NEXT_ROOM,
+                    Ok((answer, Vec::new())),
+                    request.catch_up,
+                )
+            });
+        });
+        settle(&mut rt, 4);
+        assert!(top_of(&rt, NEW).is_some());
+        assert!(top_of(&rt, OLD).is_none());
+    }
+
+    #[test]
     fn room_and_members_share_one_read_only_in_sight_and_until_due() {
         let mut rt = window_of((900., 700.));
         rt.update(|s, _| {

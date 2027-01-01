@@ -15,7 +15,7 @@ use rune::{Cx, El, Key, KeyEvent, Mods, Tx};
 
 use crate::module_health::welcome;
 use crate::shown::Shown;
-use crate::state::{App, InWindow};
+use crate::state::{App, InWindow, WindowId};
 use crate::ui::action::{self, Size, Weight};
 use crate::ui::pressable;
 
@@ -50,8 +50,14 @@ fn opening(s: &App) -> bool {
     *s.data.open_installed == Page::Opening
 }
 
-/// File checks tell us what is installed. Only the Setup page in Settings
-/// asks the installed program which steps are still missing.
+pub(super) fn can_resume(s: &App, which: WindowId) -> bool {
+    s.run().is_setup()
+        && s.windows.get(which).dialog.is_none()
+        && crate::module_health::page(s).is_none()
+        && *Shown::peek(&s.data.open_installed) == Page::Ready
+}
+
+/// File checks tell us what is installed without waiting for account status.
 fn already(s: &InWindow) -> El {
     let p = &s.palette;
     let opening = opening(s);
@@ -106,6 +112,7 @@ fn press(s: &mut App, tx: &mut Tx) {
     if s.windows.get(which).dialog.is_some() || welcome::shows(s).is_some() {
         return;
     }
+    crate::source::setup::enrollment::resume::cancel(s);
     match main(s) {
         Some((label, Act::OpenApp)) if !opening(s) => {
             if tx.key_repeat() || !s.allows(MAIN_BUTTON, &open_app::installed_operation(label), tx)

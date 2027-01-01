@@ -30,8 +30,8 @@ const ANSWERS_LEFT: f32 = 89.;
 const RIGHT: f32 = 308.;
 
 /// The tile: its place and size with its border.
-const TILE_AT: (f32, f32) = (15.5, 49.5);
-const TILE_SIZE: (f32, f32) = (287., 51.);
+pub(super) const TILE_AT: (f32, f32) = (15.5, 49.5);
+pub(super) const TILE_SIZE: (f32, f32) = (287., 51.);
 const TILE_RADIUS: f32 = 11.5;
 const ICON_AT: (f32, f32) = (26., 60.);
 pub(super) const ICON: f32 = 30.;
@@ -66,6 +66,7 @@ const NAME_BASE: f32 = 80.;
 const LISTED_BASE: f32 = 126.5;
 const MISSING_BASE: f32 = 146.5;
 const LAST_BASE: f32 = 177.;
+const BEFORE_LAST_BASE: f32 = LAST_BASE - SENTENCE_LINE;
 
 const RING: f32 = 2.;
 
@@ -128,14 +129,33 @@ pub(super) fn card(card: &Card, cx: &mut Cx<App>, palette: &crate::palette::Pale
         } else {
             tile(card, &colours)
         });
+    #[cfg(target_os = "macos")]
+    let body = body.on_mount(super::carrier::mount);
     if card.guide == rules::Guide::Listed {
+        let screen_recording =
+            handoff.permission == subc_client_rs::PermissionSetupPermission::ScreenRecording;
+        let done_base = if screen_recording {
+            BEFORE_LAST_BASE
+        } else {
+            LAST_BASE
+        };
         return body
             .children(
                 (!card.changed).then(|| {
                     line(rules::TURN_ON, LINE, REGULAR, LEFT, LISTED_BASE).color(colours.ink)
                 }),
             )
-            .child(line(rules::DONE, LAST, REGULAR, LEFT, LAST_BASE).color(colours.ink_2))
+            .child(line(rules::DONE, LAST, REGULAR, LEFT, done_base).color(colours.ink_2))
+            .children(screen_recording.then(|| {
+                line(
+                    "You can close macOS’s other window.",
+                    LAST,
+                    REGULAR,
+                    LEFT,
+                    LAST_BASE,
+                )
+                .color(colours.ink_2)
+            }))
             .child(close(&colours));
     }
     if card.guide != rules::Guide::List {

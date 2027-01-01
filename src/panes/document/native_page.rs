@@ -306,6 +306,7 @@ fn document_in(dialog: &Dialog) -> Option<&Opened> {
         | Dialog::HarnessProgram(_)
         | Dialog::SpeechModel(_)
         | Dialog::AddPhone(_)
+        | Dialog::AddComputer(_)
         | Dialog::AccountRemoval(_)
         | Dialog::ConnectComputer(_)
         | Dialog::PaidChoice(_)
@@ -375,12 +376,13 @@ fn cover(s: &App, which: impl Which, id: &Id, question: bool) -> rules::Cover {
     rules::Cover {
         source,
         dialog,
-        // The Approvals panel opens only while no dialog does, so only a
-        // page in a pane can stand under it; so do the rail's panels.
-        sheet: panel.is_open()
-            || (reader
-                && (s.windows.get(which).approvals_panel.is_some()
-                    || s.windows.get(which).rail_panel.is_open())),
+        // Every panel is drawn under the dialogs, so only a page in a pane
+        // can stand under one. A page opened from the Notices panel stands
+        // over it, and the panel stays open beneath.
+        sheet: reader
+            && (panel.is_open()
+                || s.windows.get(which).approvals_panel.is_some()
+                || s.windows.get(which).rail_panel.is_open()),
         menu,
         link_question: question,
         arranging: reader && s.windows.get(which).layout.on,
@@ -1465,6 +1467,25 @@ mod tests {
         assert_eq!(host.drain(), []);
     }
 
+    /// The Notices panel stays open beneath a page opened from one of its
+    /// rows. A page that took it for a cover said "Preparing the page…" for
+    /// as long as the panel was open.
+    #[test]
+    fn a_page_opened_from_the_notices_panel_shows_while_the_panel_stays_open() {
+        let mut rt = window_of((1440., 960.));
+        rt.update(|s, tx| crate::notices_panel::reveal(s, 1, tx));
+        settle(&mut rt, 5);
+        assert!(rt.state.windows.first().notices_panel.is_open());
+        let (_, host) = open_page(&mut rt, Access::Window);
+        assert!(rt.state.windows.first().notices_panel.is_open());
+        let calls = host.drain();
+        assert!(
+            matches!(calls.as_slice(), [Call::Make(..), .., Call::Show]),
+            "{calls:?}"
+        );
+        assert_eq!(host.sealed.borrow().len(), 1);
+    }
+
     #[test]
     fn covering_the_page_hides_it_and_returns_the_keyboard_until_the_cover_leaves() {
         let mut rt = window_of((1440., 960.));
@@ -1517,14 +1538,11 @@ mod tests {
         assert_eq!(host.drain(), [Call::Show]);
         rt.update(|s, tx| crate::notices_panel::reveal(s, 1, tx));
         settle(&mut rt, 5);
-        assert_eq!(
-            host.drain(),
-            [Call::ReturnKeyboard, Call::Hide],
-            "Notices panel"
-        );
+        assert!(rt.state.windows.first().notices_panel.is_open());
+        assert_eq!(host.drain(), [], "the Notices panel opens beneath the page");
         rt.update(crate::notices_panel::toggle);
         settle(&mut rt, 5);
-        assert_eq!(host.drain(), [Call::Show]);
+        assert_eq!(host.drain(), []);
         host.links.borrow_mut().insert(id, URL.into());
         settle(&mut rt, 5);
         assert_eq!(

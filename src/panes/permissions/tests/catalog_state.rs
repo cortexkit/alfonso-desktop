@@ -2,6 +2,64 @@ use super::*;
 use std::time::{Duration, Instant};
 
 #[test]
+fn standing_permissions_stay_in_place_until_a_new_inventory_answers() {
+    standing_permissions_reread(false, 1.);
+}
+
+#[test]
+fn standing_permissions_dim_until_the_requested_inventory_answers() {
+    standing_permissions_reread(true, 0.55);
+}
+
+fn standing_permissions_reread(requested: bool, opacity: f32) {
+    let mut rt = with_revoke();
+    let geometry = |rt: &Runtime<App>| {
+        rt.elements()
+            .into_iter()
+            .filter(|e| !e.exiting && e.visible[2] > 0. && e.visible[3] > 0.)
+            .filter(|e| {
+                e.key
+                    .as_deref()
+                    .is_some_and(|key| key.starts_with("permission-"))
+            })
+            .map(|e| (e.path, e.rect))
+            .collect::<Vec<_>>()
+    };
+    let row = "permission-2-0";
+    let rect = rect_of(&rt, row).expect("first standing permission");
+    let before = geometry(&rt);
+    let mut wanted = None;
+    rt.update(|s, _| {
+        if requested {
+            s.data.retry_permissions_here();
+        }
+        let shown = crate::source::permission_reads::in_sight(s);
+        let now = Instant::now() + alfonso_core::wire::permissions::REREAD;
+        wanted = Some(s.data.begin_permission_read_at(shown, now).unwrap().0);
+    });
+    for _ in 0..66 {
+        rt.update(|s, _| crate::test_support::gate_later(s, 1. / 60.));
+        rt.frame(1. / 60.);
+    }
+    assert_eq!(geometry(&rt), before);
+    assert_eq!(rect_of(&rt, row), Some(rect));
+    let drawn = rt
+        .elements()
+        .into_iter()
+        .find(|e| !e.exiting && e.key.as_deref() == Some(row))
+        .unwrap();
+    assert_eq!(drawn.opacity, opacity);
+    rt.update(|s, _| {
+        s.data.permission_read_landed(
+            wanted.unwrap(),
+            inventory(&json!({"version":"empty","modules":[]})),
+        );
+    });
+    until_text(&mut rt, "No standing permissions");
+    assert!(rect_of(&rt, row).is_none());
+}
+
+#[test]
 fn permissions_window_rereads_only_in_sight_and_stops_saying_starting_on_unchanged() {
     let mut rt = window_of((900., 700.));
     let start = Instant::now();

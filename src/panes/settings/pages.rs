@@ -401,15 +401,28 @@ fn about(about: Option<String>, needs: &[String], p: &crate::palette::Palette) -
     })
 }
 
-/// The links over a setting's own page to each of its parents, from the
-/// module down, each a step in the window's history. None on a page with no
-/// parents.
+/// The way back over a setting's own page: an arrow, then a link to each of its
+/// parents from the module down, each a step in the window's history. None on
+/// a page with no parents.
 fn trail_links(s: &App, pane: u64, trail: Vec<Crumb>) -> Option<El> {
     let p = &s.palette;
     if trail.is_empty() {
         return None;
     }
     let mut links = Vec::new();
+    let only = trail.len() == 1;
+    let arrow = || icon(&crate::icons::CHEVRON_LEFT, 14., p.ink_2).a11y_hidden();
+    if let Some(up) = trail.last().filter(|_| !only).cloned() {
+        // One page up. The last link does the same by keyboard.
+        links.push(crate::ui::pressable(
+            row()
+                .key(format!("settings-crumb-{pane}-up"))
+                .cursor(rune::Cursor::Pointer)
+                .child(arrow())
+                .a11y_hidden(),
+            move |s: &mut App, tx: &mut Tx| super::places::follow(s, pane, &up, tx),
+        ));
+    }
     for (i, crumb) in trail.into_iter().enumerate() {
         if i > 0 {
             links.push(icon(&crate::icons::CHEVRON_RIGHT, 12., p.ink_4).a11y_hidden());
@@ -421,6 +434,9 @@ fn trail_links(s: &App, pane: u64, trail: Vec<Crumb>) -> Option<El> {
             .cursor(rune::Cursor::Pointer)
             .min_w(0.)
             .shrink()
+            .gap(S4)
+            .center_y()
+            .children(only.then(&arrow))
             .child(
                 super::toolbar::styled(&crumb.title, TEXT.lh(TRAIL_LINE), p.ink_2)
                     .min_w(0.)
@@ -490,7 +506,7 @@ fn notes(s: &InWindow, pane: u64, key: &DraftKey) -> Vec<El> {
     let refused = rules::project_refusals(state, id, &|project| project_name(s, project));
     let reads = Driver::level_reads(&s.data);
     let shown = reads.shown(state, key);
-    let status = reads.status(key);
+    let status = reads.displayed_status(key);
     let module = rules::module_row(state, id);
     let mut notes = Vec::new();
     // The form still draws the values it read. Say they are not current
@@ -599,7 +615,7 @@ pub(super) fn module_page(s: &InWindow, pane: u64, id: &str, width: f32) -> El {
     let key = DraftKey::new(id, views(s, s.id()).level.clone());
     let reads = Driver::level_reads(&s.data);
     let shown = reads.shown(state, &key);
-    let status = reads.status(&key);
+    let status = reads.displayed_status(&key);
     let refused = rules::project_refusals(state, id, &|project| project_name(s, project));
     let mut page = page.children(notes(s, pane, &key));
     page = match state.schemas.get(id) {
@@ -1445,7 +1461,7 @@ fn values_page(s: &InWindow, pane: u64, id: &str, path: &str, width: f32) -> El 
             Some(fields::values(s, s.id(), &key, pane, width, field, path))
         } else {
             reads
-                .status(&key)
+                .displayed_status(&key)
                 .retry_reason()
                 .is_none()
                 .then(|| notice(s, pane, rules::MODULE_READING))

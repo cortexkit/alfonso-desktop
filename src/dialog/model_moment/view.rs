@@ -253,6 +253,11 @@ fn pending_row(s: &InWindow, target: For) -> Option<El> {
     let change = now.model_change.as_ref()?;
     let picked = next_model(now.model.as_ref()?);
     let current = to_wire(change.running.clone());
+    if let For::Fonso { agent, .. } = &target
+        && !super::fonso_entry_agrees(s, agent, &key, &current)
+    {
+        return None;
+    }
     let facts = facts(
         s,
         Some(&key),

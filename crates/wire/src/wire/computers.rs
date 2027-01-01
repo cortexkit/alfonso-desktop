@@ -392,6 +392,8 @@ pub struct UnpairedHub {
 pub struct RemotePairing {
     pub confirm_classes: Vec<String>,
     pub confirmed_devices: Vec<String>,
+    #[serde(default)]
+    pub one_app: bool,
 }
 
 impl RemotePairing {
@@ -424,6 +426,8 @@ pub struct Inventory {
     /// This computer's name in the account's device list; none when it is
     /// not enrolled or the list has not synced.
     pub name: Option<String>,
+    /// Whether this computer's Alfonso can join on the original approval.
+    pub companion: super::companion::Readiness,
     pub devices: Vec<Device>,
     /// Callosum omits this unless it knows of a hub it is not paired with.
     /// Older Callosum builds never send it.
@@ -529,6 +533,7 @@ pub fn inventory(bytes: &[u8]) -> Result<(Inventory, Vec<String>), String> {
         Inventory {
             fingerprint: text(me, "fingerprint"),
             name: text(me, "account_name"),
+            companion: super::companion::Readiness::read(me),
             devices,
             unpaired_hub: value
                 .get("unpaired_hub")
@@ -1009,7 +1014,7 @@ fn device_notice(bytes: &[u8]) -> Result<DeviceEvent, String> {
 pub async fn watch_devices(
     consumer: Arc<SubcConsumer>,
     wanted: Arc<AtomicI64>,
-    tx: mpsc::UnboundedSender<DeviceEvent>,
+    tx: mpsc::UnboundedSender<(DeviceEvent, bool)>,
 ) {
     let mut pause = super::REOPEN_AFTER;
     while devices_wanted(&wanted) && !tx.is_closed() {
@@ -1023,12 +1028,12 @@ pub async fn watch_devices(
                 pause = (pause * 2).min(Duration::from_secs(60));
             }
             Err(super::WatchFailure::Failed(reason)) => {
-                let _ = tx.send(DeviceEvent::Ended(Some(reason)));
+                let _ = tx.send((DeviceEvent::Ended(Some(reason)), false));
                 return;
             }
         }
     }
-    let _ = tx.send(DeviceEvent::Ended(None));
+    let _ = tx.send((DeviceEvent::Ended(None), false));
 }
 
 fn devices_wanted(wanted: &AtomicI64) -> bool {
@@ -1038,7 +1043,7 @@ fn devices_wanted(wanted: &AtomicI64) -> bool {
 async fn watch_devices_once(
     consumer: &SubcConsumer,
     wanted: &AtomicI64,
-    tx: &mpsc::UnboundedSender<DeviceEvent>,
+    tx: &mpsc::UnboundedSender<(DeviceEvent, bool)>,
     pause: &mut Duration,
 ) -> Result<(), super::WatchFailure> {
     use super::{WatchFailure, snapshot_end};
@@ -1052,6 +1057,9 @@ async fn watch_devices_once(
         .subscribe(target, identity, body, options)
         .await
         .map_err(|error| WatchFailure::of("callosum", &error, describe_devices))?;
+    // The opening snapshot is replayed after reconnect and does not by itself
+    // say that the computer's enrollment changed.
+    let mut opening = true;
     while devices_wanted(wanted) && !tx.is_closed() {
         match tokio::time::timeout(Duration::from_secs(5), watch.events().recv()).await {
             Err(_) => continue,
@@ -1063,9 +1071,10 @@ async fn watch_devices_once(
             Ok(Some(bytes)) => match device_notice(&bytes) {
                 Ok(event) => {
                     *pause = super::REOPEN_AFTER;
-                    if tx.send(event).is_err() {
+                    if tx.send((event, !opening)).is_err() {
                         return Ok(());
                     }
+                    opening = false;
                 }
                 Err(reason) => return Err(WatchFailure::Failed(reason)),
             },
@@ -2755,6 +2764,7 @@ mod tests {
             Some(RemotePairing {
                 confirm_classes: vec!["phone".into(), "app".into()],
                 confirmed_devices: vec!["80b46baa117fd1cda07a7a0f1e07e5a5".into()],
+                one_app: false,
             })
         );
         assert_eq!(phone.vault_held, Some(true));
@@ -2812,6 +2822,7 @@ mod tests {
             Some(RemotePairing {
                 confirm_classes: vec!["phone".into(), "app".into()],
                 confirmed_devices: vec!["eedd883da0a9451593dc0a38e583fb77".into()],
+                one_app: false,
             })
         );
         assert_eq!(held.vault_held, Some(true));

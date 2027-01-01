@@ -695,6 +695,15 @@ impl Driver {
         &data.settings_reads.levels.reads
     }
 
+    pub(crate) fn level_retry_waiting(data: &Data, key: &DraftKey) -> bool {
+        let level = &data.settings_reads.levels;
+        // A missing schema still has its own retry even if the value read
+        // is already out. Only dim a link when neither can be started.
+        let can_retry_schema = matches!(data.settings.schemas.get(&key.module_id), Some(Err(_)))
+            && !level.schemas_reading.contains(&key.module_id);
+        level.reading.contains(key) && !can_retry_schema
+    }
+
     #[cfg(test)]
     pub(crate) fn test_effective_user_setting(
         data: &mut Data,

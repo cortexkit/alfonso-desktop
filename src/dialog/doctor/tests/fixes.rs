@@ -51,7 +51,9 @@ fn doctor_fix_scene_words_follow_the_stream() {
         (
             "waiting",
             &[
-                "Waiting for you to verify it\u{2019}s you.",
+                alfonso_core::panes::computer_check::waiting_with(
+                    "Waiting for you to verify it\u{2019}s you.",
+                ),
                 "If you don’t see the prompt, look for it behind this window.",
                 "Cancel",
             ],
@@ -153,6 +155,77 @@ fn doctor_fix_scene_words_follow_the_stream() {
             }
         }
         assert_eq!(rt.state.doctor_check.fix.live_attempts, 0);
+    }
+}
+
+#[test]
+fn doctor_fix_progress_stays_in_one_line_and_speaks_the_whole_new_sentence() {
+    let (mut rt, last, _) = long_repair();
+    let key = format!("doctor-fix-progress-{}", scenes::SAFE);
+    let count = format!("doctor-fix-count-{}", scenes::SAFE);
+    let label_is = |rt: &Runtime<App>, sentence: &str| {
+        rt.accessibility_tree().nodes.iter().any(|(_, node)| {
+            node.author_id() == Some(key.as_str()) && node.label() == Some(sentence)
+        })
+    };
+    wait_for(&mut rt, |rt| label_is(rt, scenes::REPAIR_PROGRESS));
+    let [x, y, short_width, height] = rect_of(&rt, &key).unwrap();
+    let count_width = rect_of(&rt, &count).unwrap()[2];
+    assert!(words(&rt, "3 of 5"));
+
+    replay_through(&mut rt, 7, false);
+    wait_for(&mut rt, |rt| label_is(rt, &last));
+    let [long_x, long_y, long_width, long_height] = rect_of(&rt, &key).unwrap();
+    assert_eq!([long_x, long_y, long_height], [x, y, height]);
+    assert!(long_width > short_width);
+    assert_eq!(rect_of(&rt, &count).unwrap()[2], count_width);
+    assert!(words(&rt, "5 of 5"));
+    assert!(rt.accessibility_tree().nodes.iter().all(|(_, node)| {
+        node.author_id() != Some(count.as_str()) && node.label() != Some("5 of 5")
+    }));
+}
+
+#[test]
+fn doctor_fix_result_draws_the_entire_600_character_sentence() {
+    let (mut rt, _, result) = long_repair();
+    assert_eq!(result.chars().count(), 600);
+    replay_through(&mut rt, usize::MAX, true);
+    let line = format!("Fixed at 10:26. {result}");
+    wait_for(&mut rt, |rt| words(rt, &line));
+    let key = format!("doctor-fixed-line-{}", scenes::SAFE);
+    assert!(rect_of(&rt, &key).unwrap()[3] > 17., "the result must wrap");
+    let card = findings::card_key(scenes::SAFE);
+    let label = format!("Backup and Restore: Its database is damaged. {line}");
+    assert!(rt.accessibility_tree().nodes.iter().any(|(_, node)| {
+        node.author_id() == Some(card.as_str()) && node.label() == Some(label.as_str())
+    }));
+}
+
+fn long_repair() -> (Runtime<App>, String, String) {
+    let last =
+        "Checking the new database and looking for each chat that could still be read. ".repeat(2);
+    let result = format!("{}Done.", "Chats. ".repeat(85));
+    let mut rt = window_of((900., 900.));
+    rt.update(|s, _| scenes::show_long_repair(s, &last, &result));
+    (rt, last, result)
+}
+
+fn replay_through(rt: &mut Runtime<App>, lines: usize, end: bool) {
+    rt.update(|s, _| {
+        s.doctor_check.fix.advance(lines, end);
+        s.doctor_check.take(&mut s.data);
+    });
+}
+
+#[track_caller]
+fn wait_for(rt: &mut Runtime<App>, expected: impl Fn(&Runtime<App>) -> bool) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    while !expected(rt) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "repair line did not reach the expected state"
+        );
+        rt.frame(0.);
     }
 }
 
@@ -431,7 +504,12 @@ fn a_doctor_fix_result_updates_only_the_dialog_and_returns_focus_to_the_card() {
         rt.update(|s, _| s.doctor_check.fix.advance(3, false));
         settle(rt, 2);
     });
-    assert!(words(&rt, "Waiting for you to verify it\u{2019}s you."));
+    assert!(words(
+        &rt,
+        alfonso_core::panes::computer_check::waiting_with(
+            "Waiting for you to verify it\u{2019}s you."
+        )
+    ));
     assert!(
         built.is_empty(),
         "a fix line rebuilt panes behind the doctor: {built:?}"

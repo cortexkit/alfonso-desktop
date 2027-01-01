@@ -22,6 +22,7 @@ use crate::instance::Run;
 use crate::shown::Shown;
 use crate::state::WindowId;
 
+pub(crate) mod enrollment;
 mod open_app;
 #[cfg(test)]
 pub(crate) use open_app::{OpenRequest, Reply};
@@ -38,17 +39,25 @@ pub(crate) struct Read {
     /// meant for one never reaches another.
     pub(crate) run: u64,
     pub(crate) open_app: Page,
+    pub(crate) enrollment: Option<enrollment::Session>,
     terminal: Option<Stopped>,
     restart: Option<Pending>,
 }
 
 impl Read {
+    fn review_pending(&self) -> bool {
+        self.enrollment
+            .as_ref()
+            .is_some_and(enrollment::Session::review_pending)
+    }
+
     fn new(entry: Entry, run: u64) -> Self {
         Self {
             state: SetupState::default(),
             entry,
             run,
             open_app: Page::Ready,
+            enrollment: None,
             terminal: None,
             restart: None,
         }
@@ -327,6 +336,7 @@ pub(crate) struct Driver {
     changes: Option<Receiver<Change>>,
     runs: u64,
     opening: Option<open_app::Opening>,
+    pub(crate) enrollment: enrollment::Driver,
     #[cfg(test)]
     pub(crate) open_stub: Option<std::sync::mpsc::Sender<OpenRequest>>,
     /// The system a test opens Alfonso as if on; none is this computer's.
@@ -350,11 +360,33 @@ fn live_only<T>(run: Run, start: impl FnOnce() -> T) -> Option<T> {
 }
 
 impl Driver {
+    pub(crate) fn show_resumed(
+        &mut self,
+        data: &mut Data,
+        owner: WindowId,
+        flow: alfonso_core::add_computer::Flow,
+    ) -> bool {
+        if Self::reopens_current(data)
+            || Shown::peek(&data.setup).as_ref().is_some_and(Read::running)
+        {
+            return false;
+        }
+        self.runs += 1;
+        let mut read = Read::new(Entry::RunAgain, self.runs);
+        read.stop(Stopped::Exit(Some(0)));
+        read.enrollment = Some(enrollment::Session::resumed(owner, flow));
+        self.changes = None;
+        *data.setup = Some(read);
+        true
+    }
+
     /// Settings opens an active run without starting another one. Once
     /// setup has reported its result, a press can request the next run.
     pub(crate) fn reopens_current(data: &Data) -> bool {
         Shown::peek(&data.setup).as_ref().is_some_and(|read| {
-            read.waiting_for_restart() || (read.running() && !RestartWait::can_wait(&read.state))
+            read.waiting_for_restart()
+                || read.review_pending()
+                || (read.running() && !RestartWait::can_wait(&read.state))
         })
     }
 
@@ -622,10 +654,9 @@ impl Driver {
     /// work keeps going: closing its sheet doesn't stop setup, and opening
     /// it again from Settings shows the same run.
     pub(crate) fn forget_ended(&mut self, data: &mut Data) {
-        if Shown::peek(&data.setup)
-            .as_ref()
-            .is_some_and(|read| !read.running() && !read.waiting_for_restart())
-        {
+        if Shown::peek(&data.setup).as_ref().is_some_and(|read| {
+            !read.running() && !read.waiting_for_restart() && !read.review_pending()
+        }) {
             *data.setup = None;
             self.changes = None;
             #[cfg(any(feature = "tooling", test))]

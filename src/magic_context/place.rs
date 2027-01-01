@@ -204,22 +204,21 @@ fn open(s: &mut App, tx: &mut Tx) {
     s.wake_for_poll();
 }
 
-fn close(s: &mut App, tx: &mut Tx, give_back: bool) {
-    if s.windows
-        .get(tx.window_key())
-        .magic
-        .project_cursor
-        .is_none()
-    {
-        return;
+pub(crate) fn dismiss_projects(s: &mut App, which: impl Which) -> bool {
+    if s.windows.get(which).magic.project_cursor.is_none() {
+        return false;
     }
-    let view = &mut s.windows.get_mut(tx.window_key()).magic;
+    let view = &mut s.windows.get_mut(which).magic;
     view.project_cursor = None;
     view.left_sight = 0..0;
-    if give_back {
+    s.wake_for_poll();
+    true
+}
+
+fn close(s: &mut App, tx: &mut Tx, give_back: bool) {
+    if dismiss_projects(s, tx.window_key()) && give_back {
         ui::focus_when_shown(tx, CHOOSE);
     }
-    s.wake_for_poll();
 }
 
 fn choose(s: &mut App, key: &str, tx: &mut Tx) {

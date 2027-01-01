@@ -248,6 +248,13 @@ impl Standing {
         self.out.is_none() && self.decline_pause_left(now).is_none()
     }
 
+    /// A request to turn backup on is waiting for its answer.
+    pub fn starting_backup(&self) -> bool {
+        self.out.as_ref().is_some_and(|out| {
+            !out.checking && matches!(out.call.press, Press::Start(Start::TurnOn { .. }))
+        })
+    }
+
     /// This app saw engram show backup off and then on.
     pub fn turned_on(&self) -> bool {
         self.turned_on

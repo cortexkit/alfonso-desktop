@@ -470,12 +470,12 @@ fn set_up_refusals_say_what_the_person_can_do() {
     };
     assert_eq!(
         refused(ConfirmReason::VouchRefused(VouchRefusal::NotAllowed)).words,
-        "Test VM doesn\u{2019}t let this computer add approval keys yet. On Test VM, open Alfonso \u{2192} Computers and allow \u{201c}mac-garden\u{201d} to add desktop apps, or run `ck callosum remote-pair allow mac-garden --classes app` there."
+        "Test VM doesn\u{2019}t let this computer add approval keys yet. On Test VM, open Alfonso \u{2192} Computers and allow \u{201c}mac-garden\u{201d} to add desktop apps, or run `ck callosum remote-pair allow mac-garden --add-classes app` there."
     );
     // A name that is more than one word is one argument of the command.
     assert!(
         not_allowed("Test VM", "Study computer")
-            .contains("`ck callosum remote-pair allow \"Study computer\" --classes app`")
+            .contains("`ck callosum remote-pair allow \"Study computer\" --add-classes app`")
     );
     assert_eq!(
         refused(ConfirmReason::PeerUnreachable {

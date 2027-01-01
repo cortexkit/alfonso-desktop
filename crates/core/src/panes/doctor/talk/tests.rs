@@ -97,7 +97,11 @@ const SAMPLES: &[Sample] = &[
             "answering/held question =The local check is complete. status:Done",
             "answering/held question =The local check is complete. status:Done repair:Running…",
             "answering/held question =The local check is complete. status:Done repair:Running…",
-            "answering/held question =The local check is complete. status:Done repair:Waiting for you to verify it\u{2019}s you",
+            if cfg!(target_os = "linux") {
+                "answering/held question =The local check is complete. status:Done repair:Waiting for you to verify it’s you… If you don’t see its window, look behind this one."
+            } else {
+                "answering/held question =The local check is complete. status:Done repair:Waiting for you to verify it\u{2019}s you"
+            },
             "answering/held question =The local check is complete. status:Done repair:Running…",
             "answering/held question =The local check is complete. status:Done repair:Running…",
             "answering/held question =The local check is complete. status:Done repair:Running…",

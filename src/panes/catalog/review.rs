@@ -113,6 +113,9 @@ pub struct Opened {
     /// on the dialog itself approves. A frame is drawn again whenever it
     /// changes.
     pub(crate) drawn: Option<Drawn>,
+    /// What this dialog drew just before sending Install. Input checks never
+    /// use this saved view to accept a press.
+    waiting_install: Option<(View, Drawn)>,
     /// For an approval here, the name the directory gave this computer
     /// when the review opened, which its words use; none when it gave
     /// none ("this computer"). For a paired computer's approval, that
@@ -161,6 +164,7 @@ impl Opened {
             details: HashSet::new(),
             details_tab: None,
             drawn: None,
+            waiting_install: None,
             computer: None,
             signs: Presented::default(),
             lasting: Default::default(),
@@ -369,6 +373,7 @@ fn open_release(
             details_tab: None,
             drawn: None,
             computer: None,
+            waiting_install: None,
             signs: Presented::default(),
             lasting: Default::default(),
         })))
@@ -516,6 +521,7 @@ pub(crate) fn open_approval(
             details_tab: None,
             drawn: None,
             computer,
+            waiting_install: None,
             signs: Presented::default(),
             lasting: Default::default(),
         })))
@@ -649,6 +655,7 @@ pub(crate) fn view_status(s: &mut App, pane: u64, control: String, key: &str, tx
             details_tab: None,
             drawn: None,
             computer,
+            waiting_install: None,
             signs: Presented::default(),
             lasting: Default::default(),
         })))
@@ -1176,13 +1183,30 @@ pub(crate) fn install_pressed(s: &mut App, id: u64, drawn: &Drawn, tx: &mut Tx) 
         tx.instant();
         return;
     }
+    let waiting = (matches!(
+        review.dialog.opening().operation,
+        Operation::Add | Operation::Update
+    ) || paired)
+        .then(|| {
+            let (view, _, drawn) = shown(s, review);
+            (view, drawn)
+        });
     let sent = approved(s, window, id, drawn, |s, operation| {
         s.allows_press(window, INSTALL, operation, press)
     });
     match sent {
         Some(Ok(sent)) => match (pinned, origin) {
             (Some(pin), Some(origin)) => reads::send_approval(s, sent, Some(id), pin, origin),
-            _ => reads::send(s, sent),
+            _ => {
+                if waiting.is_some()
+                    && let Some(Dialog::CatalogReview(opened)) =
+                        &mut *s.windows.get_mut(window).dialog
+                {
+                    opened.waiting_install = waiting;
+                    crate::ui::focus(tx, INSTALL);
+                }
+                reads::send(s, sent);
+            }
         },
         Some(Err(why)) => {
             alfonso_core::log_line!("catalog review: the press on Install sent nothing: {why:?}")

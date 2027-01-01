@@ -10,7 +10,7 @@
 # fork commit: Rune's own crates and its patched copies of winit, wgpu-hal and
 # the rest only compile together.
 name = "alfonso-desktop"
-version = "0.6.0"
+version = "0.7.0"
 edition = "2024"
 license.workspace = true
 publish = false
@@ -41,9 +41,10 @@ links = "alfonso_desktop"
 # `crates/dock-tile` is the plug-in that shows the picked icon color in the
 # macOS Dock while the app is closed, and `crates/dock-tile/pick` what the app
 # and that plug-in agree on.
+# `crates/drag-carrier` owns the native drag from the macOS permission card.
 # The Linux app connects to the page view through its GTK-free pipe client.
-members = ["crates/analytics", "crates/approval-key", "crates/bus-helper", "crates/catalog", "crates/core", "crates/design-check", "crates/dock-tile", "crates/dock-tile/pick", "crates/fed", "crates/launcher", "crates/older-glibc", "crates/open-with", "crates/page-view", "crates/page-view/client", "crates/pdf-client", "crates/pdf-renderer", "crates/pdf-wire", "crates/program", "crates/settings", "crates/ui-backup", "crates/wire"]
-default-members = [".", "crates/analytics", "crates/approval-key", "crates/bus-helper", "crates/catalog", "crates/core", "crates/design-check", "crates/dock-tile", "crates/dock-tile/pick", "crates/fed", "crates/launcher", "crates/older-glibc", "crates/open-with", "crates/page-view", "crates/page-view/client", "crates/pdf-client", "crates/pdf-renderer", "crates/pdf-wire", "crates/program", "crates/settings", "crates/ui-backup", "crates/wire"]
+members = ["crates/analytics", "crates/approval-key", "crates/bus-helper", "crates/catalog", "crates/core", "crates/design-check", "crates/dock-tile", "crates/dock-tile/pick", "crates/drag-carrier", "crates/fed", "crates/launcher", "crates/older-glibc", "crates/open-with", "crates/page-view", "crates/page-view/client", "crates/pdf-client", "crates/pdf-renderer", "crates/pdf-wire", "crates/program", "crates/settings", "crates/ui-backup", "crates/wire"]
+default-members = [".", "crates/analytics", "crates/approval-key", "crates/bus-helper", "crates/catalog", "crates/core", "crates/design-check", "crates/dock-tile", "crates/dock-tile/pick", "crates/drag-carrier", "crates/fed", "crates/launcher", "crates/older-glibc", "crates/open-with", "crates/page-view", "crates/page-view/client", "crates/pdf-client", "crates/pdf-renderer", "crates/pdf-wire", "crates/program", "crates/settings", "crates/ui-backup", "crates/wire"]
 
 # Each crate that goes into a download takes its license from here: the release
 # lists the licenses of everything a download carries, and stops at a crate
@@ -59,20 +60,22 @@ warm-commands = ["cargo clippy --locked --all-targets", "cargo test --locked --n
 # Dependencies several crates use, defined once so they can't drift apart.
 [workspace.dependencies]
 # The same chat, message queue and approval wording in all Alfonso apps.
-alfonso-chat = { git = "https://github.com/cortexkit/alfonso-rules", rev = "5fffb1b2b4c1dc73d6c6b5c96e8f48107f5716d2" }
-automation-review = { git = "https://github.com/cortexkit/alfonso-rules", rev = "5fffb1b2b4c1dc73d6c6b5c96e8f48107f5716d2" }
-approval-words = { git = "https://github.com/cortexkit/alfonso-rules", rev = "5fffb1b2b4c1dc73d6c6b5c96e8f48107f5716d2" }
-card-words = { git = "https://github.com/cortexkit/alfonso-rules", rev = "5fffb1b2b4c1dc73d6c6b5c96e8f48107f5716d2" }
-phone-approval = { git = "https://github.com/cortexkit/alfonso-rules", rev = "5fffb1b2b4c1dc73d6c6b5c96e8f48107f5716d2" }
-chat-outbox = { git = "https://github.com/cortexkit/alfonso-rules", rev = "5fffb1b2b4c1dc73d6c6b5c96e8f48107f5716d2" }
-service-answers = { git = "https://github.com/cortexkit/alfonso-rules", rev = "5fffb1b2b4c1dc73d6c6b5c96e8f48107f5716d2" }
-cause-words = { git = "https://github.com/cortexkit/alfonso-rules", rev = "5fffb1b2b4c1dc73d6c6b5c96e8f48107f5716d2" }
-restore-words = { git = "https://github.com/cortexkit/alfonso-rules", rev = "5fffb1b2b4c1dc73d6c6b5c96e8f48107f5716d2" }
-sentences = { git = "https://github.com/cortexkit/alfonso-rules", rev = "5fffb1b2b4c1dc73d6c6b5c96e8f48107f5716d2" }
-sentences-build = { git = "https://github.com/cortexkit/alfonso-rules", rev = "5fffb1b2b4c1dc73d6c6b5c96e8f48107f5716d2" }
-speech-hints = { git = "https://github.com/cortexkit/alfonso-rules", rev = "5fffb1b2b4c1dc73d6c6b5c96e8f48107f5716d2" }
-model-change = { git = "https://github.com/cortexkit/alfonso-rules", rev = "5fffb1b2b4c1dc73d6c6b5c96e8f48107f5716d2" }
-new-fonso = { git = "https://github.com/cortexkit/alfonso-rules", rev = "5fffb1b2b4c1dc73d6c6b5c96e8f48107f5716d2" }
+add-computer-page = { git = "https://github.com/cortexkit/alfonso-rules", rev = "0ba34020ab891bc19216b7f318e51bbfd061f108" }
+alfonso-chat = { git = "https://github.com/cortexkit/alfonso-rules", rev = "0ba34020ab891bc19216b7f318e51bbfd061f108" }
+automation-review = { git = "https://github.com/cortexkit/alfonso-rules", rev = "0ba34020ab891bc19216b7f318e51bbfd061f108" }
+approval-words = { git = "https://github.com/cortexkit/alfonso-rules", rev = "0ba34020ab891bc19216b7f318e51bbfd061f108" }
+card-words = { git = "https://github.com/cortexkit/alfonso-rules", rev = "0ba34020ab891bc19216b7f318e51bbfd061f108" }
+phone-approval = { git = "https://github.com/cortexkit/alfonso-rules", rev = "0ba34020ab891bc19216b7f318e51bbfd061f108" }
+chat-outbox = { git = "https://github.com/cortexkit/alfonso-rules", rev = "0ba34020ab891bc19216b7f318e51bbfd061f108" }
+service-answers = { git = "https://github.com/cortexkit/alfonso-rules", rev = "0ba34020ab891bc19216b7f318e51bbfd061f108" }
+cause-words = { git = "https://github.com/cortexkit/alfonso-rules", rev = "0ba34020ab891bc19216b7f318e51bbfd061f108" }
+restore-words = { git = "https://github.com/cortexkit/alfonso-rules", rev = "0ba34020ab891bc19216b7f318e51bbfd061f108" }
+sentences = { git = "https://github.com/cortexkit/alfonso-rules", rev = "0ba34020ab891bc19216b7f318e51bbfd061f108" }
+sentences-build = { git = "https://github.com/cortexkit/alfonso-rules", rev = "0ba34020ab891bc19216b7f318e51bbfd061f108" }
+speech-hints = { git = "https://github.com/cortexkit/alfonso-rules", rev = "0ba34020ab891bc19216b7f318e51bbfd061f108" }
+model-change = { git = "https://github.com/cortexkit/alfonso-rules", rev = "0ba34020ab891bc19216b7f318e51bbfd061f108" }
+new-fonso = { git = "https://github.com/cortexkit/alfonso-rules", rev = "0ba34020ab891bc19216b7f318e51bbfd061f108" }
+country-names = { git = "https://github.com/cortexkit/alfonso-rules", rev = "0ba34020ab891bc19216b7f318e51bbfd061f108" }
 # Rune for the crates above the window's library. [dependencies] below says
 # why it is pinned; its features come from there, too.
 rune = { git = "https://github.com/cortexkit/rune.git", rev = "18fe331d61b3429b316a3d20451a68e17357b45f", default-features = false }
@@ -84,7 +87,7 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 # routes to its modules. The published crate.
 # `key-list` is the request for CortexKit's signed list of signing keys.
 # app.open can wait for an update or for the person to confirm a test build.
-subc-client-rs = { version = "0.52.47", features = ["key-list"] }
+subc-client-rs = { version = "0.52.51", features = ["key-list"] }
 subc-os = "0.1.72"
 # Route targets and bind identities, which subc-client-rs takes but does not
 # re-export. Version 0.39.3 adds the optional name to module manifests.
@@ -139,8 +142,8 @@ hex = "0.4.3"
 # phone does.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "tiff", "bmp"] }
 # Callosum's client protocol and the types it sends between computers.
-cortexkit-fed-client = { version = "=0.25.0", features = ["own-networks"] }
-cortexkit-fed-core = "=0.19.0"
+cortexkit-fed-client = { version = "=0.26.0", features = ["own-networks"] }
+cortexkit-fed-core = "=0.20.0"
 cortexkit-fleet-records = "=0.2.5"
 cortexkit-tls = "=0.1.5"
 tokio-util = { version = "0.7.20", features = ["rt"] }
@@ -333,6 +336,7 @@ cpal = "0.18"
 
 # Bindings for the system's native prompts and other macOS services.
 [target.'cfg(target_os = "macos")'.dependencies]
+alfonso-drag-carrier = { path = "crates/drag-carrier" }
 subc-os = { workspace = true, features = ["tokio"] }
 # Where the picked icon color is kept for the app's plug-in in the Dock.
 alfonso-dock-tile-pick = { path = "crates/dock-tile/pick" }
@@ -353,6 +357,7 @@ objc2-authentication-services = { version = "0.3", default-features = false, fea
     "ASAuthorizationPublicKeyCredentialPRFAssertionInput", "ASAuthorizationPublicKeyCredentialPRFAssertionOutput",
 ] }
 objc2-core-foundation = "0.3"
+libc = "0.2"
 objc2-foundation = { version = "0.3", default-features = false, features = [
     "std", "NSArray", "NSData", "NSError", "NSProcessInfo", "NSString",
 ] }

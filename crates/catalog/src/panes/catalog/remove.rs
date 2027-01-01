@@ -350,8 +350,7 @@ pub fn removal_box(
     }
     match removing.write.as_ref().map(|write| &write.stage) {
         Some(Stage::Removing) => {
-            if let Some((words, enabled)) = built.button.as_mut() {
-                *words = REMOVING.into();
+            if let Some((_, enabled)) = built.button.as_mut() {
                 *enabled = false;
             }
         }

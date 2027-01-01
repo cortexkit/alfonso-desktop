@@ -111,11 +111,8 @@ fn new_scope(rt: &mut Runtime<App>) {
     focused_field(rt, 1);
     rt.paste_content(ClipboardContent::new("x.test/three"));
     rt.frame(0.);
-    wait(rt, "the form explains the changed address", |rt| {
-        has_words(
-            rt,
-            "On a new host, a Fonso asks before it uses the key. Fonsos can’t use the key there any more.",
-        )
+    wait(rt, "the draft shows the changed path", |rt| {
+        has_words(rt, "x.test/three")
     });
 }
 
@@ -391,6 +388,79 @@ fn secrets_edit_window_refusal_keeps_the_draft_and_row_change_requires_a_fresh_i
 }
 
 #[test]
+fn secrets_edit_window_stale_approval_reads_once_and_waits_for_a_new_press() {
+    for (sample_name, part) in [
+        ("stale_admission", Part::Websites),
+        ("missing_reviewed_items", Part::Websites),
+        ("stale_admission", Part::Key),
+        ("missing_reviewed_items", Part::Password),
+    ] {
+        let mut row = row_before();
+        if part == Part::Password {
+            row.as_object_mut().unwrap().remove("rules");
+            row.as_object_mut().unwrap().remove("location");
+            row["kind"] = json!("site_login");
+            row["origin"] = json!("https://site.test");
+        }
+        let mut rt = opened(row.clone(), true);
+        let typed = match part {
+            Part::Websites => {
+                new_scope(&mut rt);
+                "x.test/three"
+            }
+            Part::Key => {
+                new_value(&mut rt);
+                NEW_VALUE
+            }
+            Part::Password => {
+                press(&mut rt, &opener(Part::Password));
+                focused_field(&mut rt, 0);
+                rt.paste_content(ClipboardContent::new("second-fixture-password"));
+                rt.frame(0.);
+                "second-fixture-password"
+            }
+        };
+        key(&mut rt, Key::Enter);
+        let first = edit_reply(&mut rt, &sample(REFUSALS)[sample_name]);
+        assert_eq!(first["params"]["revision"], 1);
+        row["revision"] = json!(2);
+        list(&mut rt, vec![row.clone()]);
+        let words = match part {
+            Part::Websites => {
+                "This key changed meanwhile. Look at it again; your websites are still in the fields."
+            }
+            Part::Key => {
+                "This key changed meanwhile. Look at it again; your new key is still in the field."
+            }
+            Part::Password => {
+                "This key changed meanwhile. Look at it again; your new password is still in the field."
+            }
+        };
+        wait(&mut rt, "the stale refusal explains the new review", |rt| {
+            has_words(rt, words)
+        });
+        quiet("there was a read, not another write");
+        if part == Part::Websites {
+            assert!(has_words(&rt, typed));
+        }
+        // The recorded transport checks that a replacement request includes its
+        // original field value, without inspecting any painted secret text.
+        key(&mut rt, Key::Enter);
+        let next = edit_reply(
+            &mut rt,
+            &json!({"status":"edited", "incarnation": row["incarnation"], "revision": 3}),
+        );
+        assert_eq!(next["params"]["revision"], 2);
+        assert_ne!(next["params"]["edit_id"], first["params"]["edit_id"]);
+        if part == Part::Websites {
+            assert_eq!(next["params"]["scope"], first["params"]["scope"]);
+        }
+        list(&mut rt, vec![row]);
+        quiet("only the new press sent a new edit");
+    }
+}
+
+#[test]
 fn secrets_edit_window_refresh_keeps_the_draft_until_the_row_disappears() {
     let mut rt = opened(row_before(), true);
     new_scope(&mut rt);
@@ -409,6 +479,174 @@ fn secrets_edit_window_refresh_keeps_the_draft_until_the_row_disappears() {
     });
     assert!(rt.state.panes.sign_ins.secrets.edit.is_none());
     quiet("refresh only reads the inventory");
+}
+
+#[test]
+fn secrets_edit_window_follows_a_permission_while_a_website_draft_is_open() {
+    let mut rt = window(HOME);
+    rt.update(|s, _| {
+        edit_scenes::declare(s, 1, &[wire::FEATURE]);
+        s.model.now = super::super::fleet_scenes::NOW;
+    });
+    let mut reply = super::super::fleet_scenes::case("fleet_own_grants");
+    let mut row = row_before();
+    let mut grant = reply["result"]["secrets"][0]["fleet_grants"][0].clone();
+    grant["state"] = json!("held");
+    row["fleet_grants"] = json!([grant]);
+    reply["result"]["secrets"] = json!([row]);
+    fleet::answer(&mut rt, "secret.list", &reply);
+    // Finish the ordinary refresh when the window comes forward before
+    // testing the independent refresh on the model clock.
+    rt.update(|s, tx| {
+        *s.windows.first_mut().window_active = true;
+        driver::poll(s, true, tx);
+    });
+    let front_read = REQUESTS.with_borrow(|requests| {
+        requests
+            .first()
+            .map(|(_, request)| request["method"].as_str().unwrap().to_owned())
+    });
+    if front_read.as_deref() == Some("secret.home") {
+        super::reply(&mut rt, "secret.home", HOME);
+    }
+    if front_read.is_some() {
+        fleet::answer(&mut rt, "secret.list", &reply);
+    }
+    press(&mut rt, "secrets-1-disclose-operations-key");
+    new_scope(&mut rt);
+    let advance = |rt: &mut Runtime<App>| {
+        rt.update(|s, tx| {
+            s.model.now += 60_000;
+            driver::poll(s, true, tx);
+        });
+        REQUESTS.with_borrow(|requests| {
+            assert_eq!(requests.len(), 1, "one read for each new minute");
+            let (purpose, message) = &requests[0];
+            assert_eq!(message["method"], "secret.list");
+            assert!(
+                matches!(purpose, Purpose::FollowList),
+                "the clock starts a background read, not a foreground refresh"
+            );
+        });
+    };
+    let permission = "secret-fleet-grant-avatar-01010101010101010101010101010101-permission-face";
+    wait(&mut rt, "the held permission is drawn", |rt| {
+        has_words(rt, "Not active yet")
+    });
+    let before = rect_of(&rt, permission).expect("where the held permission stands");
+    let focus = focused_key(&rt);
+
+    let edition = Shown::version(&rt.state.panes.sign_ins);
+    advance(&mut rt);
+    unanswered::unanswered(&mut rt, "secret.list");
+    assert_eq!(Shown::version(&rt.state.panes.sign_ins), edition);
+    assert!(has_words(&rt, "Not active yet"));
+
+    advance(&mut rt);
+    fleet::answer(&mut rt, "secret.list", &reply);
+    assert_eq!(Shown::version(&rt.state.panes.sign_ins), edition);
+
+    advance(&mut rt);
+    reply["result"]["secrets"][0]["fleet_grants"][0]["state"] = json!("live");
+    fleet::answer(&mut rt, "secret.list", &reply);
+    wait(&mut rt, "the permission becomes active in place", |rt| {
+        !has_words(rt, "Not active yet")
+    });
+    assert_eq!(rect_of(&rt, permission), Some(before));
+    assert_eq!(focused_key(&rt), focus);
+    assert!(has_words(&rt, "x.test/three"));
+    quiet("following a key never sends a write or starts another read");
+}
+
+#[test]
+fn secrets_edit_window_explains_only_valid_website_changes_in_reserved_room() {
+    let mut rt = opened(row_before(), true);
+    press(&mut rt, &opener(Part::Websites));
+    let field = focused_field(&mut rt, 0);
+    let save = |rt: &Runtime<App>| rect_of(rt, "secret-edit-save").unwrap();
+    let before = save(&rt);
+    let fill = |rt: &mut Runtime<App>, value| {
+        super::key(rt, Key::Home);
+        rt.key(KeyEvent {
+            key: Key::End,
+            mods: Mods {
+                shift: true,
+                ..Mods::default()
+            },
+        });
+        rt.paste_content(ClipboardContent::new(value));
+        rt.frame(0.);
+    };
+    fill(&mut rt, "news.example.com/reports");
+    wait(
+        &mut rt,
+        "the explanation names the host, not the path",
+        |rt| {
+            has_words(
+                rt,
+                "Fonsos ask before they use the key on news.example.com.",
+            )
+        },
+    );
+    assert_eq!(save(&rt), before);
+    assert_eq!(focused_key(&rt).as_deref(), Some(field.as_str()));
+    fill(&mut rt, "not a website");
+    wait(&mut rt, "an invalid field doesn't name a website", |rt| {
+        !has_words(
+            rt,
+            "Fonsos ask before they use the key on news.example.com.",
+        )
+    });
+    quiet("drafting the explanation never reads or writes");
+}
+
+#[test]
+fn secrets_edit_window_website_words_name_additions_removals_and_both() {
+    use super::super::edit::view::website_words;
+    let names = |values: &[&str]| {
+        values
+            .iter()
+            .map(|name| (*name).to_owned())
+            .collect::<Vec<_>>()
+    };
+    let added = names(&["news.example.com"]);
+    let removed = names(&["api.example.com"]);
+    assert_eq!(website_words(&[], &[], 3, 40), "");
+    assert_eq!(
+        website_words(&added, &[], 3, 40),
+        "Fonsos ask before they use the key on news.example.com."
+    );
+    assert_eq!(
+        website_words(&[], &removed, 3, 40),
+        "Fonsos can’t use the key on api.example.com any more."
+    );
+    assert_eq!(
+        website_words(&added, &removed, 3, 40),
+        "Fonsos ask before they use the key on news.example.com. On api.example.com they can’t use it any more."
+    );
+    let several = names(&[
+        "alpha.test",
+        "beta.test",
+        "gamma.test",
+        "delta.test",
+        "epsilon.test",
+        "zeta.test",
+    ]);
+    assert_eq!(
+        website_words(&several[..2], &[], 3, 40),
+        "Fonsos ask before they use the key on alpha.test and beta.test."
+    );
+    assert_eq!(
+        website_words(&several[..3], &[], 3, 40),
+        "Fonsos ask before they use the key on alpha.test, beta.test and gamma.test."
+    );
+    assert_eq!(
+        website_words(&several, &[], 3, 40),
+        "Fonsos ask before they use the key on alpha.test, beta.test, gamma.test and 3 websites more."
+    );
+    let long = names(&["abcdefghijklmnopqrstuvwx.accounts.mail.example.com"]);
+    assert!(website_words(&long, &[], 3, 40).contains("…lmnopqrstuvwx.accounts.mail.example.com"));
+    assert!(website_words(&long, &[], usize::MAX, usize::MAX).contains(&long[0]));
 }
 
 #[test]

@@ -68,7 +68,7 @@ impl<'a> About<'a> {
         let peer = s.data.backup.peers.get(computer)?;
         Some(Self {
             computer: Some(computer),
-            name: &peer.name,
+            name: peer_name(s, computer, peer),
             standing: &peer.standing,
         })
     }
@@ -103,6 +103,13 @@ impl<'a> About<'a> {
         self.line_words()
             .map(|(words, tone)| message(s, words, tone).test_id("setup-line"))
     }
+}
+
+fn peer_name<'a>(s: &'a App, computer: &str, peer: &'a Peer) -> &'a str {
+    s.data
+        .computer_names()
+        .label(computer)
+        .unwrap_or(&peer.name)
 }
 
 pub(super) fn local_face(s: &App) -> Option<Card> {
@@ -198,7 +205,7 @@ pub(super) struct Other {
 /// The rows of the Computers card, each with what it has about turning on
 /// backup there: the account's backed-up computers first, then the paired
 /// ones that aren't among them yet. A paired computer is found among the
-/// backed-up ones only by the fleet's id for it, never by its name.
+/// backed-up ones by its fingerprint or fleet id, never by its name.
 pub(super) fn computer_rows(s: &App) -> Vec<(ComputerRow, Option<Other>)> {
     let held = &s.data.backup;
     let listed = super::computers(s).unwrap_or_default();
@@ -206,22 +213,26 @@ pub(super) fn computer_rows(s: &App) -> Vec<(ComputerRow, Option<Other>)> {
     // points; that backup can be turned on there again stands on a row of the
     // paired computer, as for one that was never in the backup.
     let member = |computer: &&wire::Computer| !computer.only_points_left();
-    let machine_of = |row: &ComputerRow| {
+    let computer_of = |row: &ComputerRow| {
         (listed.iter().filter(member))
-            .find(|computer| computer.computer == row.id && !computer.this_computer)?
-            .machine
-            .as_ref()
+            .find(|computer| computer.computer == row.id && !computer.this_computer)
+    };
+    let stands_for = |listed: &wire::Computer, fingerprint: &str, peer: &Peer| {
+        listed.fingerprint.as_deref().map_or_else(
+            || listed.machine.is_some() && listed.machine == peer.machine,
+            |id| id == fingerprint,
+        )
     };
     let mut rows: Vec<_> = base::computer_rows(&listed, s.shown_now(), s.zone())
         .into_iter()
         .map(|mut row| {
-            let other = machine_of(&row)
-                .and_then(|machine| {
+            let other = computer_of(&row)
+                .and_then(|listed| {
                     held.peers
                         .iter()
-                        .find(|(_, peer)| peer.machine.as_ref() == Some(machine))
+                        .find(|(id, peer)| stands_for(listed, id, peer))
                 })
-                .and_then(|(computer, peer)| other(computer, peer))
+                .and_then(|(computer, peer)| other(s, computer, peer))
                 .filter(|_| !row.finish_removal);
             if let Some(other) = &other {
                 row.line = other.line.into();
@@ -229,17 +240,17 @@ pub(super) fn computer_rows(s: &App) -> Vec<(ComputerRow, Option<Other>)> {
             (row, other)
         })
         .collect();
-    let missing = held.peers.iter().filter(|(_, peer)| {
+    let missing = held.peers.iter().filter(|(id, peer)| {
         !listed
             .iter()
             .filter(member)
-            .any(|computer| computer.machine.is_some() && computer.machine == peer.machine)
+            .any(|computer| stands_for(computer, id, peer))
     });
     rows.extend(missing.filter_map(|(computer, peer)| {
-        let other = other(computer, peer)?;
+        let other = other(s, computer, peer)?;
         let row = ComputerRow {
             id: computer.clone(),
-            name: peer.name.clone(),
+            name: other.name.clone(),
             here: false,
             line: other.line.into(),
             finish_removal: false,
@@ -249,11 +260,11 @@ pub(super) fn computer_rows(s: &App) -> Vec<(ComputerRow, Option<Other>)> {
     rows
 }
 
-fn other(computer: &str, peer: &Peer) -> Option<Other> {
+fn other(s: &App, computer: &str, peer: &Peer) -> Option<Other> {
     let (line, button) = rules::row_words(peer.standing.unfinished()?);
     Some(Other {
         computer: computer.to_owned(),
-        name: peer.name.clone(),
+        name: peer_name(s, computer, peer).to_owned(),
         line: if peer.reachable {
             line
         } else {
@@ -280,6 +291,11 @@ pub(super) fn other_button(s: &App, pane: u64, other: &Other) -> Option<El> {
             move |s, tx| open(s, pane, &id, &name, tx),
         )
         .key(other_key(pane, &other.computer))
+        .label(format!(
+            "{} {}",
+            rules::TURN_ON_OTHER,
+            alfonso_desktop::ui::computer_spoken(s, &other.name)
+        ))
         .test_id("button:setup-other"),
     )
 }
@@ -940,19 +956,21 @@ pub(super) fn press_turn_on(s: &mut App, tx: &mut Tx) {
     pressed(s, Button::TurnOn, None, None, tx);
 }
 
-/// Shows Computers, on the row of the computer the backups are from when
-/// just one there has its name, where its own Pair button stands. The name
-/// only picks a row to show: nothing is paired until the person presses
-/// there and compares the code.
+/// Shows Computers, on the row of the computer the backups are from, where its
+/// own Pair button stands. An older engram doesn't say which one that is: then
+/// it is the row with its name, if there's just one. This only picks a row to
+/// show: nothing is paired until the person presses there and compares the code.
 fn pair(s: &mut App, tx: &mut Tx) {
     let setup = s.data.backup.setup.setup();
-    let first = setup.and_then(|setup| setup.first_computer.as_ref()?.name.clone());
+    let first = setup.and_then(|setup| setup.first_computer.clone());
     let row = first.and_then(|first| {
         let list = s.data.computers.read.as_ref()?.as_ref().ok()?;
-        let mut named = list
-            .devices
-            .iter()
-            .filter(|device| device.name == first && device.state != "unavailable");
+        let name = first.name.filter(|_| first.fingerprint.is_none());
+        let mut named = list.devices.iter().filter(|device| {
+            (Some(&device.name) == name.as_ref()
+                || Some(&device.fingerprint) == first.fingerprint.as_ref())
+                && device.state != "unavailable"
+        });
         let only = named.next()?;
         named.next().is_none().then(|| only.fingerprint.clone())
     });
@@ -988,9 +1006,14 @@ fn dialog(s: &InWindow, opened: &Opened) -> Frame {
             .filter(|&b| b != Button::UnknownComputer)
         {
             let computer = opened.computer.clone();
-            let label = about.standing.label(button);
+            let pending = button == Button::TurnOn && about.standing.starting_backup();
+            let label = if pending {
+                button.label()
+            } else {
+                about.standing.label(button)
+            };
             let enabled = enabled(button, about.standing, alfonso_desktop::gate::now(s));
-            let weight = if enabled {
+            let weight = if enabled || pending {
                 weight(button)
             } else {
                 Weight::Preparing
@@ -999,9 +1022,17 @@ fn dialog(s: &InWindow, opened: &Opened) -> Frame {
                 .push(foot_action(s, id(button), &label, weight).bind(|control| {
                     let control = control
                         .test_id(id(button))
-                        .focusable(enabled)
-                        .disabled(!enabled)
+                        .focusable(enabled || pending)
+                        .disabled(!enabled && !pending)
                         .tab_index(BODY_TAB);
+                    let control = if button == Button::TurnOn {
+                        control.focus_on_press()
+                    } else {
+                        control
+                    };
+                    if pending {
+                        return alfonso_desktop::ui::action::dim_waiting(control);
+                    }
                     if !enabled {
                         return control;
                     }

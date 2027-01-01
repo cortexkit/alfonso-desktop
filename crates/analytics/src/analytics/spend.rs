@@ -30,7 +30,7 @@ use crate::wire::analytics::computers::{Computers, Coverage};
 use crate::wire::analytics::first_recorded::Origin;
 use crate::wire::analytics::report::{
     Amounts, ComputerReport, Grain, Grouping, IngestFreshness, Range, Report, Request,
-    ScopedReport, Tokens, reply_too_large,
+    ScopedReport, Tokens, UNKNOWN_WORKER_REPOSITORY, reply_too_large,
 };
 
 /// A figure in words: tokens and calls short ("138m"), money as money, in
@@ -216,7 +216,7 @@ pub fn trail(analytics: &Analytics, names: &Names) -> Vec<TrailStep> {
             let name = format!(
                 "{}: {}",
                 split_label(drill.grouping),
-                display(drill.grouping, &key, names)
+                group_name(drill.grouping, &key, names, drill.folded_project)
             );
             TrailStep {
                 drop_label: format!("Stop holding {name}"),
@@ -1233,12 +1233,18 @@ fn dimension_picker(
     picked: Grouping,
     other: Grouping,
     key: &str,
+    worker_folders: bool,
 ) -> DimensionPicker {
     let name = split_label(picked);
+    let mut tooltip = format!("Pick from the list, or press {key} for the next");
+    if picked == Grouping::Project && worker_folders {
+        tooltip
+            .push_str(". Work in a worker’s own checkout counts for the repository it came from.");
+    }
     DimensionPicker {
         heading,
         name,
-        tooltip: format!("Pick from the list, or press {key} for the next"),
+        tooltip,
         label: format!("{name}, press {key} for the next"),
         choices: SPLITS
             .into_iter()
@@ -1255,9 +1261,20 @@ fn dimension_picker(
 /// A column name or row name that can be pressed to hold its dimension.
 pub struct ExploreHeading {
     pub name: String,
+    pub worker_checkouts: Option<String>,
+    pub folder_path: bool,
     /// The Fonso id when this heading names a Fonso group.
     pub agent: Option<String>,
     pub pick: Option<Pick>,
+}
+
+impl ExploreHeading {
+    pub fn spoken(&self) -> String {
+        self.worker_checkouts.as_ref().map_or_else(
+            || self.name.clone(),
+            |count| format!("{} with {count}", self.name),
+        )
+    }
 }
 
 /// A figure in one of the table's columns, which are too narrow for the
@@ -1321,6 +1338,7 @@ pub struct ExploreTable {
     pub path: ExplorePath,
     /// The top-left cell: which dimension runs down and which across.
     pub corner: String,
+    pub folded_folder_rows: bool,
     pub columns: Vec<ExploreHeading>,
     pub rows: Vec<ExploreRow>,
     pub total_heading: &'static str,
@@ -1396,6 +1414,21 @@ pub fn explore<'a>(
     let metric = analytics.explore_metric();
     let key = analytics.explore_key();
     let table = read(analytics, &key, unlinked).map(|report| {
+        let worker_counts = analytics.reports.worker_checkout_counts(&key);
+        let heading_name = |group, value| group_name(group, value, names, key.worker_folders);
+        let folder_path = |group, value: &Key| {
+            key.worker_folders
+                && group == Grouping::Project
+                && matches!(value, Key::Named(path) if path != UNKNOWN_WORKER_REPOSITORY)
+        };
+        let worker_checkouts = |group, value: &Key| match value {
+            Key::Named(path) if group == Grouping::Project => worker_counts
+                .get(path.as_str())
+                .copied()
+                .flatten()
+                .map(checkout_words),
+            _ => None,
+        };
         let currency = currency(report);
         let table = table(report, down, across, metric, &currency, EXPLORE_SIZE);
         let drawn = |figures: &Figures| figures.value(metric, &currency);
@@ -1410,7 +1443,9 @@ pub fn explore<'a>(
             .columns
             .iter()
             .map(|key| ExploreHeading {
-                name: display(across, key, names),
+                name: heading_name(across, key),
+                worker_checkouts: worker_checkouts(across, key),
+                folder_path: folder_path(across, key),
                 agent: agent_id(across, key).map(str::to_owned),
                 pick: target(Place::Column(key.clone()), across, key).map(|t| pick(analytics, t)),
             })
@@ -1420,9 +1455,11 @@ pub fn explore<'a>(
             .iter()
             .enumerate()
             .map(|(r, row)| {
-                let name = display(down, row, names);
+                let name = heading_name(down, row);
                 let heading = ExploreHeading {
                     name: name.clone(),
+                    worker_checkouts: worker_checkouts(down, row),
+                    folder_path: folder_path(down, row),
                     agent: agent_id(down, row).map(str::to_owned),
                     pick: target(
                         Place::Cell {
@@ -1486,6 +1523,7 @@ pub fn explore<'a>(
             coverage: coverage(report),
             path,
             corner: format!("{} ↓ {} →", split_label(down), split_label(across)),
+            folded_folder_rows: key.worker_folders && down == Grouping::Project,
             columns,
             rows,
             total_heading: "Total",
@@ -1519,10 +1557,31 @@ pub fn explore_controls(analytics: &Analytics) -> ExploreControls {
                 "u",
             )
         }),
-        rows: dimension_picker("Rows", down, across, "y"),
-        columns: dimension_picker("Columns", across, down, "x"),
+        rows: dimension_picker("Rows", down, across, "y", analytics.worker_folders),
+        columns: dimension_picker("Columns", across, down, "x", analytics.worker_folders),
         values_heading: "Values",
         metric: stepper(analytics.explore_metric().label(), "m"),
+    }
+}
+
+fn group_name(group: Grouping, value: &Key, names: &Names, folded: bool) -> String {
+    if folded && group == Grouping::Project {
+        match value {
+            Key::Unknown => return "No folder".into(),
+            Key::Named(name) if name == UNKNOWN_WORKER_REPOSITORY => {
+                return "Worker checkouts of an unknown repository".into();
+            }
+            _ => {}
+        }
+    }
+    display(group, value, names)
+}
+
+fn checkout_words(count: u64) -> String {
+    if count == 1 {
+        "1 worker checkout".into()
+    } else {
+        format!("{count} worker checkouts")
     }
 }
 
@@ -2286,6 +2345,9 @@ pub enum RowUse {
     Buckets,
     /// All readers only sum figures by group over the span.
     Totals,
+    /// Explore's companion range, grouped only by project so a checkout
+    /// used by more than one group or bucket is counted once.
+    WorkerCheckouts,
 }
 
 /// A report's exact scope, origin, span, groups, filters, and kind of rows.
@@ -2299,6 +2361,17 @@ pub struct ReportKey {
     pub previous: bool,
     pub filters: Vec<(Grouping, Option<String>)>,
     pub row_use: RowUse,
+    pub worker_folders: bool,
+}
+
+impl ReportKey {
+    /// Uses the table's key so a reply can only annotate the matching table.
+    pub fn worker_checkout_key(&self) -> Option<Self> {
+        (self.worker_folders && self.groups.contains(&Grouping::Project)).then(|| Self {
+            row_use: RowUse::WorkerCheckouts,
+            ..self.clone()
+        })
+    }
 }
 
 /// A report read going out.
@@ -2524,6 +2597,34 @@ impl Reports {
     /// The computers described by this entry's last good read.
     pub fn coverage(&self, key: &ReportKey) -> Option<&Coverage<ComputerReport>> {
         self.by.get(key)?.answer.as_ref()?.coverage.as_ref()
+    }
+
+    fn worker_checkout_counts(&self, table: &ReportKey) -> BTreeMap<&str, Option<u64>> {
+        let mut counts = BTreeMap::new();
+        if let Some(key) = table.worker_checkout_key()
+            && self.latest_error(&key).is_none()
+            && self.comparable(table.computers, table, &key)
+            && let Some(Ok(report)) = self.get(&key)
+            && let Some(first) = report.rows.first()
+        {
+            for row in &report.rows {
+                // Counts are distinct only within one bucket, never across buckets.
+                if (row.bucket_start_ms, row.bucket_end_ms)
+                    != (first.bucket_start_ms, first.bucket_end_ms)
+                {
+                    return BTreeMap::new();
+                }
+                if let Some(Some(project)) = row.groups.get(&Grouping::Project)
+                    && project != UNKNOWN_WORKER_REPOSITORY
+                {
+                    counts
+                        .entry(project.as_str())
+                        .and_modify(|count| *count = None)
+                        .or_insert(row.worker_checkouts.filter(|&count| count > 0));
+                }
+            }
+        }
+        counts
     }
 
     /// A local read has no computer list. A combined comparison needs
@@ -2980,7 +3081,7 @@ fn period<Tz: TimeZone>(key: &ReportKey, now: DateTime<Tz>) -> Period {
         dates
     };
     let days = dates.day_count();
-    let grain = if key.row_use == RowUse::Totals {
+    let grain = if key.row_use != RowUse::Buckets {
         Grain::Range
     } else if days == 1 || (key.previous && key.groups.is_empty() && days <= 30 && ends_today) {
         Grain::Hour
@@ -3006,14 +3107,20 @@ fn period<Tz: TimeZone>(key: &ReportKey, now: DateTime<Tz>) -> Period {
 fn request_in(key: &ReportKey, range: Range, grain: Grain, zone: &str) -> Request {
     let mut request = Request::new(grain, zone)
         .range(range)
-        .computers(key.computers);
+        .computers(key.computers)
+        .with_worker_folders(key.worker_folders);
     if let Some(origin) = key.origin {
         request = request.origin(origin);
     }
     for (dimension, value) in &key.filters {
         request = request.filter(*dimension, vec![value.clone()]);
     }
-    match key.groups.as_slice() {
+    let groups = if key.row_use == RowUse::WorkerCheckouts {
+        &[Grouping::Project]
+    } else {
+        key.groups.as_slice()
+    };
+    match groups {
         [] => request,
         [first, rest @ ..] => request.group_by(*first, rest.first().copied()),
     }
@@ -3118,6 +3225,8 @@ pub fn zone() -> String {
 
 #[cfg(test)]
 mod open_day_tests;
+#[cfg(test)]
+mod worker_folders_tests;
 
 #[cfg(test)]
 mod tests {
@@ -3449,6 +3558,7 @@ mod tests {
                             origin: Some(Origin::CortexKit),
                             filters: vec![(Grouping::Alfonso, Some("agent_1".into()))],
                             row_use,
+                            worker_folders: false,
                         };
                         let old_grain = match (row_use, span, previous, groups.is_empty()) {
                             (RowUse::Totals, _, _, _) => Grain::Range,
@@ -3497,6 +3607,7 @@ mod tests {
             origin: Some(Origin::CortexKit),
             filters: vec![],
             row_use: RowUse::Buckets,
+            worker_folders: false,
         };
         let refusal = || Failure::Refused {
             code: "reply_too_large".into(),
@@ -3528,6 +3639,7 @@ mod tests {
             groups: vec![Grouping::Workload],
             previous: true,
             row_use: RowUse::Buckets,
+            worker_folders: false,
             origin: Some(Origin::CortexKit),
             filters: vec![
                 (Grouping::Alfonso, Some("agent_1".into())),
@@ -3561,6 +3673,7 @@ mod tests {
                 origin: Some(Origin::CortexKit),
                 filters: vec![],
                 row_use: RowUse::Buckets,
+                worker_folders: false,
             };
             let totals = ReportKey {
                 row_use: RowUse::Totals,
@@ -3863,6 +3976,7 @@ mod tests {
             origin: Some(Origin::CortexKit),
             filters: Vec::new(),
             row_use: RowUse::Buckets,
+            worker_folders: false,
         };
         let now = DateTime::parse_from_rfc3339("2026-11-15T11:30:00+01:00").unwrap();
         let ask = reports
@@ -3899,6 +4013,7 @@ mod tests {
                 origin: Some(Origin::CortexKit),
                 filters: vec![],
                 row_use: RowUse::Totals,
+                worker_folders: false,
             };
             let mut asked_at = clock;
             let mut ask = reports.begin_at(&key, now, "UTC", asked_at).unwrap();
@@ -3937,6 +4052,7 @@ mod tests {
             origin: Some(Origin::CortexKit),
             filters: vec![],
             row_use: RowUse::Buckets,
+            worker_folders: false,
         };
         let ask = reports.begin_at(&key, now, "UTC", clock).unwrap();
         reports.apply(&ask, Err(Failure::Transport("time out".into())));

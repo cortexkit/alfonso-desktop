@@ -35,6 +35,7 @@ use crate::ui::scale::{
 };
 use crate::ui::{REGULAR, SEMIBOLD, icon};
 
+pub(crate) mod add_computer;
 pub(crate) mod add_phone;
 pub(crate) mod add_server;
 pub(crate) mod agent_scenes;
@@ -351,6 +352,7 @@ pub enum Dialog {
     SpeechModel(Box<speech_model::Opened>),
     /// Adding a phone to this computer, from Computers.
     AddPhone(Box<add_phone::Opened>),
+    AddComputer(Box<add_computer::Opened>),
     /// Removing a lost computer or phone from the account, from its row in
     /// Computers: the question, how the removal stands, and the keys to
     /// change afterwards.
@@ -362,6 +364,26 @@ pub enum Dialog {
     PaidChoice(Box<paid_choice::Opened>),
     /// A dialog of an area of the app that this library doesn't know.
     Of(Box<dyn AreaDialog>),
+}
+
+/// Only a standalone list can give way to Commands. A picker over a form
+/// must leave both the form and its current keyboard focus where they are.
+pub(crate) fn yields_to_commands(s: &App, which: impl Which) -> bool {
+    let window = s.windows.get(which);
+    window.covered_dialogs.is_empty()
+        && discard::asked(window).is_none()
+        && match window.dialog.as_ref() {
+            None
+            | Some(
+                Dialog::Model(_)
+                | Dialog::ChooseModel(_)
+                | Dialog::ProjectFolder(_)
+                | Dialog::QuickFolder(_)
+                | Dialog::AccountPick(_),
+            ) => true,
+            Some(Dialog::SettingsModel(opened)) => !opened.holds_changes(),
+            _ => false,
+        }
 }
 
 /// A pane's confirmation before something that cannot be undone.
@@ -484,6 +506,7 @@ impl Dialog {
             | Self::HarnessProgram(_)
             | Self::SpeechModel(_)
             | Self::AddPhone(_)
+            | Self::AddComputer(_)
             | Self::AccountRemoval(_)
             | Self::ConnectComputer(_)
             | Self::PaidChoice(_)
@@ -1895,6 +1918,9 @@ fn draw_one(
         Dialog::HarnessProgram(opened) => harness_program::draw(s, opened).into(),
         Dialog::SpeechModel(opened) => speech_model::draw(s, opened, window[0]).into(),
         Dialog::AddPhone(opened) => add_phone::draw(s, opened).into(),
+        Dialog::AddComputer(opened) => {
+            add_computer::draw(s, opened, narrow(add_computer::QUESTION_WIDTH)).into()
+        }
         Dialog::AccountRemoval(opened) => crate::panes::computers::removal::draw(s, opened).into(),
         Dialog::ConnectComputer(opened) => {
             crate::panes::computers::account_only::draw(s, opened).into()
@@ -2107,7 +2133,7 @@ fn draw_one(
     };
     let panel = if surface.chrome.focus_surface {
         let panel = panel.focusable(true);
-        if reading && !covered {
+        if (reading || matches!(dialog, Dialog::AddComputer(_))) && !covered {
             panel.autofocus()
         } else {
             panel
@@ -2124,6 +2150,7 @@ fn draw_one(
             | Dialog::PermissionConfirm(_)
             | Dialog::SharedSettings(_)
             | Dialog::LinkQuestion(_)
+            | Dialog::AddComputer(_)
     ) {
         // First of its controls, so it opens with the keyboard on no button
         // and Tab goes on to the first of them.
@@ -2263,6 +2290,9 @@ pub(crate) fn close_pressed(s: &mut App, tx: &mut Tx) {
 /// only once they say so; where that is being asked already, this takes the
 /// question away.
 pub fn close(s: &mut App, tx: &mut Tx) {
+    if add_computer::closing(s, tx) {
+        return;
+    }
     if model_moment::visible(s, s.windows.id_of(tx.window_key())) {
         close_now(s, tx);
         return;
@@ -2667,6 +2697,7 @@ fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     match &*s.windows.get(tx.window_key()).dialog {
         Some(Dialog::Ask(_)) => ask_dialog::key(s, ev, tx),
         Some(Dialog::Document(_)) => crate::panes::document::key(s, ev, tx),
+        Some(Dialog::AddComputer(_)) => add_computer::key(s, ev, tx),
         Some(Dialog::Commands(_)) => commands::key(s, ev, tx),
         Some(Dialog::CommandSheet(_)) => command_sheet::key(s, ev, tx),
         Some(Dialog::ConnectionRules(_)) => connection_rules::key(s, ev, tx),

@@ -158,5 +158,6 @@ pub(crate) fn near(s: &App, which: impl Which) -> Vec<(Page, Value)> {
     });
     ends.values()
         .map(|end| (end.page.clone(), end.params.clone()))
+        .chain(super::work::pending_reads(s, which))
         .collect()
 }

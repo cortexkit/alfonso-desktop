@@ -218,6 +218,22 @@ fn the_workspace_search_finds_names_without_typing_their_accents() {
     }
 }
 
+#[test]
+fn the_new_place_field_and_its_choice_stop_at_the_same_name() {
+    let (mut rt, _) = window(made_and_hired());
+    start(&mut rt);
+    let name = "Ä".repeat(100);
+    type_text(&mut rt, &format!("{name}Z"));
+    assert_eq!(typed(&rt.state).as_deref(), Some(name.as_str()));
+    key(&mut rt, Key::Enter);
+    assert_eq!(
+        step(&rt.state),
+        Some(Step::Project(Space::New { name: name.clone() }))
+    );
+    type_text(&mut rt, &format!("{name}Z"));
+    assert_eq!(typed(&rt.state).as_deref(), Some(name.as_str()));
+}
+
 /// The folder picker's answer, `folder`, and the frames until the form
 /// for the project it makes shows.
 fn pick_folder(rt: &mut Runtime<App>, folder: &str) {

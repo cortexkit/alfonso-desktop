@@ -59,6 +59,58 @@ fn on_updates(
     (rt, pressed)
 }
 
+#[test]
+fn updates_scenes_do_not_show_terminal_instructions() {
+    let assert_clean = |rt: &Runtime<App>, scene: &str| {
+        for el in rt.elements() {
+            for value in [el.text.as_deref(), el.label.as_deref()]
+                .into_iter()
+                .flatten()
+            {
+                let tokens: Vec<_> = value
+                    .split(|ch: char| !ch.is_alphanumeric() && ch != '_' && ch != '-')
+                    .filter(|word| !word.is_empty())
+                    .collect();
+                assert!(
+                    !tokens
+                        .windows(2)
+                        .any(|pair| pair[0].eq_ignore_ascii_case("ck")),
+                    "{scene} shows {value:?}"
+                );
+            }
+        }
+    };
+    for (name, scene) in sample_updates::UPDATES_SCENES {
+        let mut rt = window_of((1280., 900.));
+        rt.update(|s, _| scene(s));
+        settle(&mut rt, 4);
+        assert_clean(&rt, name);
+    }
+    let (rt, _) = on_updates((1280., 900.), |now| {
+        let mut updates = sample_updates::still_to_do(now);
+        let Section::Known(computer) = &mut updates.computer else {
+            unreachable!()
+        };
+        computer.skipped.push(Skipped {
+            name: "One part".into(),
+            reason: "The file wasn't checked; run `ck setup` again.".into(),
+        });
+        computer.skipped.push(Skipped {
+            name: "Another part".into(),
+            reason: "Run 'ck upgrade' to finish.".into(),
+        });
+        updates
+    });
+    assert_clean(&rt, "held and skipped software");
+    let has = |words| {
+        rt.elements()
+            .iter()
+            .any(|el| el.text.as_deref() == Some(words))
+    };
+    assert!(has("The file wasn’t checked."));
+    assert!(has("Another part isn’t finished yet."));
+}
+
 fn shell_open(s: &mut App, tx: &mut Tx) {
     crate::shell::open_updates(s, tx);
 }
@@ -1474,19 +1526,20 @@ fn each_report_lists_its_parts_in_the_drawn_order_with_only_its_actions() {
     assert!(all_in_page(&rt, "Not included in this update").is_empty());
     assert_eq!(page_buttons(&rt), [review()]);
 
-    // One thing left to the person: This computer is current, and the
-    // service's sentence stands under its own heading.
+    // This computer is current, and its remaining work has its own heading.
     let (rt, _) = on_updates((1280., 800.), sample_updates::still_to_do);
     let order = [
         facts::THIS_COMPUTER,
         facts::UP_TO_DATE,
-        facts::STILL_TO_DO,
+        facts::STILL_TO_COME,
         "Browser and Computer Use",
+        "The extension for your own Chrome isn’t up to date yet.",
+        facts::AUTOMATIC_LEFTOVERS,
         facts::CATALOG,
     ]
     .map(|words| page_top(&rt, words));
     assert!(order.is_sorted(), "still to do: {order:?}");
-    assert_eq!(page_buttons(&rt), [review()]);
+    assert!(page_buttons(&rt).is_empty());
 
     // A restart and an update together: the restart first, and both the
     // restart and Update this computer….

@@ -188,10 +188,22 @@ pub fn rows(held: &Computers, expanded: bool) -> Rows {
         .and_then(|inventory| inventory.missing_links.as_deref())
         .filter(|_| enabled(held))
         .unwrap_or_default();
+    let addition_wait = |link: &MissingLink| {
+        link.state == LinkState::Waiting && link.waiting_for == Some(WaitingFor::Connection)
+    };
     let rows: Vec<_> = links
         .iter()
         .filter_map(|link| {
             let pair = link.pair();
+            // The account addition already plans to pair these computers.
+            // Its connection wait replaces the ordinary unpaired/refused row.
+            if !addition_wait(link)
+                && links
+                    .iter()
+                    .any(|other| addition_wait(other) && other.pair() == pair)
+            {
+                return None;
+            }
             let (left, right) = pair_names(held, &pair)?;
             let alone = links.iter().filter(|other| other.pair() == pair).count() == 1;
             let button = (retryable(link) && alone).then(|| {

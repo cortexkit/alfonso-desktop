@@ -34,7 +34,9 @@ pub(super) fn card(s: &crate::state::InWindow, pane: u64, width: f32, reading: b
     let waiting = |control| {
         (
             control,
-            notice.unwrap_or("Waiting for you to verify it\u{2019}s you."),
+            notice.unwrap_or(alfonso_core::panes::computer_check::waiting_with(
+                "Waiting for you to verify it\u{2019}s you.",
+            )),
             notice.is_some(),
         )
     };
@@ -79,7 +81,7 @@ pub(super) fn card(s: &crate::state::InWindow, pane: u64, width: f32, reading: b
             .truncate(),
     );
     let note_height = UPDATES_DETAIL_LINE
-        * if width <= AUTOMATIC_NOTE_NARROW {
+        * if cfg!(target_os = "linux") || width <= AUTOMATIC_NOTE_NARROW {
             2.
         } else {
             1.

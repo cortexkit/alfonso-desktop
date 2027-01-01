@@ -87,7 +87,20 @@ pub(super) fn unresolved(s: &App, package: &str) -> Option<Operation> {
 /// list of what's installed says: it opens that approval's own status view
 /// again, which prepares, installs and updates nothing.
 pub(super) fn pending(s: &InWindow, pane: u64, package: &Package) -> Option<El> {
-    unresolved(s, &package.name)?;
+    let attempt =
+        s.data
+            .cloud_catalog
+            .reviews
+            .attempts
+            .unresolved(&rules_review::ReviewKey::fleet(
+                crate::source::catalog_reads::reviews::HERE,
+                &package.name,
+            ))?;
+    if attempt.tuple.operation == Operation::Add
+        && attempt.state == rules_review::AttemptState::Sent
+    {
+        return draw_action(s, pane, package, true);
+    }
     let words = rules_review::Act::CheckStatus.words();
     let name = package.name.clone();
     let button = super::command(&s.palette, words, Weight::Primary, Size::Form, true)
@@ -114,6 +127,10 @@ fn check_status(s: &mut App, pane: u64, name: &str, tx: &mut Tx) {
 
 /// The button and the line under it.
 pub(super) fn draw(s: &InWindow, pane: u64, package: &Package) -> Option<El> {
+    draw_action(s, pane, package, false)
+}
+
+fn draw_action(s: &InWindow, pane: u64, package: &Package, waiting: bool) -> Option<El> {
     let p = &s.palette;
     let action = action(s, package)?;
     let key = button_key(pane);
@@ -137,7 +154,9 @@ pub(super) fn draw(s: &InWindow, pane: u64, package: &Package) -> Option<El> {
         .min_w(0.)
         .shrink();
         // While it can't be pressed it has no press at all.
-        if action.enabled {
+        if waiting {
+            button = crate::ui::action::dim_waiting(button);
+        } else if action.enabled {
             button =
                 button.on_press(move |s: &mut App, tx: &mut Tx| pressed(s, pane, &name, press, tx));
         }

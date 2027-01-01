@@ -19,12 +19,13 @@ mod tls;
 pub use runtime::BatchRun;
 pub use runtime::{
     AccountEnded, AccountProxyFault, Attempt, CancelEnrollment, CatalogKind, CatalogOp,
-    CatalogView, CatalogWatch, ChangeOrder, EnrollmentEnd, FedRuntime, JoinInput, JoinPlatform,
-    LeaveEnd, LeaveFailures, Left, Link, LinkError, LinkWatch, ListedComputer, NotGrantedReason,
-    OlderSide, PairedComputer, PairingDetails, PairingFailure, PairingLoss, PairingOutcome,
-    PairingPrompt, PairingReceipt, PairingResponder, PairingSession, PairingStartError,
-    PairingState, PairingStatus, PairingTarget, PendingApproval, PresenceReplyRoute,
-    PresenceWatchMode, PromptId, ProviderError, PublicKey, RuntimeError, RuntimeState, StoppedJoin,
+    CatalogView, CatalogWatch, ChangeOrder, CompanionKeys, EnrollmentEnd, FedRuntime, JoinInput,
+    JoinPlatform, LeaveEnd, LeaveFailures, Left, Link, LinkError, LinkWatch, ListedComputer,
+    NotGrantedReason, OlderSide, PairedComputer, PairingDetails, PairingFailure, PairingLoss,
+    PairingOutcome, PairingPrompt, PairingReceipt, PairingResponder, PairingSession,
+    PairingStartError, PairingState, PairingStatus, PairingTarget, PendingApproval,
+    PresenceReplyRoute, PresenceWatchMode, PromptId, ProviderError, PublicKey, RuntimeError,
+    RuntimeState, StoppedJoin,
 };
 pub use secrets::Secrets;
 pub use signing_keys::KeyListCall;

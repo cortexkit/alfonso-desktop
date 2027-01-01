@@ -6,6 +6,7 @@ license.workspace = true
 publish = false
 
 [dependencies]
+add-computer-page.workspace = true
 sentences.workspace = true
 alfonso-analytics = { path = "../analytics" }
 alfonso-catalog = { path = "../catalog" }
@@ -16,6 +17,7 @@ alfonso-settings = { path = "../settings" }
 alfonso-wire = { path = "../wire" }
 card-words.workspace = true
 new-fonso.workspace = true
+country-names.workspace = true
 chrono.workspace = true
 dirs.workspace = true
 cortexkit-usage-steps.workspace = true
@@ -60,6 +62,7 @@ test-support = ["alfonso-analytics/test-support", "alfonso-settings/test-support
 [dev-dependencies]
 alfonso-analytics = { path = "../analytics", features = ["test-support"] }
 alfonso-catalog = { path = "../catalog", features = ["test-support"] }
+alfonso-own-files = { path = "../own-files" }
 alfonso-settings = { path = "../settings", features = ["test-support"] }
 alfonso-wire = { path = "../wire", features = ["test-support"] }
 base64.workspace = true

@@ -898,20 +898,31 @@ fn a_reply_after_the_last_need_went_is_dropped_and_the_next_need_reads_afresh() 
         },
     );
     w.until("Plain's page", |rt| drawn(rt, "/Users/ada/plain"));
+    w.idle();
+    let detail = rect_of(&w.rt, DETAIL).expect("Plain's detail");
+    let kind = rect_of(&w.rt, "projects-fact:domain").expect("Plain's kind");
     workshop.hold();
     w.show(project("pj-field"));
     w.idle();
     assert_eq!(enumerates(&workshop), 1);
+    let folder = format!("projects-folders-on:{WORKSHOP_BOX}");
     // Reading: the workshop's name, and nothing said of its folders.
-    assert!(drawn_in(
-        &w.rt,
-        &format!("projects-folders-on:{WORKSHOP_BOX}"),
-        "Workshop"
-    ));
+    assert!(drawn_in(&w.rt, &folder, "Workshop"));
+    assert!(!drawn(&w.rt, "D:\\Work\\field"));
     w.show(project("pj-plain"));
+    w.until(
+        "Plain remains selected while Field's folders are read",
+        |rt| drawn(rt, "/Users/ada/plain"),
+    );
     w.idle();
+    assert_eq!(rect_of(&w.rt, DETAIL), Some(detail));
+    assert_eq!(rect_of(&w.rt, "projects-fact:domain"), Some(kind));
+    assert!(rect_of(&w.rt, &folder).is_none());
     workshop.answer();
     w.idle();
+    assert_eq!(rect_of(&w.rt, DETAIL), Some(detail));
+    assert_eq!(rect_of(&w.rt, "projects-fact:domain"), Some(kind));
+    assert!(!drawn(&w.rt, "D:\\Work\\field"));
     assert!(matches!(
         w.rt.state.data.project_computers.folders(WORKSHOP_BOX),
         Folders::Unknown

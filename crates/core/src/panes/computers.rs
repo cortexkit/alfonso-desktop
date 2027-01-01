@@ -3,10 +3,12 @@
 pub mod account_only;
 /// Unpairing and changing what a paired computer may use.
 pub mod actions;
+pub mod add_computer;
 /// Putting this computer into the account the app is in.
 pub mod add_here;
 pub mod add_phone;
 pub mod approvers;
+pub mod companion;
 /// Deleting the CortexKit account from this app.
 pub mod deletion;
 /// The app's account area and its pairing with other computers.
@@ -158,8 +160,10 @@ pub const VERSION: &str = "Version";
 
 pub const PAIR_AGAIN: &str = "Pair again…";
 
+/// The app's own pairing with the computer `name` is over. The two computers
+/// may still be paired, so the sentence speaks of Alfonso alone.
 pub fn pairing_ended(name: &str) -> String {
-    format!("{name} ended the pairing with this computer.")
+    format!("Alfonso on this computer isn’t paired with {name} any more.")
 }
 
 /// How a version a device named for itself reads: `Alfonso 1.1 (553)`, or only

@@ -6,6 +6,7 @@ use cortexkit_agent_identity::{AgentFleetIdentityReply, Presence};
 use serde_json::{Value, json};
 
 mod compact_steps;
+mod moves;
 
 const SAM: &str = "agent_0000000000000003";
 const UNRESIDENT: &str = "agent_0000000000000001";

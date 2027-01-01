@@ -184,6 +184,9 @@ pub struct Move {
     /// The source's steps are `preparing`, `exported`, `sealed`,
     /// `published`, `releasing` and then `released`, or `aborted`.
     pub step: String,
+    /// Older services omit this member; only its presence is meaningful.
+    #[serde(default, deserialize_with = "member_present")]
+    pub kept_chat_copy: bool,
     /// `waiting_for_target` while the other computer hasn't taken it up,
     /// and the holds `abort_stuck`, `held_as_fork` and `contract_violation`.
     #[serde(default)]
@@ -210,6 +213,11 @@ pub struct Move {
     pub warnings: Vec<Warning>,
     #[serde(default, deserialize_with = "null_as_empty")]
     pub losses: Vec<Loss>,
+}
+
+pub(crate) fn member_present<'de, D: Deserializer<'de>>(de: D) -> Result<bool, D::Error> {
+    serde::de::IgnoredAny::deserialize(de)?;
+    Ok(true)
 }
 
 /// Why a step waits or holds.

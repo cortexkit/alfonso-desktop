@@ -10,7 +10,7 @@ use alfonso_core::wire::consent::{
 use rune::{Cursor, El, Spring, Tx, col, el, row, text};
 
 use super::{Opened, SMALL, Target, same_step, sections};
-use crate::panes::ask_dialog::{send, sight};
+use crate::panes::ask_dialog::{parts, send, sight};
 use crate::state::{App, InWindow};
 use crate::ui::scale::{ANSWER, CODE_SMALL, RADIUS_CONTROL, S2, S4, S6};
 
@@ -179,10 +179,9 @@ pub(super) fn draw(
                 .wrap()
                 .a11y_hidden(),
         )
-        .children(tag.map(|tag| sections::readied_tag(s, row_choice.index, tag)))
-        .children(tag.is_none().then(|| {
-            super::number(super::rules::option_number(row_choice.index + after), p).a11y_hidden()
-        }));
+        .child(
+            super::number(super::rules::option_number(row_choice.index + after), p).a11y_hidden(),
+        );
     let action = if row_choice.unread {
         sight::quiet(action, &label)
     } else {
@@ -274,7 +273,11 @@ pub(super) fn draw(
     .role("group")
     .label_static(title)
     .cursor(crate::ui::hand_if(enabled))
-    .child(col().w_full().min_w(0.).gap(S6).child(action).child(words));
+    .child(col().w_full().min_w(0.).gap(S6).child(action).child(words))
+    .children(readied.then(|| {
+        let words = super::rules::readied_tag(row_choice.option);
+        parts::readied_edge(row_choice.index, words, false, p)
+    }));
     Some(if enabled {
         control(group, Hit::Row, &binding)
     } else {
@@ -465,6 +468,13 @@ fn activate(s: &mut App, tx: &mut Tx, hit: &Hit, drawn: &Drawn) {
             && &down == hit
             && &pressed == drawn
         {
+            // What the person pressed stays chosen when the pointer leaves it,
+            // so that the row's own press then gives this folder.
+            if let Hit::Piece(piece) = hit
+                && let Some(opened) = send::waiting(s, tx.window_key())
+            {
+                opened.folders.picked.replace(Some(piece.clone()));
+            }
             answer(s, tx, &pressed, false);
         }
     }

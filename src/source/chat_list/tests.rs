@@ -21,6 +21,8 @@ use crate::source::connection::testing::LinkControl;
 use crate::source::reach::fake::{Asked, Recorder};
 use crate::source::reach::tests::{WORKSHOP, WORKSHOP_BOX, elsewhere};
 
+mod reading_earlier;
+
 const WATCH: &str = "session.chat_watch";
 const READ: &str = "session.chat_read";
 const PANE: Screen = Screen(1);
@@ -135,6 +137,7 @@ struct World {
     here: Arc<Recorder>,
     screens: Vec<(Screen, Key, Sees)>,
     quick: QuickRoutes,
+    ahead: bool,
     link: LinkControl,
 }
 
@@ -150,6 +153,7 @@ impl World {
             here,
             screens: Vec::new(),
             quick: QuickRoutes::new(),
+            ahead: false,
             link,
         }
     }
@@ -158,8 +162,12 @@ impl World {
     fn poll(&mut self) {
         self.live.take(&mut self.data, &mut self.files);
         self.live.rebind(&mut self.data);
+        let ahead = self.ahead.then_some(AheadScreens {
+            screen: Screen(1_000),
+            panes: &[],
+        });
         self.live
-            .show_chat_lists(&mut self.data, &self.screens, &self.quick);
+            .show_chat_lists(&mut self.data, &self.screens, &self.quick, ahead);
     }
 
     fn show(&mut self, screens: &[(Screen, Key, Sees)]) {
@@ -436,7 +444,7 @@ fn what_a_dropped_watch_still_had_on_its_way_changes_nothing() {
     world.screens = vec![shown(PANE, "a")];
     world
         .live
-        .show_chat_lists(&mut world.data, &world.screens, &world.quick);
+        .show_chat_lists(&mut world.data, &world.screens, &world.quick, None);
     world.until("the second watch", |world| world.watches() == 2);
     world.settle();
     let follow = world.data.chat_list(&key("a")).unwrap();

@@ -13,13 +13,14 @@ use crate::panes::sign_ins::{
 use crate::state::{App, WindowId};
 use crate::ui::{
     action::{Size, Weight},
-    scale::{QUESTION, S8},
+    scale::{QUESTION, S8, TEXT},
 };
 
 pub(in super::super) const SAVE: &str = "secret-edit-save";
 const CANCEL: &str = "secret-edit-cancel";
 const ADD: &str = "secret-edit-add-website";
 const FIELD_WIDTH: f32 = 328.;
+const WEBSITE_NOTE: &str = "website-change-explanation";
 
 pub(in super::super) fn button_key(name: &str, part: rules::Part) -> String {
     let part = if part == rules::Part::Websites {
@@ -164,19 +165,7 @@ fn draw(s: &App, form: &Form, label: &str) -> El {
                 .key(ADD),
             ),
         );
-        if draft.added || draft.removed && draft.problems.iter().all(Option::is_none) {
-            let words = match (
-                draft.added,
-                draft.removed && draft.problems.iter().all(Option::is_none),
-            ) {
-                (true, true) => {
-                    "On a new host, a Fonso asks before it uses the key. Fonsos can’t use the key there any more."
-                }
-                (true, false) => "On a new host, a Fonso asks before it uses the key.",
-                _ => "Fonsos can’t use the key there any more.",
-            };
-            body = body.child(note(s, words).key("website-change-explanation"));
-        }
+        body = body.child(website_note(s, &draft));
         if draft.too_many_additions {
             body = body
                 .child(problem_line(s, rules::TOO_MANY_ADDITIONS).key("website-addition-limit"));
@@ -234,6 +223,75 @@ fn draw(s: &App, form: &Form, label: &str) -> El {
                 .child(buttons)
                 .child(status.key("edit-secret-result").min_h(QUESTION.line_height)),
         )
+}
+
+fn website_note(s: &App, draft: &rules::WebsiteChanges) -> El {
+    let height = 2. * TEXT.line_height;
+    let slot = col().key(WEBSITE_NOTE).w_full().min_w(0.).h(height);
+    let spoken = website_words(&draft.added, &draft.removed, usize::MAX, usize::MAX);
+    if spoken.is_empty() {
+        return slot;
+    }
+    let room = rune::memo::layout_size(WEBSITE_NOTE).map_or(FIELD_WIDTH, |[width, _]| width);
+    let fits = |words: &str| rune::text::measure(words, &[], TEXT, Some(room)).1 <= height;
+    let mut visible = website_words(&draft.added, &draft.removed, 3, 40);
+    if !fits(&visible) {
+        for width in (1..=40).rev() {
+            visible = website_words(&draft.added, &draft.removed, 1, width);
+            if fits(&visible) {
+                break;
+            }
+        }
+    }
+    slot.label(spoken)
+        .role("label")
+        .child(note(s, &visible).a11y_hidden())
+}
+
+pub(in super::super) fn website_words(
+    added: &[String],
+    removed: &[String],
+    most: usize,
+    length: usize,
+) -> String {
+    let added = website_names(added, most, length);
+    let removed = website_names(removed, most, length);
+    match (added, removed) {
+        (Some(added), Some(removed)) => format!(
+            "Fonsos ask before they use the key on {added}. On {removed} they can’t use it any more."
+        ),
+        (Some(added), None) => format!("Fonsos ask before they use the key on {added}."),
+        (None, Some(removed)) => format!("Fonsos can’t use the key on {removed} any more."),
+        (None, None) => String::new(),
+    }
+}
+
+fn website_names(names: &[String], most: usize, length: usize) -> Option<String> {
+    let mut shown: Vec<_> = names
+        .iter()
+        .take(most)
+        .map(|name| {
+            let count = name.chars().count();
+            if count <= length {
+                name.clone()
+            } else {
+                let tail: String = name.chars().skip(count - length + 1).collect();
+                format!("…{tail}")
+            }
+        })
+        .collect();
+    let more = names.len().saturating_sub(most);
+    if more == 1 {
+        shown.push("1 website more".into());
+    } else if more > 1 {
+        shown.push(format!("{more} websites more"));
+    }
+    let (last, first) = shown.split_last()?;
+    Some(if first.is_empty() {
+        last.clone()
+    } else {
+        format!("{} and {last}", first.join(", "))
+    })
 }
 
 fn problem_line(s: &App, words: &str) -> El {

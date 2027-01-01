@@ -14,7 +14,7 @@
 
 use alfonso_core::panes::catalog::review::computers::Reading;
 use alfonso_core::panes::catalog::review::update_all::{self as rules, Drawn, Offer, View};
-use alfonso_core::panes::catalog::review::{Act, Attempts, Inventory, Now};
+use alfonso_core::panes::catalog::review::{Act, AttemptState, Attempts, Inventory, Now};
 use alfonso_core::panes::settings::updates::PackageUpdate;
 use alfonso_core::wire::outbox;
 use rune::Tx;
@@ -58,6 +58,8 @@ pub(crate) fn review_key(package: &str) -> String {
 /// One opening of the dialog, over the window that holds it.
 pub struct Opened {
     pub(crate) dialog: rules::Updates,
+    /// The rows and footer this opening drew when Update was pressed.
+    waiting_update: Option<(View, Drawn)>,
     sight: sight::Sight,
     /// The button that opened it, which has the keyboard back once the
     /// dialog closes.
@@ -76,10 +78,17 @@ impl Opened {
     pub(crate) fn scene(dialog: rules::Updates) -> Self {
         Self {
             dialog,
+            waiting_update: None,
             sight: sight::Sight::default(),
             return_focus: String::new(),
             pane: 0,
         }
+    }
+
+    #[cfg(any(feature = "tooling", test))]
+    pub(crate) fn scene_waiting(mut self, review: Option<(View, Drawn)>) -> Self {
+        self.waiting_update = review;
+        self
     }
 }
 
@@ -125,6 +134,7 @@ pub(crate) fn open(
         }
         Some(Dialog::UpdateAll(Box::new(Opened {
             dialog,
+            waiting_update: None,
             sight: sight::Sight::default(),
             return_focus: control,
             pane,
@@ -163,6 +173,17 @@ pub(crate) fn shown(s: &App, opened: &Opened) -> (View, Drawn) {
     let mut view = opened.dialog.view(attempts, &now, here(s));
     view.use_operator_prompt(s.data.operator_prompt());
     (view, opened.dialog.drawn(attempts, &now))
+}
+
+/// Paint the review until the apply gets its first answer. Input checks
+/// still use the real attempt and never read this saved frame.
+pub(super) fn waiting(s: &App, opened: &Opened) -> Option<(View, Drawn)> {
+    let attempts = &s.data.cloud_catalog.reviews.attempts;
+    let attempt = attempts.get(opened.dialog.attempt_key()?)?;
+    (attempt.state == AttemptState::Sent)
+        .then_some(opened.waiting_update.as_ref())
+        .flatten()
+        .cloned()
 }
 
 /// The window's poll step for its dialog: takes the answers to its reads,
@@ -265,6 +286,7 @@ pub(crate) fn update_pressed(s: &mut App, id: u64, drawn: &Drawn, tx: &mut Tx) {
     }
     let press = s.press_kind(UPDATE, tx);
     let window = s.windows.id_of(tx.window_key());
+    let was_drawn = opened(s, window).map(|opened| shown(s, opened));
     let origin = approval_origin(&s.data);
     // Copied, so the gate can be asked while the list is held.
     let installed = s.data.cloud_catalog.installed.clone();
@@ -284,7 +306,13 @@ pub(crate) fn update_pressed(s: &mut App, id: u64, drawn: &Drawn, tx: &mut Tx) {
         })
     });
     match sent {
-        Some(Ok(sent)) => reads::send(s, sent),
+        Some(Ok(sent)) => {
+            if let Some(Dialog::UpdateAll(opened)) = &mut *s.windows.get_mut(window).dialog {
+                opened.waiting_update = was_drawn;
+                crate::ui::focus(tx, UPDATE);
+            }
+            reads::send(s, sent);
+        }
         Some(Err(why)) => {
             alfonso_core::log_line!("catalog updates: the press on Update sent nothing: {why:?}");
         }

@@ -43,8 +43,17 @@ pub(crate) struct SimulatorView {
     /// newest one is read, so typing a new limit doesn't empty the list at
     /// every digit.
     pub landed: Option<Query>,
+    pub(crate) rank_wait: Option<RankingWait>,
     /// The list row that last held the keyboard, which Tab comes back to.
     pub row: Option<String>,
+}
+
+/// A pending limit for the same project and Fonso has a ranking to keep in view.
+pub(crate) struct RankingWait {
+    pub(crate) query: Query,
+    pub(crate) since: f64,
+    pub(crate) faded: bool,
+    pub(crate) named: bool,
 }
 
 impl SimulatorView {
@@ -55,6 +64,7 @@ impl SimulatorView {
             self.who = Some(who);
             self.unfolded.clear();
             self.sight = 0..0;
+            self.rank_wait = None;
         }
     }
 
@@ -62,8 +72,6 @@ impl SimulatorView {
     pub fn set_limit(&mut self, limit: Option<u32>) {
         if self.limit != limit {
             self.limit = limit;
-            self.unfolded.clear();
-            self.sight = 0..0;
         }
     }
 }
@@ -241,6 +249,7 @@ impl MagicView {
     pub fn toggle_run(&mut self, id: u64) {
         self.tabs.run = (self.tabs.run != Some(id)).then_some(id);
         self.tabs.run_reasons.clear();
+        self.tabs.run_in_view = None;
     }
 
     /// Whether the window shows `project`'s Dreamer tab.

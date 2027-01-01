@@ -57,11 +57,38 @@ pub(crate) fn account_of(account_jwt: &str) -> Option<String> {
 
 /// The one-use sign-in handoff and the device details to publish.
 pub struct JoinInput {
-    account_jwt: Zeroizing<String>,
-    signin_context: Zeroizing<String>,
+    proof: JoinProof,
     signed_in_at: Instant,
     platform: JoinPlatform,
     device_name: String,
+}
+
+enum JoinProof {
+    SignIn {
+        account_jwt: Zeroizing<String>,
+        signin_context: Zeroizing<String>,
+    },
+    Companion {
+        account: String,
+        authorization: Zeroizing<String>,
+        identity: CompanionKeys,
+    },
+}
+
+/// Only the public parts of the saved app identity.
+#[derive(PartialEq, Eq)]
+pub struct CompanionKeys {
+    pub device_key: String,
+    pub ed25519_key: String,
+}
+
+impl CompanionKeys {
+    fn of(key: &fed_core::identity::DeviceKeypair) -> Option<Self> {
+        Some(Self {
+            device_key: key.public().to_hex(),
+            ed25519_key: key.cloud_signing_public_hex()?,
+        })
+    }
 }
 
 impl JoinInput {
@@ -75,8 +102,10 @@ impl JoinInput {
         let account_jwt = Zeroizing::new(account_jwt);
         let signin_context = Zeroizing::new(signin_context);
         Self {
-            account_jwt,
-            signin_context,
+            proof: JoinProof::SignIn {
+                account_jwt,
+                signin_context,
+            },
             signed_in_at,
             platform,
             device_name,
@@ -91,6 +120,26 @@ impl JoinInput {
             platform,
             device_name,
         )
+    }
+
+    pub fn from_companion(
+        account: String,
+        authorization: Zeroizing<String>,
+        identity: CompanionKeys,
+        authorized_at: Instant,
+        platform: JoinPlatform,
+        device_name: String,
+    ) -> Self {
+        Self {
+            proof: JoinProof::Companion {
+                account,
+                authorization,
+                identity,
+            },
+            signed_in_at: authorized_at,
+            platform,
+            device_name,
+        }
     }
 }
 
@@ -552,6 +601,10 @@ impl FedRuntime {
     /// characters: what a batch open names this app by.
     pub fn device_key(&self) -> Result<String, RuntimeError> {
         self.dev.device_key()
+    }
+
+    pub async fn companion_keys(&self) -> Result<CompanionKeys, RuntimeError> {
+        self.dev.companion_keys().await
     }
 
     /// The id of the account this desktop is joined to. It names the account

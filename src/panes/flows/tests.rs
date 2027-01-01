@@ -98,6 +98,52 @@ fn flows_automation_ends_at_the_model_clock_without_a_new_reply() {
 }
 
 #[test]
+fn automation_selection_does_not_show_the_previous_automations_details_while_reading() {
+    const NEXT: &str = "flow-phone-global";
+    const OLD: &str = "Synthetic failure second line";
+    const NEW: &str = "The selected automation’s recorded run";
+    let mut rt = window_of((1400., 820.));
+    rt.update(|s, _| {
+        crate::live_flows_readings(s);
+        s.show_view_keyed("Flows");
+    });
+    until(&mut rt, |rt| top_of(rt, OLD).is_some());
+    let list = pane_id(&rt, Component::Flows);
+    let detail = crate::holder::pane_key(pane_id(&rt, Component::FlowDetails));
+    let row = format!("flow-{list}{}", rules::flow_key(None, NEXT));
+    let bounds = |rt: &Runtime<App>| [rect_of(rt, &row), rect_of(rt, &detail)];
+    until(&mut rt, |rt| bounds(rt).iter().all(Option::is_some));
+    let before = bounds(&rt);
+    press_control(&mut rt, &row);
+    until(&mut rt, |rt| {
+        rt.state.data.flows.picked.as_deref() == Some(NEXT)
+    });
+    rt.update(|s, _| assert!(s.data.flows.begin_details(NEXT)));
+    for _ in 0..66 {
+        rt.frame(1. / 60.);
+        assert!(top_of(&rt, OLD).is_none());
+        assert!(top_of(&rt, NEW).is_none());
+    }
+    assert_eq!(bounds(&rt), before);
+    let mut answer: Value = serde_json::from_slice(include_bytes!(
+        "../../../fixtures/flows-phone-v1/details.json"
+    ))
+    .unwrap();
+    answer["flow_id"] = json!(NEXT);
+    answer["manifest"]["id"] = json!(NEXT);
+    answer["owner"] = Value::Null;
+    answer["audience"] = json!({"kind":"global"});
+    answer["runs"][0]["error"] = json!(NEW);
+    rt.update(|s, _| {
+        s.data
+            .flows
+            .apply_details(NEXT.into(), flows::details(&answer))
+    });
+    until(&mut rt, |rt| top_of(rt, NEW).is_some());
+    assert!(top_of(&rt, OLD).is_none());
+}
+
+#[test]
 fn flows_show_the_pinned_overview_and_shared_details() {
     let mut rt = window_of((1400., 820.));
     rt.update(|s, _| {

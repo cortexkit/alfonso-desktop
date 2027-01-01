@@ -300,6 +300,51 @@ fn catalog_used_by_is_read_once_and_links_to_each_alfonso() {
     });
 }
 
+#[test]
+fn waiting_controls_catalog_remove_until_its_plan_changes() {
+    let service = Entorhinal::default();
+    service.queue(
+        Op::CatalogRemovePreview,
+        served(REMOVALS, "preview", |_| {}),
+    );
+    service.queue(
+        Op::CatalogRemoveFromAll,
+        served(REMOVALS, "stale_confirmation", |_| {}),
+    );
+    let mut rt = picked(&service, "@cortexkit/plugin-sample", "plugin", true);
+    let (alfonso, name) = first_alfonso(&rt);
+    service.queue(
+        Op::CatalogRemovePreview,
+        served(REMOVALS, "preview_detach", |reply| {
+            reply["result"]["uses"][0]["user"]["id"] = alfonso.into();
+        }),
+    );
+    let pane = side(&rt);
+    press(&mut rt, &manage::remove_key(pane));
+    until(&mut rt, |rt| shows(rt, removal::UNINSTALLS));
+    let confirm = format!("catalog-{pane}-remove-confirm");
+    rt.update(|s, tx| {
+        crate::source::catalog_reads::hold_test_reply(s, Op::CatalogRemoveFromAll);
+        crate::ui::focus(tx, &confirm);
+        crate::test_support::gate_later(s, 1.);
+    });
+    rt.frame(1.);
+    let seen = crate::test_support::waiting::observe(
+        &mut rt,
+        &confirm,
+        |_| !service.sent(Op::CatalogRemoveFromAll).is_empty(),
+        |rt| rt.update(|s, _| crate::source::catalog_reads::release_test_reply(s)),
+        |rt| shows(rt, &format!("Remove from {name} and uninstall")),
+    );
+    assert!(
+        seen.while_waiting().is_empty(),
+        "{:?}",
+        seen.while_waiting()
+    );
+    assert_eq!(seen.focus_problem(), None);
+    assert_eq!(service.sent(Op::CatalogRemoveFromAll).len(), 1);
+}
+
 /// The removal names the plan the box showed. When Fonsos and Projects says
 /// that plan changed, the plan is read again and nothing is sent until the
 /// person confirms the new one, under a new key.

@@ -324,7 +324,15 @@ fn each_change_reads_its_recorded_success_with_its_own_decoder() {
     ));
     // Agent Archive's recording: the request goes in the case's params.
     let cases: serde_json::Value = serde_json::from_str(ADMISSION).unwrap();
-    let cancel = &cases[28];
+    let cancel = cases
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|case| {
+            case["op"] == "agent.archive_cancel"
+                && case["reply"]["result"]["state"]["kind"] == "cancelling"
+        })
+        .unwrap();
     assert!(matches!(
         Outcome::Done(serde_json::to_vec(&cancel["reply"]).unwrap())
             .read(Op::AgentArchiveCancel, &cancel["request"]),

@@ -195,6 +195,7 @@ impl Dialog {
             | Self::QuickDelete(_)
             | Self::HarnessProgram(_)
             | Self::SpeechModel(_)
+            | Self::AddComputer(_)
             | Self::AccountRemoval(_)
             | Self::ConnectComputer(_)
             | Self::PaidChoice(_)
@@ -249,7 +250,8 @@ impl Dialog {
             | Self::PermissionConfirm(_)
             // Its code is good for a short while and is read off the screen,
             // and this computer then verifies it's the person.
-            | Self::AddPhone(_) => true,
+            | Self::AddPhone(_)
+            | Self::AddComputer(_) => true,
             // These verify it's the person only for some of what they do.
             Self::CatalogReview(opened) => opened.verifies(),
             Self::ConnectionRules(opened) => opened.all.checking().is_some(),
@@ -322,6 +324,7 @@ impl Dialog {
             | Self::PersonaPublish(_)
             | Self::QuickPersonas(_)
             | Self::AddPhone(_)
+            | Self::AddComputer(_)
             | Self::KeyCost(_)
             | Self::MoveSignIn(_) => true,
             // What is typed in these is saved while it is typed, but for the

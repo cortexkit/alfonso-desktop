@@ -7,7 +7,8 @@ use crate::doctor::check::{
     CheckGroups, CheckState, Finding, FixClass, Group, GroupHeading, Phase,
 };
 use crate::doctor::fix::{
-    ConfirmOutcome, Confirmation, FixEvent, FixResult, FixRow, FixState, FixStatus, SkipReason,
+    ConfirmOutcome, Confirmation, FixEvent, FixResult, FixRow, FixState, FixStatus, FixStep,
+    SkipReason,
 };
 use crate::doctor::{Completion, Event, Line};
 use crate::gate::{Gate, Operation, Press};
@@ -146,13 +147,18 @@ pub enum Action {
     },
     Applying {
         line: &'static str,
+        step: Option<FixStep>,
     },
     Pending,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Outcome {
-    Fixed { at: i64, sentence: String },
+    Fixed {
+        at: i64,
+        sentence: String,
+        part_sentence: Option<String>,
+    },
     Skipped(String),
     Quiet(String),
     Error(String),
@@ -162,9 +168,15 @@ impl Outcome {
     /// The line of a fixed finding, with `when` the window's words for a
     /// moment ([`crate::model::written_at`]).
     pub fn fixed_line(&self, when: impl FnOnce(i64) -> Option<String>) -> Option<String> {
-        let Self::Fixed { at, sentence } = self else {
+        let Self::Fixed {
+            at,
+            sentence,
+            part_sentence,
+        } = self
+        else {
             return None;
         };
+        let sentence = part_sentence.as_deref().unwrap_or(sentence);
         Some(when(*at).map_or_else(
             || format!("Fixed. {sentence}"),
             |at| format!("Fixed at {at}. {sentence}"),
@@ -255,6 +267,12 @@ impl Run {
     pub fn apply(&mut self, line: Line, at: i64) -> bool {
         let event = line.as_ref().ok().map(|line| &line.event);
         let row = match event {
+            Some(Event::Fix {
+                command_id: None,
+                event: FixEvent::Progress { key, .. },
+            }) if key == &self.selected.finding().key => {
+                Some((key.clone(), self.status(key).cloned()))
+            }
             Some(Event::Fix {
                 command_id: None,
                 event:
@@ -685,9 +703,19 @@ impl Session {
                     .find(|row| row.key == key)
                     .map(|row| &row.status);
                 match status {
-                    Some(FixStatus::Started) => {
+                    Some(FixStatus::Started { step }) => {
+                        let step = step
+                            .as_ref()
+                            .filter(|_| key == run.selected.finding().key)
+                            .and_then(|step| {
+                                Some(FixStep {
+                                    sentence: part_words(&step.sentence)?,
+                                    count: step.count,
+                                })
+                            });
                         return Some(Action::Applying {
                             line: "Applying the fix…",
+                            step,
                         });
                     }
                     Some(FixStatus::Requested | FixStatus::Planned)
@@ -698,7 +726,9 @@ impl Session {
                             ) =>
                     {
                         return Some(Action::Waiting {
-                            line: "Waiting for you to verify it\u{2019}s you.",
+                            line: crate::computer_check::waiting_with(
+                                "Waiting for you to verify it\u{2019}s you.",
+                            ),
                             quiet: "If you don’t see the prompt, look for it behind this window.",
                             cancel: run.can_cancel().then_some(CANCEL),
                         });
@@ -742,7 +772,16 @@ impl Session {
                 let still_there = terminal && item.checked_after;
                 add_action(listed, terminal && !still_there, retry || still_there);
                 let outcome = if still_there {
-                    Outcome::Quiet(STILL_THERE.into())
+                    let words = match &item.outcome {
+                        Outcome::Fixed {
+                            part_sentence: Some(words),
+                            ..
+                        } => {
+                            format!("{STILL_THERE} {words}")
+                        }
+                        _ => STILL_THERE.into(),
+                    };
+                    Outcome::Quiet(words)
                 } else {
                     item.outcome.clone()
                 };
@@ -774,21 +813,44 @@ impl Session {
     }
 }
 
+fn part_words(text: &str) -> Option<String> {
+    // Test for visible content before invisible characters get rendered as codes.
+    text.chars()
+        .any(|c| !c.is_whitespace() && crate::visible_text::shows(c))
+        .then(|| crate::visible_text::plain(text, false))
+}
+
 fn result(finding: &Finding, status: &FixStatus, at: i64) -> Option<Retained> {
     let (outcome, retry) = match status {
         FixStatus::Result {
             outcome: FixResult::Fixed,
             sentence,
+            part_sentence,
         } => (
             Outcome::Fixed {
                 at,
                 sentence: sentence.clone(),
+                part_sentence: part_sentence.as_deref().and_then(part_words),
             },
             Retry::AfterCheck,
         ),
         FixStatus::Result {
-            outcome: FixResult::Refused | FixResult::Failed | FixResult::NoResult,
+            outcome: FixResult::Refused | FixResult::Failed,
             sentence,
+            part_sentence,
+        } => (
+            Outcome::Error(
+                part_sentence
+                    .as_deref()
+                    .and_then(part_words)
+                    .unwrap_or_else(|| sentence.clone()),
+            ),
+            Retry::PriorOrCurrent,
+        ),
+        FixStatus::Result {
+            outcome: FixResult::NoResult,
+            sentence,
+            ..
         } => (Outcome::Error(sentence.clone()), Retry::PriorOrCurrent),
         FixStatus::Result {
             outcome: FixResult::Changed,

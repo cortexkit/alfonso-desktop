@@ -631,7 +631,10 @@ impl App {
     pub(crate) fn detail_of(&self, which: impl Which, pane: u64, agent: &str) -> ResolvedDetail {
         self.chat_reader(which, pane, agent)
             .map(|reader| ResolvedDetail {
-                level: reader.level,
+                level: reader
+                    .listed()
+                    .and_then(|listed| listed.target_level)
+                    .unwrap_or(reader.level),
                 width: reader.width,
             })
             .unwrap_or_else(|| ResolvedDetail {

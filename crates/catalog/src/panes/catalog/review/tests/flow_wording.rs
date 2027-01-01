@@ -23,8 +23,8 @@ const SAMPLES: [&str; 17] = [
     fixture!("catalog-flow-update-access-v1.1/sinks.json"),
     fixture!("catalog-flow-update-access-v1.1/spend-events-templates.json"),
     fixture!("catalog-flow-update-access-v1.1/web-keys.json"),
-    fixture!("catalog-flow-template-text-v1-pretag2/growth-text-only.json"),
-    fixture!("catalog-flow-template-text-v1-pretag2/with-template-text.json"),
+    fixture!("catalog-flow-template-text-v1/growth-text-only.json"),
+    fixture!("catalog-flow-template-text-v1/with-template-text.json"),
 ];
 
 /// The recorded update review with Automations' words and its comparison of

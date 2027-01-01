@@ -20,7 +20,6 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::panes::settings::updates::Notes;
-pub use crate::versions::newer;
 use crate::versions::numbers;
 
 /// The file that keeps which version ran last.
@@ -208,6 +207,14 @@ impl Record {
     pub fn write(&self, folder: &Path) -> io::Result<()> {
         write_private(folder, VERSION_FILE, &serde_json::to_vec_pretty(self)?)
     }
+}
+
+/// Whether `version` was released after `than`. A build on the way to a release
+/// is neither: it leaves the released version's copy as it is.
+fn newer(version: &str, than: &str) -> bool {
+    numbers(version)
+        .zip(numbers(than))
+        .is_some_and(|(version, than)| version > than)
 }
 
 /// The app starts as `version`: keeps the copy a newer version needs, puts

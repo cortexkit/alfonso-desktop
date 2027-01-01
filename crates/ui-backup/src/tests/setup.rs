@@ -625,6 +625,18 @@ fn a_deleted_account_is_named_above_the_offer_to_start_again() {
     assert!(boxed(&rt, "button:setup-turn-on").is_some());
     settle(&mut rt, 1);
 
+    // The same for a computer that is in another account now.
+    let changed = "This computer is in another account now.";
+    rt.update(|s, _| {
+        let mut overview = s.data.backup.overview.clone().unwrap();
+        overview.code = Some("account_changed".into());
+        overview.sentence = Some(changed.into());
+        s.data.backup.overview = Some(overview);
+    });
+    settle(&mut rt, 2);
+    assert_shows(&rt, &[changed, "Backup is off"]);
+    assert!(boxed(&rt, "button:setup-turn-on").is_some());
+
     assert_eq!(boxed(&show("off", WIDE), "notice"), None);
 }
 

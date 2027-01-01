@@ -166,6 +166,8 @@ pub struct Opened {
     /// Where the Fonso was when the choices shown were read: Change sends
     /// there and nowhere else.
     at: ChatAt,
+    /// Magic Context can confirm a departure before the home watch does.
+    departure: Option<alfonso_core::wire::transcript::Key>,
     /// The new link the choices were asked for over, to follow the Fonso's
     /// computer once they come.
     asked: Option<ChatAt>,
@@ -227,12 +229,14 @@ pub(crate) fn open(s: &mut App, agent: &str, tx: &mut Tx) {
         picker.show_choices(known.clone(), Shown::peek(&s.data.model_names));
     }
     let opening = outbox::new_id();
+    let departure = s.data.model_departure(agent).cloned();
     s.open_dialog(
         tx.window_key(),
         Dialog::Model(Box::new(Opened {
             opening: opening.clone(),
             agent: agent.to_owned(),
             at,
+            departure,
             asked: None,
             runner: runner.clone(),
             retry_at: None,
@@ -261,13 +265,16 @@ impl Opened {
     pub(super) fn left(&self, s: &App) -> bool {
         let now = s.data.chat_at(&self.agent);
         let computer = self.at.place.computer();
-        self.at.key != now.key || computer != now.place.computer()
+        self.at.key != now.key
+            || computer != now.place.computer()
+            || self.departure.as_ref() != s.data.model_departure(&self.agent)
     }
 
     /// Whether Change can send: the Fonso is reached as it was when the
     /// choices shown were read.
     fn linked(&self, s: &App) -> bool {
         self.at == s.data.chat_at(&self.agent)
+            && self.departure.as_ref() == s.data.model_departure(&self.agent)
     }
 
     /// The person answered a request to let this computer's routing see

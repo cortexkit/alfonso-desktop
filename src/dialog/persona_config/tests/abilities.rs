@@ -660,7 +660,143 @@ fn a_declined_check_stays_on_the_row_and_is_never_asked_again() {
     });
 }
 
-/// An ability that is on has its choices read as the page opens, and says
+#[test]
+fn about_defers_choice_reads_until_the_abilities_tab_is_in_sight() {
+    use alfonso_core::panes::details_dialog::window::Part;
+
+    let (mut rt, id, calls) = window("list.granted", "choices.granted", "revoke");
+    super::open_details(&mut rt);
+    wait_for(
+        &mut rt,
+        "the list of abilities to land while About shows",
+        |rt| {
+            rt.state
+                .data
+                .configurations
+                .of(&id)
+                .is_some_and(|held| held.abilities.is_some())
+        },
+    );
+    assert!(sent(&calls, Op::AbilityAccessChoices).is_empty());
+
+    crate::dialog::details::tests::turn_to(&mut rt, Part::Tools);
+    wait_for(&mut rt, "the page's tabs", page_open);
+    assert!(sent(&calls, Op::AbilityAccessChoices).is_empty());
+    crate::dialog::details::tests::press(&mut rt, &tab_key(Tab::Abilities));
+    wait_for(&mut rt, "what Calendar reads", |rt| text(rt, READS_WORK));
+    let expected = [json!({"ability": CALENDAR, "agent_id": id, "ask": false})];
+    assert_eq!(sent(&calls, Op::AbilityAccessChoices), expected);
+
+    crate::dialog::details::tests::turn_to(&mut rt, Part::About);
+    let listed = sent(&calls, Op::AbilityAccessList).len();
+    rt.update(move |s, _| source::read_page_again(&mut s.data, &id));
+    wait_for(&mut rt, "the refreshed list on About", |_| {
+        sent(&calls, Op::AbilityAccessList).len() > listed
+    });
+    assert_eq!(sent(&calls, Op::AbilityAccessChoices), expected);
+}
+
+// These are the specified reply shapes until tagged recordings of
+// choices with ask:false are available.
+fn quiet_choices_reply(rt: &mut Runtime<App>, calls: &Calls, reply: serde_json::Value) {
+    let calls = calls.clone();
+    rt.update(move |s, _| {
+        let mut serve = s.data.agent_dialogs.calls.take().unwrap();
+        s.data.agent_dialogs.calls = Some(Box::new(move |op, params| {
+            if op == Op::AbilityAccessChoices && params["ask"] == false {
+                calls.borrow_mut().push((op, params));
+                return Ok(reply.to_string().into_bytes());
+            }
+            serve(op, params)
+        }));
+    });
+}
+
+#[test]
+fn a_quiet_setup_needed_reply_leaves_the_closed_row_without_a_summary_or_refusal() {
+    let (mut rt, id, calls) = window("list.granted", "choices.granted", "revoke");
+    quiet_choices_reply(
+        &mut rt,
+        &calls,
+        json!({"result": {
+            "outcome": "ability_store_unavailable", "detail": {"reason": "setup_needed"}
+        }}),
+    );
+    open_page(&mut rt);
+    wait_for(&mut rt, "the answer that needed access", |rt| {
+        let held = rt.state.data.configurations.of(&id);
+        matches!(
+            held.and_then(|held| held.choices.get(CALENDAR)),
+            Some(ChoicesRead::SetupNotAsked)
+        )
+    });
+    assert!(!text(&rt, READS_WORK));
+    let reads = ability_key(CALENDAR, "reads");
+    assert!(element(&rt, |e| e.key.as_deref() == Some(reads.as_str())).is_none());
+    assert!(
+        element(&rt, |e| e
+            .text
+            .as_deref()
+            .is_some_and(|text| text.contains("needs access")))
+        .is_none()
+    );
+    settle(&mut rt, 5);
+    let quiet = json!({"agent_id": id, "ability": CALENDAR, "ask": false});
+    assert_eq!(
+        sent(&calls, Op::AbilityAccessChoices),
+        std::slice::from_ref(&quiet)
+    );
+    key_on(&mut rt, ability_key(CALENDAR, "more"), Key::Enter);
+    wait_for(&mut rt, "the choices read on the press", |rt| {
+        text(rt, READS_WORK)
+    });
+    assert_eq!(
+        sent(&calls, Op::AbilityAccessChoices),
+        [quiet, json!({"agent_id": id, "ability": CALENDAR})]
+    );
+}
+
+#[test]
+fn an_old_service_rejects_ask_once_and_the_retry_keeps_the_summary() {
+    let (mut rt, id, calls) = window("list.granted", "choices.granted", "revoke");
+    rt.update(|s, _| {
+        s.data.sign_ins_transport_epoch = Some(3);
+        s.data.ability_choices_process = Some((
+            3,
+            subc_client_rs::RouteTargetPin {
+                incarnation: "sample".into(),
+                spawn: 1,
+            },
+        ));
+    });
+    quiet_choices_reply(
+        &mut rt,
+        &calls,
+        json!({
+            "outcome": "invalid_request", "detail": {"field": "/ask", "reason": "unknown_field"}
+        }),
+    );
+    open_page(&mut rt);
+    wait_for(&mut rt, "the summary after the compatibility retry", |rt| {
+        text(rt, READS_WORK)
+    });
+    let quiet = json!({"agent_id": id, "ability": CALENDAR, "ask": false});
+    let old = json!({"agent_id": id, "ability": CALENDAR});
+    assert_eq!(
+        sent(&calls, Op::AbilityAccessChoices),
+        [quiet.clone(), old.clone()]
+    );
+    rt.update(move |s, _| source::read_page_again(&mut s.data, &id));
+    wait_for(&mut rt, "another read on the same process", |_| {
+        sent(&calls, Op::AbilityAccessChoices).len() == 3
+    });
+    assert_eq!(
+        sent(&calls, Op::AbilityAccessChoices),
+        [quiet, old.clone(), old]
+    );
+}
+
+/// An ability that is on has its choices read as the Abilities tab opens, and says
 /// what it reads; that line opens its list, pre-ticked, and a changed pick
 /// is a grant under the check's words. Unticking it is a revoke, with no
 /// check.
@@ -671,7 +807,7 @@ fn an_on_abilitys_reads_line_opens_its_list_and_unticking_revokes_it() {
     wait_for(&mut rt, "what Calendar reads", |rt| text(rt, READS_WORK));
     assert_eq!(
         sent(&calls, Op::AbilityAccessChoices),
-        [json!({"ability": CALENDAR, "agent_id": id})],
+        [json!({"ability": CALENDAR, "agent_id": id, "ask": false})],
         "only the ability that is on"
     );
     assert!(text(&rt, "1 of 3 on"));

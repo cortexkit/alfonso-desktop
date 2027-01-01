@@ -101,6 +101,7 @@ mod ck;
 pub(crate) mod closed_questions;
 pub(crate) mod command_reads;
 pub(crate) mod computer_actions;
+pub(crate) mod computer_add;
 pub(crate) mod computer_ids;
 pub(crate) mod computer_lists;
 pub(crate) mod computer_pairing;
@@ -226,6 +227,8 @@ pub struct Data {
     /// The service refuses this copy of Alfonso on every route, with what it
     /// said. None again once a route opens.
     pub(crate) copy_refused: Shown<Option<alfonso_core::wire::copy_refused::Refusal>>,
+    /// The startup check is still unfinished and no module has answered.
+    pub(crate) copy_still_checking: Shown<bool>,
     pub fleet: Shown<Fleet>,
     pub residences: ShownBy<String, Residences>,
     pub(crate) dnd_refused: ShownBy<String, HashMap<String, Vec<alfonso_core::dnd::Refused>>>,
@@ -351,6 +354,10 @@ pub struct Data {
     pub(crate) adds_phones: Shown<bool>,
     /// The attempt at adding a phone that its dialog shows.
     pub(crate) phone_code: Shown<phone_code::Held>,
+    pub(crate) computer_add: Shown<computer_add::Held>,
+    companion_offer: Option<desktop_account::companion::Offer>,
+    companion_watch_change: u64,
+    pub(crate) computer_add_news: Shown<computer_add::news::Driver>,
     /// The overview and picked details last read from Basal, with the shared pick.
     pub flows: Shown<alfonso_core::wire::flows::Flows>,
     /// What each paired computer gave of its own flows, by the fingerprint
@@ -510,6 +517,10 @@ pub struct Data {
     /// What the Alfonsos whose details or configuration page a window holds
     /// are made of, as Prefrontal last said.
     pub(crate) configurations: Shown<agent_dialogs::persona_config::Held>,
+    /// Connection and exact process that can answer a local ability read.
+    pub(super) ability_choices_process: Option<(u64, subc_client_rs::RouteTargetPin)>,
+    /// Only that process rejected an option to read without asking macOS.
+    pub(super) ability_choices_legacy: bool,
     /// The Fonsos' own GitHub bots and the accounts one can be made for.
     /// The app doesn't ask any service for them yet, so only sample scenes
     /// and tests fill this in.
@@ -695,6 +706,7 @@ impl Data {
             trying_link,
             trust,
             copy_refused,
+            copy_still_checking,
             fleet,
             residences,
             dnd_refused,
@@ -745,6 +757,8 @@ impl Data {
             one_step_watch,
             adds_phones,
             phone_code,
+            computer_add,
+            computer_add_news,
             flows,
             flows_there,
             flow_computers,
@@ -913,6 +927,7 @@ impl Data {
             trying_link: false.into(),
             trust: Default::default(),
             copy_refused: None.into(),
+            copy_still_checking: false.into(),
             fleet: Fleet::default().into(),
             residences: Residences::default().into(),
             dnd_refused: ShownBy::default(),
@@ -977,6 +992,10 @@ impl Data {
             one_step_watch: Default::default(),
             adds_phones: Default::default(),
             phone_code: Default::default(),
+            computer_add: Default::default(),
+            companion_offer: None,
+            companion_watch_change: 0,
+            computer_add_news: Default::default(),
             flows: Default::default(),
             flows_there: Default::default(),
             flow_computers: Default::default(),
@@ -1057,6 +1076,8 @@ impl Data {
             dismiss_offers: Default::default(),
             moves: Default::default(),
             configurations: Default::default(),
+            ability_choices_process: None,
+            ability_choices_legacy: false,
             own_bots: Default::default(),
             archives: archive::Archives::default().into(),
             archive_fleet: archive_fleet::FleetArchives::default().into(),
@@ -1588,10 +1609,10 @@ impl Data {
             }
         });
         self.tell_hires_here(&said);
-        for agent in said.departed {
+        for home in said.homes {
             // A paired chat follows the holder's session list instead.
-            if self.away(&agent).is_none() {
-                self.leave_chat(&agent);
+            if self.away(&home.agent).is_none() {
+                self.home_changed(&home.agent, home.previous.as_ref(), home.current.as_ref());
             }
         }
         if ShownBy::version(&self.residences) != before {
@@ -1630,18 +1651,18 @@ impl Data {
                 self.owners.service_ready();
             }
             let restarted = names.tracker_returned_since(&self.module_names);
-            // Only a ready Tracker can say whether it separates outside usage
-            // and shares its credit history. While it restarts, the page keeps
-            // the filter and the figures it has.
+            // While the Tracker restarts, keep the page's capabilities and figures.
             let ready = names.runs(Op::SpendReport.module()) == Some(true);
             Shown::apply(&mut self.analytics, |held| {
                 let credit_changed =
                     ready && held.set_shared_credit_history(names.shared_credit_history());
                 let origin_changed = ready && held.set_separates_usage(names.analytics_origin());
+                let folders_changed =
+                    ready && held.set_worker_folders(names.report_worker_folders());
                 if restarted {
                     held.reports.tracker_restarted();
                 }
-                credit_changed || origin_changed
+                credit_changed || origin_changed || folders_changed
             });
             *self.module_names = names;
         }

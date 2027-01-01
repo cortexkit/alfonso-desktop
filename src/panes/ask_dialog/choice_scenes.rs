@@ -33,6 +33,7 @@ pub(crate) const SCENES: &[crate::Scene] = &[
     ("choice-lasting", |s| {
         show(s, Picture::Picked(Duration::Permanent))
     }),
+    ("choice-waiting", |s| show(s, Picture::Waiting)),
     ("choice-workers", |s| show(s, Picture::Workers)),
     ("choice-paired", |s| show(s, Picture::Paired)),
     ("choice-unreadable", |s| show(s, Picture::Unreadable)),
@@ -54,6 +55,7 @@ pub(crate) const SCENES: &[crate::Scene] = &[
 enum Picture {
     Today,
     Picked(Duration),
+    Waiting,
     /// "Until you revoke it", for the Fonso's workers, too.
     Workers,
     /// For an hour, on a paired computer's list.
@@ -117,6 +119,7 @@ fn show(s: &mut App, picture: Picture) {
     let look = match picture {
         Picture::Today => Look::AsOpened,
         Picture::Picked(duration) => Look::Picked(duration),
+        Picture::Waiting => Look::Waiting,
         Picture::Workers => Look::Workers,
         Picture::Paired => Look::Paired(Duration::Hour),
         Picture::Unreadable => Look::Unreadable,
@@ -167,6 +170,7 @@ struct Filed {
 enum Look {
     AsOpened,
     Picked(Duration),
+    Waiting,
     /// "Until you revoke it", for the Fonso's workers, too.
     Workers,
     /// A duration on a paired computer's list.
@@ -234,7 +238,7 @@ fn draw(s: &mut App, filed: &Filed, look: Look) {
     super::vault_home::picture(opened, EPOCH, home);
     let duration = match look {
         Look::Picked(duration) | Look::Paired(duration) => Some(duration),
-        Look::Workers => Some(Duration::Permanent),
+        Look::Workers | Look::Waiting => Some(Duration::Permanent),
         Look::AsOpened | Look::Unreadable => None,
     };
     if let Some(duration) = duration {
@@ -252,9 +256,13 @@ fn draw(s: &mut App, filed: &Filed, look: Look) {
             .vault
             .record_at(opened.taken.vault.as_ref(), now)
             .map(|record| record.grant_id.clone()),
-        allow: (!unreadable).then_some(1),
+        allow: (!unreadable && look != Look::Waiting).then_some(1),
         decline: unreadable.then_some(2),
-        status: unreadable.then_some(Status::DeclineOnly),
+        status: if look == Look::Waiting {
+            Some(Status::Waiting)
+        } else {
+            unreadable.then_some(Status::DeclineOnly)
+        },
         preparing: false,
         vault_hold: None,
         check_again: None,
@@ -265,4 +273,39 @@ fn draw(s: &mut App, filed: &Filed, look: Look) {
     };
     let window = s.windows.number(first);
     s.data.approval_keys.scene_grant(window, drawn);
+}
+
+#[cfg(test)]
+tests_in! { ask_dialog:
+    mod checking_tests {
+        use super::*;
+        use crate::screen_tests::{rect_of, settle, window_of};
+
+        #[test]
+        fn choice_waiting_keeps_every_answer_in_its_place_from_the_first_frame() {
+            for size in [(1440., 900.), (780., 740.)] {
+                let mut rt = window_of(size);
+                rt.update(|s, _| show(s, Picture::Picked(Duration::Permanent)));
+                settle(&mut rt, 5);
+                let keys = ["option-1", "option-2", "approval-no-answer"];
+                let before = keys.map(|key| rect_of(&rt, key).expect(key));
+                assert!(rect_of(&rt, "permission-status").is_none());
+                rt.update(|s, _| {
+                    let id = s.windows.first_id();
+                    let window = s.windows.number(id);
+                    let Some(Dialog::Ask(opened)) = &*s.windows.get(id).dialog else { panic!("card open") };
+                    let mut drawn = s.data.approval_keys.grant_drawn(window, opened.serial()).unwrap().clone();
+                    drawn.allow = None;
+                    drawn.status = Some(Status::Waiting);
+                    s.data.approval_keys.scene_grant(window, drawn);
+                });
+                for _ in 0..10 {
+                    rt.frame(1. / 60.);
+                    assert_eq!(keys.map(|key| rect_of(&rt, key).expect(key)), before);
+                    let status = rt.elements().into_iter().find(|element| !element.exiting && element.key.as_deref() == Some("permission-status")).expect("the status starts with the check");
+                    assert_eq!(status.label.as_deref(), Some(alfonso_core::panes::computer_check::WAITING));
+                }
+            }
+        }
+    }
 }

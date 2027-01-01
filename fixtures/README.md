@@ -36,6 +36,8 @@ Names in file names and links stand for these names in the app:
 | Thalamus | Third-Party Harnesses |
 | Engram | Backup and Restore |
 
+[`astrocyte-report-worker-folders-v1-pretag`](astrocyte-report-worker-folders-v1-pretag/) preserves Spending Tracker 0.1.10's untagged `report-worker-folders-v1` recordings, README and `SHA256SUMS`; no producer commit was supplied.
+
 ## Giving a recovery key to another computer
 
 Approvals (cingulate) published the [served cards](vault-recovery-transfer-served-v1/),
@@ -46,6 +48,13 @@ The [rollback recording](vault-recovery-transfer-undo-1229/) was supplied separa
 it covers Approvals 0.95.0, 0.94.0, then 0.95.0 again on the same database.
 The [local check recordings](recovery-transfer-allow-v1/) are Credential Vault’s
 tag `recovery-transfer-allow-v1` of version 0.11.0. That directory preserves the producer’s cases, README and manifest unchanged.
+
+## Browser and Computer Use approval cards
+
+[`cerebellum-calm-cards-v1-pretag`](cerebellum-calm-cards-v1-pretag/) preserves the
+80 untagged card recordings and producer checksums from commit
+`02d4a5d5a8c29a6f826445f910ea70910bb973bd`. `filed-email.json` preserves the eight
+unchanged Mac-only email cards from commit `4c8e9df659dc24eefcac880253cf728eeb80ade8`.
 
 ## Operator review sets
 
@@ -79,6 +88,34 @@ supplied. The JSON, producer's README and `SHA256SUMS` are unchanged.
 `2b774a006c20`, `crates/account-cli/tests/fixtures/login-email-json-v1`. It
 keeps the synthetic recordings, the producer’s README, and `SHA256SUMS` byte
 for byte.
+
+| Producer | Tag | Commit | Vendored files |
+| --- | --- | --- | --- |
+| `ck account` 0.1.14 | `login-pair-earlier-work-v1-pretag` (untagged handoff) | Not supplied | [Both earlier-work recordings, README and SHA256SUMS](login-pair-earlier-work-v1-pretag/) |
+| Fonsos and Projects 0.1.189 | `mail-assignments-v1-page-all-pretag` (untagged handoff) | Not supplied | [The read and the watch without a Fonso, and the watch with one](mail-assignments-v1-page-all-pretag/) |
+| Backup and Restore 0.1.11 | `engram-own-account-v1-pretag` (untagged handoff) | Not supplied | [The page of a computer that left the account of its backups](engram-own-account-v1-pretag/) |
+| Agent Coordination 0.1.23 | `agent-persona-v1.5` | `c9bd9da168ab7ce973f40924100935bbcab08284` | [A Fonso whose new shared instructions wait](agent-persona-v1.5/) |
+| Agent Coordination 0.1.23 | `agent-configuration-v1.16` | `c9bd9da168ab7ce973f40924100935bbcab08284` | [The tools every Fonso has, before and in a chat, and one missing there](agent-configuration-v1.16/) |
+| Fonsos and Projects 0.1.190 | `catalog-installed-many-pretag` (untagged handoff) | Not supplied | [300 installed packages of every kind](catalog-installed-many-pretag/) |
+
+## Approving another computer by its code
+
+[`computer-add-ops-v1`](computer-add-ops-v1/) is Connected
+Devices' (Callosum) `test-vectors/computer-add-ops-v1` at its tag
+`computer-add-ops-vectors-v1.0`, commit `2ff3d8585`, byte for byte.
+The `SHA256SUMS` digest is
+`94b9f0d6fb8b482c74a05bfaf3291e062d07f0f17a107069388f543296f233ea`.
+
+[`own-alfonso-v1`](own-alfonso-v1/) keeps Connected Devices' authorization,
+pairing and device inventory examples, producer README and `SHA256SUMS`
+byte for byte. The manifest's SHA-256 is
+`b7a5232376e26d57afb71b050ce479676593d0766905d9bb44e52c3adeb295b3`.
+
+[`own-app-state-v1`](own-app-state-v1/) is Connected Devices 0.1.20's
+`own-app-state-vectors-v1.0`, including the three states of `self.own_app`.
+It preserves the producer’s samples, README and `SHA256SUMS` byte for byte.
+The manifest's SHA-256 is
+`569defb450492e73297bd5ba6bfe45eec9dcfa661e3f0b84cbc5daf821a0ac13`.
 
 ## History of answers
 

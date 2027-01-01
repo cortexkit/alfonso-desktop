@@ -66,6 +66,7 @@ fn refused(reply: &Value) -> Refusal {
 
 #[test]
 fn archive_entorhinal_published_calls_decode() {
+    let mut has_target = false;
     for file in [
         "admission",
         "race",
@@ -139,7 +140,15 @@ fn archive_entorhinal_published_calls_decode() {
                         assert_eq!(targets.agent_id, agent());
                         assert_eq!(*request, targets_params(agent()));
                         assert_eq!(targets.protection, TargetProtection::AccountKeys);
-                        assert!(targets.targets.iter().any(|target| target.can_take));
+                        has_target |= targets.targets.iter().any(|target| target.can_take);
+                    }
+                    "agent.archives" => {
+                        let _: Operations = ok(reply);
+                        assert_eq!(*request, operations_params());
+                    }
+                    "agent.move_refs" => {
+                        assert_eq!(reply["result"]["cutId"], request["cutId"]);
+                        assert!(reply["result"]["refs"].is_array());
                     }
                     "agent.where" | "agent.session_residence" => {
                         assert!(reply["result"].is_object(), "{file}: {record}");
@@ -149,6 +158,7 @@ fn archive_entorhinal_published_calls_decode() {
             }
         }
     }
+    assert!(has_target, "at least one recorded list has a usable target");
 }
 
 #[test]

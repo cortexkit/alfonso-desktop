@@ -370,6 +370,14 @@ async fn serve(
                     answer(&mut writer, &frame, FrameType::Error, refusal).await;
                 }
                 _ if frame.header.flags.is_subscription() => {
+                    if op == "callosum.computer_add_watch"
+                        && let Some(reply) = script
+                            .response(&op, &body["params"])
+                            .filter(|reply| reply.error)
+                    {
+                        answer(&mut writer, &frame, FrameType::Error, reply.body).await;
+                        continue;
+                    }
                     // A watch without a script is held open and silent.
                     if let Some(notices) = script.watched(&op, &body["params"]) {
                         for notice in notices {

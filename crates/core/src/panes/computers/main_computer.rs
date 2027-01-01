@@ -7,9 +7,14 @@
 //!
 //! An app lets only its own computer join, by running
 //! `ck hub join <computer> --stream` ([`crate::setup::join`]). A computer
-//! that has nothing of its own joins by itself. When both have something,
-//! the person chooses. The program says what this computer has, asks before
-//! it changes anything, and follows the join to its end.
+//! that has nothing of its own joins by itself, right after a person paired
+//! the two here. Otherwise the person chooses. The program says what this
+//! computer has, asks before it changes anything, and follows the join to its
+//! end.
+//!
+//! A computer that is being added with a code brings its own main computer
+//! along until somebody presses Continue there, and then it asks there what to
+//! do about it. So this one says nothing of it meanwhile ([`Arriving`]).
 //!
 //! These rules decide when the program starts, what it is answered, and what
 //! the page shows ([`view`]). They run nothing and read no clock: the caller
@@ -26,7 +31,7 @@ use crate::gate::Operation;
 use crate::setup::inputs::Input;
 use crate::setup::join::{self, Before, Done, Failed, JoinState, Line, Outcome, Phase, Step};
 use crate::setup::{Id, Question, QuestionKind};
-use crate::wire::computers::Computers;
+use crate::wire::computers::{Computers, Inventory};
 
 use super::hub::{Group, groups};
 
@@ -94,8 +99,8 @@ fn computers_resume_waits_for_the_next_visit_if_the_person_is_busy() {
 #[cfg(test)]
 mod tests;
 
-/// Whether a computer with nothing of its own joins without being asked.
-/// Without it the person chooses every time.
+/// Whether a computer with nothing of its own joins the one it was just paired
+/// with here without being asked. Without it the person chooses every time.
 const BY_ITSELF: bool = true;
 
 /// How long the strip looks for a computer that settles it by itself, before
@@ -111,6 +116,42 @@ const LAGS: f64 = 60.;
 /// The shortest time between two starts that nobody pressed for, in seconds.
 /// Only a program that is broken ends so soon that this matters.
 const AGAIN: f64 = 60.;
+
+/// How long a new computer has after Continue to ask there which one leads,
+/// before this page asks as well, in seconds.
+const ARRIVES: f64 = 120.;
+
+/// The computers that are being added with a code, by their fingerprints, and
+/// since when each isn't one any more.
+#[derive(Debug, Default)]
+struct Arriving(BTreeMap<String, Option<f64>>);
+
+impl Arriving {
+    fn follow(&mut self, facts: &Facts<'_>, done: &mut Followed) {
+        for computer in facts.arriving {
+            done.changed |= self.0.insert(computer.clone(), None).is_none();
+        }
+        self.0.retain(|computer, ended| {
+            if facts.arriving.contains(computer) {
+                return true;
+            }
+            let until = *ended.get_or_insert(facts.now) + ARRIVES;
+            if facts.now < until {
+                done.look_at(until);
+                return true;
+            }
+            done.changed = true;
+            false
+        });
+    }
+
+    /// The conflicts that are this computer's to settle.
+    fn groups<'a>(&self, inventory: &'a Inventory) -> Vec<Group<'a>> {
+        let mut found = groups(inventory);
+        found.retain(|group| !self.0.contains_key(group.hub));
+        found
+    }
+}
 
 /// What the caller does next, in this order.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -164,6 +205,9 @@ pub struct Facts<'a> {
     /// The computers that this app has just paired, whose rows go on to what
     /// follows the pairing.
     pub ways: &'a [String],
+    /// The computers that are being added with a code, until Continue is
+    /// pressed on them.
+    pub arriving: &'a [String],
     /// Whether a window shows the page.
     pub in_sight: bool,
 }
@@ -366,6 +410,7 @@ pub struct Held {
     /// The main computer the page last started finding out about by itself,
     /// and when. One that ends at once isn't started over and over.
     found_out: Option<(String, f64)>,
+    arriving: Arriving,
 }
 
 impl Held {
@@ -449,7 +494,8 @@ impl Held {
         // Without the inventory nothing is known of any conflict, neither
         // that one is there nor that one is gone.
         if let Some(inventory) = &facts.computers.inventory {
-            let found = groups(inventory);
+            self.arriving.follow(facts, &mut done);
+            let found = self.arriving.groups(inventory);
             self.follow_conflicts(&found, facts, &mut done);
             self.follow_rows(&found, facts, &mut done);
         }
@@ -457,7 +503,7 @@ impl Held {
         self.close_unseen(facts, &mut done);
         self.go_on(facts, &mut done);
         if let Some(inventory) = &facts.computers.inventory {
-            self.start_finding(&groups(inventory), facts, &mut done);
+            self.start_finding(&self.arriving.groups(inventory), facts, &mut done);
         }
         done
     }
@@ -737,7 +783,8 @@ impl Held {
         }
         self.found_out = Some((group.hub.to_owned(), facts.now));
         let name = group.name(facts.computers).map(Called::into_label);
-        let by_itself = BY_ITSELF && !self.asked.contains(group.hub);
+        let paired_here = in_row(&group);
+        let by_itself = BY_ITSELF && paired_here && !self.asked.contains(group.hub);
         let next = self.start(group.hub.to_owned(), name, by_itself, None, facts.now);
         done.next.push(next);
         done.changed = true;

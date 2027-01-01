@@ -243,12 +243,32 @@ impl Card {
 }
 
 impl Held {
+    /// The named review the caller opened directly, including its ending
+    /// even when the ordinary Computers page has no inventory for it yet.
+    pub fn current_card(
+        &self,
+        hub: &str,
+        computers: &Computers,
+        pairing: &Pairing,
+    ) -> Option<Card> {
+        self.at(hub)?;
+        let group = Group {
+            hub,
+            name: None,
+            members: Vec::new(),
+        };
+        Some(self.card(&group, computers, pairing))
+    }
+
     /// The cards at the top of the place, one for each main computer that
     /// paired computers use in place of this computer's, in the order the
     /// reply names them, and the one a join is under way with when no
     /// computer names it any more.
     pub fn cards(&self, computers: &Computers, pairing: &Pairing) -> Vec<Card> {
-        let found = computers.inventory.as_ref().map_or_else(Vec::new, groups);
+        let found = computers
+            .inventory
+            .as_ref()
+            .map_or_else(Vec::new, |inventory| self.arriving.groups(inventory));
         let own = self
             .session
             .as_ref()

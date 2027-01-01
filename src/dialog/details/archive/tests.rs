@@ -527,6 +527,55 @@ fn details_archive_password_is_absent_from_drafts_views_logs_and_debug() {
 }
 
 #[test]
+fn archive_kept_chat_copy_remains_when_receipt_reopens() {
+    let done = starting_status(scenes::ROUNDTRIP, |stage| *stage == Stage::Done);
+    let (rt, id, calls) = details::window();
+    let rows = value(include_str!(
+        "../../../../fixtures/agent-archive-v1/kept-chat-copy.json"
+    ));
+    let mut reply = rows[1]["reply"].clone();
+    reply["result"]["cut_id"] = json!(done.cut_id);
+    reply["result"]["agent_id"] = json!(id);
+    let (mut rt, id, calls) = recorded(rt, id, calls, false, EMPTY_WORK, done, move |op, _| {
+        (op == Op::AgentArchiveStatus).then(|| reply.clone())
+    });
+    open_form(&mut rt, &id);
+    details::press(&mut rt, START);
+    let wait_for_line = |rt: &mut Runtime<App>| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        loop {
+            rt.frame(1. / 60.);
+            if rect_of(rt, "details-archive-kept-copy").is_some() {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "kept-copy line did not appear"
+            );
+        }
+    };
+    wait_for_line(&mut rt);
+    details::press(&mut rt, "details-archive-close");
+    rt.update(|s, _| {
+        let agent = s
+            .model
+            .agents
+            .iter_mut()
+            .find(|agent| agent.id == id)
+            .unwrap();
+        agent.place = Some(
+            serde_json::from_value(json!({
+                "agent_id": id, "status": "archived", "stale": false,
+            }))
+            .unwrap(),
+        );
+    });
+    details::show(&mut rt, &id);
+    wait_for_line(&mut rt);
+    assert_eq!(details::sent(&calls, Op::AgentArchive).len(), 1);
+}
+
+#[test]
 fn a_returned_fonso_opens_details_instead_of_the_previous_archive_receipt() {
     let done = starting_status(scenes::ROUNDTRIP, |stage| *stage == Stage::Done);
     let (mut rt, id, calls) = window(false, EMPTY_WORK, done, |_, _| None);

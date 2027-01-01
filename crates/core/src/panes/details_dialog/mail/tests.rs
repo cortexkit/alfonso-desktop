@@ -239,6 +239,74 @@ fn mail_sources_join_only_the_same_revision_and_keep_gaps_behind_other_problems(
 }
 
 #[test]
+fn a_list_shows_whether_a_change_was_made() {
+    let saved = assignment("a", Status::Ok);
+    let list = |rows: &[(&str, &str, bool)], limited: bool| Assignments {
+        rows: rows
+            .iter()
+            .map(|(id, revision, subject)| SavedAssignment {
+                key: Revision {
+                    assignment_id: (*id).into(),
+                    revision: (*revision).into(),
+                },
+                mailbox: saved.mailbox.clone(),
+                rule: Rule {
+                    subject: subject.then(|| "Invoice".into()),
+                    ..saved.rule.clone()
+                },
+                pending: false,
+            })
+            .collect(),
+        limit: Limit {
+            active: limited,
+            revision: "1".into(),
+            waiting: vec![],
+        },
+        limits: Limits::default(),
+    };
+    let made = |change: Change, current: &Assignments| {
+        Commit {
+            review: ReviewKey {
+                id: "review".into(),
+                digest: "digest".into(),
+            },
+            request_id: "press".into(),
+            change,
+        }
+        .stands_in(current)
+    };
+    let (none, old) = (list(&[], true), list(&[("a", "first", false)], true));
+    let unassign = Change::Unassign {
+        assignment: saved.key.clone(),
+    };
+    assert!(made(unassign.clone(), &none));
+    assert!(!made(unassign, &old));
+
+    let rule = Rule {
+        subject: Some("Invoice".into()),
+        ..saved.rule.clone()
+    };
+    let rules = Change::Rules {
+        assignment: saved.key.clone(),
+        rule: rule.clone(),
+    };
+    assert!(made(rules.clone(), &list(&[("a", "second", true)], true)));
+    // Somebody else's change isn't this one.
+    assert!(!made(rules.clone(), &list(&[("a", "second", false)], true)));
+    assert!(!made(rules, &old));
+
+    let assign = Change::Assign {
+        address: saved.mailbox.address.clone(),
+        rule,
+    };
+    assert!(made(assign.clone(), &list(&[("b", "first", true)], true)));
+    assert!(!made(assign, &none));
+
+    assert!(made(Change::LiftLimit, &list(&[], false)));
+    assert!(!made(Change::LiftLimit, &none));
+}
+
+#[test]
 fn mail_assignment_conflict_never_changes_typed_rules() {
     let saved = assignment("a", Status::Ok);
     let mut edit = Editing::new(Target::Existing(Box::new(saved.clone())));
@@ -288,7 +356,8 @@ fn mail_press_names_the_exact_prepared_review_and_current_facts() {
         exact,
         Commit {
             review: prepared.key,
-            request_id: "press".into()
+            request_id: "press".into(),
+            change: request.change.clone(),
         }
     );
     assert!(

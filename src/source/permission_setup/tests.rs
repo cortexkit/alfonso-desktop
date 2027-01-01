@@ -64,6 +64,7 @@ pub(crate) fn only(rt: &mut Runtime<App>) -> (Call, u64) {
         | Call::Check(serial)
         | Call::Resolve(serial, _)
         | Call::Request(serial, _)
+        | Call::Followup(serial, _)
         | Call::Reveal(serial, _)
         | Call::Watch(serial) => *serial,
     };
@@ -104,21 +105,21 @@ fn input_monitoring_is_not_a_step_until_it_is_explicitly_denied() {
         (
             "first",
             include_str!(
-                "../../../fixtures/permission-status-v1-pretag/desktop-computer-use-nothing-yet-response.json"
+                "../../../fixtures/permission-status-v1/desktop-computer-use-nothing-yet-response.json"
             ),
             false,
         ),
         (
             "denied",
             include_str!(
-                "../../../fixtures/permission-status-v1-pretag/desktop-input-monitoring-off-response.json"
+                "../../../fixtures/permission-status-v1/desktop-input-monitoring-off-response.json"
             ),
             true,
         ),
         (
             "restart",
             include_str!(
-                "../../../fixtures/permission-status-v1-pretag/desktop-input-monitoring-off-response.json"
+                "../../../fixtures/permission-status-v1/desktop-input-monitoring-off-response.json"
             ),
             true,
         ),

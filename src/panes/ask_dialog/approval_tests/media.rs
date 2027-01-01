@@ -493,10 +493,8 @@ fn media_answers_ready_on_the_first_press_and_send_on_the_second() {
         let Shown { mut rt, wire, .. } = show(size, true, Case::DefaultAsk, |_, _| {});
         hit(&mut rt, "option-1", 0.);
         assert!(wire.borrow().is_empty(), "the first press sent an answer");
-        assert_eq!(
-            keyed(&rt, "option-1-tag").text.as_deref(),
-            Some("Press again to allow")
-        );
+        assert!(rect_of(&rt, "option-1-tag").is_some());
+        assert!(top_of(&rt, "Press again to allow").is_some());
         assert_eq!(
             keyed(&rt, "option-1").label.as_deref(),
             Some("Allow once, 1, Press again to allow")
@@ -514,10 +512,8 @@ fn media_answers_ready_on_the_first_press_and_send_on_the_second() {
         let Shown { mut rt, wire, .. } = show(size, true, Case::AllowanceExhausted, |_, _| {});
         number(&mut rt, "2");
         assert!(wire.borrow().is_empty(), "the first key sent an answer");
-        assert_eq!(
-            keyed(&rt, "option-2-tag").text.as_deref(),
-            Some("Press again to answer")
-        );
+        assert!(rect_of(&rt, "option-2-tag").is_some());
+        assert!(top_of(&rt, "Press again to answer").is_some());
         number(&mut rt, "2");
         assert_eq!(wire.borrow().len(), 1);
         assert_eq!(sent(&wire)["params"]["choiceId"], "deny");

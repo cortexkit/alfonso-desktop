@@ -49,6 +49,8 @@ pub(super) fn poll(s: &mut App, tx: &mut Tx) -> bool {
             }
             true
         });
+        // The list can still show what the lost answer would have said.
+        data.overview(&agent);
         return true;
     }
     let just_shown = data.result_visits.get(&window) != Some(&id);

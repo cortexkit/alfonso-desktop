@@ -691,15 +691,28 @@ fn card(
     let corrupt = entry.state == SecretState::Corrupt;
     // A narrow row stacks its words, so none of them gives way in height.
     let narrow = super::fleet::narrow(s, pane);
-    let summary = who.as_deref().filter(|_| no_access.is_none()).map(|who| {
-        let summary = line(who, 12.5, REGULAR, if corrupt { p.danger } else { p.ink_3 }).min_w(0.);
-        let summary = if narrow { summary } else { summary.shrink() };
-        if corrupt {
-            summary.max_w(430.).wrap_anywhere()
-        } else {
-            summary.max_w(320.).truncate()
-        }
-    });
+    let quiet_summary = opened
+        && narrow
+        && no_access == Some(rules::NONE_LISTED_HERE)
+        && page
+            .book
+            .own_grants(entry)
+            .is_some_and(|grants| !grants.is_empty());
+    let summary = who
+        .as_deref()
+        .filter(|_| no_access.is_none() || quiet_summary)
+        .map(|who| {
+            let summary =
+                line(who, 12.5, REGULAR, if corrupt { p.danger } else { p.ink_3 }).min_w(0.);
+            let summary = if narrow { summary } else { summary.shrink() };
+            if quiet_summary {
+                summary.max_w(320.).truncate().opacity(0.).a11y_hidden()
+            } else if corrupt {
+                summary.max_w(430.).wrap_anywhere()
+            } else {
+                summary.max_w(320.).truncate()
+            }
+        });
     let state = state_line(s, entry);
     let mark = match entry.state {
         // Its row says in amber what to do.

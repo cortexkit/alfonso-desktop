@@ -50,6 +50,7 @@ def check_bundle(archive, app, version='', libraries=False):
     else:
         programs.extend(contents / member for member in (
             'Helpers/alfonso-desktop-pdf',
+            'Helpers/alfonso-desktop-drag',
             'PlugIns/AlfonsoDockTile.docktileplugin/Contents/MacOS/AlfonsoDockTile',
         ))
     # Check bundled libraries as well as the programs every Alfonso bundle

@@ -139,7 +139,12 @@ fn persona_config_mail_lost_answer_is_read_and_stale_review_opens_again() {
     crate::screen_tests::let_pass(&mut rt, 120.05);
     wait(&mut rt, |rt| text(rt, rules::RESULT_UNKNOWN));
     assert!(!text(&rt, rules::UNCERTAIN));
-    assert!(take(&mut rt).is_empty());
+    // The list may still show what the lost answer would have said.
+    let calls = take(&mut rt);
+    assert!(matches!(
+        calls.as_slice(),
+        [call] if matches!(call.request, Request::Overview { .. })
+    ));
     press(&mut rt, "mail-limit-check-result");
     let calls = take(&mut rt);
     let [result] = calls.as_slice() else {

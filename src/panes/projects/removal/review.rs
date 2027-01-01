@@ -59,7 +59,7 @@ const TITLE_WORDS: &str = "Remove project";
 const ALSO_DELETE: &str = "Also delete";
 const ONLY_CHECKED: &str = "Only what you check is deleted. You can’t undo it.";
 const WHAT_STAYS: &str = "What its chats cost, your answers to its Fonsos’ questions, and their boards. A chat that changes before it’s deleted stays, too.";
-const SENDING: &str = "Waiting for you to verify it\u{2019}s you…";
+const SENDING: &str = alfonso_core::panes::computer_check::WAITING;
 
 /// Where the review's requests go: the host's connection, or a test's
 /// recorder. Each is called once for each request, as the editor hands it

@@ -34,6 +34,7 @@ const CLOSE: &str = "update-close";
 const START: &str = "update-start";
 const STOP: &str = "update-stop";
 const BACKUP: &str = "update-backup";
+const OPEN_SETUP: &str = "update-open-setup";
 /// How far an arrow key moves the list of parts.
 const PARTS_STEP: f32 = 48.;
 
@@ -108,6 +109,12 @@ fn show(s: &mut App, which: WindowId) {
     show_over(s, which);
 }
 
+pub(crate) fn open_setup(s: &mut App, control: &str, tx: &mut Tx) {
+    // Setup can ask which parts the person wants, but has no entry for an
+    // arbitrary part. Open the same sheet as Settings' Run setup again.
+    super::setup::start(s, alfonso_core::setup::inputs::Entry::RunAgain, control, tx);
+}
+
 /// Opens the dialog over what is known now, reading nothing.
 fn show_over(s: &mut App, which: WindowId) {
     s.open_dialog(
@@ -129,6 +136,7 @@ fn key_of(act: &Act) -> &'static str {
         Act::Start { .. } => START,
         Act::Stop(_) | Act::Stopping => STOP,
         Act::ReadPlan | Act::LookAgain => "update-try-again",
+        Act::OpenSetup => OPEN_SETUP,
         Act::OpenLog => "update-details",
         Act::RestartAlfonso => "update-restart",
     }
@@ -150,6 +158,11 @@ fn act(s: &mut App, act: Act, tx: &mut Tx) {
     match act {
         Act::Close => super::close(s, tx),
         Act::Start { digest, backup } => start(s, &digest, backup, tx),
+        Act::OpenSetup => {
+            if offered(s, &Act::OpenSetup, tx) {
+                open_setup(s, OPEN_SETUP, tx);
+            }
+        }
         Act::Stop(id) => stop(s, &id, tx),
         Act::Stopping => {}
         Act::ReadPlan => {
@@ -184,6 +197,17 @@ fn act(s: &mut App, act: Act, tx: &mut Tx) {
         }
         Act::RestartAlfonso => super::restart::open(s, tx),
     }
+}
+
+fn offered(s: &App, act: &Act, tx: &Tx) -> bool {
+    let read = Shown::peek(&s.data.update);
+    rules::buttons(
+        &page(s),
+        read.run.as_ref(),
+        backup_ticked(s, tx.window_key()),
+    )
+    .iter()
+    .any(|button| button.act == *act)
 }
 
 /// Starts the update the press was drawn for: the plan `digest` names, with
@@ -262,10 +286,9 @@ pub(super) fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return false;
     }
     let ticked = backup_ticked(s, tx.window_key());
-    let main = match page(s) {
-        page @ (Page::Review { .. } | Page::CutOff(_)) => rules::buttons(&page, None, ticked).pop(),
-        _ => None,
-    };
+    let page = page(s);
+    let buttons = rules::buttons(&page, Shown::peek(&s.data.update).run.as_ref(), ticked);
+    let main = rules::return_button(&page, &buttons);
     if let Some(main) = main.filter(|_| !tx.key_repeat()) {
         act(s, main.act, tx);
     }

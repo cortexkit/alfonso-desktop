@@ -38,13 +38,13 @@ use super::fold::Now;
 use super::items::{Does, Entry, Item, Pinned};
 use super::levels::{Level, ResolvedDetail, View, Width};
 use super::ring::{Controls, Ring, Stops};
-use super::rows::{self, Held, List, Parts, Row, Steps, ViewChange, What};
+use super::rows::{self, Held, List, Memory, Parts, Row, Steps, ViewChange, What};
 use super::subject::Subject;
 use crate::icons;
 use crate::panes::newest;
 use crate::shown::Shown;
 use crate::state::{App, ChatLook, InWindow, Which, WindowId};
-use crate::ui::scale::{self, CONTROL_REGULAR, RADIUS_CARD, S2, S4, S6, S8, S10, S12};
+use crate::ui::scale::{self, CONTROL_REGULAR, RADIUS_CARD, S2, S4, S6, S8, S10, S12, S24};
 use crate::ui::{MEDIUM, icon};
 
 #[cfg(test)]
@@ -148,6 +148,10 @@ pub struct PaneChat {
     /// What the person did to each stretch, true for open, for a new view to
     /// begin with, where the one held belongs to other parts than the chat's.
     anew: Option<HashMap<Arc<str>, bool>>,
+    /// What the view knew of the Fonso's work when it was let go: which steps
+    /// stood folded, and whether the Fonso has worked since the pane first
+    /// showed this chat. The next view goes on from it.
+    memory: Option<Memory>,
     /// The choices the view has to forget the next time the rows are made.
     forgotten: Vec<Arc<str>>,
     /// The same rows as the list on screen has them.
@@ -533,6 +537,7 @@ impl PaneChat {
             any: false,
             taken: 0,
             anew: None,
+            memory: None,
             forgotten: Vec::new(),
             list: List::default(),
             standing: standing::Standing::default(),
@@ -1337,7 +1342,10 @@ pub(crate) fn marked_reader(
     // The chat's column: as wide as the pane up to the width picked, with
     // the same room at both sides.
     let column = pane_width.unwrap_or(f32::MAX).min(chat.width.points());
-    s.chat_files.pane_built(pane, subject.key(), &chat.list);
+    let fading = chat.listed().is_some_and(|listed| listed.fading);
+    if !fading {
+        s.chat_files.pane_built(pane, subject.key(), &chat.list);
+    }
     let author = subject.alfonso(s);
     let approval = author.and_then(|agent| super::approval::header(s, pane, &agent.id));
     let viewport = if subject.read_only() {
@@ -1373,7 +1381,7 @@ pub(crate) fn marked_reader(
     } else {
         let scope = subject.viewport(pane);
         let end = s.window().chat_ring_positions.at_end(&scope);
-        let newest = (end.offered() || chat.goes_on_below()).then(|| {
+        let newest = (!fading && (end.offered() || chat.goes_on_below())).then(|| {
             let subject = subject.key().to_owned();
             newest::draw(
                 &s.palette,
@@ -1514,7 +1522,9 @@ fn reader_viewport(
     let Some(chat) = s.chat_of(s.id(), pane, subject) else {
         return el();
     };
-    if !subject.read_only() {
+    let listed = chat.listed();
+    let fading = listed.is_some_and(|listed| listed.fading);
+    if !subject.read_only() && !fading {
         chat.ring.remember_viewport(
             &s.windows.get(window).chat_ring_positions,
             &subject.viewport(pane),
@@ -1528,7 +1538,23 @@ fn reader_viewport(
     let up_of = subject.clone();
     // The names of the rows are read again only when they or their order
     // changed: a change inside a row is none of that.
-    let version = (chat.born, chat.list.order(), marked.clone());
+    let scope = subject.viewport(pane);
+    let padded = listed.is_some_and(|listed| listed.bottom);
+    let room = listed.and_then(|_| rune::memo::layout_size(&scope));
+    let laid = listed.and_then(|_| rune::memo::layout_size(&rows_key(pane)));
+    let spare = room.zip(laid).map(|([_, room], [_, laid])| room - laid);
+    if let Some(listed) = listed.filter(|_| !fading) {
+        let short = spare.is_some_and(|spare| spare >= S24);
+        if listed.room_above.replace(short) != short && listed.earlier {
+            s.wake_for_poll();
+        }
+        let full = !listed.earlier && listed.known && !chat.goes_on_below()
+            || spare.is_some_and(|spare| spare <= 0.);
+        if listed.opening.saw(chat.has_rows(), full) {
+            s.wake_for_poll();
+        }
+    }
+    let version = (chat.born, chat.list.order(), marked.clone(), fading);
     let list = col()
         .key(rows_key(pane))
         .w_full()
@@ -1583,7 +1609,7 @@ fn reader_viewport(
                         narrow,
                         column.to_bits(),
                         (chat.look, one.revision),
-                        (&line, room.to_bits()),
+                        (&line, room.to_bits(), fading),
                     ),
                     || {
                         // Rune must not record this read: every change of the
@@ -1617,9 +1643,11 @@ fn reader_viewport(
                             agent.map(|agent| agent.id.as_str()),
                             &one.row,
                         );
-                        if s.chat_files
-                            .row_built(pane, row_of.key(), &one.row.key, pictures)
-                            | s.chat_files.say_row_built(pane, row_of.key(), &one.row)
+                        if !fading
+                            && (s
+                                .chat_files
+                                .row_built(pane, row_of.key(), &one.row.key, pictures)
+                                | s.chat_files.say_row_built(pane, row_of.key(), &one.row))
                         {
                             s.wake_for_poll();
                         }
@@ -1641,7 +1669,7 @@ fn reader_viewport(
                             said_toggles: &chat.said_toggles,
                             titles: &chat.titles,
                             standing: (&chat.standing, room),
-                            ring: (!row_of.read_only()).then(|| {
+                            ring: (!row_of.read_only() && !fading).then(|| {
                                 chat.ring
                                     .row(&one.row, row_of.viewport(pane))
                                     .in_pane(s, pane)
@@ -1703,6 +1731,9 @@ fn reader_viewport(
         // Nothing the view draws depends on which rows are in sight, so
         // this asks for no second run of the view.
         .on_visible_rows(move |s: &mut App, visible| {
+            if fading {
+                return false;
+            }
             s.chat_files.saw(pane, seen_of.key(), visible.clone());
             if s.windows.has(window) {
                 s.chat_saw(window, pane, &seen_of, visible);
@@ -1711,6 +1742,34 @@ fn reader_viewport(
         });
     // Chat navigation measures individual stops against the viewport, even
     // when it first has to bring an unmounted row into view.
+    // Keep the virtual growth stack a direct child of the scroller so Rune
+    // can still follow the last row as it grows. The spacer takes only the
+    // room the rows don't fill, and the scroller remains pinned as it shrinks.
+    let spacer = spare.filter(|spare| padded && *spare > 0.).map(|spare| {
+        el().key(format!("chat-empty-space-{pane}"))
+            .h(spare)
+            .w_full()
+            .a11y_hidden()
+    });
+    let earlier_line = (!fading
+        && listed.is_some_and(|listed| listed.earlier_line)
+        && spare.is_some_and(|spare| spare >= S24))
+    .then(|| {
+        row()
+            .key(format!("chat-reading-earlier-{pane}"))
+            .w_full()
+            .justify_center()
+            .absolute(0., 0.)
+            .child(
+                row().w_full().max_w(column).px(side).pt(S6).child(
+                    text("Reading earlier messages…")
+                        .font(scale::HISTORY_NOTE)
+                        .color(s.palette.ink_2)
+                        .live_region(rune::LiveRegion::Polite),
+                ),
+            )
+    });
+    let scroll_of = subject.clone();
     let viewport = crate::ui::scroll_fade_only(
         col()
             .key(subject.viewport(pane))
@@ -1740,9 +1799,11 @@ fn reader_viewport(
         let by_hand = ev.dy != 0. && !ev.momentum && !up_of.read_only();
         if by_hand && s.windows.has(tx.window_key()) {
             super::going::scrolled(s, tx.window_key(), pane);
+            return s.release_chat_bottom(tx.window_key(), pane, scroll_of.key());
         }
         false
     })
+    .children(spacer)
     .child(list);
     // The window's root lands every change at once (`root` in `lib.rs`),
     // which would also stop the glide the poll asked for.
@@ -1752,19 +1813,20 @@ fn reader_viewport(
     } else {
         viewport
     };
-    let scope = subject.viewport(pane);
     let at_end = (!subject.read_only()).then(|| s.window().chat_ring_positions.at_end(&scope));
-    let viewport = if subject.read_only() {
+    let viewport = if subject.read_only() || fading {
         viewport
     } else {
         super::shortcuts::watch_selection(chat.ring.watch(viewport, &scope), pane)
     };
     let viewport = viewport
         .on_at_bottom_if(move |_: &mut App, at| {
-            at_end.as_ref().is_some_and(|at_end| at_end.note(at))
+            !fading && at_end.as_ref().is_some_and(|at_end| at_end.note(at))
         })
         .scroll_bar(&s.kit);
-    if subject.read_only() {
+    let viewport = if fading {
+        viewport.opacity(0.55).inert().a11y_hidden()
+    } else if subject.read_only() {
         viewport
     } else {
         // Moving the scrollbar starts with a press on a sibling of the list.
@@ -1774,7 +1836,14 @@ fn reader_viewport(
                 super::going::scrolled(s, tx.window_key(), pane);
             }
         })
-    }
+    };
+    col()
+        .w_full()
+        .grow(1.)
+        .shrink()
+        .min_h(0.)
+        .child(viewport)
+        .children(earlier_line)
 }
 
 /// Moves through the read-only chat. At Everything there are no folds to
@@ -1783,7 +1852,9 @@ pub fn read_key(s: &mut App, pane: u64, subject: &Subject, ev: &KeyEvent, tx: &m
     if ev.mods != Mods::default() {
         return false;
     }
-    if s.chat_of(tx.window_key(), pane, subject).is_none() {
+    if s.chat_of(tx.window_key(), pane, subject)
+        .is_none_or(|chat| chat.listed().is_some_and(|listed| listed.fading))
+    {
         return false;
     }
     let key = subject.viewport(pane);
@@ -1804,6 +1875,7 @@ pub fn read_key(s: &mut App, pane: u64, subject: &Subject, ev: &KeyEvent, tx: &m
     if !subject.read_only() {
         super::going::scrolled(s, tx.window_key(), pane);
     }
+    s.release_chat_bottom(tx.window_key(), pane, subject.key());
     true
 }
 
@@ -2016,6 +2088,13 @@ pub(super) fn press(
     // Alfonso's id, or a quick session's own.
     let kept = subject.key();
     let chat = s.chat_of(tx.window_key(), pane, &subject);
+    let fading = chat
+        .and_then(PaneChat::listed)
+        .is_some_and(|listed| listed.fading);
+    if fading && matches!(key, R::Quote | R::SendNow | R::Copy { .. }) {
+        return false;
+    }
+    let chat = chat.filter(|_| !fading);
     let old = chat.and_then(PaneChat::ringed);
     if key == R::Escape && old.is_none() {
         return false;
@@ -3032,7 +3111,7 @@ fn model(
     if compact {
         return Some(compact_model_label(pane, agent, named, opens, c));
     }
-    let line = model_label(named, c)
+    let line = model_label(named, super::fallback::room(pane), c)
         .help(import.map_or_else(|| rules::chat_hint(hosted), |(_, label)| label));
     // The model of an Alfonso read from another computer is chosen there.
     Some(if opens {
@@ -3203,9 +3282,34 @@ pub(crate) fn quick_model_picker(s: &App, which: impl crate::state::Which) -> bo
     super::quick::changes_model(s, which)
 }
 
+/// Whether the provider's name has a place beside the model `named` in a line
+/// with this much room: it stays whole, and a long model name is cut before
+/// it. Where not even the model's first letters would fit after it, it goes,
+/// as it would otherwise run under the microphone. Its mark still says who it
+/// is. Before the first layout nobody knows the room, and most have enough.
+fn names_provider(named: &alfonso_core::panes::model_dialog::ChatModel, room: Option<f32>) -> bool {
+    let (Some(provider), Some(room)) = (&named.provider, room) else {
+        return true;
+    };
+    const GLYPH: f32 = 12.;
+    let wide = |words: &str, style| rune::text::measure(words, &[], style, None).0;
+    let first: String = named.words.chars().take(6).chain(['…']).collect();
+    let model = wide(&first, MODEL_WORDS).min(wide(&named.words, MODEL_WORDS));
+    let mark = if named.mark.is_some() { GLYPH + S6 } else { 0. };
+    2. * S8 + mark + wide(provider, scale::TEXT) + S6 + model + S6 + GLYPH <= room
+}
+
+const MODEL_WORDS: TextStyle = TextStyle::new(12., 500.).lh(16.);
+
 /// The model `named` in the message box's bottom row: its provider's mark
-/// and name, quieter, then the model with its reasoning effort.
-pub(super) fn model_label(named: alfonso_core::panes::model_dialog::ChatModel, c: &Tones) -> El {
+/// and name, quieter, then the model with its reasoning effort. `room` is how
+/// wide the line can be ([`super::fallback::room`]).
+pub(super) fn model_label(
+    named: alfonso_core::panes::model_dialog::ChatModel,
+    room: Option<f32>,
+    c: &Tones,
+) -> El {
+    let provider = names_provider(&named, room);
     row()
         .key("model")
         .h(28.)
@@ -3216,7 +3320,7 @@ pub(super) fn model_label(named: alfonso_core::panes::model_dialog::ChatModel, c
         .radius(RADIUS_CARD)
         .px(S8)
         .children(named.mark.map(|mark| model_mark(mark, c.ink_3)))
-        .children(named.provider.map(|provider| {
+        .children(named.provider.filter(|_| provider).map(|provider| {
             text(provider)
                 .key("model-provider")
                 .font(scale::TEXT)
@@ -3226,7 +3330,7 @@ pub(super) fn model_label(named: alfonso_core::panes::model_dialog::ChatModel, c
         .child(
             text(named.words)
                 .key("model-words")
-                .font(TextStyle::new(12., 500.).lh(16.))
+                .font(MODEL_WORDS)
                 .color(c.ink_2)
                 .truncate()
                 .min_w(0.)
@@ -3310,16 +3414,20 @@ pub(super) fn named_model(
     agent: &Agent,
 ) -> Option<(alfonso_core::panes::model_dialog::ChatModel, bool)> {
     use alfonso_core::panes::model_dialog as rules;
+    if s.data.model_waiting_after_move(&agent.id) {
+        return None;
+    }
     let (hosted, reader) = s.data.chat_model_inputs(&agent.id);
-    let running = s
-        .data
-        .chat_of(&agent.id)
-        .as_ref()
-        .and_then(|chat| crate::dialog::model_moment::running_model(s, chat));
+    let running = crate::dialog::model_moment::fonso_running_model(s, &agent.id);
+    let reported = if s.data.model_moved(&agent.id) {
+        ""
+    } else {
+        &agent.model
+    };
     let named = rules::chat_model(
         running.as_ref().or(hosted),
         reader.as_ref(),
-        &agent.model,
+        reported,
         &s.data.model_names,
     )?;
     Some((named, hosted.is_some()))

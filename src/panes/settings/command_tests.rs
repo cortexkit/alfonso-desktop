@@ -268,6 +268,39 @@ fn settings_commands_show_hover_and_press_and_a_click_moves_the_keyboard_onto_th
 }
 
 #[test]
+fn setup_unfinished_only_offers_continue_for_the_approved_addition() {
+    use alfonso_core::stack::Unfinished;
+
+    let subject = |component: &str| Unfinished {
+        component: component.into(),
+        name: component.into(),
+        text: format!("Unfinished sentence for {component}"),
+        in_setup: component == "computer_added",
+    };
+    let mut rt = scene("settings-setup", SIZE);
+    rt.update(|s, _| *s.data.unfinished = vec![subject("another_step"), subject("computer_added")]);
+    settle(&mut rt, 3);
+    let elements = rt.elements();
+    assert!(
+        elements.iter().any(
+            |e| !e.exiting && e.text.as_deref() == Some("Unfinished sentence for another_step")
+        )
+    );
+    let labels: Vec<_> = elements
+        .iter()
+        .filter(|e| !e.exiting)
+        .filter_map(|e| e.key.as_deref())
+        .filter(|key| key.starts_with(setup_page::CONTINUE_ADDED))
+        .collect();
+    assert_eq!(labels, ["settings-setup-continue-added-1"]);
+    assert!(
+        !elements
+            .iter()
+            .any(|e| !e.exiting && e.key.as_deref() == Some(setup_page::FINISH))
+    );
+}
+
+#[test]
 fn setup_commands_start_from_return_and_space() {
     for (entry, key) in [
         (Entry::RunAgain, Key::Enter),

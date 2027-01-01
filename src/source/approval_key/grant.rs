@@ -112,8 +112,8 @@ impl Status {
         match self {
             Self::Proving => CHECKING,
             Self::DeclineOnly => "Approval isn’t available.",
-            Self::Waiting => "Waiting for you to verify it\u{2019}s you…",
-            Self::Verifying => VERIFYING,
+            Self::Waiting => alfonso_core::panes::computer_check::WAITING,
+            Self::Verifying => alfonso_core::panes::computer_check::waiting_with(VERIFYING),
             Self::NeedsUpdate => NEEDS_UPDATE,
             Self::Sending => "Sending the answer…",
             Self::NotSent => "The answer wasn’t sent.",

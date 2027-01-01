@@ -238,6 +238,38 @@ fn only_the_holders_new_head_retires_a_paired_chat_model() {
 }
 
 #[test]
+fn moved_model_paired_head_ends_a_read_from_the_gap() {
+    let mut data = two();
+    let workshop = Recorder::new();
+    data.links.stand_in(
+        &[(WORKSHOP, WORKSHOP_BOX)],
+        [(WORKSHOP.into(), Some(workshop.link()))],
+    );
+    data.places.by_agent.insert(
+        "planner".into(),
+        elsewhere("planner", WORKSHOP_BOX, "Workshop"),
+    );
+    data.rebind();
+    let agent = "planner";
+    assert_eq!(data.away(agent), Some(Away::Paired));
+    data.scene_head(agent, &key(agent));
+    data.apply_context_sessions(
+        agent,
+        alfonso_core::wire::SnapshotEvent::Notice(
+            alfonso_core::wire::sessions::Notice::Resync {
+                sessions: Some(Vec::new()),
+            },
+            Vec::new(),
+        ),
+    );
+    assert!(data.chat_of(agent).is_none());
+    let (between, _) = data.details.ask(agent, 17).unwrap();
+    data.scene_head(agent, &("broca".into(), "new-head".into()));
+    assert!(!data.details.current_read(agent, between));
+    assert!(data.details.wants(agent, 17));
+}
+
+#[test]
 fn an_answer_asked_on_a_replaced_binding_is_no_longer_current() {
     let mut data = two();
     let workshop = Recorder::new();

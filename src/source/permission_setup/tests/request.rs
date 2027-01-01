@@ -83,44 +83,82 @@ fn permission_request_sends_one_exact_pair_per_gated_press() {
 }
 
 #[test]
-fn permission_request_on_focus_consumes_only_the_press_and_keeps_the_answer() {
-    let mut rt = modern();
-    back_from_settings(&mut rt);
-    let (call, serial) = only(&mut rt);
-    assert_eq!(call, Call::Check(serial), "focus alone cannot ask macOS");
-    answer(&mut rt, Answer::Read(serial, Ok(checked())));
+fn permission_request_followup_reads_the_third_answer_with_or_without_a_focus_return() {
+    for returns in [true, false] {
+        let mut rt = modern();
+        let row = pressed_row(&rt, Feature::Contacts, 0);
+        let serial = request(&mut rt, &row);
+        said(&mut rt, serial, &row, Said::NotRequested, false);
+        assert!(calls(&mut rt).is_empty());
 
-    let row = pressed_row(&rt, Feature::Calendar, 0);
+        for reply in [Said::NotRequested, Said::NotRequested, Said::Granted] {
+            let sent = if returns && reply == Said::NotRequested {
+                back_from_settings(&mut rt);
+                let all = calls(&mut rt);
+                let [Call::Check(read), follow] = all.as_slice() else {
+                    panic!("{all:?}");
+                };
+                answer(&mut rt, Answer::Read(*read, Ok(checked())));
+                follow.clone()
+            } else {
+                pass(&mut rt, 3.);
+                assert!(calls(&mut rt).is_empty(), "the cadence isn't due yet");
+                pass(&mut rt, 1.);
+                only(&mut rt).0
+            };
+            let Call::Followup(serial, exact) = sent else {
+                panic!("{sent:?}");
+            };
+            assert_eq!(exact, row);
+            said(&mut rt, serial, &row, reply, false);
+            assert!(
+                calls(&mut rt).is_empty(),
+                "a reply cannot fire another call"
+            );
+        }
+        assert_eq!(state(&rt, Feature::Contacts, 0), State::Allowed);
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| { !e.exiting && e.label.as_deref() == Some("Contacts, Allowed") })
+        );
+        pass(&mut rt, 8.);
+        assert!(calls(&mut rt).is_empty(), "a grant ends the follow-up");
+        assert!(crate::gate::take_authorized().is_empty(), "no new press");
+        assert!(take_opened().is_empty());
+    }
+}
+
+fn pass(rt: &mut Runtime<App>, seconds: f64) {
+    rt.frame(seconds);
+    settle(rt, 3);
+}
+
+#[test]
+fn permission_request_check_again_reads_the_pending_answer_and_keeps_it_over_unknown() {
+    let mut rt = modern();
+    let row = pressed_row(&rt, Feature::Contacts, 0);
     let serial = request(&mut rt, &row);
     said(&mut rt, serial, &row, Said::NotRequested, false);
-    assert!(
-        calls(&mut rt).is_empty(),
-        "no follow-up from a reply or redraw"
-    );
-    back_from_settings(&mut rt);
+    rt.update(check_again);
     let sent = calls(&mut rt);
-    let [Call::Check(read), Call::Request(next, exact)] = sent.as_slice() else {
+    let [Call::Check(read), Call::Followup(next, exact)] = sent.as_slice() else {
         panic!("{sent:?}")
     };
     assert_eq!(exact, &row);
     said(&mut rt, *next, &row, Said::Granted, false);
     answer(&mut rt, Answer::Read(*read, Ok(checked())));
-    assert_eq!(state(&rt, Feature::Calendar, 0), State::Allowed);
+    assert_eq!(state(&rt, Feature::Contacts, 0), State::Allowed);
 
     back_from_settings(&mut rt);
     let (call, serial) = only(&mut rt);
     assert_eq!(call, Call::Check(serial));
     answer(&mut rt, Answer::Read(serial, Ok(checked())));
     assert_eq!(
-        state(&rt, Feature::Calendar, 0),
+        state(&rt, Feature::Contacts, 0),
         State::Allowed,
         "a newer unknown is not a new state"
     );
-    let words = rt
-        .elements()
-        .into_iter()
-        .any(|el| el.label.as_deref() == Some("Calendar, Allowed"));
-    assert!(words, "the rebuilt row speaks the grant");
     assert!(take_opened().is_empty());
 }
 
@@ -174,19 +212,64 @@ fn permission_request_gate_refuses_a_stale_or_nonhuman_press() {
 }
 
 #[test]
-fn permission_request_never_rearms_from_the_focus_reply() {
+fn permission_request_followup_stops_at_the_limit_and_lets_the_person_ask_again() {
     let mut rt = modern();
     let row = pressed_row(&rt, Feature::Contacts, 0);
     let serial = request(&mut rt, &row);
     said(&mut rt, serial, &row, Said::NotRequested, false);
-    back_from_settings(&mut rt);
-    let sent = calls(&mut rt);
-    let [Call::Check(read), Call::Request(next, _)] = sent.as_slice() else {
-        panic!("{sent:?}")
-    };
-    said(&mut rt, *next, &row, Said::NotRequested, false);
-    answer(&mut rt, Answer::Read(*read, Ok(checked())));
+    pass(&mut rt, 109.);
+    let (call, next) = only(&mut rt);
+    assert_eq!(call, Call::Followup(next, row.clone()));
+    said(&mut rt, next, &row, Said::NotRequested, false);
+    pass(&mut rt, 1.);
+    assert_eq!(state(&rt, Feature::Contacts, 0), State::CheckedWhenUsed);
+    assert!(calls(&mut rt).is_empty());
     back_from_settings(&mut rt);
     let (call, serial) = only(&mut rt);
     assert_eq!(call, Call::Check(serial));
+    answer(&mut rt, Answer::Read(serial, Ok(checked())));
+    rt.update(check_again);
+    let (call, serial) = only(&mut rt);
+    assert_eq!(call, Call::Check(serial));
+    assert_eq!(pressed_row(&rt, Feature::Contacts, 0), row);
+}
+
+#[test]
+fn permission_request_followup_does_not_reach_a_restarted_process() {
+    let mut rt = modern();
+    let row = pressed_row(&rt, Feature::Contacts, 0);
+    let serial = request(&mut rt, &row);
+    back_from_settings(&mut rt);
+    let (call, read) = only(&mut rt);
+    assert_eq!(call, Call::Check(read));
+    said(&mut rt, serial, &row, Said::NotRequested, false);
+    let inventory = serde_json::from_value(serde_json::json!({
+        "op": "permission.setup_inventory",
+        "modules": [{"module_id": "cerebellum", "target": {"incarnation": "sample", "spawn": 2},
+            "rows": [{"feature": row.feature, "permission": row.permission,
+                "program": row.program, "install_id": row.program.as_str()}]}],
+    }))
+    .unwrap();
+    answer(&mut rt, Answer::Read(read, Ok(Reading::listed(inventory))));
+    pass(&mut rt, 5.);
+    assert!(calls(&mut rt).is_empty());
+    assert!(!held(&rt).contains(&row));
+}
+
+#[test]
+fn permission_request_screen_recording_follows_up_with_status_only() {
+    let mut rt = modern();
+    let row = pressed_row(&rt, Feature::ComputerUse, 1);
+    let serial = request(&mut rt, &row);
+    said(&mut rt, serial, &row, Said::NotRequested, false);
+    assert_eq!(only(&mut rt).0, Call::Resolve(serial, row));
+    answer(&mut rt, Answer::File(serial, Err(NoFile::Failed)));
+    pass(&mut rt, 4.);
+    let (call, serial) = only(&mut rt);
+    assert_eq!(call, Call::Check(serial));
+    let granted = scenes::reading(&scenes::usual("granted"));
+    answer(&mut rt, Answer::Read(serial, Ok(granted)));
+    assert_eq!(state(&rt, Feature::ComputerUse, 1), State::Allowed);
+    pass(&mut rt, 8.);
+    assert!(calls(&mut rt).is_empty());
 }

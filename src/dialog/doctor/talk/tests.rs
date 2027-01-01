@@ -129,7 +129,9 @@ fn doctor_talk_scenes_show_the_recorded_words_at_both_widths() {
         "The talk didn’t start. Nothing was sent.",
         "What is wrong with this computer?",
         "Running…",
-        "Waiting for you to verify it\u{2019}s you",
+        alfonso_core::panes::computer_check::waiting_with(
+            "Waiting for you to verify it\u{2019}s you",
+        ),
         "Done",
         "A final note after stop.",
         "The provider could not answer this question.",
@@ -532,13 +534,17 @@ fn doctor_talk_command_names_confirmation_until_the_computer_answers() {
             .find(|label| label.starts_with("ck doctor --fix --json"))
             .unwrap()
     };
-    assert!(words(&rt, "Waiting for you to verify it\u{2019}s you"));
-    assert!(command_label(&rt).ends_with(
-        ": Waiting for you to verify it\u{2019}s you. If you don’t see the prompt, look for it behind this window."
-    ));
+    let waiting = alfonso_core::panes::computer_check::waiting_with(
+        "Waiting for you to verify it\u{2019}s you",
+    );
+    assert!(words(&rt, waiting));
+    let spoken = alfonso_core::panes::computer_check::waiting_with(
+        "Waiting for you to verify it\u{2019}s you. If you don’t see the prompt, look for it behind this window.",
+    );
+    assert!(command_label(&rt).ends_with(&format!(": {spoken}")));
     let lines: Vec<_> = scenes::QUESTION.lines().collect();
     output(&mut rt, lines[10]);
-    assert!(!words(&rt, "Waiting for you to verify it\u{2019}s you"));
+    assert!(!words(&rt, waiting));
     assert!(command_label(&rt).ends_with(": Running…"));
     for line in &lines[11..] {
         output(&mut rt, line);

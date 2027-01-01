@@ -37,12 +37,14 @@ fn the_job_line_and_the_recovery_card_use_compact_commands() {
     // shows it whole.
     let mut rt = scene("backup-recovery-ready", (1280., 1100.));
     assert_flat(&mut rt, "button:recovery-move", Weight::Primary, COMPACT);
-    // While the move is being sent, the command waits, dimmed, and takes no
-    // focus.
+    let before = command(&mut rt, "button:recovery-move");
+    // The same compact command stays in the focus order while it cannot act.
     let mut rt = scene("backup-recovery-moving", (1280., 1100.));
-    assert_flat(&mut rt, "button:recovery-move", Weight::Preparing, COMPACT);
+    assert_flat(&mut rt, "button:recovery-move", Weight::Primary, COMPACT);
     let moving = command(&mut rt, "button:recovery-move");
-    assert!(moving.disabled && !moving.focusable);
+    assert_eq!(moving.rect, before.rect);
+    assert_eq!(moving.opacity, 0.55);
+    assert!(moving.disabled && moving.focusable);
 }
 
 #[test]

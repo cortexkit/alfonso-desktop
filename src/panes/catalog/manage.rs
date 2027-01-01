@@ -510,6 +510,17 @@ pub(super) fn remove_box(s: &InWindow, pane: u64, package: &Package) -> El {
     let digest = removing.plan().map(|plan| plan.digest.clone());
     let name = package.name.clone();
     let action = shown.button.as_ref().map(|(words_, enabled)| {
+        if matches!(
+            removing.write.as_ref().map(|write| &write.stage),
+            Some(removal::Stage::Removing)
+        ) {
+            return crate::ui::action::dim_waiting(danger(
+                s,
+                confirm_key(pane),
+                words_.clone(),
+                true,
+            ));
+        }
         let name = name.clone();
         let digest = digest.clone();
         danger(s, confirm_key(pane), words_.clone(), *enabled).on_press(

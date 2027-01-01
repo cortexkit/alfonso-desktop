@@ -130,6 +130,17 @@ pub struct Views {
     /// list's key, with what the list held as its pick then. The next poll
     /// picks it ([`keep_shown`]).
     unpicked: RefCell<HashMap<String, (Option<String>, String)>>,
+    /// The last answered stored file in each pane, for drawing while a new
+    /// selection reads. Read requests and presses still use the real pick.
+    stored_frames: RefCell<HashMap<u64, StoredFrame>>,
+}
+
+#[derive(Clone)]
+struct StoredFrame {
+    list: String,
+    row: Arc<Row>,
+    mime: String,
+    bytes: Arc<Vec<u8>>,
 }
 
 #[derive(Default)]
@@ -161,6 +172,9 @@ impl Views {
 
     /// Adds to `all` what the reader panes among `shown` need read.
     pub(crate) fn add_wanted(&self, shown: &[u64], all: &mut Wants) {
+        self.stored_frames
+            .borrow_mut()
+            .retain(|pane, _| shown.contains(pane));
         let held = self.wants.borrow();
         for wants in shown
             .iter()
@@ -706,6 +720,7 @@ pub fn pane(s: &InWindow, pane: u64, agent: Option<&str>) -> Option<Drawn> {
         }
     }
     let Some(picked) = shown else {
+        own.stored_frames.borrow_mut().remove(&pane);
         page::keep_none(s, s.id(), pane);
         own.pdfs.end(pane);
         own.want(pane, Wants::default());
@@ -727,6 +742,7 @@ pub fn pane(s: &InWindow, pane: u64, agent: Option<&str>) -> Option<Drawn> {
         }
     }
     if let Some(artifact) = rules::page_artifact(&picked) {
+        own.stored_frames.borrow_mut().remove(&pane);
         own.pdfs.end(pane);
         return Some(page::pane(s, pane, &picked, artifact));
     }
@@ -739,6 +755,7 @@ pub fn pane(s: &InWindow, pane: u64, agent: Option<&str>) -> Option<Drawn> {
     let p = &s.palette;
     let mut wants = Wants::default();
     let mut shown = None;
+    let previous = waiting_file(s, pane, agent, &picked);
     let body = match rules::body(&picked) {
         Body::Review(review) => {
             wants.add_review(&review.id);
@@ -755,21 +772,54 @@ pub fn pane(s: &InWindow, pane: u64, agent: Option<&str>) -> Option<Drawn> {
         } => stored(s, pane, artifact, kind, title, false, &mut wants),
         Body::Say(words) => say(words, p),
     };
+    let body = if let Some(old) = &previous {
+        let Body::Stored {
+            artifact,
+            kind,
+            title,
+        } = rules::body(&old.row)
+        else {
+            unreachable!("only stored files leave a frame")
+        };
+        stored_body(
+            s,
+            pane,
+            StoredBody {
+                artifact,
+                kind,
+                title,
+                mime: &old.mime,
+                bytes: &old.bytes,
+                pdf_bytes: Some(&old.bytes),
+            },
+            false,
+            None,
+        )
+    } else {
+        body
+    };
     let shows_pdf = own.pdfs.end(pane);
     let reads = reads_mark(s.id(), pane, &wants, &ahead(s));
     own.want(pane, wants);
     let review = shown.is_some();
     let (meta, bar) = shown.unwrap_or_default();
+    let picked = previous.as_ref().map_or(&picked, |old| &old.row);
     // A PDF standing alone fills the pane, with no scroller around it.
     let fills = !review && shows_pdf.is_some();
     let head = head(
         s,
-        &picked,
+        picked,
         shows_pdf.map(|shows| pdf::open_button(s, pane, agent, shows)),
         meta,
     );
     if fills {
-        return Some(drawn(pdf::fill(head, body, reads)));
+        let face = pdf::fill(head, body, reads);
+        let face = if previous.is_some() {
+            face.opacity(0.55).inert()
+        } else {
+            face
+        };
+        return Some(drawn(face));
     }
     // One point more than other panes' gutter: with the pane's border, the
     // reader's text starts 16 points in, as the review screens were drawn.
@@ -780,8 +830,13 @@ pub fn pane(s: &InWindow, pane: u64, agent: Option<&str>) -> Option<Drawn> {
         .pb(END)
         .gap(S10)
         .child(head)
-        .child(body)
-        .children(reads);
+        .child(body);
+    let column = if previous.is_some() {
+        column.opacity(0.55).inert()
+    } else {
+        column
+    };
+    let column = column.children(reads);
     let scrolled = scrolling(s, pane, &picked.id, column);
     Some(drawn(match bar {
         // The bar stays at the foot while the review scrolls above it.
@@ -794,6 +849,51 @@ pub fn pane(s: &InWindow, pane: u64, agent: Option<&str>) -> Option<Drawn> {
             .child(bar),
         None => scrolled,
     }))
+}
+
+fn waiting_file(
+    s: &InWindow,
+    pane: u64,
+    agent: Option<&str>,
+    row: &Arc<Row>,
+) -> Option<StoredFrame> {
+    let mut frames = s.window().panes.reader.stored_frames.borrow_mut();
+    let Body::Stored { artifact, .. } = rules::body(row) else {
+        frames.remove(&pane);
+        return None;
+    };
+    let list = artifacts::list_key(s, s.id(), agent);
+    match s.data.artifacts.shown_content(artifact) {
+        Some(Content::Bytes { mime, bytes, .. }) => {
+            if frames.get(&pane).is_none_or(|old| {
+                old.list != list || !Arc::ptr_eq(&old.row, row) || !Arc::ptr_eq(&old.bytes, bytes)
+            }) {
+                frames.insert(
+                    pane,
+                    StoredFrame {
+                        list,
+                        row: row.clone(),
+                        mime: mime.clone(),
+                        bytes: bytes.clone(),
+                    },
+                );
+            }
+            None
+        }
+        Some(Content::Reading) | None => {
+            if frames.get(&pane).is_some_and(|old| old.list != list) {
+                frames.remove(&pane);
+            }
+            frames
+                .get(&pane)
+                .filter(|old| old.row.id != row.id)
+                .cloned()
+        }
+        Some(Content::TooLarge { .. } | Content::Failed { .. }) => {
+            frames.remove(&pane);
+            None
+        }
+    }
 }
 
 /// A reader pane's body as [`Drawn`]: on the ordinary sheet, as the list
@@ -1008,11 +1108,56 @@ fn stored(
             reader.frame.set(frame);
         }
     }
-    let (mime, bytes) = match rules::stored(s.data.artifacts.shown_content(artifact)) {
+    let content = s.data.artifacts.shown_content(artifact);
+    let (mime, bytes) = match rules::stored(content) {
         Ok(data) => data,
         Err(words) => return say(words, p),
     };
     file.read = s.data.artifacts.visible_read(artifact);
+    let pdf_bytes = match content {
+        Some(Content::Bytes { bytes, .. }) => Some(bytes),
+        _ => None,
+    };
+    stored_body(
+        s,
+        pane,
+        StoredBody {
+            artifact,
+            kind,
+            title,
+            mime,
+            bytes,
+            pdf_bytes,
+        },
+        in_review,
+        Some(file),
+    )
+}
+
+struct StoredBody<'a> {
+    artifact: &'a str,
+    kind: Kind,
+    title: &'a str,
+    mime: &'a str,
+    bytes: &'a [u8],
+    pdf_bytes: Option<&'a Arc<Vec<u8>>>,
+}
+
+fn stored_body(
+    s: &InWindow,
+    pane: u64,
+    StoredBody {
+        artifact,
+        kind,
+        title,
+        mime,
+        bytes,
+        pdf_bytes,
+    }: StoredBody<'_>,
+    in_review: bool,
+    file: Option<&mut VisibleFile>,
+) -> El {
+    let p = &s.palette;
     let body = match rules::content(kind, title, mime, bytes, drawable) {
         Shown::Picture(()) => {
             let id = artifact.to_owned();
@@ -1042,7 +1187,9 @@ fn stored(
             if let Some(words) = reader.failed(&s.picture_decodes, &image, bytes) {
                 return say(words, p).key(format!("reader-picture-{artifact}"));
             }
-            file.watched_picture(&s.picture_decodes, &image, &watch);
+            if let Some(file) = file {
+                file.watched_picture(&s.picture_decodes, &image, &watch);
+            }
             // An SVG has no size of its own until it has decoded.
             let preview = match image.size().filter(|_| s.picture_decodes.ready(&image)) {
                 Some([w, h]) if w > 0 && h > 0 => match shape {
@@ -1085,11 +1232,9 @@ fn stored(
                 .child(words(rules::OPEN_IMAGE_KEYS, 11., REGULAR, p.ink_3).wrap());
         }
         Shown::Say(words) => say(words, p),
-        Shown::Pdf => match s.data.artifacts.shown_content(artifact) {
+        Shown::Pdf => match pdf_bytes {
             // The preview shares the bytes the read handed over.
-            Some(Content::Bytes { bytes, .. }) => {
-                pdf::body(s, pane, artifact, title, bytes, in_review)
-            }
+            Some(bytes) => pdf::body(s, pane, artifact, title, bytes, in_review),
             _ => say(rules::READING, p),
         },
         Shown::Markdown(document) => {
@@ -1130,7 +1275,9 @@ fn stored(
             .wrap_anywhere()
             .selectable(true),
     };
-    file.drawn();
+    if let Some(file) = file {
+        file.drawn();
+    }
     body
 }
 

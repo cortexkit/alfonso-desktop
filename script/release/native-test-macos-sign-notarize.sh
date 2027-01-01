@@ -36,6 +36,9 @@ C
 cc -arch "$cpu" -x c -o "$fixture/build output/alfonso-desktop-pdf" - <<'C'
 int main(void) { return 1; }
 C
+cc -arch "$cpu" -x c -o "$fixture/build output/alfonso-desktop-drag" - <<'C'
+int main(void) { return 2; }
+C
 # An empty library stands in for the Dock plug-in, whose own test is
 # script/test-dock-tile.sh.
 cc -arch "$cpu" -dynamiclib -x c -o "$fixture/build output/libalfonso_dock_tile.dylib" - <<'C'
@@ -62,6 +65,7 @@ commit=1234567890123456789012345678901234567890
 app="$fixture/build output/Alfonso.app"
 program="$app/Contents/MacOS/alfonso-desktop"
 helper="$app/Contents/Helpers/alfonso-desktop-pdf"
+drag="$app/Contents/Helpers/alfonso-desktop-drag"
 codesign --verify --deep --strict "$app"
 codesign --verify --strict "$app"
 [[ ! -e "$fixture/dist" ]]
@@ -83,6 +87,15 @@ print(plistlib.load(open(sys.argv[1], "rb"))["files2"]["Helpers/alfonso-desktop-
 ' "$app/Contents/_CodeSignature/CodeResources")
 [[ "CDHash=$sealed" == "$(grep '^CDHash=' <<< "$helper_details")" ]]
 
+drag_details=$(codesign -dv --verbose=4 "$drag" 2>&1)
+grep -Fxq 'Identifier=io.cortexkit.alfonso.desktop.drag-carrier' <<< "$drag_details"
+[[ -z "$(codesign -d --entitlements :- "$drag" 2>/dev/null)" ]]
+sealed=$(python3 -c '
+import plistlib, sys
+print(plistlib.load(open(sys.argv[1], "rb"))["files2"]["Helpers/alfonso-desktop-drag"]["cdhash"].hex())
+' "$app/Contents/_CodeSignature/CodeResources")
+[[ "CDHash=$sealed" == "$(grep '^CDHash=' <<< "$drag_details")" ]]
+
 # So has the Dock plug-in, and its pictures lie under its seal.
 dock_plug_in="$app/Contents/PlugIns/AlfonsoDockTile.docktileplugin"
 dock_details=$(codesign -dv --verbose=4 "$dock_plug_in" 2>&1)
@@ -99,6 +112,7 @@ archive="alfonso-desktop-darwin-$arch.zip"
 python3 "$scripts/check-macos-binary.py" --libraries "$archive" "$app"
 [[ "$(unzip -Z1 "$fixture/rehearsal/$archive")" == *Alfonso.app/Contents/MacOS/alfonso-desktop* ]]
 [[ "$(unzip -Z1 "$fixture/rehearsal/$archive")" == *Alfonso.app/Contents/Helpers/alfonso-desktop-pdf* ]]
+[[ "$(unzip -Z1 "$fixture/rehearsal/$archive")" == *Alfonso.app/Contents/Helpers/alfonso-desktop-drag* ]]
 [[ "$(unzip -Z1 "$fixture/rehearsal/$archive")" == *Alfonso.app/Contents/PlugIns/AlfonsoDockTile.docktileplugin/Contents/MacOS/AlfonsoDockTile* ]]
 unzip -p "$fixture/rehearsal/$archive" Alfonso.app/Contents/Resources/THIRD-PARTY-NOTICES.md |
     cmp - "$fixture/build output/THIRD-PARTY-NOTICES.md"
@@ -191,9 +205,10 @@ bash "$scripts/package-unix-archives.sh" darwin "$arch" "$fixture/build output" 
 [[ "$(unzip -Z1 "$fixture/rehearsal/$archive")" != *ck-THIRD-PARTY-NOTICES.md* ]]
 echo 'Passed: Alfonso Setup without the license texts of its ck, refused on a tag build only'
 
-# Development and review bundles give the reader their own identifiers.
+# Development and review bundles give their helpers their own identifiers.
 mkdir "$fixture/other builds"
-cp "$binary" "$fixture/build output/alfonso-desktop-pdf" "$fixture/build output/libalfonso_dock_tile.dylib" "$fixture/other builds/"
+cp "$binary" "$fixture/build output/alfonso-desktop-pdf" "$fixture/build output/alfonso-desktop-drag" \
+    "$fixture/build output/libalfonso_dock_tile.dylib" "$fixture/other builds/"
 for variant in development review; do
     if [[ "$variant" == review ]]; then
         "$scripts/../bundle.sh" --review "$fixture/other builds/alfonso-desktop" > /dev/null
@@ -205,8 +220,10 @@ for variant in development review; do
     codesign --verify --deep --strict "$other"
     other_details=$(codesign -dv "$other/Contents/Helpers/alfonso-desktop-pdf" 2>&1)
     grep -Fxq "Identifier=$identifier" <<< "$other_details"
+    other_details=$(codesign -dv "$other/Contents/Helpers/alfonso-desktop-drag" 2>&1)
+    grep -Fxq "Identifier=${identifier%.pdf-renderer}.drag-carrier" <<< "$other_details"
 done
-echo 'Passed: development and review PDF reader identifiers'
+echo 'Passed: development and review helper identifiers'
 
 source "$scripts/macos-sign-notarize.sh"
 expect_failure() {
@@ -234,6 +251,13 @@ expect_failure 'The PDF reader must claim no entitlements'
 reseal_with_reader --options runtime --identifier io.cortexkit.alfonso.desktop.pdf-renderer
 verify_signature "$app" - "$scripts" > /dev/null
 cp -p "$helper" "$fixture/signed reader"
+
+codesign --force --sign - --options runtime --identifier io.cortexkit.alfonso.desktop "$drag"
+codesign --force --sign - --options runtime --identifier io.cortexkit.alfonso.desktop --entitlements "$scripts/../entitlements.plist" "$app"
+expect_failure 'The drag carrier signature must identify io.cortexkit.alfonso.desktop.drag-carrier'
+codesign --force --sign - --options runtime --identifier io.cortexkit.alfonso.desktop.drag-carrier "$drag"
+codesign --force --sign - --options runtime --identifier io.cortexkit.alfonso.desktop --entitlements "$scripts/../entitlements.plist" "$app"
+verify_signature "$app" - "$scripts" > /dev/null
 
 # The app's seal fails on a reader that is altered or gone.
 expect_broken_reader() {

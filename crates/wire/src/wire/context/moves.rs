@@ -29,8 +29,15 @@ impl WindowMoves {
         self.0.entry(computer).or_default().clone()
     }
 
-    pub fn take_changed(&self) -> impl Iterator<Item = (SessionRef, SessionRef)> + '_ {
-        self.0.values().flat_map(SessionMoves::take_changed)
+    pub fn take_changed(
+        &self,
+    ) -> impl Iterator<Item = (Option<&str>, SessionRef, SessionRef)> + '_ {
+        self.0.iter().flat_map(|(computer, moves)| {
+            moves
+                .take_changed()
+                .into_iter()
+                .map(move |(from, to)| (computer.as_deref(), from, to))
+        })
     }
 }
 

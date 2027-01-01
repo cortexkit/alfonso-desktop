@@ -196,3 +196,62 @@ fn a_line_the_person_shut_is_shut_again_after_the_stream_had_a_gap() {
     }
     assert_eq!(lines(&replay).last(), Some(&(line, false)));
 }
+
+/// A chat is opened while its Fonso rests, with its last steps folded as one
+/// line. The Fonso goes on with another step: the line stays shut and in its
+/// place, and only the new step stands below it.
+#[test]
+fn steps_folded_while_the_fonso_rested_stay_folded_when_it_goes_on() {
+    let page = json!({"result": {"messages": [
+        {"messageId": "m1", "ordinal": 1, "role": "user",
+         "parts": [{"type": "text", "text": "Look at both files."}]},
+        {"messageId": "m2", "ordinal": 2, "role": "assistant", "parts": [
+            {"type": "tool", "tool": "read", "callId": "a", "status": "completed",
+             "input": {"path": "a.rs"}, "startedAtMs": 10, "finishedAtMs": 20},
+            {"type": "tool", "tool": "read", "callId": "b", "status": "completed",
+             "input": {"path": "b.rs"}, "startedAtMs": 10, "finishedAtMs": 30}]}
+    ], "activity": "idle", "version": "v1"}});
+    let mut replay = Replay::new("broca", "broca", "sample", page.to_string().as_bytes());
+    let agent = replay.rt.state.model.agents[0].id.clone();
+    let first = crate::state::FIRST;
+    replay.rt.update(|s, _| {
+        s.chat_pick(s.windows.first_id(), &agent, Level::Activity);
+    });
+    settle(&mut replay.rt, 4);
+    let lines = |replay: &Replay| -> Vec<(String, bool)> {
+        let reader = replay.rt.state.chat_reader(first, 2, &agent).unwrap();
+        let keys = reader.row_keys().into_iter();
+        keys.filter_map(|key| Some((key.clone(), reader.stretch_open(&key)?)))
+            .collect()
+    };
+    // The Fonso's steps that have rows of their own below the line.
+    let below = |replay: &Replay| {
+        use crate::chat::rows::What;
+        let reader = replay.rt.state.chat_reader(first, 2, &agent).unwrap();
+        let rows = reader.drawn_rows();
+        let rows = rows.skip_while(|row| !matches!(row.what, What::Line { .. }));
+        rows.filter(|row| matches!(row.what, What::Entry(_) | What::Item(_)))
+            .count()
+    };
+    let kinds = |replay: &Replay| {
+        let reader = replay.rt.state.chat_reader(first, 2, &agent).unwrap();
+        let rows = reader.drawn_rows();
+        rows.map(|row| format!("{:?}", row.what))
+            .collect::<Vec<_>>()
+    };
+    let before = lines(&replay);
+    assert!(matches!(&before[..], [(_, false)]), "{before:?}");
+    assert_eq!(below(&replay), 0);
+
+    replay.works(true);
+    for frame in [block(0, "tool"), tool(0, false)] {
+        replay.display(&[frame]);
+        settle(&mut replay.rt, 6);
+        assert_eq!(lines(&replay), before);
+    }
+    assert_eq!(below(&replay), 1, "{:#?}", kinds(&replay));
+    replay.display(&[tool(0, true), block(1, "tool"), tool(1, false)]);
+    settle(&mut replay.rt, 6);
+    assert_eq!(lines(&replay), before);
+    assert_eq!(below(&replay), 2);
+}

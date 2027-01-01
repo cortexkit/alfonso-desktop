@@ -86,6 +86,19 @@ fn approval_listing(catalog: &CatalogList) -> Listing {
     pinned_listing(catalog, "entorhinal")
 }
 
+fn companion_offer(catalog: &CatalogList, epoch: u64) -> Option<desktop_account::companion::Offer> {
+    use alfonso_core::wire::{Op, served::serves};
+    let Listing::Pinned(target) = pinned_listing(catalog, "callosum") else {
+        return None;
+    };
+    serves(catalog, Op::CallosumCompanionAuthorize).then(|| desktop_account::companion::Offer {
+        epoch,
+        target,
+        pairs: serves(catalog, Op::CallosumRemotePairingBatchOpen)
+            && serves(catalog, Op::CallosumApprovalKeyConfirm),
+    })
+}
+
 /// What the catalog says of `module`: pinned only when exactly one row
 /// names it, that row is running, its launch was verified and it is
 /// first-party, and it gives the daemon's incarnation and the module's
@@ -256,6 +269,14 @@ impl Data {
             held.observe(epoch, Some(catalog))
         });
         super::flow_reads::restore::local_offers(self, epoch, catalog);
+        let process = match pinned_listing(catalog, "cerebellum") {
+            Listing::Pinned(target) => Some((epoch, target)),
+            _ => None,
+        };
+        if self.ability_choices_process != process {
+            self.ability_choices_legacy = false;
+            self.ability_choices_process = process;
+        }
         self.settings_cards_declared();
         // Only the next request depends on it, so nothing is drawn again.
         let held = Shown::quiet(&mut self.cloud_catalog);
@@ -386,6 +407,7 @@ pub(super) async fn follow_offers(
             // While the list is only read again, the last one stands, so these
             // buttons don't come and go with every module that restarts.
             super::phone_code::observe(data, false);
+            super::computer_add::disconnected(data);
             super::computer_actions::observe_introductions(data, None);
             if active.is_some() {
                 data.profile_restored = true;
@@ -517,6 +539,19 @@ fn publish(
     );
     let removal = Served::from_catalog(&catalog);
     let phones = add_phone::served(&catalog);
+    let adds_computers = |capability: &str| {
+        catalog.modules.iter().any(|module| {
+            module.module_id == "callosum"
+                && module.is_running()
+                && module
+                    .capabilities
+                    .as_ref()
+                    .is_some_and(|caps| caps.provides.iter().any(|name| name == capability))
+        })
+    };
+    let computer_add = adds_computers(alfonso_core::wire::computer_add::CAPABILITY);
+    let quiet_adds = adds_computers(alfonso_core::wire::computer_add::QUIET_WATCH);
+    let companion_offer = companion_offer(&catalog, epoch);
     let removes_devices = alfonso_core::wire::device_removal::offered(&catalog);
     let offers_approvers = alfonso_core::wire::approvers::offered(&catalog.subc_ops);
     let keeps_key_checklists = alfonso_core::wire::device_removal::copies::offered(&catalog);
@@ -539,11 +574,14 @@ fn publish(
         removal_review::observe_served(data, epoch, removal);
         super::import049::observe_offers(data, import);
         super::quick_sessions::readiness::observe_served(data, epoch, &catalog);
+        data.observe_chat_read_ahead(epoch, &catalog);
         if data
             .sign_ins_transport_epoch
             .is_none_or(|held| held == epoch)
         {
             super::phone_code::observe(data, phones);
+            super::computer_add::capability(data, epoch, computer_add, quiet_adds);
+            data.companion_offer = companion_offer;
             super::computer_removal::offer(data, removes_devices.then_some(epoch));
             super::approvers::offer(data, offers_approvers.then_some(epoch));
             super::computer_removal::vault_offer(data, keeps_key_checklists.then_some(epoch));
@@ -582,6 +620,7 @@ fn retire(out: &Out, reports: &Arc<AtomicU64>, local_reviews: &operator_local::O
 }
 
 fn suspend_providers(data: &mut Data, relisting: bool) {
+    data.companion_offer = None;
     removal_review::forget_served(data);
     super::settings_reads::eligibility::catalog_suspended(data);
     if relisting {
@@ -770,6 +809,38 @@ pub(super) mod tests {
     fn row(spawn: u64) -> serde_json::Value {
         serde_json::json!({"module_id":"entorhinal", "nonce_verified":true, "first_party":true,
             "incarnation":"daemon", "spawn":spawn, "ready":true, "roles":[], "control_ops":[]})
+    }
+
+    #[test]
+    fn companion_requires_the_new_operation_and_the_process_that_lists_it() {
+        let mut entry = row(7);
+        entry["module_id"] = "callosum".into();
+        let offered = |mut entry: serde_json::Value, ops: &[Op]| {
+            let operations: Vec<_> = ops
+                .iter()
+                .map(|op| serde_json::json!({"name": op.name(), "kind": "mutate"}))
+                .collect();
+            entry["roles"] = serde_json::json!([{
+                "role": "management_surface", "operations": operations,
+                "config_schema": {}, "observability": [], "identity_scope": [],
+            }]);
+            let list =
+                serde_json::from_value(serde_json::json!({"generation":8, "modules":[entry]}))
+                    .unwrap();
+            companion_offer(&list, 3)
+        };
+        let old = [
+            Op::CallosumRemotePairingBatchOpen,
+            Op::CallosumApprovalKeyConfirm,
+        ];
+        let new = [old[0], old[1], Op::CallosumCompanionAuthorize];
+        assert!(offered(entry.clone(), &old).is_none());
+        assert!(!offered(entry.clone(), &new[2..]).unwrap().pairs);
+        let current = offered(entry.clone(), &new).unwrap();
+        assert!(current.pairs);
+        assert_eq!(current.target.spawn, 7);
+        entry.as_object_mut().unwrap().remove("spawn");
+        assert!(offered(entry, &new).is_none());
     }
 
     fn listing(rows: Vec<serde_json::Value>) -> Listing {

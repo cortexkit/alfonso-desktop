@@ -88,7 +88,7 @@ impl Offered {
 
 /// Where the app itself stands with `computer`, which this computer was
 /// paired with.
-fn stands<'a>(s: &'a App, computer: &Candidate) -> Stands<'a> {
+pub(super) fn stands<'a>(s: &'a App, computer: &Candidate) -> Stands<'a> {
     let id = computer.fingerprint.as_str();
     let adds_to = s.panes.computers.together.adds_to();
     if adds_to == Some(id) {
@@ -108,6 +108,9 @@ fn stands<'a>(s: &'a App, computer: &Candidate) -> Stands<'a> {
         return before;
     }
     let account = &s.panes.computers.account;
+    if account.companion_pairing() == Some(id) {
+        return Stands::Together;
+    }
     if account.paired(id) || s.panes.computers.onward.is_added(id) {
         return Stands::Paired;
     }

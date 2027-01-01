@@ -39,6 +39,10 @@ pub(crate) const SCENES: &[Scene] = &[
     ),
     ("pane-analytics-explore", analytics_explore_scene),
     (
+        "pane-analytics-worker-folders",
+        analytics_worker_folders_scene,
+    ),
+    (
         "pane-analytics-explore-notes",
         analytics_explore_notes_scene,
     ),
@@ -522,6 +526,75 @@ pub(crate) fn analytics_explore_scene(s: &mut App) {
     live_analytics_scene(s);
     s.data.analytics.tab = Tab::Explore;
     s.data.analytics.explore = Some((Grouping::Model, Grouping::Alfonso));
+}
+
+pub(crate) fn analytics_worker_folders_scene(s: &mut App) {
+    use alfonso_core::analytics::{Span, Tab};
+    use alfonso_core::appearance::Theme;
+    use alfonso_core::wire::analytics::{
+        computers::Computers,
+        report::{Grouping, report},
+    };
+    use chrono::{NaiveDate, TimeZone as _};
+
+    pane_alone(s, Component::Analytics);
+    s.pick_theme(Theme::Light);
+    let at = s
+        .zone()
+        .with_ymd_and_hms(2025, 2, 1, 12, 0, 0)
+        .single()
+        .unwrap();
+    s.panes.analytics.replay_at = Some(at);
+    s.model.source = alfonso_core::model::Source::Live;
+    let held = &mut s.data.analytics;
+    held.tab = Tab::Explore;
+    held.set_computers(Computers::This);
+    held.set_worker_folders(true);
+    held.explore = Some((Grouping::Project, Grouping::Model));
+    held.set_span(Span::Custom {
+        first: NaiveDate::from_ymd_opt(2025, 1, 1).unwrap(),
+        last: NaiveDate::from_ymd_opt(2025, 1, 31).unwrap(),
+    });
+    let mut counts = report(include_bytes!(
+        "../fixtures/astrocyte-report-worker-folders-v1-pretag/month-range.json"
+    ))
+    .unwrap();
+    let bakery = counts
+        .rows
+        .iter_mut()
+        .find(|row| row.groups[&Grouping::Project].as_deref() == Some("/example/project"))
+        .unwrap();
+    bakery.groups.insert(
+        Grouping::Project,
+        Some("~/Work/Experimental-Recipes-and-Baking-Notes/Weekend-Projects/Bakehouse".into()),
+    );
+    bakery.worker_checkouts = Some(12);
+    let mut garden = bakery.clone();
+    garden.groups.insert(
+        Grouping::Project,
+        Some(
+            "~/Garden/Temperature-Logging-and-Watering-Schedules/Weekend-Projects/Greenhouse"
+                .into(),
+        ),
+    );
+    garden.worker_checkouts = Some(1);
+    counts.rows.push(garden);
+    let mut table = counts.clone();
+    for (i, row) in table.rows.iter_mut().enumerate() {
+        row.worker_checkouts = None;
+        let model = if i % 2 == 0 {
+            "gpt-5.2"
+        } else {
+            "claude-sonnet-4-5"
+        };
+        row.groups.insert(Grouping::Model, Some(model.into()));
+    }
+    let key = held.wanted().pop().unwrap();
+    let counts_key = key.worker_checkout_key().unwrap();
+    for (key, reply) in [(key, table), (counts_key, counts)] {
+        let ask = held.reports.begin(&key, at, "UTC").unwrap();
+        held.reports.apply(&ask, Ok(reply));
+    }
 }
 
 /// A report whose figures need the missing-computer and attribution notes.

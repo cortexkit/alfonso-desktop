@@ -335,6 +335,54 @@ fn seconds(rt: &mut Runtime<App>, seconds: f64) {
 }
 
 #[test]
+fn waiting_controls_setup_retry_while_the_previous_child_stops() {
+    const RETRY: &str = "setup-try-again";
+    let _ = authorized();
+    let mut rt = with(scenes::not_set_up);
+    admit(&mut rt);
+    record(&mut rt, FAILED, usize::MAX, None);
+    tap(&mut rt, SET_UP_BUTTON);
+    wait_for(&mut rt, "wasn’t set up");
+    assert_eq!(authorized().len(), 1);
+    let previous = rt.state.data.setup.as_ref().unwrap().run;
+
+    admit(&mut rt);
+    rt.update(|_, tx| crate::ui::focus(tx, RETRY));
+    settle(&mut rt, 3);
+    let seen = crate::test_support::waiting::observe(
+        &mut rt,
+        RETRY,
+        |rt| shows(rt, "Still stopping the last setup run…"),
+        |rt| {
+            assert_eq!(rt.state.data.setup.as_ref().unwrap().run, previous);
+            assert_eq!(
+                authorized(),
+                [("setup.start", "run_again".to_owned(), String::new())]
+            );
+            rt.update(|s, _| {
+                s.setup_run
+                    .advance(&mut s.data, FAILED, usize::MAX, usize::MAX, Some(1));
+            });
+        },
+        |rt| {
+            rt.state
+                .data
+                .setup
+                .as_ref()
+                .is_some_and(|setup| setup.run > previous)
+                && !shows(rt, "Still stopping the last setup run…")
+        },
+    );
+    assert!(
+        seen.while_waiting().is_empty(),
+        "{:?}",
+        seen.while_waiting()
+    );
+    assert_eq!(seen.focus_problem(), None);
+    assert!(authorized().is_empty());
+}
+
+#[test]
 fn try_again_waits_for_the_previous_child_then_starts_without_another_press() {
     let _ = authorized();
     let mut rt = with(scenes::not_set_up);

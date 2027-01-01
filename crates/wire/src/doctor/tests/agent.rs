@@ -200,7 +200,8 @@ fn question_keeps_text_then_commands_and_the_nested_fix() {
         fix.rows[0].status,
         FixStatus::Result {
             outcome: FixResult::Fixed,
-            sentence: "Fixed.".into()
+            sentence: "Fixed.".into(),
+            part_sentence: None,
         }
     );
     assert_eq!(
@@ -337,6 +338,7 @@ fn command_without_exit_status_and_fix_without_command_id_stay_in_answer() {
         FixStatus::Result {
             outcome: FixResult::Changed,
             sentence: "Nothing applied.".into(),
+            part_sentence: None,
         }
     );
     assert!(

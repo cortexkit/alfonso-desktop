@@ -43,9 +43,9 @@ pub(crate) fn choices(
                 ends.push((at, reason.to_owned()));
                 refused.push(at);
             }
-            let (place, listed, choose) = (place.clone(), list.clone(), choose.clone());
+            let (place, choose) = (place.clone(), choose.clone());
             items.push(Item::action(row.title.clone(), move |s, tx| {
-                if listed.allows(name, quick) && programs::list(s, &place) == listed {
+                if programs::list(s, &place).allows(name, quick) {
                     choose(s, tx, &place, name);
                 }
             }));

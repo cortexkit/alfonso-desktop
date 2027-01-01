@@ -26,6 +26,7 @@ is the macOS list; use `--target x86_64-apple-darwin` for the Intel package.
 python3 path/to/third-party-notices/notices.py generate --program-name Alfonso \
     --target aarch64-apple-darwin \
     --manifest-paths crates/program/Cargo.toml --manifest-paths crates/pdf-renderer/Cargo.toml \
+    --manifest-paths crates/drag-carrier/Cargo.toml \
     --manifest-paths crates/dock-tile/Cargo.toml \
     --output THIRD-PARTY-NOTICES.md
 ```

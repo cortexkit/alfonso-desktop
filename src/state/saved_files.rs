@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
+use alfonso_core::panes::computers::companion::SIGNED_OUT_FILE;
 use alfonso_core::saved_copies::{self, Record, SavedFile, WindowsLeft};
 use alfonso_core::{analytics, appearance, chat_levels, drafts, input, panes, placement, wire};
 use serde::de::DeserializeOwned;
@@ -120,6 +121,12 @@ fn text(bytes: &[u8], reads: impl FnOnce(&str) -> bool) -> bool {
 /// pairing store and the approval key are not among them, for the reason
 /// `saved_copies` gives.
 const FILES: &[SavedFile] = &[
+    // Without this file Alfonso may join the account by itself, so one that
+    // can't be read has to stay: it counts as a sign-out.
+    SavedFile {
+        name: SIGNED_OUT_FILE,
+        reads: |_| true,
+    },
     SavedFile {
         name: "views.json",
         reads: |bytes| {
@@ -180,6 +187,12 @@ const FILES: &[SavedFile] = &[
     SavedFile {
         name: "ask-replies-seen.json",
         reads: json::<HashMap<String, i64>>,
+    },
+    SavedFile {
+        name: alfonso_core::panes::computers::add_computer::news::FILE,
+        reads: |bytes| {
+            alfonso_core::panes::computers::add_computer::news::Saved::from_bytes(bytes).is_some()
+        },
     },
     SavedFile {
         name: super::last_turn_seen::FILE,
@@ -366,7 +379,7 @@ mod tests {
         let listed = line.split(" An unreadable ").next().unwrap();
         let mut named: Vec<_> = listed
             .split('`')
-            .filter(|word| word.ends_with(".json"))
+            .filter(|word| word.ends_with(".json") || *word == SIGNED_OUT_FILE)
             .collect();
         named.sort_unstable();
         let mut copied: Vec<_> = FILES
@@ -382,12 +395,17 @@ mod tests {
     /// off half way, so an ordinary file is never set aside.
     #[test]
     fn every_reader_takes_its_own_file_and_no_half_one() {
+        use alfonso_core::panes::computers::add_computer::news;
+
         let folder = Folder::new("readers");
         let app = App::with_config(Options::default(), Some(&folder.0), false);
         app.views_file.save(&app.pages, false);
         placement::WindowRecords::default()
             .write(&folder.0)
             .unwrap();
+        let mut computer_news = news::Saved::default();
+        computer_news.announce("computer-1");
+        folder.put(news::FILE, &serde_json::to_string(&computer_news).unwrap());
         for (name, text) in [
             (drafts::FILE, r#"{"agent_a": "Still writing"}"#),
             ("chat-levels.json", "{}"),
@@ -471,7 +489,8 @@ mod tests {
         ] {
             folder.put(name, &value);
         }
-        for file in FILES {
+        folder.put(SIGNED_OUT_FILE, "{\"half");
+        for file in FILES.iter().filter(|file| file.name != SIGNED_OUT_FILE) {
             let whole = folder
                 .text(file.name)
                 .unwrap_or_else(|| panic!("no {}", file.name));
@@ -483,6 +502,8 @@ mod tests {
         for file in FILES {
             assert!(folder.text(file.name).is_some(), "{}", file.name);
         }
+        use alfonso_core::panes::computers::companion::{Mark, saved_mark};
+        assert_eq!(saved_mark(&folder.0), Some(Mark::SignedOut));
     }
 
     /// No save empties the file it replaces, or a crash or a full disk in

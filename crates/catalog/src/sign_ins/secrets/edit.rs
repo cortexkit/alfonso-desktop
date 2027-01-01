@@ -181,8 +181,8 @@ pub fn operation(
 pub struct WebsiteChanges {
     pub change: Option<Change>,
     pub problems: Vec<Option<&'static str>>,
-    pub added: bool,
-    pub removed: bool,
+    pub added: Vec<String>,
+    pub removed: Vec<String>,
     pub too_many_additions: bool,
 }
 
@@ -232,10 +232,9 @@ pub fn websites(shown: &Reviewed, fields: &[&str], takes_ports: bool) -> Website
         .filter(|address| !shown.websites.contains(address))
         .map(|address| address.chars().count())
         .sum::<usize>();
-    let added = added_chars > 0;
     let removed = shown.websites.iter().any(|address| !next.contains(address));
     let too_many_additions = added_chars > 120;
-    let change = ((added || removed)
+    let change = ((added_chars > 0 || removed)
         && !too_many_additions
         && !fields.is_empty()
         && fields.len() <= MAX_WEBSITES
@@ -247,13 +246,47 @@ pub fn websites(shown: &Reviewed, fields: &[&str], takes_ports: bool) -> Website
             wire::Websites::Key { rules: keys }
         })
     });
+    let before = hosts(shown.kind, shown.websites.iter());
+    let after = hosts(shown.kind, next.iter());
+    let added = after
+        .iter()
+        .filter(|host| !before.contains(host))
+        .cloned()
+        .collect();
+    // An invalid field may still become the old website again. Also, a path
+    // change on a host doesn't remove that entire site or introduce a new one.
+    let removed = if problems.iter().all(Option::is_none) {
+        before
+            .into_iter()
+            .filter(|host| !after.contains(host))
+            .collect()
+    } else {
+        Vec::new()
+    };
     WebsiteChanges {
         change,
-        problems,
         added,
         removed,
+        problems,
         too_many_additions,
     }
+}
+
+fn hosts<'a>(kind: Kind, addresses: impl Iterator<Item = &'a String>) -> Vec<String> {
+    let mut hosts = Vec::new();
+    for address in addresses {
+        let host = if kind == Kind::SiteLogin {
+            url::Url::parse(address)
+                .ok()
+                .and_then(|origin| origin.host_str().map(str::to_owned))
+        } else {
+            key_place(address, true).ok().map(|place| place.host)
+        };
+        if let Some(host) = host.filter(|host| !hosts.contains(host)) {
+            hosts.push(host);
+        }
+    }
+    hosts
 }
 
 fn login_origin(typed: &str) -> Result<String, &'static str> {
@@ -304,11 +337,27 @@ pub fn changed(part: Part) -> &'static str {
     }
 }
 
+pub fn outdated(part: Part) -> &'static str {
+    match part {
+        Part::Websites => {
+            "This key changed meanwhile. Look at it again; your websites are still in the fields."
+        }
+        Part::Key => {
+            "This key changed meanwhile. Look at it again; your new key is still in the field."
+        }
+        Part::Password => {
+            "This key changed meanwhile. Look at it again; your new password is still in the field."
+        }
+    }
+}
+
 pub fn refusal(error: wire::Refusal) -> Option<Cow<'static, str>> {
     use wire::Refusal::*;
 
     Some(match error {
-        ApprovalDeclined | ApprovalUnavailable | Conflict => return None,
+        ApprovalDeclined | ApprovalUnavailable | ApprovalStale | StatementOutdated | Conflict => {
+            return None;
+        }
         UpdateNeeded => {
             "This key was changed by a newer CortexKit. Update CortexKit on this computer first."
                 .into()
@@ -323,9 +372,7 @@ pub fn refusal(error: wire::Refusal) -> Option<Cow<'static, str>> {
                 key_unusable: reason,
             },
         ),
-        ApprovalStale | Rejected => {
-            "The Credential Vault couldn’t save this. Nothing was changed.".into()
-        }
+        Rejected => "The Credential Vault couldn’t save this. Nothing was changed.".into(),
         Unknown => "The Credential Vault couldn’t save this.".into(),
     })
 }

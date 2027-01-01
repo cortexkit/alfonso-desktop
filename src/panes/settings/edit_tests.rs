@@ -532,6 +532,13 @@ pub(super) fn observe_module_settings() -> [crate::test_support::waiting::Observ
         },
         |rt| action_at(rt, "/limit").is_none(),
     );
+    let behind = seen.while_waiting_at(&[
+        &field,
+        &fields::row_key(pane_id(&rt.state), "/limit"),
+        review::REVIEW,
+        review::DISCARD,
+    ]);
+    assert!(behind.is_empty(), "form behind Apply: {behind:?}");
     [review, seen]
 }
 

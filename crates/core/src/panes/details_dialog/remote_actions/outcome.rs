@@ -61,6 +61,9 @@ pub enum Unsent {
 }
 
 /// A readable success of one confirmed change, by its operation.
+// These short-lived results are not kept in a collection, so an allocation for
+// every stopped move would not save meaningful space.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Done {
     /// `agent.move` started the move.

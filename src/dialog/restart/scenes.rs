@@ -50,11 +50,13 @@ fn said(sentence: &str, calm: bool, again: bool) -> Stage {
 /// The question at `stage` over the page it opens from.
 fn question(s: &mut App, stage: Stage) {
     restart_page(s);
+    let since = crate::gate::now(s);
     s.open_dialog(
         s.windows.first_id(),
         Dialog::RestartAlfonso(Box::new(Opened {
             version: "0.1.1".into(),
             opening: 0,
+            since,
             stage,
         })),
     );

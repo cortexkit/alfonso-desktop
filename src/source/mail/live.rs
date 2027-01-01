@@ -1,5 +1,8 @@
 //! Runs the Mail queue here. This app never asks another computer to read mail.
 
+#[cfg(test)]
+pub(crate) use again::{poll_ready, refuse};
+mod again;
 mod calls;
 mod watches;
 
@@ -92,6 +95,27 @@ impl Offers {
         }
     }
 
+    #[cfg(test)]
+    fn ready() -> Self {
+        let source = ProviderOffer {
+            addresses: Offer::Ready,
+            state: Offer::Ready,
+            watch: Offer::Ready,
+            gap: Offer::Ready,
+        };
+        Self {
+            delivery: true,
+            gmail_gives: true,
+            registry_read: Offer::Ready,
+            registry_watch: Offer::Ready,
+            prepare: Offer::Ready,
+            commit: Offer::Ready,
+            result: Offer::Ready,
+            gmail: source,
+            apple: source,
+        }
+    }
+
     fn offered(self) -> bool {
         let supported = |offer| matches!(offer, Offer::Ready | Offer::Stopped);
         self.delivery
@@ -99,6 +123,11 @@ impl Offers {
             && supported(self.prepare)
             && (self.gmail_gives && supported(self.gmail.addresses)
                 || supported(self.apple.addresses))
+    }
+
+    /// Whether the service behind `source` can be asked for addresses now.
+    fn gives(self, source: Source) -> bool {
+        self.source(source).addresses == Offer::Ready
     }
 
     fn source(self, source: Source) -> ProviderOffer {
@@ -119,6 +148,7 @@ pub(super) struct Transport {
     notices: BTreeSet<watches::Watch>,
     answers: Vec<(Call, u64, calls::Reply)>,
     local_agents: BTreeSet<String>,
+    again: again::Again,
 }
 
 impl Transport {
@@ -232,6 +262,7 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
         transport.generation += 1;
         transport.notices.clear();
         transport.subscribed.clear();
+        transport.again.all_at_once();
         for (_, watch) in std::mem::take(&mut transport.watches) {
             watch.abort();
         }
@@ -278,6 +309,12 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
                 }
                 other => other.land(s, &call),
             };
+            let now = crate::gate::now(s);
+            s.data
+                .mail
+                .transport
+                .again
+                .answered(&call.request, &answer, now);
             let assignments = matches!(&answer, Answer::Overview(Ok(rows)) if s.data.mail.inbox(&call.agent)
                 .is_none_or(|inbox| inbox.assignments.last() != Some(rows)));
             reply(s, call.ticket, answer, tx);
@@ -352,6 +389,9 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
                 }
             }
         }
+    }
+    if ready {
+        again::poll(s, offers, tx);
     }
     for call in s.data.mail.take_requests() {
         if !agents.contains(&call.agent) {

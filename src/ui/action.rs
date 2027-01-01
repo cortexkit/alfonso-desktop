@@ -155,7 +155,7 @@ impl Waiting {
 
 /// The button keeps its focus order. Swallow activation so a press doesn't
 /// fall through to a surrounding row or a form's default Return action.
-pub(crate) fn dim_waiting(button: El) -> El {
+pub fn dim_waiting(button: El) -> El {
     super::pressable(
         button
             .aria_disabled(true)

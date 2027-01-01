@@ -72,6 +72,12 @@ impl Confirmation {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FixStep {
+    pub sentence: String,
+    pub count: Option<(u64, u64)>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FixEvent {
     Skipped {
         key: String,
@@ -85,10 +91,15 @@ pub enum FixEvent {
     Started {
         key: String,
     },
+    Progress {
+        key: String,
+        step: FixStep,
+    },
     Result {
         key: String,
         outcome: FixResult,
         sentence: String,
+        part_sentence: Option<String>,
     },
 }
 
@@ -101,10 +112,13 @@ pub enum FixStatus {
         sentence: String,
     },
     Planned,
-    Started,
+    Started {
+        step: Option<FixStep>,
+    },
     Result {
         outcome: FixResult,
         sentence: String,
+        part_sentence: Option<String>,
     },
 }
 
@@ -141,13 +155,26 @@ impl FixProgress {
                 }
             }
             FixEvent::Confirmation(event) => self.confirmation.apply(event),
-            FixEvent::Started { key } => self.row(&key).status = FixStatus::Started,
+            FixEvent::Started { key } => self.row(&key).status = FixStatus::Started { step: None },
+            FixEvent::Progress { key, step } => {
+                // Progress describes work already started; it never creates a row.
+                if let Some(row) = self.rows.iter_mut().find(|row| row.key == key)
+                    && let FixStatus::Started { step: current } = &mut row.status
+                {
+                    *current = Some(step);
+                }
+            }
             FixEvent::Result {
                 key,
                 outcome,
                 sentence,
+                part_sentence,
             } => {
-                self.row(&key).status = FixStatus::Result { outcome, sentence };
+                self.row(&key).status = FixStatus::Result {
+                    outcome,
+                    sentence,
+                    part_sentence,
+                };
             }
         }
     }

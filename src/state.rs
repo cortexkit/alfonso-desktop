@@ -170,6 +170,10 @@ pub struct GapDrag {
 // | Data::moved_away_waits | Since when each Fonso's computer looks as if it were off; only the poll reads it, and what lasts goes into Data::moved_away, which draws. |
 // | Data::chats_here | The chat each Fonso on screen had here. The poll writes it only while the Fonso is here, and draws ask for it only while Data::moved_away says that it isn't. |
 // | Data::permission_reads | The poll's schedule of permission list reads and the revokes on their way; panes draw only the permissions and their removals, and of the paired computers what Data::elsewhere is written for. |
+// | Data::companion_offer | Which running Connected Devices lets this computer bring Alfonso along. Only the source reads it, between frames; what a page says of it is in the account's cell. |
+// | Data::companion_watch_change | How often the list of computers changed under the watch. The source compares it to ask again; no page draws the count. |
+// | Data::ability_choices_process | The running process of the service that reads a Fonso's abilities. Only the source compares it before a read; no page draws it. |
+// | Data::ability_choices_legacy | Whether that process refused to read without asking macOS. Only the source chooses its next read by it. |
 // | App::windows | Each window's state has its own cells inside WindowState. |
 // | App::fleet_seen | The poll's note of the fleet list it last checked picks against; no draw reads it. |
 // | App::chats_beside | The poll makes rows from it, which panes draw. The one part a row reads itself, a countdown, has its own cell. |
@@ -737,6 +741,7 @@ impl App {
             data.approval_keys.load_choice(dir);
             data.approval_keys.load_second_key(dir);
             data.vault_access.open(dir, &saves);
+            data.computer_add_news.open(dir, &saves);
             approvals_under_way = crate::approvals_under_way::State::open(dir, &saves, now);
         }
         let chat_moves = chat_moves::Moves::open(config, &mut data.outbox);
@@ -2905,6 +2910,8 @@ impl App {
         let computer_actions = crate::panes::computers::poll(self, tx)
             | source::one_step::poll(self)
             | source::phone_code::poll(self, tx)
+            | source::computer_add::poll(self, tx)
+            | source::computer_add::news::poll(self, tx)
             | crate::dialog::add_phone::poll(self, tx);
         // Before Projects, whose form reads its accounts again once GitHub is
         // connected.
@@ -3307,6 +3314,7 @@ impl App {
         let window_changed =
             crate::panes::permissions::history::poll_filters(self, tx) || window_changed;
         let window_changed = crate::panes::artifacts::poll_filter(self, tx) || window_changed;
+        let window_changed = crate::panes::work::poll_filter(self, tx) || window_changed;
         let Some(live) = Shown::quiet(&mut self.live).as_mut() else {
             if let Some(at) = minute {
                 self.rebuild_model(at, false);
@@ -3622,12 +3630,12 @@ impl App {
                 older_started |= live.read_room_earlier(&mut self.data, &room);
             }
             live.read_permissions(&mut self.data, permissions_shown);
+            live.read_context(&mut self.data, &context_agents);
             live.read_agents(
                 &mut self.data,
                 &shown_agents.iter().cloned().collect(),
                 &named_agents,
             );
-            live.read_context(&mut self.data, &context_agents);
             let plans = page_agents.iter().chain(&plan_agents).chain(&fleet_agents);
             live.follow_paired_plans(&mut self.data, plans.map(String::as_str));
             live.read_artifacts(&mut self.data, &artifacts);

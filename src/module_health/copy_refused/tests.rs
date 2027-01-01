@@ -115,6 +115,31 @@ fn without_a_message_it_says_to_install_again() {
 }
 
 #[test]
+fn still_checking_is_a_spoken_status_with_no_buttons() {
+    let rt = scene("copy-still-checking");
+    let title = "CortexKit is still checking this copy of Alfonso";
+    let line = "If a question about Alfonso is open on this computer, answer it there. Alfonso goes on by itself after that.";
+    let page = keyed(&rt, STILL_CHECKING);
+    assert_eq!(page.role, "status");
+    assert_eq!(
+        page.label.as_deref(),
+        Some(format!("{title}. {line}").as_str())
+    );
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|e| !e.exiting && e.text.as_deref() == Some(title))
+    );
+    assert_eq!(
+        keyed(&rt, "copy-still-checking-reason").text.as_deref(),
+        Some(line)
+    );
+    for key in ["copy-still-checking-buttons", "title-bar", "rail", "status"] {
+        assert!(rect_of(&rt, key).is_none(), "{key} stands around it");
+    }
+}
+
+#[test]
 fn a_version_that_waits_is_offered_first_and_opens_the_restarts_question() {
     let mut rt = scene("copy-refused-newer-waits");
     assert_eq!(

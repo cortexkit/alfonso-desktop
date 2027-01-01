@@ -543,6 +543,8 @@ pub const SETUP_ROWS: [(&str, &str, &str); 2] = [
 pub const UNFINISHED: &str = "Not finished yet";
 /// The list's button, which runs setup again for what it can take up.
 pub const FINISH_SETUP: &str = "Finish setup…";
+/// Finishes in the account review instead of starting another installer run.
+pub const COMPUTER_ADDED: &str = "computer_added";
 
 /// Several rows can describe one missing check. Tasks like creating a recovery
 /// key are finished elsewhere and don't require running the installer again.
@@ -551,7 +553,10 @@ pub fn finish_entry(
     can_set_up_check: bool,
 ) -> Option<crate::setup::inputs::Entry> {
     use crate::setup::inputs::Entry;
-    let mut pending = rows.iter().filter(|row| row.in_setup).peekable();
+    let mut pending = rows
+        .iter()
+        .filter(|row| row.in_setup && row.component != COMPUTER_ADDED)
+        .peekable();
     pending.peek()?;
     Some(
         if can_set_up_check && pending.all(|row| row.component == Entry::OperatorPrompt.name()) {

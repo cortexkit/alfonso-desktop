@@ -584,6 +584,18 @@ pub(crate) fn flows_shown(s: &App, which: impl Which) -> Option<&str> {
     }
 }
 
+pub(crate) fn abilities_shown(s: &App, which: impl Which) -> Option<&str> {
+    if !s.windows.get(which).on_screen
+        || super::discard::asks(s, which)
+        || crate::module_health::welcome::covers(s, which)
+            && !crate::module_health::dialog_stands_over(s, which)
+    {
+        return None;
+    }
+    let page = opened(s, which)?;
+    page.agent.as_deref().filter(|_| page.shows(Tab::Abilities))
+}
+
 /// The Alfonso of the page on top in the window `which` while it keeps a
 /// row waiting for a flow it turned on to return: a change to that
 /// Alfonso's flows makes its persona's list due again, until the list names
@@ -1478,7 +1490,12 @@ pub(crate) fn toggle_changes(s: &mut App, ability: &str, drawn: &AccessAt, tx: &
         .configurations
         .of(&agent)
         .and_then(|held| held.choices.get(ability))
-        .is_some_and(|held| matches!(held, ChoicesRead::Refused(_) | ChoicesRead::Outdated));
+        .is_some_and(|held| {
+            matches!(
+                held,
+                ChoicesRead::Refused(_) | ChoicesRead::Outdated | ChoicesRead::SetupNotAsked
+            )
+        });
     if refused {
         source::read_choices(&mut s.data, &agent, ability);
     }

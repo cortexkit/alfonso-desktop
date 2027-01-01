@@ -223,6 +223,15 @@ pub struct Details<'a> {
     pub source: Option<Disclosure<'a, Source>>,
 }
 
+impl Details<'_> {
+    fn names_target(&self, target: &str) -> bool {
+        self.in_sight
+            .iter()
+            .chain(self.facts.iter().filter(|_| self.open))
+            .any(|fact| fact_value(fact) == target)
+    }
+}
+
 pub struct Disclosure<'a, T> {
     pub open: bool,
     pub label: String,
@@ -693,7 +702,7 @@ pub fn show<'a>(
                 .filter(|title| *title != prompt && body.is_none()),
             prompt,
             body,
-            target: target.filter(|_| !structured).map(|(label, kind)| {
+            target: target.filter(|_| !structured).and_then(|(label, kind)| {
                 // Apple Mail sends on the computer that supplied this card,
                 // which need not be the one running the requesting Fonso.
                 let label = match s
@@ -701,9 +710,19 @@ pub fn show<'a>(
                     .filter(|_| card.is_some_and(|c| c.apple_mail_send))
                 {
                     Some(computer) => format!("{label} on {computer}").into(),
-                    None => label.into(),
+                    None => Cow::from(label),
                 };
-                (label, kind)
+                // A visible row already gives the exact target. A bare HTTPS
+                // name in the question also suffices, but it must name the
+                // whole address, including any port or path.
+                let named = super::names_target(prompt, &label)
+                    || label.strip_prefix("https://").is_some_and(|address| {
+                        super::names_target(prompt, address.strip_suffix('/').unwrap_or(address))
+                    })
+                    || details
+                        .as_ref()
+                        .is_some_and(|details| details.names_target(&label));
+                (!named).then_some((label, kind))
             }),
             module: module.filter(|_| !structured),
             explanation: if listed.is_some() {
@@ -913,6 +932,21 @@ fn fold(open: bool) -> TextFold {
 /// The label of the fact that is the command a card is about.
 pub const COMMAND: &str = "Command";
 
+/// A command shows control characters as codes; other facts show their text
+/// as given. Use the same value to draw the row and to detect a repeated name.
+pub fn fact_value((name, value): &(String, String)) -> Cow<'_, str> {
+    if name == COMMAND {
+        value
+            .lines()
+            .map(crate::visible_text::confirmation)
+            .collect::<Vec<_>>()
+            .join("\n")
+            .into()
+    } else {
+        Cow::Borrowed(value)
+    }
+}
+
 /// Whether a fact says nothing an answer turns on, only which version of
 /// something the card is about, or when something was. What its value is
 /// decides, as a module may put anything under any label.
@@ -1005,6 +1039,8 @@ pub use kept::KeptFoot;
 mod left_out;
 pub use left_out::LeftOut;
 
+#[cfg(test)]
+mod calm_cards_tests;
 #[cfg(test)]
 mod fleet_reader_tests;
 #[cfg(test)]

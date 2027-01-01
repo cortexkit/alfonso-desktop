@@ -484,3 +484,24 @@ fn a_refused_project_file_names_the_project_and_the_setting() {
     );
     assert_eq!(REFUSED_HEADING, "Refused project settings");
 }
+#[test]
+fn setup_finishes_an_approved_computer_outside_the_installer() {
+    use crate::setup::inputs::Entry;
+    use crate::stack::Unfinished;
+
+    let task = |component: &str| Unfinished {
+        component: component.into(),
+        name: "Unfinished step".into(),
+        text: "There is a step left.".into(),
+        in_setup: true,
+    };
+    let added = task(super::COMPUTER_ADDED);
+    assert_eq!(
+        super::finish_entry(std::slice::from_ref(&added), true),
+        None
+    );
+    assert_eq!(
+        super::finish_entry(&[added, task(Entry::OperatorPrompt.name())], true),
+        Some(Entry::OperatorPrompt)
+    );
+}

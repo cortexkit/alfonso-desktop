@@ -36,6 +36,8 @@ mod catalog_title;
 pub mod change_move;
 pub mod cloud_catalog;
 pub mod commands;
+pub mod companion;
+pub mod computer_add;
 pub mod computer_ids;
 pub mod computer_name;
 pub mod computers;
@@ -696,6 +698,7 @@ pub enum Op {
     VaultRecoveryStatus,
     VaultRecoveryPrepare,
     VaultRecoveryConfirm,
+    VaultRecoveryLockConfirm,
     VaultRecoveryDiscard,
     /// A passkey file: a small copy of the recovery key sealed so that one
     /// passkey opens it. The vault prepares the passkey's input, then seals
@@ -898,6 +901,15 @@ pub enum Op {
     CallosumPhoneCodeWatch,
     CallosumPhoneCodeConfirm,
     CallosumPhoneCodeCancel,
+    /// Begin adding a new computer by the code it shows.
+    CallosumComputerAddOpen,
+    CallosumComputerAddConfirm,
+    CallosumComputerAddDecline,
+    CallosumComputerAddRead,
+    CallosumComputerAddWatch,
+    CallosumComputerAddTakeBack,
+    /// Ask this computer for the app enrollment authorized by adding it by code.
+    CallosumCompanionAuthorize,
     CallosumDeviceRemovalOtherStart,
     CallosumDeviceRemovalOtherState,
     CallosumDeviceRemovalOtherConfirm,
@@ -1529,6 +1541,7 @@ impl Op {
             | Self::VaultRecoveryStatus
             | Self::VaultRecoveryPrepare
             | Self::VaultRecoveryConfirm
+            | Self::VaultRecoveryLockConfirm
             | Self::VaultRecoveryDiscard
             | Self::VaultRecoveryPasskeyPrepare
             | Self::VaultRecoveryPasskeySeal
@@ -1626,6 +1639,13 @@ impl Op {
             | Self::CallosumPhoneCodeWatch
             | Self::CallosumPhoneCodeConfirm
             | Self::CallosumPhoneCodeCancel
+            | Self::CallosumComputerAddOpen
+            | Self::CallosumComputerAddConfirm
+            | Self::CallosumComputerAddDecline
+            | Self::CallosumComputerAddRead
+            | Self::CallosumComputerAddWatch
+            | Self::CallosumComputerAddTakeBack
+            | Self::CallosumCompanionAuthorize
             | Self::CallosumDeviceRemovalOtherStart
             | Self::CallosumDeviceRemovalOtherState
             | Self::CallosumDeviceRemovalOtherConfirm
@@ -2052,6 +2072,7 @@ impl Op {
             | Self::VaultRecoveryStatus
             | Self::VaultRecoveryPrepare
             | Self::VaultRecoveryConfirm
+            | Self::VaultRecoveryLockConfirm
             | Self::VaultRecoveryDiscard
             | Self::VaultRecoveryPasskeyPrepare
             | Self::VaultRecoveryPasskeySeal
@@ -2146,6 +2167,13 @@ impl Op {
             | Self::CallosumPhoneCodeWatch
             | Self::CallosumPhoneCodeConfirm
             | Self::CallosumPhoneCodeCancel
+            | Self::CallosumComputerAddOpen
+            | Self::CallosumComputerAddConfirm
+            | Self::CallosumComputerAddDecline
+            | Self::CallosumComputerAddRead
+            | Self::CallosumComputerAddWatch
+            | Self::CallosumComputerAddTakeBack
+            | Self::CallosumCompanionAuthorize
             | Self::CallosumDeviceRemovalOtherStart
             | Self::CallosumDeviceRemovalOtherState
             | Self::CallosumDeviceRemovalOtherConfirm
@@ -2488,6 +2516,13 @@ impl Op {
             | Op::CallosumPhoneCodeWatch
             | Op::CallosumPhoneCodeConfirm
             | Op::CallosumPhoneCodeCancel
+            | Op::CallosumComputerAddOpen
+            | Op::CallosumComputerAddConfirm
+            | Op::CallosumComputerAddDecline
+            | Op::CallosumComputerAddRead
+            | Op::CallosumComputerAddWatch
+            | Op::CallosumComputerAddTakeBack
+            | Op::CallosumCompanionAuthorize
             | Op::CallosumDeviceRemovalOtherStart
             | Op::CallosumDeviceRemovalOtherState
             | Op::CallosumDeviceRemovalOtherConfirm
@@ -2624,6 +2659,7 @@ impl Op {
             | Op::VaultRecoveryStatus
             | Op::VaultRecoveryPrepare
             | Op::VaultRecoveryConfirm
+            | Op::VaultRecoveryLockConfirm
             | Op::VaultRecoveryDiscard
             | Op::VaultRecoveryPasskeyPrepare
             | Op::VaultRecoveryPasskeySeal
@@ -3121,6 +3157,7 @@ impl Op {
             Op::VaultRecoveryStatus => "recovery.status",
             Op::VaultRecoveryPrepare => "recovery.key_create_prepare",
             Op::VaultRecoveryConfirm => "recovery.key_create_confirm",
+            Op::VaultRecoveryLockConfirm => "recovery.lock_confirm",
             Op::VaultRecoveryDiscard => "recovery.key_change_discard",
             Op::VaultRecoveryPasskeyPrepare => "recovery.passkey_prepare",
             Op::VaultRecoveryPasskeySeal => "recovery.passkey_seal",
@@ -3234,6 +3271,13 @@ impl Op {
             Op::CallosumPhoneCodeWatch => "callosum.pairing_qr_watch",
             Op::CallosumPhoneCodeConfirm => "callosum.pairing_qr_confirm",
             Op::CallosumPhoneCodeCancel => "callosum.pairing_qr_cancel",
+            Op::CallosumComputerAddOpen => "callosum.computer_add_open",
+            Op::CallosumComputerAddConfirm => "callosum.computer_add_confirm",
+            Op::CallosumComputerAddDecline => "callosum.computer_add_decline",
+            Op::CallosumComputerAddRead => "callosum.computer_add_read",
+            Op::CallosumComputerAddWatch => "callosum.computer_add_watch",
+            Op::CallosumComputerAddTakeBack => "callosum.computer_add_take_back",
+            Op::CallosumCompanionAuthorize => "callosum.companion_authorize",
             Op::CallosumDeviceRemovalOtherStart => "callosum.device_removal_other_start",
             Op::CallosumDeviceRemovalOtherState => "callosum.device_removal_other_state",
             Op::CallosumDeviceRemovalOtherConfirm => "callosum.device_removal_other_confirm",

@@ -67,7 +67,12 @@ fn related_path(a: &str, b: &str) -> bool {
 }
 
 fn neighbours(frame: &Frame, path: &str, button: Rect) -> BTreeSet<String> {
-    let candidates = frame.iter().filter(|(other, _)| !related_path(other, path));
+    // Under a dialog the page goes on with its own life: a chat there may say
+    // that it reads on. Nothing of that moves what the dialog holds.
+    let on_page = |path: &str| path.contains("/view/");
+    let candidates = frame
+        .iter()
+        .filter(|(other, _)| !related_path(other, path) && (on_page(path) || !on_page(other)));
     let bottom = button[1] + button[3];
     let below = candidates
         .clone()

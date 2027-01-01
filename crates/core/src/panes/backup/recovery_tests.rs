@@ -57,6 +57,169 @@ fn with_matching_vault(overview: &Overview) -> LocalKey {
 }
 
 #[test]
+fn backup_recovery_lock_binds_the_whole_drawn_pair_and_requires_a_question() {
+    use crate::wire::recovery::{LockFinding, LockWaiting};
+    use recovery::LockCard::{NoPair, NotMe, Question};
+    let mut status = vault(include_bytes!(
+        "../../../../../fixtures/recovery-status-desktop-v1/status.no-key.json"
+    ));
+    let pair = LockWaiting {
+        recovery_key_id: "a".repeat(32),
+        entry_sha256: "b".repeat(64),
+    };
+    status.recovery_lock = Some(LockFinding::NeedsPerson);
+    assert_eq!(
+        recovery::lock_card(Read::Pending, Read::Answered(&status), None),
+        Some(NoPair)
+    );
+    status.recovery_lock_waiting = Some(pair.clone());
+    let read = Read::Answered(&status);
+    let question = recovery::lock_question(read).unwrap();
+    assert_eq!(
+        recovery::lock_card(Read::Pending, read, None),
+        Some(Question(question.clone()))
+    );
+    assert_eq!(
+        recovery::lock_card(Read::Pending, read, Some(&question)),
+        Some(NotMe(question.clone()))
+    );
+    let operation = recovery::lock_operation(read, &question).unwrap();
+    assert_eq!(operation.kind, "recovery.lock_confirm");
+    assert_eq!(operation.target, pair.recovery_key_id);
+    let choice: Value = serde_json::from_str(&operation.choice).unwrap();
+    assert_eq!(choice["entry_sha256"], pair.entry_sha256);
+    status.recovery_lock_waiting = Some(LockWaiting {
+        entry_sha256: "c".repeat(64),
+        ..pair.clone()
+    });
+    let read = Read::Answered(&status);
+    let changed = recovery::lock_question(read).unwrap();
+    assert_eq!(recovery::lock_operation(read, &question), None);
+    assert_eq!(
+        recovery::lock_card(Read::Pending, read, Some(&question)),
+        Some(Question(changed))
+    );
+    status.recovery_lock_waiting = None;
+    assert_eq!(
+        recovery::lock_operation(Read::Answered(&status), &question),
+        None
+    );
+    status.recovery_lock_waiting = Some(pair);
+    status.recovery_lock = Some(LockFinding::WrongEntry);
+    assert_eq!(
+        recovery::lock_operation(Read::Answered(&status), &question),
+        None
+    );
+}
+
+#[test]
+fn backup_recovery_lock_describes_and_binds_the_keys_that_end() {
+    use crate::gate_words::{Names, Thing, sentence};
+    use crate::wire::recovery::{LockFinding, LockWaiting};
+    struct NoNames;
+    impl Names for NoNames {
+        fn name(&self, _: Thing, _: &str) -> Option<String> {
+            None
+        }
+    }
+    let own = "a".repeat(32);
+    let new = "b".repeat(32);
+    let earlier = "c".repeat(32);
+    let other = "d".repeat(32);
+    let mut status = vault(include_bytes!(
+        "../../../../../fixtures/recovery-status-desktop-v1/status.no-key.json"
+    ));
+    status.recovery_lock = Some(LockFinding::NeedsPerson);
+    status.recovery_lock_waiting = Some(LockWaiting {
+        recovery_key_id: new.clone(),
+        entry_sha256: "e".repeat(64),
+    });
+    status.recovery_key_id = Some(own.clone());
+    let question = |status: &Status| recovery::lock_question(Read::Answered(status)).unwrap();
+    assert_eq!(question(&status).detail(), recovery::LOCK_DETAILS_NO_TOO);
+    status.recovery_opens_with = Some(vec![new.clone(), own.clone()]);
+    let additive = question(&status);
+    assert_eq!(additive.detail(), recovery::LOCK_DETAILS);
+    status.recovery_opens_with = Some(vec![new.clone(), earlier.clone(), own.clone()]);
+    let replacing = question(&status);
+    assert_eq!(
+        replacing.detail(),
+        "If you set it up yourself, let it open this computer’s backup. Your earlier 24 words then no longer open it. Otherwise the new key can’t bring back the sign-ins and keys saved here if you lose this computer."
+    );
+    let operation = replacing.operation();
+    let fields: Value = serde_json::from_str(&operation.choice).unwrap();
+    assert_eq!(fields["ending_recovery_keys"], json!([earlier]));
+    assert_eq!(
+        sentence(&[operation], &NoNames).as_deref(),
+        Some("Let the new recovery key open this backup instead of the earlier 24 words")
+    );
+    assert_eq!(
+        recovery::lock_operation(Read::Answered(&status), &additive),
+        None
+    );
+    status.recovery_opens_with = Some(vec![own, other, new.clone()]);
+    assert_eq!(question(&status).detail(), recovery::LOCK_DETAILS_ENDS_KEY);
+    assert_eq!(
+        recovery::lock_operation(Read::Answered(&status), &replacing),
+        None
+    );
+    status.recovery_key_id = None;
+    status.recovery_opens_with = Some(vec![new]);
+    assert_eq!(question(&status).detail(), recovery::LOCK_DETAILS_NO_TOO);
+}
+
+#[test]
+fn backup_recovery_lock_only_offers_setup_for_an_unavailable_check() {
+    use crate::wire::recovery::Failure;
+    let refused = |code: &str, reason: Option<&str>| Failure::Refused {
+        code: code.into(),
+        transient: true,
+        reason: reason.map(str::to_owned),
+        retry_after_ms: None,
+    };
+    let not_set_up = refused(
+        "approval_unavailable",
+        Some("operator_prompt_setup_required"),
+    );
+    assert!(recovery::lock_notice(&not_set_up).unwrap().cannot_ask);
+    let timeout = refused("approval_unavailable", Some("timeout"));
+    let notice = recovery::lock_notice(&timeout).unwrap();
+    assert!(!notice.cannot_ask);
+    assert_eq!(notice.words, "The check expired. Try again.");
+    let store = recovery::lock_notice(&refused("store_error", None)).unwrap();
+    assert!(!store.cannot_ask);
+    assert_eq!(store.words, "The vault couldn’t save it. Nothing changed.");
+    assert!(recovery::lock_notice(&refused("lock_entry_changed", None)).is_none());
+    assert!(recovery::lock_notice(&refused("approval_declined", Some("person"))).is_none());
+}
+
+#[test]
+fn backup_recovery_lock_reassures_only_when_the_words_still_open_this_backup() {
+    use crate::wire::recovery::LockFinding;
+    use recovery::LockCard::WrongEntry;
+    let overview = overview("overview");
+    let mut status = vault(include_bytes!(
+        "../../../../../fixtures/recovery-status-desktop-v1/status.no-key.json"
+    ));
+    status.recovery_lock = Some(LockFinding::WrongEntry);
+    let card = |status: &Status| {
+        matches!(
+            recovery::lock_card(Read::Answered(&overview), Read::Answered(status), None),
+            Some(WrongEntry { still_opens: true })
+        )
+    };
+    assert!(!card(&status));
+    status.recovery_key_id = Some("a".repeat(32));
+    assert!(card(&status));
+    status.recovery_opens_with = Some(vec!["b".repeat(32)]);
+    assert!(!card(&status));
+    status.recovery_opens_with = Some(vec![
+        overview.recovery_key.as_ref().unwrap().id.clone().unwrap(),
+    ]);
+    assert!(card(&status));
+}
+
+#[test]
 fn backup_recovery_sealed_promises_nothing_that_doesnt_work_yet() {
     let sealed = card(&overview("overview"));
     assert_eq!(

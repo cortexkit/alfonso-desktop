@@ -1,0 +1,20 @@
+[
+  {
+    "path": "fixtures/cerebellum-calm-cards-v1-pretag/served/websites-too-long-mixed.json",
+    "category": "host",
+    "sha256": "fb03e697ef4ac0f93ba90419b5d692e350d94ead933cd4939e64153c8d1996cc",
+    "reason": "These numbered shop hostnames were invented by the program that recorded the Browser and Computer Use test cards."
+  },
+  {
+    "path": "fixtures/cerebellum-calm-cards-v1-pretag/served/websites-too-long.json",
+    "category": "host",
+    "sha256": "013c66fc56d67676ae64dbd2ad3461a63080762e0b5f63198ed58b2de062eda3",
+    "reason": "These numbered shop hostnames were invented by the program that recorded the Browser and Computer Use test cards."
+  },
+  {
+    "path": "fixtures/cerebellum-calm-cards-v1-pretag/served/websites-too-many.json",
+    "category": "host",
+    "sha256": "75fc7a794cea894c15c10adcef5234eb97767513b1d4e88bfcda1c4d4f462646",
+    "reason": "These numbered shop hostnames were invented by the program that recorded the Browser and Computer Use test cards."
+  }
+]

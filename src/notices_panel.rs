@@ -356,7 +356,10 @@ pub fn draw(s: &InWindow, cx: &Cx<App>, layer: &mut Vec<El>) {
         || held.panel.shown(&s.data.notices),
         |wait| wait.rows.clone(),
     );
-    let quiet = if shown.is_empty() && held.panel.unread_only && service_counts_unread(s) {
+    let additions: Vec<_> = s.data.computer_add_news.announcements().collect();
+    let quiet = if !additions.is_empty() {
+        None
+    } else if shown.is_empty() && held.panel.unread_only && service_counts_unread(s) {
         rules::unread_search_words(s.data.notices.searching_older())
     } else {
         rules::empty_words(
@@ -401,6 +404,41 @@ pub fn draw(s: &InWindow, cx: &Cx<App>, layer: &mut Vec<El>) {
                 Quiet::Empty(empty) => crate::panes::empty(p, &icons::BELL, &empty, room, line),
                 Quiet::Line(words) => line(words),
             }
+        }))
+        .children(additions.into_iter().map(|added| {
+            let (title, body, words) =
+                crate::source::computer_add::news::words_of(added, s.model.now, &s.zone());
+            let request = added.request.clone();
+            let go = crate::ui::action::button(
+                p,
+                &words,
+                crate::ui::action::Weight::PlainDanger,
+                crate::ui::action::Size::Compact,
+                true,
+            );
+            col()
+                .key(format!("computer-added-notice-{request}"))
+                .w_full()
+                .min_w(0.)
+                .px(S10)
+                .py(S6)
+                .gap(S6)
+                .child(
+                    rune::text(title)
+                        .font(crate::ui::scale::TITLE)
+                        .color(p.ink)
+                        .wrap(),
+                )
+                .child(
+                    rune::text(body)
+                        .font(crate::ui::scale::TEXT)
+                        .color(p.ink_2)
+                        .wrap(),
+                )
+                .child(crate::ui::pressable(go, move |s: &mut App, tx| {
+                    close(s, tx);
+                    crate::source::computer_add::news::open(s, &request, tx);
+                }))
         }))
         .children(notice_rows(s, held, shown, today))
         .children(more.then(|| {

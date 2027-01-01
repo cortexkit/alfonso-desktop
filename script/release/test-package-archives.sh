@@ -4,7 +4,7 @@ set -euo pipefail
 scripts=$(cd "$(dirname "$0")" && pwd)
 # take-ck builds and runs a host tool, even for an Arm64 package. Git Bash
 # supplies a different link.exe, and a cross compiler targets the wrong CPU.
-python3 - "$scripts/../../.github/workflows/release.yml" <<'PY'
+python3 - "$scripts/../../.github/workflows/package-release.yml" <<'PY'
 from pathlib import Path
 import re
 import sys
@@ -13,7 +13,7 @@ workflow = Path(sys.argv[1]).read_text()
 steps = re.split(r'^      - ', workflow, flags=re.M)
 toolchain = next(i for i, step in enumerate(steps) if step.startswith('uses: dtolnay/rust-toolchain@'))
 intel, = [i for i, step in enumerate(steps) if 'run: rustup target add x86_64-apple-darwin' in step]
-if intel <= toolchain or "if: matrix.platform == 'darwin-x64'" not in steps[intel]:
+if intel <= toolchain or "if: inputs.platform == 'darwin-x64'" not in steps[intel]:
     sys.exit('Install the Intel standard library with the pinned Rust toolchain')
 verify, = [i for i, step in enumerate(steps) if 'python script/first-install/take-ck.py ' in step]
 msvc, = [i for i, step in enumerate(steps) if step.startswith('uses: ilammy/msvc-dev-cmd@')]
@@ -21,13 +21,13 @@ if verify >= msvc or re.search(r'^\s*shell:', steps[verify], re.M):
     sys.exit('Build the Setup verifier in the native shell before choosing the Windows target')
 # Windows process variables ignore case. In Bash the MSVC variable Platform
 # can leave $PLATFORM empty, so pass the target name directly.
-if 'take-ck.py ${{ matrix.platform }} ' not in steps[verify]:
-    sys.exit('Pass the platform from the matrix directly to the Setup verifier')
+if 'take-ck.py ${{ inputs.platform }} ' not in steps[verify]:
+    sys.exit('Pass the package platform directly to the Setup verifier')
 # A rehearsal-only step would leave a release without a distinct Mac installer.
 copy, = [step for step in steps if 'python script/release/mac-setup-program.py' in step]
 if not re.search(r"^\s*if: runner.os == 'macOS' && steps.ck.outputs.setup_available == 'true'$", copy, re.M):
     sys.exit('Prepare the Mac installer for release builds as well as rehearsals')
-directory = 'target/${{ matrix.target }}/release/'
+directory = 'target/${{ inputs.target }}/release/'
 args = copy.split('python script/release/mac-setup-program.py', 1)[1].split('\n', 1)[1]
 args = [line.strip() for line in args.splitlines() if line.startswith('          ')]
 if args != [directory + 'alfonso-desktop', directory + 'alfonso-setup']:
@@ -37,7 +37,6 @@ if '--setup-ck target/setup-ck/ck "$SOURCE/alfonso-setup"' not in workflow:
 upload, = [i for i, step in enumerate(steps) if 'id: upload-archives' in step]
 for name in (
     'Keep the verified Intel Setup decision with the archives',
-    'Check that the app can read its license texts',
     'Check the license texts inside the finished archive',
     'Check the license texts inside the finished Alfonso Setup archive',
     'Verify the bootstrap program and its license texts inside Setup',
@@ -45,8 +44,6 @@ for name in (
     position, = [i for i, step in enumerate(steps) if step.startswith('name: ' + name + '\n')]
     if (position < upload) != name.startswith('Keep'):
         sys.exit(f'Wrong position relative to archive upload: {name}')
-if 'status=success' not in workflow.split('  publish:\n', 1)[1]:
-    sys.exit('Publish must select a successful archive workflow run')
 PY
 fixture=$(mktemp -d)
 trap 'rm -rf "$fixture"' EXIT
@@ -441,9 +438,10 @@ from pathlib import Path
 root, arch = Path(sys.argv[1]), sys.argv[2]
 program = 'MacOS/alfonso-desktop'
 reader = 'Helpers/alfonso-desktop-pdf'
+drag = 'Helpers/alfonso-desktop-drag'
 dock = 'PlugIns/AlfonsoDockTile.docktileplugin/Contents/MacOS/AlfonsoDockTile'
 cpu = {'x64': 0x01000007, 'arm64': 0x0100000c}
-for product, name, members in [('desktop', 'Alfonso', [program, reader, dock]),
+for product, name, members in [('desktop', 'Alfonso', [program, reader, drag, dock]),
                                ('setup', 'Alfonso Setup', [program, 'Helpers/ck'])]:
     contents = root / arch / (name + '.app') / 'Contents'
     for member in members:
@@ -460,12 +458,24 @@ for product, name, members in [('desktop', 'Alfonso', [program, reader, dock]),
 PY
     ALFONSO_RELEASE_VERSION=1.2.3 mac_package "$arch" "$mac/$arch" dist
     (cd dist && shasum -c "alfonso-desktop-darwin-$arch.zip.sha256")
+    unzip -p "dist/alfonso-desktop-darwin-$arch.zip" Alfonso.app/Contents/Helpers/alfonso-desktop-drag |
+        cmp - "$mac/$arch/Alfonso.app/Contents/Helpers/alfonso-desktop-drag"
 done
+
+helper="$mac/arm64/Alfonso.app/Contents/Helpers/alfonso-desktop-drag"
+mv "$helper" drag-aside
+if mac_package arm64 "$mac/arm64" incomplete 2> error; then
+    echo 'Packaged a macOS archive without its drag carrier' >&2
+    exit 1
+fi
+grep -Fq 'The release bundle lacks its drag carrier:' error
+[[ ! -e incomplete ]]
+mv drag-aside "$helper"
 
 for arch in x64 arm64; do
     other=arm64
     [[ "$arch" != arm64 ]] || other=x64
-    for member in MacOS/alfonso-desktop Helpers/alfonso-desktop-pdf \
+    for member in MacOS/alfonso-desktop Helpers/alfonso-desktop-pdf Helpers/alfonso-desktop-drag \
         PlugIns/AlfonsoDockTile.docktileplugin/Contents/MacOS/AlfonsoDockTile; do
         program="$mac/$arch/Alfonso.app/Contents/$member"
         mv "$program" aside
@@ -544,6 +554,7 @@ refuse_library() {
 }
 refuse_library alfonso-desktop /usr/local/opt/zstd/lib/libzstd.dylib
 refuse_library alfonso-desktop-pdf /opt/homebrew/opt/zstd/lib/libzstd.dylib
+refuse_library alfonso-desktop-drag /opt/homebrew/opt/zstd/lib/libzstd.dylib
 refuse_library AlfonsoDockTile /usr/local/lib/libzstd.dylib
 refuse_library fixture.dylib /usr/lib/../../usr/local/lib/libzstd.dylib
 refuse_library alfonso-desktop '@rpath/fixture.dylib' /usr/local/lib

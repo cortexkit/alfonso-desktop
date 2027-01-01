@@ -87,6 +87,7 @@ pub(crate) use unpair::scenes::SCENES as UNPAIR_SCENES;
 tests_in! { computers: mod tests; }
 
 pub(crate) mod account_only;
+pub(crate) mod added;
 
 /// What the Computers panes share in every window: an Add under way, its
 /// match code's second press, and what the poll follows. Each pane's own
@@ -327,6 +328,23 @@ pub(crate) fn open_on(s: &mut App, id: &str, tx: &mut Tx) {
     tx.scroll_into_view_in(format!("computers-{pane}"), list::row_key(pane, id));
 }
 
+/// Computers paired with this computer whose rows can offer to pair the
+/// app. A list that hasn't arrived or a link that merely went down can't
+/// establish that the app is unpaired.
+pub(crate) fn unpaired_with_app(s: &App) -> impl Iterator<Item = &str> {
+    use alfonso_core::panes::computers::onward::App as Stands;
+    s.data
+        .computers
+        .read
+        .as_ref()
+        .and_then(|list| list.as_ref().ok())
+        .filter(|list| list.registry == "synced")
+        .into_iter()
+        .flat_map(|list| &list.devices)
+        .filter(|row| row.state == "paired" && matches!(onward::stands(s, row), Stands::Ready))
+        .map(|row| row.fingerprint.as_str())
+}
+
 /// Open the existing pairing controls without pressing any of them.
 pub(crate) fn open_pair_again(s: &mut App, id: &str, tx: &mut Tx) {
     if !s.panes.computers.account.pairings_ended.contains(id) {
@@ -546,6 +564,8 @@ pub fn pane(s: &InWindow, pane: u64) -> Option<Drawn> {
     let pick = s.window().panes.computers.panes.get(&pane);
     let removed = pick.is_some_and(|pick| pick.show_removed);
     let shown = rules::shown(held, removed);
+    let shows_add = s.data.computer_add.shows_offer();
+    let can_add = s.data.computer_add.offered();
     let width = if s.panes.computers.storyboard == Some(Storyboard::Narrow) {
         520.
     } else {
@@ -559,6 +579,22 @@ pub fn pane(s: &InWindow, pane: u64) -> Option<Drawn> {
         .pb(END)
         .gap(S8)
         .children(hub::cards(s, pane))
+        .children(added::card(s))
+        .children(shows_add.then(|| {
+            heading("Computers", p)
+                .child(rune::el().grow(1.).min_w(0.))
+                .child(crate::ui::pressable(
+                    crate::ui::action::button(
+                        p,
+                        alfonso_core::panes::computers::add_computer::OPEN,
+                        crate::ui::action::Weight::Plain,
+                        crate::ui::action::Size::Compact,
+                        can_add,
+                    )
+                    .key(format!("computers-{pane}-add-computer")),
+                    crate::dialog::add_computer::open,
+                ))
+        }))
         .children(list::rows(
             s,
             pane,
@@ -592,14 +628,15 @@ pub fn pane(s: &InWindow, pane: u64) -> Option<Drawn> {
                 .a11y_hidden()
         }))
         .children(
-            (phone != Availability::SignIn && rules::in_account(held) || reading).then(|| {
-                let help = missing::line_of(s, pane);
-                if reading {
-                    help.opacity(0.).inert().a11y_hidden()
-                } else {
-                    help
-                }
-            }),
+            (shows_add || phone != Availability::SignIn && rules::in_account(held) || reading)
+                .then(|| {
+                    let help = missing::line_of(s, pane, shows_add);
+                    if reading && !shows_add {
+                        help.opacity(0.).inert().a11y_hidden()
+                    } else {
+                        help
+                    }
+                }),
         );
     let devices = held
         .inventory

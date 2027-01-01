@@ -284,21 +284,14 @@ impl Page {
             }));
         });
         show(&mut rt, &agent);
-        let id = agent.clone();
-        rt.update(|s, tx| {
-            crate::dialog::persona_config::scenes::on_tab(
-                s,
-                &id,
-                alfonso_core::panes::persona_config::Tab::Tools,
-                tx,
-            )
-        });
         let mut page = Self {
             rt,
             agent,
             calls,
             service,
         };
+        // What an ability reads is asked for only on its own tab.
+        page.turn_to(alfonso_core::panes::persona_config::Tab::Abilities);
         page.until("everything it lists", |page| {
             let held = page.rt.state.data.configurations.of(&page.agent);
             page.now().draft.is_some()
@@ -308,8 +301,17 @@ impl Page {
                         && held.choices.contains_key(CALENDAR)
                 })
         });
+        page.turn_to(alfonso_core::panes::persona_config::Tab::Tools);
+        settle(&mut page.rt, 1);
         crate::gate::take_authorized();
         page
+    }
+
+    fn turn_to(&mut self, tab: alfonso_core::panes::persona_config::Tab) {
+        let id = self.agent.clone();
+        self.rt.update(|s, tx| {
+            crate::dialog::persona_config::scenes::on_tab(s, &id, tab, tx);
+        });
     }
 
     fn until(&mut self, what: &str, done: impl Fn(&Self) -> bool) {

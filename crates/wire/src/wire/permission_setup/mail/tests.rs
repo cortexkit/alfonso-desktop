@@ -4,7 +4,7 @@ macro_rules! recording {
     ($name:literal) => {
         include_bytes!(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../../fixtures/permission-mail-automation-v1-pretag/",
+            "/../../fixtures/permission-mail-automation-v1/",
             $name
         ))
     };

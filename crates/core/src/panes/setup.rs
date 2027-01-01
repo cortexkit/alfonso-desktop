@@ -476,6 +476,35 @@ pub fn follow_ups<'a>(
     notes.filter(move |note| !stopped || note.kind != NoteKind::RecoveryKey)
 }
 
+pub fn notices<'a>(step: &Step<'_>, state: &'a SetupState) -> impl Iterator<Item = &'a str> {
+    let question = matches!(
+        step,
+        Step::Plan { .. }
+            | Step::Question(_)
+            | Step::Checklist(_)
+            | Step::Unanswerable(_)
+            | Step::Words(_)
+    );
+    let working = matches!(step, Step::Working);
+    (!state.running())
+        .then_some(state.notices.as_slice())
+        .into_iter()
+        .flatten()
+        .map(String::as_str)
+        .chain(
+            question
+                .then(|| state.question_notices())
+                .into_iter()
+                .flatten(),
+        )
+        .chain(
+            working
+                .then(|| state.working_notices())
+                .into_iter()
+                .flatten(),
+        )
+}
+
 /// The recovery words' note, for `count` words.
 pub fn words_note(count: usize) -> String {
     format!(

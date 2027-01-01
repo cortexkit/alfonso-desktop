@@ -32,6 +32,8 @@ pub(crate) struct Absence {
     pub(super) hid: bool,
     /// The keyboard was on the page's first button at the last poll.
     pub(super) on_first: bool,
+    /// Which recovery page was on screen when the person pressed Start.
+    pub(super) starting_from: Option<Case>,
 }
 
 impl Absence {
@@ -43,6 +45,11 @@ impl Absence {
             stage,
             ..Self::default()
         }
+    }
+
+    #[cfg(any(feature = "tooling", test))]
+    pub(crate) fn start_scene(&mut self) {
+        self.starting_from = Some(Case::NotRunning);
     }
 }
 
@@ -121,7 +128,20 @@ impl NoLink<'_> {
 }
 
 pub(super) fn draw(s: &InWindow, page: NoLink<'_>) -> El {
-    whole::draw(s, NO_LINK, sheet(s, page), Vec::new(), true)
+    let element = whole::draw(s, NO_LINK, sheet(s, page), Vec::new(), true);
+    if page == NoLink::Service(Case::Starting) {
+        element.on_key(|s, event, tx| {
+            if event.key != rune::Key::Escape || event.mods != rune::Mods::default() {
+                return false;
+            }
+            if !tx.key_repeat() && matches!(stands(s), Some(NoLink::Service(Case::Starting))) {
+                super::cancel_start(s, tx);
+            }
+            true
+        })
+    } else {
+        element
+    }
 }
 
 /// What the page says, or none before it says anything.
@@ -151,8 +171,59 @@ fn sheet(s: &App, page: NoLink<'_>) -> Option<Sheet> {
             );
             sheet
         }
-        NoLink::Service(case) => service(p, case),
+        NoLink::Service(Case::Starting) if let Some(from) = s.outage.starting_from => {
+            starting(p, from)
+        }
+        NoLink::Service(case) => {
+            let mut shown = service(p, case);
+            if matches!(case, Case::DidntStart | Case::Refused) && s.outage.starting_from.is_some()
+            {
+                shown.first = Some(START_BUTTON);
+            }
+            shown
+        }
     })
+}
+
+fn starting(p: &Palette, from: Case) -> Sheet {
+    use crate::ui::action::dim_waiting;
+    use crate::ui::scale::{CONTROL_REGULAR, S4, S8};
+    use rune::{col, row, text};
+
+    let mut held = service(p, from);
+    for (index, button) in held.buttons.iter_mut().enumerate() {
+        let doctor = if matches!(from, Case::DidntStart | Case::Refused) {
+            0
+        } else {
+            1
+        };
+        let face = dim_waiting(std::mem::replace(button, rune::el()));
+        *button = if index == doctor {
+            face.focusable(false)
+        } else {
+            face
+        };
+    }
+    held.below_buttons = Some(
+        col()
+            .absolute(0., CONTROL_REGULAR + S8)
+            .w_full()
+            .items_center()
+            .gap(S4)
+            .child(row().child(whole::plain(
+                p,
+                stack::CANCEL,
+                CANCEL_START,
+                super::cancel_start,
+            )))
+            .child(
+                text(stack::STARTING_TITLE)
+                    .font(crate::ui::scale::TEXT)
+                    .color(p.ink_3)
+                    .nowrap(),
+            ),
+    );
+    held
 }
 
 /// The page for what is known of the service.

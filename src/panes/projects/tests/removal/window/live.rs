@@ -870,7 +870,7 @@ fn an_answer_over_a_replaced_connection_is_not_taken_and_nothing_is_sent_again()
     desk.choose();
     desk.hold();
     desk.confirm();
-    desk.until("Waiting for you to verify it\u{2019}s you…");
+    desk.until(alfonso_core::panes::computer_check::WAITING);
     // The answer and the new connection reach the window together.
     desk.w.rt.update(|s, _| {
         s.data.sign_ins_transport_epoch = Some(8);
@@ -1092,7 +1092,7 @@ fn a_closed_review_still_holds_back_a_second_removal_until_it_is_answered() {
     desk.ready();
     desk.hold();
     desk.confirm();
-    desk.until("Waiting for you to verify it\u{2019}s you…");
+    desk.until(alfonso_core::panes::computer_check::WAITING);
     let mut waiting = Vec::new();
     desk.w.rt.update(|s, _| {
         let held = Tracked::quiet(&mut s.data.projects);

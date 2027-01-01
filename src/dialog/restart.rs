@@ -9,8 +9,10 @@
 //! (`source/app_update.rs`). The app closes only on that command's answer
 //! `started`; any other answer is said here, and the app stays open.
 
+use std::time::Instant;
+
 use alfonso_core::app_update::{self as rules, Said};
-use alfonso_core::gate::Operation;
+use alfonso_core::gate::{DWELL, Operation};
 use rune::{Color, El, Tx, col, text};
 
 use super::one_holder::Held;
@@ -34,6 +36,7 @@ pub struct Opened {
     version: String,
     /// Tells one opening of the dialog from the next.
     opening: u64,
+    since: Instant,
     stage: Stage,
 }
 
@@ -64,6 +67,7 @@ pub(crate) fn open(s: &mut App, tx: &mut Tx) {
         Dialog::RestartAlfonso(Box::new(Opened {
             version,
             opening,
+            since: crate::gate::now(s),
             stage: Stage::Asking,
         })),
     );
@@ -141,14 +145,19 @@ pub(super) fn over(s: &App, opened: &Opened) -> bool {
 /// A press of Restart on the question's `opening`.
 fn press(s: &mut App, opening: u64, tx: &mut Tx) {
     let window = s.windows.id_of(tx.window_key());
-    let version = match &*s.windows.get(window).dialog {
+    let (version, since) = match &*s.windows.get(window).dialog {
         Some(Dialog::RestartAlfonso(opened))
             if opened.opening == opening && opened.stage != Stage::Restarting =>
         {
-            opened.version.clone()
+            (opened.version.clone(), opened.since)
         }
         _ => return,
     };
+    // The button holds the keyboard from the start. The second of two quick
+    // Returns on the page was meant for the page, so it restarts nothing.
+    if tx.press_point().is_none() && crate::gate::now(s).duration_since(since) < DWELL {
+        return;
+    }
     if !app_update::waits(s, &version) {
         super::close(s, tx);
         return;
@@ -182,6 +191,7 @@ pub(super) fn draw(s: &InWindow, opened: &Opened) -> Frame {
         Stage::Asking | Stage::Restarting => (rules::LATER, true),
         Stage::Said(said) => (rules::CLOSE, said.again),
     };
+    let unfinished = crate::unfinished::list(s);
     let mut foot = Foot::new([]);
     foot.escape_action(leave);
     foot.actions
@@ -189,7 +199,7 @@ pub(super) fn draw(s: &InWindow, opened: &Opened) -> Frame {
     if again {
         let opening = opened.opening;
         let act = move |s: &mut App, tx: &mut Tx| press(s, opening, tx);
-        foot.actions.push(if opened.stage == Stage::Restarting {
+        let restart = if opened.stage == Stage::Restarting {
             button(
                 s,
                 RESTART,
@@ -199,6 +209,13 @@ pub(super) fn draw(s: &InWindow, opened: &Opened) -> Frame {
             )
         } else {
             button(s, RESTART, rules::RESTART, Weight::Primary, Some(act))
+        };
+        // The person just asked for the restart, so Return goes on with it,
+        // but not past a list of what would be lost.
+        foot.actions.push(if unfinished.is_empty() {
+            restart.bind(|button| button.autofocus())
+        } else {
+            restart
         });
     }
     let body = col().w_full().padding(S16).gap(S4);
@@ -212,7 +229,7 @@ pub(super) fn draw(s: &InWindow, opened: &Opened) -> Frame {
             )
         }
         Stage::Asking | Stage::Restarting => body.children(
-            rules::question(&opened.version, &crate::unfinished::list(s))
+            rules::question(&opened.version, &unfinished)
                 .into_iter()
                 .map(|line| paragraph(line, p.ink_2)),
         ),

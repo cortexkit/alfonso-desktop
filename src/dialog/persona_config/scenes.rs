@@ -38,6 +38,8 @@ use crate::state::App;
 
 pub(crate) const SCENES: &[crate::Scene] = &[
     ("persona-config-change", change),
+    ("persona-config-always-on", always_on),
+    ("persona-config-always-on-long", always_on_long),
     ("persona-config-served", served),
     (
         "persona-config-served-new",
@@ -151,6 +153,48 @@ fn roles(sample: &str) -> Vec<Contract> {
 pub(crate) fn case(name: &str) -> Value {
     let samples: Value = serde_json::from_str(SAMPLES).expect("the pinned samples read");
     samples[name].clone()
+}
+
+pub(crate) fn always_on_groups() -> Value {
+    json!([
+        {"tag":"prefrontal:board/v1", "title":"Board",
+         "summary":"Keeps a board of open work that the person and other Fonsos can see.",
+         "tools":[{"name":"board", "in_chat":true}]},
+        {"tag":"prefrontal:rooms/v1", "title":"Rooms and meetings",
+         "summary":"Talks with other Fonsos and the person in shared rooms and meetings.",
+         "tools":[{"name":"room", "in_chat":true}, {"name":"room_wait", "in_chat":false}]}
+    ])
+}
+
+pub(super) fn tools_read() -> Value {
+    let mut reply = case("fresh")["reply"].clone();
+    let result = &mut reply["result"];
+    let capabilities = result["capabilities"].as_array_mut().unwrap();
+    capabilities.retain(|row| row["tag"] == "code.read/v1");
+    let others = result["other"]["capabilities"].as_array_mut().unwrap();
+    others.truncate(1);
+    reply
+}
+
+fn show_always_on(s: &mut App, long: bool) {
+    let mut reply = tools_read();
+    reply["result"]["alwaysOn"] = always_on_groups();
+    if long {
+        reply["result"]["alwaysOn"][1]["title"] = json!(
+            "Conversations and meetings with every Fonso working across this workspace and other workspaces with the person"
+        );
+    }
+    let read = wire::agent_configuration_reply(Ok(reply.to_string().into_bytes())).unwrap();
+    s.pick_theme(alfonso_core::appearance::Theme::Light);
+    page_with(s, read, false);
+}
+
+fn always_on(s: &mut App) {
+    show_always_on(s, false);
+}
+
+fn always_on_long(s: &mut App) {
+    show_always_on(s, true);
 }
 
 /// A read the samples record, as Prefrontal's route sends it.

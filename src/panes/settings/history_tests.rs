@@ -253,6 +253,11 @@ fn a_parents_link_opens_its_entry_and_back_returns_to_the_list() {
     assert!(eventually(&mut rt, |rt| focused(rt, &value(rt, anthropic))));
     back(&mut rt);
     assert_eq!(page(&rt), values(list));
+
+    // The arrow before the links goes one page up, as the last link does.
+    click_on(&mut rt, &format!("settings-crumb-{pane}-up"));
+    assert_eq!(page(&rt), values("/providers"));
+    assert!(open(&rt, anthropic));
 }
 
 /// A page opened from the search's match goes back to the search as it

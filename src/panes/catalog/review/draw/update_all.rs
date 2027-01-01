@@ -39,7 +39,9 @@ pub(crate) fn draw(s: &InWindow, opened: &Opened, window_width: f32) -> Frame {
     let p = &s.palette;
     let narrow = window_width < PACKAGE_NARROW;
     let id = opened.dialog.id();
-    let (view, drawn) = driver::shown(s, opened);
+    let held = driver::waiting(s, opened);
+    let waiting = held.is_some();
+    let (view, drawn) = held.unwrap_or_else(|| driver::shown(s, opened));
     let setup = view
         .notice
         .as_ref()
@@ -80,7 +82,7 @@ pub(crate) fn draw(s: &InWindow, opened: &Opened, window_width: f32) -> Frame {
             .rows
             .iter()
             .map(|one| match one.ticked {
-                Some(ticked) => package(s, id, revision, one, ticked, narrow),
+                Some(ticked) => package(s, id, revision, one, ticked, narrow, waiting),
                 None => updated(s, one),
             })
             .collect();
@@ -96,7 +98,7 @@ pub(crate) fn draw(s: &InWindow, opened: &Opened, window_width: f32) -> Frame {
     if let Some(last) = &view.last {
         body = body.child(free_line(s, last, p.ink_3).key("update-all-last"));
     }
-    let mut foot = foot(s, id, &view, drawn);
+    let mut foot = foot(s, id, &view, drawn, waiting);
     if let Some(line) = setup {
         foot.note = None;
         let offer = crate::ui::setup_offer::element(
@@ -206,7 +208,15 @@ fn updated(s: &App, one: &Row) -> El {
 
 /// A tick changes only the set. The rest of the heading (including its
 /// summary) is a separate control that opens the details.
-fn package(s: &InWindow, id: u64, revision: u64, one: &Row, ticked: bool, narrow: bool) -> El {
+fn package(
+    s: &InWindow,
+    id: u64,
+    revision: u64,
+    one: &Row,
+    ticked: bool,
+    narrow: bool,
+    waiting: bool,
+) -> El {
     let p = &s.palette;
     let versions = one.versions();
     let tick = row()
@@ -221,9 +231,13 @@ fn package(s: &InWindow, id: u64, revision: u64, one: &Row, ticked: bool, narrow
         .center_y()
         .child(tick_box(p, ticked, true));
     let package = one.package.clone();
-    let tick = crate::ui::pressable(tick, move |s: &mut App, tx: &mut Tx| {
-        driver::tick_pressed(s, id, &package, tx)
-    });
+    let tick = if waiting {
+        action::dim_waiting(tick).focusable(false)
+    } else {
+        crate::ui::pressable(tick, move |s: &mut App, tx: &mut Tx| {
+            driver::tick_pressed(s, id, &package, tx)
+        })
+    };
     let (preview, description) = preview(s, one, revision);
     let heading = row()
         .w_full()
@@ -275,9 +289,13 @@ fn package(s: &InWindow, id: u64, revision: u64, one: &Row, ticked: bool, narrow
                 .children(one.changed.then(|| words(s, CHANGED, BODY, p.ink_3)))
         }));
     let package = one.package.clone();
-    let header = crate::ui::pressable(header, move |s, tx| {
-        driver::details_pressed(s, id, &package, tx)
-    });
+    let header = if waiting {
+        action::dim_waiting(header).focusable(false)
+    } else {
+        crate::ui::pressable(header, move |s, tx| {
+            driver::details_pressed(s, id, &package, tx)
+        })
+    };
     col()
         .key(format!("update-all-row-{}", one.package))
         .role("listitem")
@@ -378,7 +396,7 @@ fn left(s: &App, id: u64, one: &Left) -> El {
 /// The foot: Esc, Cancel (or Close, or Done), and the button that approves
 /// exactly the packages over it. Return is that button's only while it has
 /// the keyboard.
-fn foot(s: &App, id: u64, view: &View, drawn: Drawn) -> Foot {
+fn foot(s: &App, id: u64, view: &View, drawn: Drawn, waiting: bool) -> Foot {
     const RETURN: &[&str] = &["Return"];
     let confirm = view.confirm.as_ref();
     let ready = drawn.ready() && confirm.is_some_and(|confirm| confirm.enabled);
@@ -430,7 +448,9 @@ fn foot(s: &App, id: u64, view: &View, drawn: Drawn) -> Foot {
             foot_action(s, UPDATE, &confirm.words, weight)
                 .bind(move |control| {
                     let control = control.focusable(ready).disabled(!ready).tab_index(TAB);
-                    if ready {
+                    if waiting {
+                        action::dim_waiting(control)
+                    } else if ready {
                         crate::ui::pressable(control.cursor(Cursor::Pointer), move |s, tx| {
                             driver::update_pressed(s, id, &drawn, tx)
                         })

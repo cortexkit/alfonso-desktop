@@ -79,6 +79,10 @@ mod update_page;
 pub(crate) use projects::{Contexts, answer as context_answer};
 pub(super) use update_page::refresh_updates;
 
+pub(crate) fn update_check_waiting(s: &App) -> bool {
+    s.data.cloud_catalog.update_page.check_waiting
+}
+
 /// Whether a read is out, or how the last one ended.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Reading {
@@ -288,6 +292,8 @@ pub(crate) struct Held {
     /// Stands in for Entorhinal in a test.
     #[cfg(test)]
     pub(crate) calls: Option<crate::source::projects::Calls>,
+    #[cfg(test)]
+    held_reply: Option<(alfonso_core::wire::Op, Option<Event>)>,
     /// Stands in for the paired computers' connections in a test.
     #[cfg(test)]
     pub(crate) paired_calls: Option<reviews::PairedCalls>,
@@ -653,6 +659,34 @@ pub(crate) fn can_write(s: &App) -> bool {
         .is_some_and(|live| live.consumer.get().is_some())
 }
 
+#[cfg(test)]
+pub(crate) fn hold_test_reply(s: &mut App, op: alfonso_core::wire::Op) {
+    let held = Shown::quiet(&mut s.data.cloud_catalog);
+    assert!(held.calls.is_some() || held.paired_review_calls.is_some());
+    assert!(held.held_reply.replace((op, None)).is_none());
+}
+
+#[cfg(test)]
+pub(crate) fn release_test_reply(s: &mut App) {
+    let held = Shown::quiet(&mut s.data.cloud_catalog);
+    let (_, reply) = held.held_reply.take().expect("a held reply");
+    held.events.push(reply.expect("the stand-in was called"));
+    s.wake_for_poll();
+}
+
+#[cfg(test)]
+fn post_test_reply(s: &mut App, op: alfonso_core::wire::Op, event: Event) {
+    let held = Shown::quiet(&mut s.data.cloud_catalog);
+    if let Some((method, reply)) = &mut held.held_reply
+        && *method == op
+    {
+        assert!(reply.replace(event).is_none());
+    } else {
+        held.events.push(event);
+        s.wake_for_poll();
+    }
+}
+
 /// Hands `request` to this computer's connection, or to a test's stand-in,
 /// and its answer back as an event. False when there is no connection to
 /// hand it to, so nothing was sent and no answer will come.
@@ -662,9 +696,9 @@ where
 {
     #[cfg(test)]
     if let Some(call) = Shown::peek(&s.data.cloud_catalog).calls.clone() {
+        let op = request.op();
         let event = answer(call(request));
-        Shown::quiet(&mut s.data.cloud_catalog).events.push(event);
-        s.wake_for_poll();
+        post_test_reply(s, op, event);
         return true;
     }
     let Some(consumer) = s

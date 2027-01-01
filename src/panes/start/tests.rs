@@ -588,6 +588,28 @@ fn the_accounts_link_opens_the_place_it_names() {
     assert!(crate::gate::take_authorized().is_empty(), "nothing is sent");
 }
 
+/// A computer that was added a moment ago is in the account before Alfonso is,
+/// so nobody is asked to add it once more.
+#[test]
+fn a_computer_that_is_in_an_account_is_not_asked_to_join_one() {
+    let mut rig = rig(Vec::new());
+    for added in [false, true] {
+        rig.rt.update(|s, _| {
+            let account = &mut s.panes.computers.account;
+            *account = crate::source::desktop_account::Driver::for_test(
+                alfonso_fed::RuntimeState::NotJoined { reason: None },
+            );
+            if added {
+                account.show_companion_continue_for_test("account");
+            }
+        });
+        settle(&mut rig.rt, 2);
+        let link = rect_of(&rig.rt, later_key(Later::Account));
+        assert_eq!(link.is_none(), added, "added: {added}");
+        assert_eq!(says(&rig.rt, rules::HAVE_FONSOS), !added, "added: {added}");
+    }
+}
+
 #[test]
 fn the_account_link_takes_the_first_number_key_without_an_extra_tab() {
     let mut rig = rig(Vec::new());

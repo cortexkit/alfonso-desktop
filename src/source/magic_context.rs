@@ -1330,6 +1330,7 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
         changed |= apply(s, token, answer, tx);
     }
     changed |= advance_memory_filter(s, tx);
+    changed |= simulator::advance_display(s, tx);
     changed |= removed::poll(s, tx);
     if !can_read {
         return changed;
@@ -2154,6 +2155,11 @@ fn apply_read(
             }
             match decode(&memories::dreamer_run(id), answer) {
                 Ok(detail) if detail.run.run.id == id && detail.run.project == project => {
+                    for window in windows.ids() {
+                        change_view(windows, window, |view| {
+                            open(view) && view.tabs.run_in_view.take().is_some()
+                        });
+                    }
                     let runs = held.run_details.entry(project.to_owned()).or_default();
                     Ok(if runs.get(&id) == Some(&detail.run) {
                         false

@@ -24,6 +24,7 @@ crates/
   approval-key/, fed/               this computer's approval key; pairing with other computers
   page-view/      a Fonso's HTML page in the system web view, and its Linux program
   pdf-wire/, pdf-renderer/, pdf-client/   PDF previews in a program of their own
+  drag-carrier/   the native drag from the macOS permission card
   bus-helper/, launcher/, older-glibc/, dock-tile/, own-files/, open-with/   system parts
   design-check/   compares screenshots with approved pictures
 fixtures/         recorded replies of CortexKit's modules, and the app's own samples

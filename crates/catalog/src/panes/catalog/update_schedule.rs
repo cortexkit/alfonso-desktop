@@ -267,6 +267,12 @@ impl Schedule {
         }
     }
 
+    /// A check the person asked for is queued or waiting for the inventory
+    /// that confirms its result.
+    pub fn manual_check_pending(&self) -> bool {
+        self.discovery.manual || self.discovery.walk.is_some()
+    }
+
     fn ticket(&mut self) -> Ticket {
         self.serial += 1;
         Ticket(self.serial)

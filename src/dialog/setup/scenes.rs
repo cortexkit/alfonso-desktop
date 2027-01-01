@@ -506,6 +506,10 @@ pub(crate) const SCENES: &[crate::Scene] = &[
     ("settings-setup-unfinished-long", settings_unfinished_long),
     ("no-link-not-running", not_running),
     ("no-link-starting", starting),
+    ("no-link-start-held", |s| {
+        starting(s);
+        s.outage.start_scene();
+    }),
     ("no-link-didnt-start", didnt_start),
     ("no-link-start-refused", start_refused),
     ("no-link-not-set-up", not_set_up),

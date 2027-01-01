@@ -5,6 +5,8 @@ use alfonso_core::live::{board_change, details_change, work_change};
 use alfonso_core::wire::{
     board,
     details::{self, List},
+    head_model::Selection,
+    transcript::Key,
 };
 use serde_json::Value;
 use tokio::sync::oneshot;
@@ -288,8 +290,58 @@ pub(super) fn named_due(
 }
 
 impl Data {
-    pub(super) fn leave_chat(&mut self, agent: &str) {
-        ShownBy::apply_key(&mut self.details, agent, |held| held.leave_chat(agent));
+    pub(super) fn home_changed(
+        &mut self,
+        agent: &str,
+        previous: Option<&Key>,
+        current: Option<&Key>,
+    ) {
+        if previous != current {
+            let running = previous.and_then(|chat| self.retired_chat_model(chat));
+            ShownBy::apply_key(&mut self.details, agent, |held| match previous {
+                Some(from) => held.leave_chat(agent, from, running),
+                None => current.is_some_and(|chat| held.arrive_chat(agent, chat)),
+            });
+        }
+    }
+
+    pub(super) fn redirected_home(&mut self, agent: &str, from: &Key) {
+        let running = self.retired_chat_model(from);
+        ShownBy::apply_key(&mut self.details, agent, |held| {
+            held.redirect_chat(agent, from, running)
+        });
+    }
+
+    fn retired_chat_model(&self, chat: &Key) -> Option<Selection> {
+        let now = self.chat_now(chat)?;
+        // A saved choice could still be waiting on the old program. The
+        // copied chat can report what was actually running there instead.
+        if let Some(change) = &now.model_change {
+            let running = &change.running;
+            return Some(Selection {
+                provider: running.provider.clone(),
+                model: running.model.clone(),
+                variant: running.variant.clone(),
+                service_tier: running.service_tier.clone(),
+            });
+        }
+        now.model.as_ref().map(|one| Selection {
+            provider: one.provider.clone(),
+            model: one.model.clone(),
+            variant: one.variant.clone(),
+            service_tier: one.service_tier.clone(),
+        })
+    }
+
+    pub(super) fn read_local_details_over(&mut self) {
+        let local: Vec<_> = ShownBy::peek(&self.details)
+            .asked_agents()
+            .filter(|agent| self.away(agent).is_none())
+            .cloned()
+            .collect();
+        for agent in local {
+            ShownBy::quiet(&mut self.details).forget(&agent);
+        }
     }
 
     pub(super) fn finish_details(
@@ -313,6 +365,9 @@ impl Live {
             return;
         }
         let now = Instant::now();
+        for agent in shown {
+            data.check_model_after_move(agent);
+        }
         let mut reads = due(data, shown, now);
         reads.extend(named_due(data, shown, named, now));
         for read in reads {
@@ -366,6 +421,12 @@ impl Live {
         let Some(reached) = self.reach(data, &agent) else {
             return;
         };
+        let Some(home) = data.chat_of(&agent) else {
+            return;
+        };
+        if reached.conn.paired_fingerprint().is_none() && data.sign_ins_transport_epoch == Some(0) {
+            return;
+        }
         let work = work_change(data.residences.rows.get(&agent));
         let details = ShownBy::quiet(&mut data.details);
         let Some((id, params)) = details.ask(&agent, change) else {
@@ -388,13 +449,29 @@ impl Live {
             let (retry, wait) = oneshot::channel();
             let (key, first) = (agent.clone(), guard.clone());
             out.change(move |data| {
-                if first.current(data) {
+                let current = data.details.current_read(&key, id);
+                let dropped = if data.chat_of(&key).as_ref() != Some(&home) {
+                    Some("the chat changed")
+                } else if !first.current(data) {
+                    Some("the connection changed")
+                } else if !current {
+                    Some("the read was replaced")
+                } else {
+                    None
+                };
+                if let Some(reason) = dropped {
+                    alfonso_core::log_line!("details: {key}: dropped answer because {reason}");
+                    if current {
+                        ShownBy::quiet(&mut data.details).forget(&key);
+                    }
+                } else {
                     if let Ok((read, _)) = &result {
                         note_parking_revisions(
                             data,
                             first.conn.paired_fingerprint(),
                             &read.closed_asks,
                         );
+                        alfonso_core::log_line!("details: {key}: took answer");
                     }
                     let _ = retry.send(data.finish_details(key, id, result));
                 }

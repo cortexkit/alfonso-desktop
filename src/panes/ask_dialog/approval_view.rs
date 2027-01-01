@@ -32,7 +32,9 @@ use rune::{Color, Cursor, El, Key, KeyEvent, Mods, ScrollSpec, TextStyle, Tx, co
 use alfonso_core::panes::computers::LOCAL_ROW;
 
 use super::sight::{self, Scrolled};
-use super::{Dialog, Opened, SERIF, SURFACE, replaced, selection_menu, send, settings_card, shown};
+use super::{
+    Dialog, Opened, SERIF, SURFACE, parts, replaced, selection_menu, send, settings_card, shown,
+};
 use crate::dialog::{Chrome, Ground};
 use crate::icons;
 use crate::palette::Palette;

@@ -2,7 +2,7 @@
 
 use alfonso_core::analytics::runs::transfer;
 use alfonso_core::analytics::{Shortcut, Tab, spend};
-use rune::{Align, Cursor, El, Tx, col, el, row, text};
+use rune::{Align, Cursor, El, TextStyle, Tx, col, el, row, text};
 
 use super::{
     computer_note, figure_note, figure_notes, immediate_help, line, overview, read_notice,
@@ -21,6 +21,15 @@ use crate::{
 const FIGURE: f32 = 11.5;
 /// The room above and below a figure in its cell.
 const CELL_ROOM: f32 = 5.;
+const NAME_WIDTH: f32 = 220.;
+const FOLDER_WIDTH: f32 = 292.;
+const FIGURE_MIN: f32 = 72.;
+
+pub(super) fn wide_folder_column(pane: u64) -> bool {
+    // Keep room for two numeric columns, including the pane and table insets.
+    let needed = FOLDER_WIDTH + 2. * (FIGURE_MIN + super::GUTTER + S6 + 1.);
+    super::room(pane).is_none_or(|[width, _]| width >= needed)
+}
 
 pub(super) fn controls(s: &InWindow, pane: u64, model: spend::ExploreControls, summary: El) -> El {
     let p = &s.palette;
@@ -73,7 +82,7 @@ pub(super) fn controls(s: &InWindow, pane: u64, model: spend::ExploreControls, s
 }
 
 /// Keeps the table separate from the controls, whose choices are already current.
-pub(super) fn body(s: &InWindow, pane: u64, model: spend::Explore<'_>) -> El {
+pub(super) fn body(s: &InWindow, pane: u64, model: spend::Explore<'_>, wide_folders: bool) -> El {
     let p = &s.palette;
     let body = col().w_full().min_w(0.).gap(S12);
     match model.table {
@@ -101,6 +110,7 @@ pub(super) fn body(s: &InWindow, pane: u64, model: spend::Explore<'_>) -> El {
                     table,
                     super::ring(s, pane),
                     bound_help(model.computers.as_ref()),
+                    wide_folders,
                     p,
                 ))
                 .children(notes.map(|notes| notes.pl(S6 + S8 + 1.)))
@@ -315,9 +325,15 @@ fn pivot(
     model: spend::ExploreTable,
     ring: bool,
     bound: Option<&str>,
+    wide_folders: bool,
     p: &Palette,
 ) -> El {
     let total = model.total_heading;
+    let name_width = if model.folded_folder_rows && wide_folders {
+        FOLDER_WIDTH
+    } else {
+        NAME_WIDTH
+    };
     // Each total and its heading select the same target. They need distinct
     // element keys so keyboard navigation still lands on the heading.
     let subtotal = |heading: &spend::ExploreHeading, value: spend::ExploreFigure| {
@@ -348,7 +364,7 @@ fn pivot(
         .w_full()
         .min_w(0.)
         .center_y()
-        .child(name(model.corner, true, None, p))
+        .child(name(model.corner, None, name_width, false, true, None, p))
         .children(model.columns.into_iter().map(|heading| {
             let face = overview::agent_face(
                 s,
@@ -358,9 +374,15 @@ fn pivot(
                     heading.agent.as_deref().unwrap_or("none")
                 ),
             );
-            let words = heading.name;
-            let item = column().child(column_heading(words.clone(), face, p));
-            overview::pickable(item, pane, words, heading.pick, ring, p)
+            let label = heading.spoken();
+            let help = folder_help(pane, &heading);
+            let item = column().child(column_heading(heading.name, face, p));
+            let item = overview::pickable(item, pane, label.clone(), heading.pick, ring, p);
+            if let Some(key) = help {
+                immediate_help(item, s, key, label)
+            } else {
+                item
+            }
         }))
         .child(column().child(column_heading(total.into(), None, p)));
     let rows = model.rows.into_iter().flat_map(|entry| {
@@ -374,15 +396,29 @@ fn pivot(
                 entry.heading.agent.as_deref().unwrap_or("none")
             ),
         );
-        let head = entry.heading.name;
+        let label = entry.heading.spoken();
+        let help = folder_help(pane, &entry.heading);
         let name_item = overview::pickable(
-            name(head.clone(), false, face, p),
+            name(
+                entry.heading.name,
+                entry.heading.worker_checkouts,
+                name_width,
+                entry.heading.folder_path,
+                false,
+                face,
+                p,
+            ),
             pane,
-            head,
+            label.clone(),
             entry.heading.pick,
             ring,
             p,
         );
+        let name_item = if let Some(key) = help {
+            immediate_help(name_item, s, key, label)
+        } else {
+            name_item
+        };
         let entry = row()
             .w_full()
             .min_w(0.)
@@ -421,7 +457,7 @@ fn pivot(
     let footer = row()
         .w_full()
         .min_w(0.)
-        .child(name(total.into(), true, None, p))
+        .child(name(total.into(), None, name_width, false, true, None, p))
         .children(totals)
         .child(explained(
             grand,
@@ -440,27 +476,91 @@ fn pivot(
         .child(footer)
 }
 
+fn folder_help(pane: u64, heading: &spend::ExploreHeading) -> Option<String> {
+    heading.folder_path.then(|| {
+        heading.pick.as_ref().map_or_else(
+            || format!("analytics-{pane}-folder-{}", heading.name),
+            |pick| super::target_key(pane, &pick.target),
+        )
+    })
+}
+
 /// Keeps the row labels left aligned, even when a narrow pane clips the table.
-fn name(words: String, bold: bool, face: Option<El>, p: &Palette) -> El {
+fn name(
+    mut words: String,
+    checkouts: Option<String>,
+    width: f32,
+    folder_path: bool,
+    bold: bool,
+    face: Option<El>,
+    p: &Palette,
+) -> El {
+    let suffix = checkouts.map(|count| format!("· {count}"));
+    if folder_path {
+        let suffix_width = suffix
+            .as_ref()
+            .map_or(0., |count| folder_text_width(count) + S6);
+        words = folder_tail(&words, width - 2. * (S8 + 1.) - suffix_width);
+    }
+    let path = line(words, FIGURE, if bold { SEMIBOLD } else { REGULAR }, p.ink)
+        .min_w(0.)
+        .shrink()
+        .truncate();
+    let path = if suffix.is_some() {
+        path
+    } else {
+        path.w_full()
+    };
     row()
-        .w(220.)
+        .w(width)
         .px(S8)
         .py(5.)
         .gap(S6)
         .center_y()
         .children(face)
-        .child(
-            line(words, 11.5, if bold { SEMIBOLD } else { REGULAR }, p.ink)
-                .w_full()
-                .min_w(0.)
-                .shrink()
-                .truncate(),
-        )
+        .child(path)
+        .children(suffix.map(|count| {
+            line(count, FIGURE, REGULAR, p.ink_3)
+                .shrink_by(0.)
+                .a11y_hidden()
+        }))
+}
+
+fn folder_text_width(words: &str) -> f32 {
+    rune::text::measure(words, &[], TextStyle::new(FIGURE, REGULAR), None)
+        .0
+        .ceil()
+}
+
+/// Keep the repository name, adding parent folders only where there is room.
+fn folder_tail(path: &str, room: f32) -> String {
+    if folder_text_width(path) <= room {
+        return path.into();
+    }
+    let mut shown = "…".to_owned();
+    for (at, _) in path.rmatch_indices(['/', '\\']) {
+        let candidate = format!("…{}", &path[at..]);
+        if folder_text_width(&candidate) > room {
+            break;
+        }
+        shown = candidate;
+    }
+    if shown == "…" {
+        let tail = path.rsplit(['/', '\\']).next().unwrap_or(path);
+        for (at, _) in tail.char_indices().rev() {
+            let candidate = format!("…{}", &tail[at..]);
+            if folder_text_width(&candidate) > room {
+                break;
+            }
+            shown = candidate;
+        }
+    }
+    shown
 }
 
 /// Gives each numeric column the same share of the width and the same minimum.
 fn column() -> El {
-    col().w(0.).min_w(72.).grow(1.)
+    col().w(0.).min_w(FIGURE_MIN).grow(1.)
 }
 
 /// Wraps a name too long for its column without drawing over the next heading.

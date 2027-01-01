@@ -54,6 +54,7 @@ pub use english::{clock, money, phrases, sizes, spend_pause, typed_number};
 #[macro_use]
 pub mod log;
 pub mod account_login;
+pub mod add_computer;
 pub mod anchor;
 pub mod appearance;
 pub mod approval_registration;

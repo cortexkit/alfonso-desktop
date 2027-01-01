@@ -47,24 +47,24 @@ fn press(rt: &mut Runtime<App>, id: &str) {
     settle(rt, 3);
 }
 
-/// At the minimum height the last card starts below the fold. A scroll
-/// over the right column must bring it up without moving Restore points.
+/// A short split pane can put Recovery below the fold. Scrolling the right
+/// column brings its button into view without moving Restore points.
 #[test]
 fn a_short_backup_window_scrolls_to_the_recovery_button() {
-    let mut rt = window_of((1400., 640.));
+    let mut rt = window_of((1400., 340.));
     rt.update(|s, _| scenes::recovery(s, "moving"));
     until(&mut rt, |rt| boxed(rt, "button:recovery-move").is_some());
     let rect = |name| rect_of(&rt, name).unwrap();
-    let [x, y, w, _] = rect("backup-1-side");
-    let [_, page_y, _, page_height] = rect("backup-1");
-    let bottom = page_y + page_height;
+    let [x, y, w, height] = rect("backup-1-side");
+    let bottom = y + height;
     let points = boxed(&rt, "points").unwrap();
     let before = boxed(&rt, "button:recovery-move").unwrap();
     assert!(
         before[1] + before[3] > bottom,
         "the example must need scrolling"
     );
-    rt.wheel_event(rune::WheelEvent::new(0., -720.).at(x + w * 0.5, y + 100.));
+    let to_scroll = before[1] + before[3] - bottom + 12.;
+    rt.wheel_event(rune::WheelEvent::new(0., -to_scroll).at(x + w * 0.5, y + height * 0.5));
     for _ in 0..60 {
         rt.frame(1. / 60.);
         if boxed(&rt, "button:recovery-move")
@@ -94,6 +94,7 @@ fn backup_recovery_each_state_draws_its_words_and_button() {
     assert!(labelled(&rt, MOVE).is_some(), "Move has a spoken label");
     assert_eq!(boxed(&rt, "button:open-sign-ins"), None);
     assert!(!shows(&rt, DECLINED));
+    let ready = [boxed(&rt, "recovery"), boxed(&rt, "button:recovery-move")];
 
     let rt = card("waiting");
     assert_shows(&rt, &[WAITING]);
@@ -113,11 +114,22 @@ fn backup_recovery_each_state_draws_its_words_and_button() {
     assert_eq!(boxed(&rt, "button:recovery-move"), None);
 
     let rt = card("moving");
-    assert_shows(
-        &rt,
-        &[READY, alfonso_core::panes::backup::WAITING_FOR_CHECK],
+    assert_shows(&rt, &[READY, MOVE]);
+    assert!(!shows(&rt, alfonso_core::panes::backup::WAITING_FOR_CHECK));
+    assert_eq!(
+        [boxed(&rt, "recovery"), boxed(&rt, "button:recovery-move")],
+        ready,
     );
-    assert_boxes(&rt, &["button:recovery-move"]);
+    assert_eq!(
+        rt.elements()
+            .iter()
+            .filter(|e| {
+                !e.exiting
+                    && e.label.as_deref() == Some(alfonso_core::panes::backup::WAITING_FOR_CHECK)
+            })
+            .count(),
+        1
+    );
 
     let rt = card("refused");
     assert_shows(
@@ -214,14 +226,30 @@ fn backup_recovery_move_goes_out_once_through_the_gate_and_reads_the_overview_ag
 
 #[test]
 fn backup_recovery_a_declined_check_reads_declined_and_one_not_ready_reads_waiting() {
+    use alfonso_desktop::source::backup::{hold_test_reply, release_test_reply};
+    use alfonso_desktop::test_support::waiting;
+
     let engram = Engram::default();
     engram.watch("overview-recovery-move-ready");
     let mut rt = live(&engram);
     until(&mut rt, |rt| boxed(rt, "button:recovery-move").is_some());
     engram.answer(refused("operator_declined"));
     engram.answer(overview_with_move("declined", json!([])));
-    press(&mut rt, "button:recovery-move");
-    until(&mut rt, |rt| shows(rt, DECLINED));
+    let control = format!("backup-{}-recovery", pane(&rt));
+    rt.update(|s, _| hold_test_reply(s, Op::BackupRecoveryMove));
+    let seen = waiting::observe(
+        &mut rt,
+        &control,
+        |_| engram.sent(Op::BackupRecoveryMove).len() == 1,
+        |rt| rt.update(|s, _| release_test_reply(s)),
+        |rt| shows(rt, DECLINED),
+    );
+    assert!(
+        seen.while_waiting().is_empty(),
+        "{:?}",
+        seen.while_waiting()
+    );
+    assert_eq!(seen.focus_problem(), None);
     settle(&mut rt, 5);
     assert_shows(&rt, &[READY, DECLINED]);
     assert_eq!(engram.sent(Op::BackupRecoveryMove).len(), 1);

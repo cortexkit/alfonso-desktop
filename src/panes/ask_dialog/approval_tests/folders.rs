@@ -88,6 +88,10 @@ fn hover(rt: &mut Runtime<App>, key: &str) {
 
 fn click_at(rt: &mut Runtime<App>, key: &str) {
     let (x, y) = center(rt, key);
+    press_at(rt, x, y);
+}
+
+fn press_at(rt: &mut Runtime<App>, x: f32, y: f32) {
     rt.pointer_down(x, y);
     rt.frame(0.);
     rt.pointer_up(x, y);
@@ -112,6 +116,35 @@ fn clicking_a_folder_gives_exactly_it() {
     assert!(rect_of(&rt, "option-2-tag").is_some());
     return_keys::physical_number(&mut rt, '2');
     takes(&wire, WIDER);
+}
+
+/// "Press again to allow" stands on the whole row, so after a press on a folder
+/// the second one may land anywhere on it, and it gives the folder that was pressed.
+/// That also holds when the first press has run out meanwhile.
+#[test]
+fn a_pressed_folder_stays_chosen_for_the_press_on_the_row() {
+    for runs_out in [false, true] {
+        let (mut rt, wire) = show(&record(), true, false);
+        hover(&mut rt, WIDER_PIECE);
+        click_at(&mut rt, WIDER_PIECE);
+        assert!(wire.borrow().is_empty());
+        let [x, y, w, h] = rect_of(&rt, ROW).unwrap();
+        let (x, y) = (x + w - 5., y + h - 5.);
+        rt.pointer_move(x, y);
+        settle(&mut rt, 2);
+        assert!(rect_of(&rt, "option-2-tag").is_some());
+        // A second click right after the first counts as a double click.
+        rt.frame(0.6);
+        if runs_out {
+            pass_ready_time(&mut rt);
+            assert!(rect_of(&rt, "option-2-tag").is_none());
+            press_at(&mut rt, x, y);
+            assert!(wire.borrow().is_empty());
+            rt.frame(0.6);
+        }
+        press_at(&mut rt, x, y);
+        takes(&wire, WIDER);
+    }
 }
 
 #[test]

@@ -590,7 +590,7 @@ pub(super) fn project_peer(s: &InWindow, pane: u64, project: Option<&str>, peer:
                     if folder.can_approve()
                         && let Some(id) = project
                         && let Some(action) =
-                            super::paired_approval::project(s, peer.machine, id, folder.path)
+                            super::paired_approval::draw_project(s, peer.machine, id, folder.path)
                     {
                         return super::paired_approval::button(s, pane, action);
                     }

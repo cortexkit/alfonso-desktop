@@ -98,6 +98,44 @@ impl Rig {
     }
 }
 
+#[test]
+fn standing_permissions_keep_paired_rows_until_a_requested_reread_answers() {
+    use crate::test_support::waiting::hold_reply;
+
+    let workshop = computer(&[row("7", "Cedar", "Notion")]);
+    let mut rig = rig(&[(WORKSHOP, WORKSHOP_BOX, &workshop)]);
+    rig.page(&[]);
+    rig.ready(&[WORKSHOP_BOX]);
+    let card = card_key(PANE, WORKSHOP_BOX, &rig.row(WORKSHOP_BOX, "7"));
+    let draw = |rt: &Runtime<App>| {
+        rt.elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some(card.as_str()))
+    };
+    let before = draw(&rig.rt).expect("the paired permission");
+    assert_eq!(before.opacity, 1.);
+    let asked = lists(&workshop).len();
+    workshop.replace_reply_when(LIST, json!({}), &success(&listing("two", &[])));
+    let release = hold_reply(&workshop, LIST);
+    rig.rt.update(|s, _| {
+        s.data.retry_paired_permissions(WORKSHOP_BOX);
+        s.wake_for_poll();
+    });
+    rig.until("the paired reread is held", |_| {
+        lists(&workshop).len() > asked
+    });
+    settle(&mut rig.rt, 3);
+    let held = draw(&rig.rt).expect("the previous permission is still drawn");
+    assert_eq!((held.path, held.rect), (before.path, before.rect));
+    assert_eq!(held.opacity, 0.55);
+    release();
+    rig.until("the new list replaces the old row", |s| {
+        rows(s, WORKSHOP_BOX).is_empty()
+    });
+    settle(&mut rig.rt, 3);
+    assert!(draw(&rig.rt).is_none());
+}
+
 /// One click on another computer's row asks, naming the computer, and sends
 /// nothing. The question's own button passes the gate once, for exactly that
 /// computer and row, and that computer alone gets the one revoke. Its fresh

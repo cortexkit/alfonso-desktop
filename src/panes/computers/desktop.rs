@@ -128,6 +128,14 @@ pub(super) fn area(s: &InWindow, pane: u64, list: &[Candidate]) -> Option<El> {
     let joining = preview
         .map(|preview| preview.joining.clone())
         .or_else(|| joining(s))?;
+    let continue_in_setup = preview.map_or_else(
+        || s.panes.computers.account.waits_for_setup_continue(),
+        scenes::Preview::continue_in_setup,
+    );
+    let can_continue = preview.map_or_else(
+        || crate::source::setup::enrollment::resume::available(s),
+        scenes::Preview::can_continue_in_setup,
+    );
     let step = sign_in_step(&joining);
     if step.is_none() {
         super::sight::gone(s, s.id(), pane, super::sight::ACCOUNT);
@@ -205,7 +213,7 @@ pub(super) fn area(s: &InWindow, pane: u64, list: &[Candidate]) -> Option<El> {
         .map(|gain| gain.after_leaving(may_be_listed));
     // The row that goes on from pairing its computer shows this itself.
     let pair = pair.filter(|(id, ..)| !super::onward::shows(s, s.id(), pane, id));
-    let steps = (title.is_some() || !parts.is_empty()).then(|| {
+    let steps = (title.is_some() || !parts.is_empty() || continue_in_setup).then(|| {
         sheet(false, p)
             .key(steps_key(pane))
             .children(title.map(|title| text(title).font(TITLE).color(p.ink).wrap_anywhere()))
@@ -214,6 +222,36 @@ pub(super) fn area(s: &InWindow, pane: u64, list: &[Candidate]) -> Option<El> {
                     .min_w(0.)
                     .gap(S8)
                     .pt(S2)
+                    .children(continue_in_setup.then(|| {
+                        if can_continue {
+                            let button = control(
+                                crate::dialog::setup::CONTINUE_ADDED,
+                                &Control::Plain,
+                                Size::Compact,
+                                p,
+                            )
+                            .key(continue_key(pane));
+                            let button = pressable(button, |s, tx| {
+                                if may_continue(s) {
+                                    crate::dialog::setup::open_added_computer(s, tx);
+                                }
+                            });
+                            let words = words(s, rules::continue_here()).grow(1.).shrink();
+                            return row()
+                                .w_full()
+                                .center_y()
+                                .gap(S12)
+                                .child(words)
+                                .child(button);
+                        }
+                        let message = rules::continue_in_setup();
+                        let spoken = message.words.clone();
+                        words(s, message)
+                            .key(continue_key(pane))
+                            .role("status")
+                            .label(spoken)
+                            .live_region(rune::LiveRegion::Polite)
+                    }))
                     .children(parts.into_iter().map(|part| {
                         match part {
                             Part::Line(message) => words(s, message),
@@ -260,10 +298,16 @@ pub(super) fn area(s: &InWindow, pane: u64, list: &[Candidate]) -> Option<El> {
         }
         None => el,
     });
+    let (above_sign_in, steps) = if continue_in_setup {
+        (steps, None)
+    } else {
+        (None, steps)
+    };
     Some(
         col()
             .min_w(0.)
             .gap(S8)
+            .children(above_sign_in)
             .children(add_here::card(s, pane))
             .children(
                 gain.map(|gain| gain_line(s, pane, gain, |action| gain_button(s, pane, action))),
@@ -290,7 +334,18 @@ fn ended_card(s: &InWindow, pane: u64, reason: AccountEnded) -> El {
         (rules::JOIN_AGAIN, rules::REMOVE_BEFORE_JOIN)
     } else {
         let why = match reason {
-            AccountEnded::Removed => rules::ACCOUNT_REMOVED_REASON,
+            AccountEnded::Removed
+                if matches!(
+                    s.panes.computers.add_here.here(),
+                    Some(
+                        alfonso_core::account_login::Standing::NotIn
+                            | alfonso_core::account_login::Standing::Removed(_)
+                    )
+                ) =>
+            {
+                rules::COMPUTER_REMOVED_REASON
+            }
+            AccountEnded::Removed => rules::APP_REMOVED_REASON,
             AccountEnded::SignInEnded => rules::SIGN_IN_ENDED_REASON,
         };
         (rules::ACCOUNT_ENDED, why)
@@ -833,6 +888,7 @@ pub(super) fn on_computer(s: &InWindow, pane: u64, id: &str, name: &str) -> Opti
             .pairing
             .as_ref()
             .is_some_and(|pair| pair.target == id)
+            || account.companion_pairing() == Some(id)
     };
     if pairing {
         return Some(line(rules::pairing_row(name), 12., REGULAR, p.ink_3).wrap_anywhere());
@@ -846,7 +902,7 @@ pub(super) fn on_computer(s: &InWindow, pane: u64, id: &str, name: &str) -> Opti
             rules::not_paired(name)
         };
         group().child(row_words(words, p)).children(
-            (account.pairing.is_none() && !closed)
+            (account.pairing.is_none() && account.companion_pairing().is_none() && !closed)
                 .then(|| button_el(pane, rules::PAIR, Some(id), p, preview.is_none())),
         )
     })
@@ -964,6 +1020,16 @@ fn email_challenge(s: &App) -> Option<(u64, &str)> {
 
 /// The keys Tab steps through on the account cards, for controls without
 /// letter or number shortcuts.
+fn continue_key(pane: u64) -> String {
+    format!("computers-{pane}-continue-in-setup")
+}
+
+/// Whether this computer's approval can be opened again from here.
+fn may_continue(s: &App) -> bool {
+    s.panes.computers.account.waits_for_setup_continue()
+        && crate::source::setup::enrollment::resume::available(s)
+}
+
 pub(super) fn controls(s: &App, pane: u64) -> Vec<String> {
     let offered = deletion::signing_in(s).is_none()
         && s.panes.computers.desktop.preview.is_none()
@@ -977,6 +1043,7 @@ pub(super) fn controls(s: &App, pane: u64) -> Vec<String> {
             [rules::CHANGE_ADDRESS, rules::SEND_AGAIN].map(|id| format!("computers-{pane}-{id}")),
         );
     }
+    keys.extend(may_continue(s).then(|| continue_key(pane)));
     keys.extend(add_here::legal_keys(s, pane));
     let account = s
         .panes

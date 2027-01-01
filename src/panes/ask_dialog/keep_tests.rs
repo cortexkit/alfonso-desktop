@@ -329,6 +329,40 @@ fn with_a_file_open_the_note_sits_under_it_above_the_foot() {
     }
 }
 
+#[test]
+fn waiting_controls_asks_park_for_later_with_a_note() {
+    let (mut rt, sent, id) = live(None, vec![]);
+    click(&mut rt, keep::KEEP);
+    typed(&mut rt, NOTE_WITH);
+    rt.update(|_, tx| crate::ui::focus(tx, keep::KEEP_SEND));
+    settle(&mut rt, 3);
+    let seen = crate::test_support::waiting::observe(
+        &mut rt,
+        keep::KEEP_SEND,
+        |_| !sent.borrow().is_empty(),
+        |rt| {
+            rt.update(|s, _| {
+                let keep = Keep::with_note(NOTE_WITH);
+                let result = ask_keep::outcome(&keep, recorded(samples::KEEP_WITH_NOTE));
+                s.data.keep_replies.push(crate::source::KeepReply {
+                    from: crate::source::reach::WritePlace::Here,
+                    edition: s.data.asks.edition_of(&id),
+                    ask: id.clone(),
+                    result,
+                });
+            })
+        },
+        |rt| kept(rt, &id).is_some() && !in_note_step(rt),
+    );
+    assert!(
+        seen.while_waiting().is_empty(),
+        "{:?}",
+        seen.while_waiting()
+    );
+    assert_eq!(seen.focus_problem(), None);
+    assert_eq!(*sent.borrow(), [request(samples::KEEP_WITH_NOTE, &id)]);
+}
+
 /// Park for later opens the note step, which offers only Cancel and Keep
 /// for later, and Return in the note keeps the question with it: once,
 /// through the gate, as Prefrontal recorded the request. The question stays

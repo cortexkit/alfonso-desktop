@@ -8,6 +8,7 @@
 //! core's rules. A picture sends nothing: an approval is taken as far as
 //! core's own state.
 
+use alfonso_core::panes::catalog::review::computers::Reading;
 use alfonso_core::panes::catalog::review::update_all::sample::{self as made_up, Made, Said};
 use alfonso_core::panes::catalog::review::update_all::{Offer, Updates as Together};
 use alfonso_core::panes::catalog::review::{Answered, Asked, Inventory, Now};
@@ -37,6 +38,9 @@ pub(crate) const UPDATE_ALL_SCENES: &[crate::Scene] = &[
     }),
     ("settings-updates-all-nine", |s| {
         dialog(s, &everything()[..9], Then::Reviewed)
+    }),
+    ("settings-updates-all-held", |s| {
+        dialog(s, &everything()[..3], Then::Held)
     }),
     ("settings-updates-all-asks", |s| {
         dialog(s, &mixed(), Then::Reviewed)
@@ -334,6 +338,7 @@ pub(crate) fn answer(packages: &[Package], id: &str, body: &[u8]) -> Vec<u8> {
 enum Then {
     Checking,
     Reviewed,
+    Held,
     Saved,
     Unticked,
 }
@@ -375,7 +380,8 @@ fn dialog(s: &mut App, packages: &[Package], then: Then) {
         let subset = dialog.toggle(mock::WEEKLY);
         prepare(packages, id, &mut dialog, subset, &mut count);
     }
-    if then == Then::Saved {
+    let mut waiting = None;
+    if matches!(then, Then::Held | Then::Saved) {
         let (connection, current, revision) = review_facts(&s.data.cloud_catalog);
         let list = s.data.cloud_catalog.installed.clone();
         let now = Now {
@@ -388,22 +394,29 @@ fn dialog(s: &mut App, packages: &[Package], then: Then) {
             },
         };
         let drawn = dialog.drawn(&attempts, &now);
+        let review = (then == Then::Held).then(|| dialog.view(&attempts, &now, Reading::Unread));
         // A picture's press is dispatched here and goes nowhere.
         if let Ok(sent) = dialog.dispatch(&drawn, &now, &mut attempts, |_| true) {
-            let applied = json!({"result": {
-                "state": "applied",
-                "generation": 12,
-                "pin_digest": "8c7188af850905d2b4d4b188fa6876434032fee9a7e0a195c01c3adf28b362cf",
-            }});
-            let applied = serde_json::to_vec(&applied).expect("an answer");
-            attempts.apply_answered(&sent.key, wire::apply_reply(Ok(applied)));
-            let after = serde_json::to_vec(&installed_after(packages, 2)).expect("a list");
-            Shown::quiet(&mut s.data.cloud_catalog).readiness_here =
-                Some(wire::readiness(&after).map_err(|_| ()));
+            if then == Then::Saved {
+                let applied = json!({"result": {
+                    "state": "applied",
+                    "generation": 12,
+                    "pin_digest": "8c7188af850905d2b4d4b188fa6876434032fee9a7e0a195c01c3adf28b362cf",
+                }});
+                let applied = serde_json::to_vec(&applied).expect("an answer");
+                attempts.apply_answered(&sent.key, wire::apply_reply(Ok(applied)));
+                let after = serde_json::to_vec(&installed_after(packages, 2)).expect("a list");
+                Shown::quiet(&mut s.data.cloud_catalog).readiness_here =
+                    Some(wire::readiness(&after).map_err(|_| ()));
+            } else {
+                waiting = review.map(|view| (view, drawn));
+            }
         }
     }
     Shown::quiet(&mut s.data.cloud_catalog).reviews.attempts = attempts;
-    *s.windows.scene_mut().dialog = Some(Dialog::UpdateAll(Box::new(Opened::scene(dialog))));
+    *s.windows.scene_mut().dialog = Some(Dialog::UpdateAll(Box::new(
+        Opened::scene(dialog).scene_waiting(waiting),
+    )));
 }
 
 fn prepare(

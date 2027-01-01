@@ -213,6 +213,42 @@ fn reviewing(rt: &Runtime<App>) -> bool {
 }
 
 #[test]
+fn waiting_controls_catalog_install_until_the_reply_is_lost() {
+    let service = Entorhinal::default();
+    service.queue(skill_review("phone-prepare-skill"));
+    service.queue(Err(CallError::OutcomeUnknown("lost receipt".into())));
+    let mut rt = picked(&service, "@cortexkit/skill-sample");
+    until(&mut rt, |rt| shows(rt, install_rules::SKILL_NOTE));
+    press_install(&mut rt);
+    let install = super::review::INSTALL;
+    waits(&mut rt, "ready", |rt| {
+        rt.elements()
+            .iter()
+            .any(|e| !e.exiting && e.key.as_deref() == Some(install) && !e.disabled)
+    });
+    rt.update(|s, tx| {
+        crate::source::catalog_reads::hold_test_reply(s, Op::CatalogReviewApply);
+        crate::ui::focus(tx, install);
+        crate::test_support::gate_later(s, 1.);
+    });
+    settle(&mut rt, 3);
+    let seen = crate::test_support::waiting::observe(
+        &mut rt,
+        install,
+        |_| !service.sent(Op::CatalogReviewApply).is_empty(),
+        |rt| rt.update(|s, _| crate::source::catalog_reads::release_test_reply(s)),
+        |rt| shows(rt, "Check status"),
+    );
+    assert!(
+        seen.while_waiting().is_empty(),
+        "{:?}",
+        seen.while_waiting()
+    );
+    assert_eq!(seen.focus_problem(), None);
+    assert_eq!(service.sent(Op::CatalogReviewApply).len(), 1);
+}
+
+#[test]
 fn a_lost_install_stays_reachable_after_the_list_shows_the_package() {
     let service = Entorhinal::default();
     service.queue(skill_review("phone-prepare-skill"));

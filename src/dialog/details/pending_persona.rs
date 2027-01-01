@@ -3,6 +3,7 @@ use alfonso_core::panes::details_dialog::remote_actions::{Action, Offer, Review}
 use alfonso_core::panes::details_dialog::{PendingPersona, pending_persona, pending_refusal};
 use alfonso_core::panes::private_personas::Versions;
 use alfonso_core::wire::Op;
+use alfonso_core::wire::details::Details;
 use rune::{Tx, WakeKey};
 
 use super::wire::{self, Apply, PersonaChanged, PersonaFailure};
@@ -51,6 +52,8 @@ pub(super) struct Target {
     review: Review<WindowId>,
     place: Place,
     persona: Persona,
+    base: Option<Persona>,
+    persona_waits: bool,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -77,6 +80,17 @@ fn pending<'a>(s: &'a App, agent: &str) -> Option<&'a Persona> {
     s.data.details.by_agent.get(agent)?.persona_pending.as_ref()
 }
 
+/// Applying only the base sends the persona the Fonso already runs.
+fn selection(details: &Details) -> Option<(&Persona, bool)> {
+    if let Some(persona) = &details.persona_pending {
+        Some((persona, true))
+    } else if details.persona_base_pending.is_some() {
+        Some((details.persona.as_ref()?, false))
+    } else {
+        None
+    }
+}
+
 fn offered(s: &App, agent: &str) -> bool {
     if s.data.waiting_to_write(agent) {
         return false;
@@ -97,13 +111,16 @@ pub(super) fn words(
     versions: &Versions,
     name: &str,
 ) -> Option<PendingPersona> {
+    let details = s.data.details.by_agent.get(opened.agent())?;
     let own = opened
         .pending_persona
         .own
         .as_ref()
         .and_then(|(place, persona)| (*place == Place::at(s, opened.agent())).then_some(persona));
     pending_persona(
-        pending(s, opened.agent()),
+        details.persona_pending.as_ref(),
+        details.persona_base_pending.as_ref(),
+        details.persona.as_ref(),
         own,
         versions,
         name,
@@ -134,7 +151,15 @@ impl Target {
     }
 
     fn same_pending(&self, s: &App, which: WindowId) -> bool {
-        self.same_place(s, which) && pending(s, &self.review.agent) == Some(&self.persona)
+        self.same_place(s, which)
+            && s.data
+                .details
+                .by_agent
+                .get(&self.review.agent)
+                .is_some_and(|details| {
+                    selection(details) == Some((&self.persona, self.persona_waits))
+                        && details.persona_base_pending == self.base
+                })
     }
 
     fn current(&self, s: &App, which: WindowId) -> bool {
@@ -218,11 +243,14 @@ pub(super) fn target(s: &App, opened: &Opened, which: WindowId) -> Option<Target
         return None;
     }
     let review = remote::review(s, which)?;
-    let persona = pending(s, opened.agent())?;
+    let details = s.data.details.by_agent.get(opened.agent())?;
+    let (persona, persona_waits) = selection(details)?;
     let target = Target {
         review,
         place: Place::at(s, opened.agent()),
         persona: persona.clone(),
+        base: details.persona_base_pending.clone(),
+        persona_waits,
     };
     (target.current(s, which) && persona.pending_selector().is_some()).then_some(target)
 }
@@ -297,14 +325,17 @@ pub(super) fn confirm(s: &mut App, question: &Question, tx: &mut Tx) {
     let request = wire::set_persona(&drawn.review.agent, selector, Apply::Now);
     let mut operation = request.operation();
     // A screen reader can repeat a press after the computer confirms it.
-    // That confirmation belongs to this question and version, even when a
-    // request for a different catalog version would carry the same id.
+    // That confirmation belongs to this question and the versions shown,
+    // even when different versions would send the same request body.
     use std::fmt::Write as _;
     let _ = write!(
         operation.choice,
         "\n{}\n{}\n{:?}\n{:?}",
         drawn.review.opening, question.serial, drawn.place, drawn.persona,
     );
+    if let Some(base) = &drawn.base {
+        let _ = write!(operation.choice, "\n{:?}\n{}", base, drawn.persona_waits);
+    }
     let press = s.press_kind(CONFIRM, tx);
     let allowed = match drawn.review.source {
         ShownSource::Local => s.allows_press(which, CONFIRM, &operation, press),
@@ -372,12 +403,12 @@ pub(super) fn answered(
             let name = s
                 .agent(agent)
                 .map_or("this Fonso", |agent| agent.name.as_str());
-            (
-                Some(format!(
-                    "The new persona is saved, but {name} doesn’t have it yet."
-                )),
-                true,
-            )
+            let note = if target.base.is_some() {
+                format!("The change is saved, but {name} doesn’t have it yet.")
+            } else {
+                format!("The new persona is saved, but {name} doesn’t have it yet.")
+            };
+            (Some(note), true)
         }
         Err(PersonaFailure::Other(failure)) => pending_refusal(&failure, &target.review.source),
     };

@@ -26,6 +26,7 @@ pub struct Selection {
     pub score_difficulty: scores::Difficulty,
     pub newest_plans: bool,
     separates_usage: bool,
+    worker_folders: bool,
 }
 
 impl Selection {
@@ -43,6 +44,12 @@ impl Selection {
             computers: self.computers,
             span: self.span,
             origin: self.separates_usage.then_some(self.origin),
+            worker_folders: fold_worker_folders(
+                self.tab,
+                self.worker_folders,
+                &groups,
+                &self.drills,
+            ),
             groups,
             previous,
             filters: self
@@ -255,6 +262,7 @@ impl Analytics {
             score_difficulty: self.score_difficulty,
             newest_plans: self.plan_range.newest,
             separates_usage: self.separates_usage,
+            worker_folders: self.worker_folders,
         }
     }
 
@@ -374,6 +382,7 @@ impl Analytics {
         let wanted = self.wanted();
         let ready = self.opening_reports_answered() && !self.reports.replacing(&wanted);
         let changed = if ready {
+            let wanted = self.report_reads(wanted);
             let selection = self.selection();
             let previous = &mut self.display.spend[index];
             if previous.as_ref().is_some_and(|body| {

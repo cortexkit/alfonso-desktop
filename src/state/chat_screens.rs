@@ -15,9 +15,9 @@ use alfonso_chat::list::shared::View;
 use super::chat_beside::OnScreen;
 use super::chat_readers::ReaderKey;
 use super::*;
-use crate::chat::pane::listed::Lines;
+use crate::chat::pane::listed::{EARLIER_DELAY, Lines, Opening};
 use crate::chat::pane::place::{Coming, Moves, Place, Shows, Stands};
-use crate::source::chat_list::{FindId, QuickRoutes, copies_folder};
+use crate::source::chat_list::{AheadPane, AheadScreens, FindId, QuickRoutes, copies_folder};
 use crate::source::chat_messages::Around;
 use crate::source::reach::QuickLink;
 use alfonso_core::wire::quick_chat::QuickChatKey;
@@ -42,6 +42,8 @@ pub(crate) enum SpotPlace {
     Dialog(usize),
     /// The list of steps beside the transcript in the dialog this deep.
     Steps(usize),
+    /// One speculative screen for the app, not a place a window draws.
+    Ahead,
 }
 
 /// The numbers of the screens, and what they said since the poll began.
@@ -228,7 +230,26 @@ impl App {
     pub(super) fn poll_chat_screens(&mut self) -> bool {
         let before = crate::shown::write_stamp();
         self.place_chat_copies();
-        for (screen, pane, sees) in self.ask_for_chats() {
+        let panes = self.ask_for_chats();
+        let run = self.run();
+        let may_read = self.live.is_some()
+            && run.has_real_window()
+            && !run.looks_only()
+            && !run.draws_pictures()
+            && !self.sample()
+            && !self.windows.iter().any(|window| window.gate.looks_only());
+        let mut ahead = Vec::new();
+        for (screen, pane, sees) in panes {
+            if may_read
+                && sees.view == View::Full
+                && sees.between.is_some()
+                && !pane.on.subject.read_only()
+            {
+                ahead.push(AheadPane {
+                    chat: pane.on.of.chat.clone(),
+                    focused: *self.windows.get(pane.window).focused_pane == Some(pane.pane),
+                });
+            }
             self.chat_screens
                 .shows
                 .push((screen, pane.on.of.chat, sees));
@@ -240,6 +261,13 @@ impl App {
         crate::panes::step_log::say_reads(self);
         crate::panes::context_map::say_reads(self);
         let mut screens = std::mem::take(&mut self.chat_screens);
+        let ahead = may_read.then(|| AheadScreens {
+            screen: screens.number(Spot {
+                window: self.windows.first_id(),
+                place: SpotPlace::Ahead,
+            }),
+            panes: &ahead,
+        });
         crate::dialog::call::say_what_is_read(self, &mut screens);
         // The rail can open Stop everything without a pane on that chat. Its
         // entry tells the dialog whether it can offer a hold, even when idle.
@@ -264,7 +292,7 @@ impl App {
         let mut told = false;
         let gone = screens.told(|shows, quick, reads| {
             if let Some(live) = live {
-                live.show_chat_lists(data, shows, quick);
+                live.show_chat_lists(data, shows, quick, ahead);
             } else {
                 #[cfg(any(test, feature = "tooling"))]
                 data.show_sample_lists(shows);
@@ -435,18 +463,30 @@ impl App {
                 // The ring is where the keyboard is, and that was elsewhere.
                 if comes {
                     reader.pick_ring(None);
+                    if let Some(listed) = reader.listed_mut() {
+                        listed.bottom = false;
+                        listed.earlier_at = None;
+                        listed.earlier_line = false;
+                        listed.opening = Opening::new();
+                    }
                 }
                 let born = reader.arrivals().0;
                 // An empty list is always at its end, which says nothing of where
                 // the pane stands in the chat.
-                if shown == Some(born) && reader.has_rows() {
+                if shown == Some(born)
+                    && reader.has_rows()
+                    && !reader.listed().is_some_and(|listed| listed.fading)
+                {
                     reader.stands.at_end = !away;
                 }
                 if let Some(listed) = reader.listed_mut() {
                     listed.draws = pane.draws(listed.draws.part.clone());
                     asks = Some(listed.draws.clone());
                 }
-                sees = reader.has_in_sight(drawn);
+                let at_level = reader
+                    .listed()
+                    .is_some_and(|listed| listed.target_level == Some(pane.detail.level));
+                sees = reader.has_in_sight(drawn.filter(|_| at_level));
                 made
             });
             let screens = &mut self.data.chat_drawn;
@@ -617,11 +657,14 @@ impl App {
         self.word_chat_lines(&chats);
         crate::source::call_dialog::list_titles(self, &chats);
         self.let_arrived_go(&chats);
+        let now = self.reveal_clock();
+        let mut earlier_due = None;
         for (screen, pane, _) in panes {
             let beside = self.chats_beside.of(&pane.on.of);
             let held = self.data.held_chat_list(&pane.on.of.chat);
             let drawn = self.data.chat_drawn.of(screen).zip(beside).zip(held);
             let asks = self.data.chat_drawn.draws(screen);
+            let can_keep = !self.data.chat_list_is_forbidden(&pane.on.of.chat);
             let unseen = match &pane.on.subject {
                 Subject::Alfonso(agent) => self.data.moved_away(agent).is_some(),
                 _ => false,
@@ -646,7 +689,28 @@ impl App {
                 {
                     return false;
                 }
-                let shown = reader.set_shown(pane.detail, pane.settings);
+                use alfonso_chat::list::shown::Edge;
+                let keep_old = can_keep
+                    && reader.has_rows()
+                    && reader.level != pane.detail.level
+                    && drawn.as_ref().is_none_or(|((drawn, _), _)| {
+                        let rows = drawn.shown();
+                        rows.making().things().next().is_none() && rows.above() != Edge::Whole
+                    });
+                let mut changed = false;
+                if let Some(listed) = reader.listed_mut() {
+                    if listed.target_level != Some(pane.detail.level) {
+                        listed.target_level = Some(pane.detail.level);
+                        listed.opening = Opening::new();
+                    }
+                    changed = listed.fading != keep_old;
+                    listed.fading = keep_old;
+                }
+                if keep_old {
+                    any = changed;
+                    return changed;
+                }
+                let shown = reader.set_shown(pane.detail, pane.settings) || changed;
                 let Some(((drawn, beside), held)) = drawn else {
                     any = shown;
                     return shown;
@@ -660,12 +724,46 @@ impl App {
                 };
                 reader.note_unseen(unseen);
                 let synced = reader.take_drawn(drawn, held, &lines);
-                any = synced.any || shown;
-                synced.pane || shown
+                let at_end = reader.stands.at_end;
+                let has_rows = reader.has_rows();
+                let mut presentation = false;
+                if let Some(listed) = reader.listed_mut() {
+                    let waiting =
+                        has_rows && at_end && listed.earlier && listed.draws.part == Part::End;
+                    if waiting {
+                        let since = *listed.earlier_at.get_or_insert(now);
+                        let left =
+                            EARLIER_DELAY.saturating_sub(now.saturating_duration_since(since));
+                        if listed.room_above.get() && !left.is_zero() {
+                            earlier_due = earlier_due.into_iter().chain([left]).min();
+                        }
+                        let show = listed.room_above.get() && left.is_zero();
+                        presentation |= !listed.bottom || listed.earlier_line != show;
+                        listed.bottom = true;
+                        listed.earlier_line = show;
+                    } else {
+                        listed.earlier_at = None;
+                        presentation |= std::mem::take(&mut listed.earlier_line);
+                    }
+                    if !has_rows && listed.known && !listed.earlier {
+                        listed.opening.saw(false, true);
+                    }
+                    listed.opening.log(&pane.on.of.chat, listed.draws.view);
+                }
+                any = synced.any || shown || presentation;
+                synced.pane || shown || presentation
             });
             changed |= any;
         }
-        (changed, passed.due.into_iter().chain(reset_due).min())
+        (
+            changed,
+            passed
+                .due
+                .into_iter()
+                .chain(reset_due)
+                .chain(earlier_due)
+                .min(),
+        )
     }
 
     /// Lets the messages go that their chat's list has, once no pane draws one
@@ -708,6 +806,7 @@ impl App {
         if away {
             self.turn_chat_pane(window, pane, subject, Part::End);
         }
+        self.release_chat_bottom(window, pane, subject);
         away
     }
 
@@ -723,6 +822,36 @@ impl App {
             reader.turns_to(part);
             true
         });
+    }
+
+    pub(crate) fn release_chat_bottom(
+        &mut self,
+        which: impl Which,
+        pane: u64,
+        subject: &str,
+    ) -> bool {
+        let key = self.reader_key(which, pane, subject);
+        let mut changed = false;
+        ShownBy::apply_key(&mut self.windows.get_mut(which).pane_chats, &key, |store| {
+            let Some(listed) = store.get_mut(&key).and_then(PaneChat::listed_mut) else {
+                return false;
+            };
+            // While there is more to read, the blank space still belongs above the rows.
+            changed = !listed.earlier && std::mem::take(&mut listed.bottom);
+            changed
+        });
+        changed
+    }
+
+    #[cfg(feature = "tooling")]
+    pub(crate) fn age_earlier_message_scene(&mut self, pane: u64, subject: &str) {
+        self.note_in_chat_reader(self.windows.first_id(), pane, subject, |reader| {
+            if let Some(listed) = reader.listed_mut() {
+                listed.earlier_at = Instant::now().checked_sub(EARLIER_DELAY);
+            }
+            true
+        });
+        self.draw_chat_lists();
     }
 }
 

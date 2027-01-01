@@ -366,6 +366,9 @@ pub(super) fn review_on(rt: &mut Runtime<App>, at: usize, computer: &str) {
 /// Office's list, read again after, needs no approval there any more.
 #[test]
 fn each_computer_reviews_and_approves_on_its_own_link() {
+    use crate::source::catalog_reads::{hold_test_reply, release_test_reply};
+    use crate::test_support::waiting;
+
     let here = Here::new(list(Vec::new()));
     let fleet = Fleet::default();
     let mut rt = skill_window(&here);
@@ -426,10 +429,20 @@ fn each_computer_reviews_and_approves_on_its_own_link() {
     );
     fleet.list(OFFICE.0, approved_there("target-computer-now-approved"));
     crate::gate::take_authorized();
-    press(&mut rt, INSTALL);
-    until(&mut rt, "the receipt", |rt| {
-        shows(rt, "Approved @example/hello-skill 1.0.0 for Office.")
-    });
+    rt.update(|s, _| hold_test_reply(s, Op::CatalogReviewApply));
+    let seen = waiting::observe(
+        &mut rt,
+        INSTALL,
+        |_| fleet.count(OFFICE.0, Op::CatalogReviewApply) == 1,
+        |rt| rt.update(|s, _| release_test_reply(s)),
+        |rt| shows(rt, "Approved @example/hello-skill 1.0.0 for Office."),
+    );
+    assert!(
+        seen.while_waiting().is_empty(),
+        "{:?}",
+        seen.while_waiting()
+    );
+    assert_eq!(seen.focus_problem(), None);
     let applied = fleet.sent(OFFICE.0, Op::CatalogReviewApply);
     assert_eq!(applied.len(), 1, "one apply for one press");
     // The gate let through exactly this approval, on Office alone.

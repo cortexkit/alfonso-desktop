@@ -73,6 +73,33 @@ pub fn choices(agent: &str, ability: &str) -> Request {
     )
 }
 
+/// Reads choices without starting a macOS permission question.
+pub fn quiet_choices(agent: &str, ability: &str) -> Request {
+    Request::new(
+        Op::AbilityAccessChoices,
+        agent,
+        json!({ "ability": ability, "agent_id": agent, "ask": false }),
+    )
+}
+
+/// Older services reject just the `ask` member. Other bad requests do not
+/// warrant sending the same call again without it.
+pub fn rejects_quiet_choices(reply: &Result<Vec<u8>, CallError>) -> bool {
+    let rejects_ask = |code: &str, detail: Option<&Value>| {
+        code == "invalid_request"
+            && detail.is_some_and(|detail| {
+                detail["field"] == "/ask" && detail["reason"] == "unknown_field"
+            })
+    };
+    match reply {
+        Ok(body) => result_or_bare(body).ok().is_some_and(|value| {
+            body_refusal(&value).is_some_and(|(code, detail)| rejects_ask(code, detail))
+        }),
+        Err(CallError::Module(refusal)) => rejects_ask(&refusal.code, refusal.detail.as_ref()),
+        Err(_) => false,
+    }
+}
+
 /// Lets `agent` use `ability`, reaching only `picks`, once the person has
 /// passed this computer's check. `reach_digest` is the one `choices` gave
 /// with the lists the picks come from, sent back unchanged.

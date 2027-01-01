@@ -16,6 +16,7 @@ use crate::state::App;
 pub(crate) const SCENES: &[crate::Scene] = &[
     ("askdlg-keep-for-later", |s| show(s, Picture::Offered)),
     ("askdlg-keep-for-later-note", |s| show(s, Picture::Note)),
+    ("askdlg-keep-for-later-held", |s| show(s, Picture::Held)),
     ("askdlg-keep-for-later-note-file", |s| {
         show(s, Picture::NoteOverFile)
     }),
@@ -29,6 +30,7 @@ pub(crate) const SCENES: &[crate::Scene] = &[
 enum Picture {
     Offered,
     Note,
+    Held,
     NoteOverFile,
     Kept,
     Refused,
@@ -60,9 +62,12 @@ fn show(s: &mut App, picture: Picture) {
     };
     if matches!(
         picture,
-        Picture::Note | Picture::NoteOverFile | Picture::Refused
+        Picture::Note | Picture::Held | Picture::NoteOverFile | Picture::Refused
     ) {
         opened.keep.note = Some(TextEdit::new(NOTE));
+    }
+    if picture == Picture::Held {
+        opened.keep.sending = true;
     }
     if picture == Picture::Refused {
         let exchange: serde_json::Value = serde_json::from_str(include_str!(

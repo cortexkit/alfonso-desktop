@@ -70,6 +70,88 @@ fn first_download_never_replaces_a_question_or_claims_a_failed_install_finished(
 const SEARCH_UNAVAILABLE: &str = fixture!("ck-setup-stream-v1/search-unavailable.jsonl");
 
 #[test]
+fn a_setup_notice_directly_before_the_recovery_retry_stays_with_that_question() {
+    let stream = fixture!("ck-setup-stream-v1.1/recovery-words.jsonl");
+    let mut state = replay(stream, 6);
+    let mismatch =
+        "That recovery key does not match the key your other computer keeps. Nothing was imported.";
+    assert!(matches!(step(&state, None), Step::Words(_)));
+    assert_eq!(
+        notices(&step(&state, None), &state).collect::<Vec<_>>(),
+        [mismatch]
+    );
+    let id = state.open().unwrap().id().clone();
+    assert!(state.answered(&id));
+    assert!(notices(&step(&state, None), &state).next().is_none());
+    assert_eq!(
+        notices(&Step::Done, &replay(stream, usize::MAX)).collect::<Vec<_>>(),
+        [mismatch]
+    );
+}
+
+#[test]
+fn a_setup_graphics_notice_without_a_search_question_stays_with_the_parts_and_summary() {
+    let mut state = replay(FULL, 3);
+    let notice = "This computer has no graphics card that the Local AI Engine can use.";
+    let apply = |state: &mut SetupState, mut event: serde_json::Value| {
+        event["seq"] = (state.last_seq() + 1).into();
+        event["schema"] = "ck.setup.event/v1".into();
+        state.apply(decode_line(event.to_string().as_bytes()));
+    };
+    apply(
+        &mut state,
+        serde_json::json!({"type":"notice", "text":notice}),
+    );
+    let part = FULL.lines().nth(4).unwrap();
+    apply(&mut state, serde_json::from_str(part).unwrap());
+    assert_eq!(step(&state, None), Step::Working);
+    assert_eq!(
+        notices(&Step::Working, &state).collect::<Vec<_>>(),
+        [notice]
+    );
+    let admin = fixture!("ck-setup-stream-v1/operator-prompt-alone-done.jsonl")
+        .lines()
+        .nth(2)
+        .unwrap();
+    apply(&mut state, serde_json::from_str(admin).unwrap());
+    assert!(matches!(step(&state, None), Step::Question(_)));
+    assert!(notices(&step(&state, None), &state).next().is_none());
+    apply(&mut state, serde_json::json!({"type":"end", "exit_code":0}));
+    assert_eq!(
+        notices(&step(&state, None), &state).collect::<Vec<_>>(),
+        [notice]
+    );
+}
+
+#[test]
+fn a_setup_graphics_notice_followed_by_the_search_question_leaves_with_it() {
+    let mut state = replay(SEARCH_UNAVAILABLE, 40);
+    let notice = "This computer has no graphics card that the Local AI Engine can use.";
+    state.apply(decode_line(
+        format!(r#"{{"schema":"ck.setup.event/v1","seq":41,"type":"notice","text":"{notice}"}}"#)
+            .as_bytes(),
+    ));
+    let (question, summary) = {
+        let mut lines = SEARCH_UNAVAILABLE.lines().skip(40);
+        (lines.next().unwrap(), lines.next().unwrap())
+    };
+    let append = |state: &mut SetupState, line: &str| {
+        let mut event: serde_json::Value = serde_json::from_str(line).unwrap();
+        event["seq"] = (state.last_seq() + 1).into();
+        state.apply(decode_line(event.to_string().as_bytes()));
+    };
+    append(&mut state, question);
+    assert!(matches!(step(&state, None), Step::Question(q) if q.title == "Search by meaning"));
+    assert_eq!(
+        notices(&step(&state, None), &state).collect::<Vec<_>>(),
+        [notice]
+    );
+    append(&mut state, summary);
+    assert_eq!(step(&state, None), Step::Working);
+    assert!(notices(&Step::Working, &state).next().is_none());
+}
+
+#[test]
 fn setup_sheet_steps_follow_the_stream() {
     let starting = replay(FULL, 1);
     assert_eq!(step(&starting, None), Step::Starting);

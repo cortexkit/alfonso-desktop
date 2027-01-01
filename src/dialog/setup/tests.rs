@@ -883,6 +883,87 @@ fn an_intentional_stop_offers_start_but_waits_for_the_person() {
 }
 
 #[test]
+fn waiting_controls_recovery_start_while_the_service_has_not_answered() {
+    use crate::module_health::{CANCEL_START, DOCTOR_BUTTON, START_BUTTON};
+
+    let _ = authorized();
+    let mut rt = with(scenes::not_running);
+    admit(&mut rt);
+    rt.update(|s, tx| {
+        s.service.plays_starts = true;
+        crate::ui::focus(tx, START_BUTTON);
+    });
+    settle(&mut rt, 3);
+    let seen = crate::test_support::waiting::observe(
+        &mut rt,
+        START_BUTTON,
+        |rt| shows(rt, stack::STARTING_TITLE),
+        |rt| {
+            assert_eq!(authorized(), [start_and_open()]);
+            let start = rect_of(rt, START_BUTTON).unwrap();
+            let cancel = rect_of(rt, CANCEL_START).unwrap();
+            assert!(cancel[1] > start[1] + start[3]);
+            rt.update(|s, _| s.service.finish_start(&mut s.data, Started::Failed));
+        },
+        |rt| shows(rt, "CortexKit didn’t start"),
+    );
+    let unchanged = seen.while_waiting_at(&[DOCTOR_BUTTON, START_BUTTON, "no-link-reason"]);
+    assert!(unchanged.is_empty(), "{unchanged:?}");
+    assert_eq!(seen.focus_problem(), None);
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|e| e.focused && e.key.as_deref() == Some(START_BUTTON))
+    );
+    assert!(authorized().is_empty());
+}
+
+#[test]
+fn recovery_check_opens_the_doctor_without_moving_it_when_findings_arrive() {
+    use crate::module_health::DOCTOR_BUTTON;
+    use crate::source::doctor::Recording;
+
+    let mut rt = with(scenes::not_running);
+    let origin = rect_of(&rt, DOCTOR_BUTTON).expect("Check this computer");
+    rt.update(|s, _| s.doctor_recording = Some((Recording::Manual, 0)));
+    tap(&mut rt, DOCTOR_BUTTON);
+    assert!(matches!(
+        &*rt.state.windows.first().dialog,
+        Some(crate::dialog::Dialog::Doctor(_))
+    ));
+    assert_eq!(rt.state.doctor_check.recording_requests, 1);
+    assert_ne!(keyboard_at(&rt).as_deref(), Some(DOCTOR_BUTTON));
+    let bounds = |rt: &Runtime<App>| {
+        [
+            rect_of(rt, crate::dialog::SURFACE),
+            rect_of(rt, crate::dialog::CLOSE_BUTTON),
+            rect_of(rt, "doctor-check-again"),
+        ]
+    };
+    let before = bounds(&rt);
+    assert!(before.iter().all(Option::is_some));
+    let finding = "Only 0.0 GB is free on the disk";
+    assert!(!shows(&rt, finding));
+    for _ in 0..36 {
+        rt.frame(1. / 60.);
+        assert_eq!(bounds(&rt), before);
+    }
+    rt.update(|s, _| {
+        let report =
+            include_str!("../../../fixtures/ck-doctor-stream-v1/check/findings.stdout.jsonl");
+        for line in report.lines() {
+            assert!(s.doctor_check.recorded_line(line.as_bytes()));
+        }
+    });
+    wait_for(&mut rt, finding);
+    assert_eq!(bounds(&rt), before);
+    press(&mut rt, Key::Escape);
+    assert_eq!(rect_of(&rt, DOCTOR_BUTTON), Some(origin));
+    assert_eq!(keyboard_at(&rt).as_deref(), Some(DOCTOR_BUTTON));
+    assert_eq!(rt.state.doctor_check.live_attempts, 0);
+}
+
+#[test]
 fn start_cortexkit_passes_the_input_gate_once_and_cancel_only_stops_waiting() {
     use crate::module_health::{CANCEL_START, START_BUTTON};
     let _ = authorized();
@@ -900,11 +981,15 @@ fn start_cortexkit_passes_the_input_gate_once_and_cancel_only_stops_waiting() {
     rt.update(|s, _| s.service.plays_starts = true);
     tap(&mut rt, START_BUTTON);
     wait_for(&mut rt, "Starting CortexKit…");
-    assert!(shows(&rt, "Starting…"));
+    assert!(rect_of(&rt, START_BUTTON).is_some());
     let start = start_and_open();
     assert_eq!(authorized(), std::slice::from_ref(&start));
-    tap(&mut rt, CANCEL_START);
+    assert_eq!(keyboard_at(&rt).as_deref(), Some(START_BUTTON));
+    press(&mut rt, Key::Tab);
+    assert_eq!(keyboard_at(&rt).as_deref(), Some(CANCEL_START));
+    press(&mut rt, Key::Escape);
     wait_for(&mut rt, "CortexKit isn’t running");
+    assert_eq!(keyboard_at(&rt).as_deref(), Some(START_BUTTON));
     assert!(authorized().is_empty(), "Cancel sends nothing");
     // A report for the start nobody waits for any more changes nothing.
     rt.update(|s, _| s.service.finish_start(&mut s.data, Started::Failed));
@@ -923,7 +1008,14 @@ fn start_cortexkit_passes_the_input_gate_once_and_cancel_only_stops_waiting() {
     // to the log, never on screen.
     let refused = stack::start_ended(REFUSAL, Some(2));
     rt.update(|s, _| s.service.finish_start(&mut s.data, refused));
-    wait_for(&mut rt, "CortexKit didn’t start");
+    for _ in 0..20 {
+        if rect_of(&rt, CANCEL_START).is_none() {
+            break;
+        }
+        settle(&mut rt, 1);
+    }
+    assert!(rect_of(&rt, CANCEL_START).is_none());
+    assert!(shows(&rt, "CortexKit didn’t start"));
     assert!(shows(&rt, "The doctor can find out why and fix it."));
     assert!(!shows(&rt, "stopped again"));
     assert!(!shows(&rt, "repair it") && !shows(&rt, "/example"));

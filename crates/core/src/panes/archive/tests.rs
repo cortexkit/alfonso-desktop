@@ -108,9 +108,63 @@ fn facts() -> Facts<'static> {
 
 fn status(stage: Stage) -> Status {
     Status {
+        kept_chat_copy: false,
         cut_id: "cut".into(),
         agent_id: "agent".into(),
         state: stage,
+    }
+}
+
+#[test]
+fn recorded_archive_kept_chat_copy_status_and_watch_show_one_line() {
+    let rows: Vec<serde_json::Value> = serde_json::from_str(include_str!(
+        "../../../../../fixtures/agent-archive-v1/kept-chat-copy.json"
+    ))
+    .unwrap();
+    let bodies = [&rows[1]["reply"], &rows[2]["frames"][1]["body"]];
+    for value in bodies {
+        let status: Status = body(&serde_json::to_vec(value).unwrap()).unwrap();
+        let mut progress = Progress::new(
+            Kind::Archive,
+            status.cut_id.clone(),
+            status.agent_id.clone(),
+        );
+        assert!(progress.apply_status(status.clone()));
+        let words = progress.words(&facts());
+        assert_eq!(
+            words.kept_copy.as_deref(),
+            Some("Test VM kept its own copy of the chats, because it had changed.")
+        );
+        assert!(!words.kept_copy.as_ref().unwrap().contains(&words.title));
+        assert!(!words.note.as_ref().unwrap().contains("kept its own copy"));
+        assert!(!progress.apply_status(status.clone()));
+        assert_eq!(progress.words(&facts()).kept_copy, words.kept_copy);
+        let mut missing = status.clone();
+        missing.kept_chat_copy = false;
+        let mut without = Progress::new(
+            Kind::Archive,
+            status.cut_id.clone(),
+            status.agent_id.clone(),
+        );
+        assert!(without.apply_status(missing));
+        assert_eq!(without.words(&facts()).kept_copy, None);
+        let mut working = status.clone();
+        working.state = Stage::Freezing;
+        let mut before = Progress::new(Kind::Archive, status.cut_id, status.agent_id);
+        assert!(before.apply_status(working));
+        assert_eq!(before.words(&facts()).kept_copy, None);
+    }
+    let mut reply = rows[1]["reply"].clone();
+    reply["result"]
+        .as_object_mut()
+        .unwrap()
+        .remove("kept_chat_copy");
+    let decode =
+        |reply: &serde_json::Value| body::<Status>(&serde_json::to_vec(reply).unwrap()).unwrap();
+    assert!(!decode(&reply).kept_chat_copy);
+    for unknown in [json!(null), json!(false), json!(["future form"])] {
+        reply["result"]["kept_chat_copy"] = unknown;
+        assert!(decode(&reply).kept_chat_copy);
     }
 }
 

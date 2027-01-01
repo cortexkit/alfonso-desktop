@@ -150,6 +150,114 @@ fn pinned_recovery_samples_match_their_sha256sums() {
     check_sums(STATUS_SUMS, STATUS);
 }
 
+const LOCK_SAMPLES: Sample = (
+    "samples.json",
+    include_str!("../../../../../fixtures/recovery-lock-v1/samples.json"),
+);
+
+#[test]
+fn recovery_lock_decodes_recorded_status_and_uses_the_same_route_as_key_confirmation() {
+    check_sums(
+        include_str!("../../../../../fixtures/recovery-lock-v1/SHA256SUMS"),
+        &[LOCK_SAMPLES],
+    );
+    let samples: Value = serde_json::from_str(LOCK_SAMPLES.1).unwrap();
+    let sync = |finding: &str| {
+        &samples["recovery.lock_sync"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|sample| sample["response"]["result"]["state"] == finding)
+            .unwrap()["status"]
+    };
+    let decode = |fields: &Value| {
+        let mut reply: Value = serde_json::from_str(sample(STATUS, "status.no-key.json")).unwrap();
+        reply["result"]
+            .as_object_mut()
+            .unwrap()
+            .extend(fields.as_object().unwrap().clone());
+        decode_status(Ok(&serde_json::to_vec(&reply).unwrap())).unwrap()
+    };
+    let question = decode(sync("needs_person"));
+    assert_eq!(question.recovery_lock, Some(LockFinding::NeedsPerson));
+    let waiting = question.recovery_lock_waiting.unwrap();
+    let confirm = &samples["admin.recovery_lock_confirm"];
+    let signed = &confirm["op_body"];
+    let (target, identity, body) = lock_confirm_request(&waiting);
+    let (create_target, create_identity, _) = confirm_request("request", "key");
+    assert_eq!((target, identity), (create_target, create_identity));
+    assert_eq!(
+        Op::VaultRecoveryLockConfirm.reach(),
+        Op::VaultRecoveryConfirm.reach()
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&body).unwrap(),
+        json!({
+            "method": "recovery.lock_confirm",
+            "params": {"recovery_key_id": signed["recovery_key_id"], "entry_sha256": signed["entry_sha256"]}
+        })
+    );
+    assert_eq!(
+        decode_lock_confirm(Ok(&serde_json::to_vec(&confirm["response"]).unwrap())).unwrap(),
+        waiting.recovery_key_id
+    );
+    let settled = decode(&confirm["status"]);
+    assert!(settled.opened_by(&waiting.recovery_key_id));
+    assert_eq!(
+        (settled.recovery_lock, settled.recovery_lock_waiting),
+        (None, None)
+    );
+    let wrong = decode(sync("wrong_entry"));
+    assert_eq!(
+        (wrong.recovery_lock, wrong.recovery_lock_waiting),
+        (Some(LockFinding::WrongEntry), None)
+    );
+    assert_eq!(
+        decode(&json!({"recovery_lock": "a_future_finding"})).recovery_lock,
+        None
+    );
+    let incomplete = decode(
+        &json!({"recovery_lock": "needs_person", "recovery_lock_waiting": {"recovery_key_id": waiting.recovery_key_id}}),
+    );
+    assert_eq!(
+        (incomplete.recovery_lock, incomplete.recovery_lock_waiting),
+        (Some(LockFinding::NeedsPerson), None)
+    );
+}
+
+#[test]
+fn recovery_lock_preserves_operation_and_route_refusals() {
+    for (code, transient) in [
+        ("not_found", false),
+        ("invalid_params", false),
+        ("recovery_change_unfinished", true),
+        ("account_unknown", true),
+        ("lock_entry_changed", false),
+        ("approval_declined", false),
+        ("approval_unavailable", true),
+        ("store_error", true),
+    ] {
+        let class = if transient { "transient" } else { "permanent" };
+        let reply = json!({"result": {"error": {"code": code, "class": class}}});
+        assert_eq!(
+            decode_lock_confirm(Ok(&serde_json::to_vec(&reply).unwrap())),
+            Err(Failure::Refused {
+                code: code.into(),
+                transient,
+                reason: None,
+                retry_after_ms: None,
+            })
+        );
+    }
+    let route = route_error(sample(CREATE, "confirm.operator_carrier_required.json"));
+    assert_eq!(
+        decode_lock_confirm(Err(&route)),
+        Err(Failure::Route("operator_carrier_required".into()))
+    );
+    let lost = CallError::OutcomeUnknown("lost reply".into());
+    assert_eq!(decode_lock_confirm(Err(&lost)), Err(Failure::Lost));
+}
+
 #[test]
 fn the_requests_are_the_samples_bytes() {
     let body = |(_, _, body): Request| String::from_utf8(body).unwrap();
@@ -211,6 +319,8 @@ fn every_status_sample_decodes_to_what_it_records() {
             passkey_file_older_key: false,
             password_file_made_at_ms: FileMade::None,
             recovery_opens_with: None,
+            recovery_lock: None,
+            recovery_lock_waiting: None,
         }
     );
     let kept = decode("status.kept.json").unwrap();

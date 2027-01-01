@@ -445,6 +445,7 @@ fn go(s: &mut App, attempt: &Attempt) -> bool {
 fn answered(data: &mut Data, attempt: &Attempt, step: &Step, result: Result<Vec<u8>, CallError>) {
     let computer = super::serving_within(data, &attempt.chat);
     let naming = Naming {
+        whose: Whose::Session,
         computer: computer.as_deref(),
         models: Some(Shown::peek(&data.model_names)),
     };
@@ -798,7 +799,7 @@ fn its_folder_is_gone(detail: Option<&Value>) -> Option<String> {
 fn model_gone(detail: Option<&Value>, naming: Naming<'_>) -> Option<String> {
     let code = detail?.get("runnerCode")?.as_str()?;
     let gone = ModelGone::of(Some(code), detail)?;
-    Some(gone.sentence(Whose::Session, naming, sentences::Language::English))
+    Some(gone.sentence(naming.whose, naming, sentences::Language::English))
 }
 
 /// What the box says of a message the session refused with `code`.

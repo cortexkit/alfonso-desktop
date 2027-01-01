@@ -293,6 +293,42 @@ fn mail_first_read_and_source_failure_do_not_look_empty_or_move_a_row() {
     assert!(rect_of(&rt, "mail-assignment-repairs").is_some());
 }
 
+/// A computer that has lost its main one keeps what it knew in its place, and
+/// says why nothing can be changed.
+#[test]
+fn mail_says_that_the_main_computer_is_out_of_reach_and_moves_nothing() {
+    for empty in [false, true] {
+        let (mut rt, id, _) = window();
+        rt.update(|s, _| s.data.mail.offer(true));
+        show(&mut rt, &id);
+        turn_to(&mut rt, Part::Mail);
+        appears(&mut rt, rules::READING);
+        let (mut assignments, _, _) = scenes::replies(&id, "cedar", 12);
+        if empty {
+            assignments.rows.clear();
+        }
+        let answer = |rt: &mut Runtime<App>, answer| {
+            rt.update(|s, _| s.data.mail.assignment_answer(&id, answer));
+        };
+        let held = if empty {
+            super::ASSIGN
+        } else {
+            "mail-assignment-billing"
+        };
+        answer(&mut rt, Err(Refusal::Offline));
+        appears(&mut rt, rules::OFFLINE);
+        answer(&mut rt, Ok(assignments.clone()));
+        let at = occurs_at(&mut rt, held);
+        assert!(!text(&rt, rules::OFFLINE));
+        answer(&mut rt, Err(Refusal::Offline));
+        appears(&mut rt, rules::OFFLINE);
+        assert_eq!(rect_of(&rt, held), Some(at), "empty: {empty}");
+        answer(&mut rt, Ok(assignments));
+        wait(&mut rt, "the line to go", |rt| !text(rt, rules::OFFLINE));
+        assert_eq!(rect_of(&rt, held), Some(at), "empty: {empty}");
+    }
+}
+
 fn occurs_at(rt: &mut Runtime<App>, key: &str) -> [f32; 4] {
     control(rt, key);
     rect_of(rt, key).unwrap()
@@ -619,6 +655,80 @@ fn mail_checking_ends_at_two_minutes_even_without_an_answer_and_check_again_only
     later(&mut rt, 20.05);
     appears(&mut rt, rules::RESULT_UNKNOWN);
     assert!(!text(&rt, rules::UNCERTAIN));
+}
+
+/// As with a service whose answer to the change couldn't be read, also when
+/// it was asked for again: the address was gone, and the page stayed locked.
+#[test]
+fn mail_a_change_without_an_answer_ends_once_the_list_shows_it() {
+    let (mut rt, agent, _) = window();
+    let id = lose_unassign_reply(&mut rt, &agent);
+    let _first = one_lookup(&mut rt, &id);
+    let list = |rt: &mut Runtime<App>, gone: bool| {
+        rt.update(|s, _| {
+            let (mut rows, _, _) = scenes::replies(&agent, "cedar", 12);
+            rows.rows
+                .retain(|row| !gone || row.key.assignment_id != "billing");
+            s.data.mail.assignment_answer(&agent, Ok(rows));
+        });
+        settle(rt, 2);
+    };
+    list(&mut rt, false);
+    assert!(text(&rt, rules::UNCERTAIN), "the address is still there");
+    later(&mut rt, 120.05);
+    appears(&mut rt, rules::RESULT_UNKNOWN);
+    assert!(
+        take(&mut rt)
+            .iter()
+            .any(|call| matches!(call.request, Request::Overview { .. })),
+        "the list is read once more"
+    );
+    list(&mut rt, true);
+    wait(&mut rt, "the change to end", |rt| {
+        !text(rt, scenes::BILLING) && !text(rt, rules::RESULT_UNKNOWN)
+    });
+    assert!(element(&rt, |el| el.key.as_deref() == Some(ASSIGN) && !el.disabled).is_some());
+}
+
+/// A computer that starts before its network refuses the first read and sends
+/// no notice once it could answer.
+#[test]
+fn mail_a_refused_read_goes_again_while_somebody_looks() {
+    use crate::source::mail::live::{poll_ready, refuse};
+
+    let (mut rt, agent, _) = window();
+    set_up(&mut rt, &agent, 12);
+    let asks = |rt: &mut Runtime<App>| {
+        let mut asked = 0;
+        rt.update(|s, tx| {
+            poll_ready(s, tx);
+            let calls = s.data.mail.take_requests();
+            asked = calls
+                .iter()
+                .filter(|call| matches!(call.request, Request::Overview { .. }))
+                .count();
+        });
+        asked
+    };
+    let refused = |rt: &mut Runtime<App>| rt.update(|s, _| refuse(s, &agent));
+    asks(&mut rt);
+    refused(&mut rt);
+    assert_eq!(asks(&mut rt), 0, "the first pause");
+    later(&mut rt, 5.05);
+    assert_eq!(asks(&mut rt), 1);
+    assert_eq!(asks(&mut rt), 0, "one read at a time");
+    refused(&mut rt);
+    later(&mut rt, 5.05);
+    assert_eq!(asks(&mut rt), 0, "the pause grew");
+    later(&mut rt, 5.05);
+    assert_eq!(asks(&mut rt), 1);
+    refused(&mut rt);
+
+    turn_to(&mut rt, Part::About);
+    later(&mut rt, 120.0);
+    assert_eq!(asks(&mut rt), 0, "nobody looks");
+    turn_to(&mut rt, Part::Mail);
+    assert_eq!(asks(&mut rt), 1, "opening the page asks at once");
 }
 
 #[test]

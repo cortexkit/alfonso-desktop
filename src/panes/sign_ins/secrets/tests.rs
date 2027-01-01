@@ -104,7 +104,7 @@ fn type_at(rt: &mut Runtime<App>, id: &str, words: &str) {
 fn has_words(rt: &Runtime<App>, words: &str) -> bool {
     rt.elements()
         .iter()
-        .any(|e| !e.exiting && e.text.as_deref() == Some(words))
+        .any(|e| !e.exiting && e.opacity > 0. && e.text.as_deref() == Some(words))
 }
 
 fn quiet(message: &str) {

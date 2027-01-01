@@ -32,7 +32,7 @@ use alfonso_core::wire::conn::{
 };
 use alfonso_core::wire::context::SessionRef;
 use alfonso_core::wire::quick_chat::{QuickChatKey, listed_session};
-use alfonso_core::wire::transcript::{Key, Naming, computer_within};
+use alfonso_core::wire::transcript::{Key, Naming, Whose, computer_within};
 use tokio::task::AbortHandle;
 
 use super::{Data, Live};
@@ -401,7 +401,7 @@ impl Data {
     /// What every computer Connected Devices knows is called. A pane that
     /// reads it is drawn again when a name changes, and not when anything
     /// else in the list does.
-    pub(crate) fn computer_names(&self) -> &Names {
+    pub fn computer_names(&self) -> &Names {
         let _: &Names = &self.computer_names;
         Shown::peek(&self.computers).names()
     }
@@ -507,6 +507,7 @@ impl Data {
     /// The computer name here is part of a sentence, not the heading of the row.
     pub(crate) fn naming<'a>(&'a self, computer: &'a str) -> Naming<'a> {
         Naming {
+            whose: Whose::Fonso,
             computer: Some(computer),
             models: Some(Shown::peek(&self.model_names)),
         }

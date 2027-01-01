@@ -284,8 +284,46 @@ pub(super) fn button_keyed(
             .menu
             .as_ref()
             .is_some_and(|menu| menu.anchored_to(&id));
-    let button = action::button(&s.palette, words, tone.weight(), size, enabled).key(id);
-    let button = if enabled {
+    let waiting = match &action {
+        Action::CheckFolder(_) => {
+            s.data.projects.list_pending == Some(crate::source::projects::ListRead::Check)
+        }
+        Action::FolderMenu(workspace) | Action::PeerFolderMenu { workspace, .. } => {
+            super::paired_folders::keeps_folder_controls(s, workspace)
+        }
+        Action::FolderReviewUse(_) => {
+            !enabled
+                && matches!(
+                    s.panes.projects.sending,
+                    Some(Target::PairedWorkspaceFolder(..))
+                )
+        }
+        Action::ApproveThere(folder) => matches!(
+            &s.panes.projects.sending,
+            Some(Target::PairedApproval(sent)) if sent == folder
+        ),
+        _ => false,
+    };
+    let pointer = matches!(
+        action,
+        Action::CheckFolder(_) | Action::FolderReviewUse(_) | Action::ApproveThere(_)
+    );
+    let button = if pointer {
+        action::pointer_focus(
+            &s.palette,
+            words,
+            tone.weight(),
+            size,
+            None,
+            enabled || waiting,
+        )
+    } else {
+        action::button(&s.palette, words, tone.weight(), size, enabled || waiting)
+    }
+    .key(id);
+    let button = if waiting {
+        action::dim_waiting(button)
+    } else if enabled {
         crate::ui::pressable(button, move |s, tx| {
             actions::activate(s, action.clone(), pane, tx)
         })
@@ -392,7 +430,10 @@ fn workspace(s: &InWindow, pane: u64, group: &GroupRows<'_>) -> El {
     };
     let known = super::computers::Known::new(s);
     let controls = id
-        .filter(|_| !s.panes.projects.prompted_write_pending())
+        .filter(|id| {
+            !s.panes.projects.prompted_write_pending()
+                || super::paired_folders::keeps_folder_controls(s, id)
+        })
         .map(|id| {
             button(
                 s,

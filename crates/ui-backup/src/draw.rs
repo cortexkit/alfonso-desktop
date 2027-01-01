@@ -1,6 +1,6 @@
 //! Draws the Backup & Restore place: the head, engram's notice, the job line,
-//! the restore points or the one opened on the left, and the storage,
-//! computers, recent backups and the Recovery card (in `recovery`) on the
+//! the restore points or the one opened on the left, and Storage, Recovery,
+//! Computers and Recent backups on the
 //! right, or under the restore points where the page is narrow. Elements of the page carry their name as a test id ("head", "points",
 //! "storage"…), so a check can find each one.
 
@@ -124,6 +124,7 @@ pub(super) fn page(s: &InWindow, pane: u64) -> El {
     }
     let opening =
         alfonso_desktop::area::opening_body(s, pane, alfonso_desktop::views::Component::Backup);
+    let setup_reading = s.data.backup.setup_reading();
     let page = col()
         .key(format!("backup-{pane}"))
         .w_full()
@@ -134,9 +135,12 @@ pub(super) fn page(s: &InWindow, pane: u64) -> El {
         .pt(S24)
         .pb(20.)
         .gap(S16)
-        .child(head(s, pane, opening.is_none()));
+        .child(head(s, pane, opening.is_none() && !setup_reading));
     if let Some(body) = opening {
         return page.child(body);
+    }
+    if setup_reading {
+        return page.child(quiet("Reading…".into(), p).role("status"));
     }
     let page = if let Some(damage) = s.data.backup.overview_damage.as_ref() {
         let has_values = s.data.backup.overview.is_some();
@@ -157,13 +161,13 @@ pub(super) fn page(s: &InWindow, pane: u64) -> El {
         page
     };
     if let Some(card) = setup::local_card(s, pane) {
-        let gone = s
+        let left = s
             .data
             .backup
             .overview
             .as_ref()
-            .is_some_and(rules::account_gone);
-        let why = gone.then(|| notice(s)).flatten();
+            .is_some_and(rules::account_left);
+        let why = left.then(|| notice(s)).flatten();
         return page.children(why).child(
             col()
                 .test_id("setup-scroll")
@@ -192,15 +196,15 @@ pub(super) fn page(s: &InWindow, pane: u64) -> El {
     };
     let comparing = open.as_ref().is_some_and(|place| place.entry.is_none());
     let storage = on_sheet(storage(s, pane, comparing), p).key(format!("backup-{pane}-storage"));
-    let computers = on_sheet(computers(s, pane), p).key(format!("backup-{pane}-computers"));
+    let computers = col()
+        .min_w(0.)
+        .gap(S8)
+        .child(on_sheet(computers(s, pane), p).key(format!("backup-{pane}-computers")))
+        .children(unpaired_computers(s, pane));
     let runs = on_sheet(runs(s), p).key(format!("backup-{pane}-recent"));
     let recovery =
         on_sheet(super::recovery::card(s, pane), p).key(format!("backup-{pane}-recovery-card"));
-    let side = if comparing {
-        [storage, recovery, computers, runs]
-    } else {
-        [storage, computers, runs, recovery]
-    };
+    let side = [storage, recovery, computers, runs];
     // The box with the control that was refused is gone, so the page itself
     // has the keyboard after this Set up….
     let page_key = alfonso_desktop::holder::pane_key(pane);
@@ -424,6 +428,10 @@ pub(super) fn toggle_key(pane: u64) -> String {
 fn notice(s: &InWindow) -> Option<El> {
     let p = &s.palette;
     let overview = s.data.backup.overview.as_ref()?;
+    if overview.code.as_deref() == Some("store_damaged") {
+        // The notice with the way to the doctor says the same sentence.
+        return None;
+    }
     let head = rules::head(overview, s.shown_now(), s.zone());
     let (notice, last_saved, stopping) = (head.notice?, head.last_saved, head.stopping);
     let spoken = std::iter::once(notice.as_str())
@@ -846,8 +854,38 @@ fn unread_words(s: &App, said: &str) -> El {
         .shrink()
 }
 
+/// A pending check can be announced without putting a new line in the card.
+pub(super) fn waiting_status(key: impl Into<String>) -> El {
+    el().key(key.into())
+        .pin(Some(0.), Some(0.), None, None)
+        .size(0., 0.)
+        .role("status")
+        .label(rules::WAITING_FOR_CHECK)
+        .live_region(rune::LiveRegion::Polite)
+}
+
 /// The quiet line where a read failed, with Try again on the same line.
-fn unread(s: &App, said: El, key: String, press: impl Fn(&mut App, &mut rune::Tx) + 'static) -> El {
+fn unread(
+    s: &App,
+    said: El,
+    key: String,
+    waiting: bool,
+    press: impl Fn(&mut App, &mut rune::Tx) + 'static,
+) -> El {
+    let button = command(
+        s,
+        rules::TRY_AGAIN,
+        Weight::Plain,
+        Size::Compact,
+        true,
+        press,
+    )
+    .key(key);
+    let button = if waiting {
+        alfonso_desktop::ui::action::dim_waiting(button)
+    } else {
+        button
+    };
     row()
         .w_full()
         .min_w(0.)
@@ -855,17 +893,7 @@ fn unread(s: &App, said: El, key: String, press: impl Fn(&mut App, &mut rune::Tx
         .gap(S8)
         .center_y()
         .child(said)
-        .child(
-            command(
-                s,
-                rules::TRY_AGAIN,
-                Weight::Plain,
-                Size::Compact,
-                true,
-                press,
-            )
-            .key(key),
-        )
+        .child(button)
 }
 
 /// A list's box: it scrolls itself, or stands whole in a `narrow` page.
@@ -964,6 +992,7 @@ fn point_line(s: &App, window: WindowId, pane: u64, line: &Line) -> El {
             s,
             unread_words(s, rules::OLDER_UNREAD).truncate(),
             format!("backup-{pane}-older-again"),
+            s.data.backup.older_retry_waiting(),
             |s, _| source::older_points_again(s),
         )
         .h(POINT_ROW),
@@ -1222,6 +1251,7 @@ fn opened(s: &InWindow, pane: u64, place: &Place, narrow: bool) -> El {
                 s,
                 unread_words(s, why).wrap(),
                 format!("backup-{pane}-listing-again"),
+                false,
                 move |s, _| source::listing_again(s, &place),
             );
             Some(line.py(S4))
@@ -1755,6 +1785,71 @@ fn computers(s: &InWindow, pane: u64) -> El {
                 None => drawn,
             }
         }))
+}
+
+pub(super) fn computers_link_key(pane: u64) -> String {
+    format!("backup-{pane}-open-computers")
+}
+
+fn unpaired_computers(s: &InWindow, pane: u64) -> Option<El> {
+    use alfonso_desktop::area::{self, Computers, Go};
+    let missing = area::unpaired_backup_computers(s);
+    let (&(last_id, last_name), others) = missing.split_last()?;
+    let sentence = |spoken| {
+        let name = |label: &str| {
+            if spoken {
+                alfonso_desktop::ui::computer_spoken(s, label)
+            } else {
+                label.to_owned()
+            }
+        };
+        let last = name(last_name);
+        if others.is_empty() {
+            format!("This app isn’t paired with {last} yet, so its backup isn’t shown here.")
+        } else {
+            let first = others
+                .iter()
+                .map(|(_, label)| name(label))
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!(
+                "This app isn’t paired with {first} and {last} yet, so their backups aren’t shown here."
+            )
+        }
+    };
+    let id = others.is_empty().then(|| last_id.to_owned());
+    let link = pressable(
+        text("Open Computers")
+            .font(TEXT)
+            .color(s.palette.link_ink)
+            .role("link")
+            .label("Open Computers")
+            .key(computers_link_key(pane))
+            .focusable(true)
+            .cursor(Cursor::Pointer),
+        move |s, tx| {
+            let on = id.clone().map_or(Computers::List, Computers::Computer);
+            area::go(s, Go::Computers { on }, tx);
+        },
+    );
+    Some(
+        row()
+            .min_w(0.)
+            .px(S12)
+            .gap(S4)
+            .flex_wrap()
+            .child(
+                text(sentence(false))
+                    .font(TEXT)
+                    .color(s.palette.ink_3)
+                    .min_w(0.)
+                    .shrink()
+                    .wrap()
+                    .wrap_anywhere()
+                    .label(sentence(true)),
+            )
+            .child(link),
+    )
 }
 
 fn runs(s: &InWindow) -> El {

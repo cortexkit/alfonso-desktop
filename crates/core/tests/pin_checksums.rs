@@ -700,12 +700,22 @@ const PINS: &[Pin] = &[
         archived: &[],
     },
     Pin {
-        // From Automations (basal), 31 December 2026, not tagged yet: what an
-        // update changes in an automation's template, in its own words.
-        dir: "catalog-flow-template-text-v1-pretag2",
+        // Automations' (basal) tag catalog-flow-template-text-v1, at fa9acf0e:
+        // what an update changes in an automation's template, in its own words.
+        dir: "catalog-flow-template-text-v1",
         manifests: &[(
             "SHA256SUMS",
             "91ba554dfa88759655acb4b155f4a741214ddb6aa25cc68e87575eb410ef15ae",
+        )],
+        archived: &[],
+    },
+    Pin {
+        // From Agents and Projects (entorhinal), 1 January 2027, not tagged
+        // yet: whole reviews that carry those words.
+        dir: "catalog-review-template-v1-pretag",
+        manifests: &[(
+            "SHA256SUMS",
+            "8bbb050fad5edcf4ccfdd9c48f02e5b74c25633ab192bc0f5110520f9640cd3f",
         )],
         archived: &[],
     },
@@ -1434,6 +1444,15 @@ const PINS: &[Pin] = &[
         manifests: &[(
             "SHA256SUMS",
             "2e2ac7b4f3d3facfbac0fdbf0e271f96ec2d20360c69caa078631d16d0c1386e",
+        )],
+        archived: &[],
+    },
+    Pin {
+        // Agent Coordination: the tools that every Fonso has.
+        dir: "agent-configuration-v1.16",
+        manifests: &[(
+            "ALWAYS-ON.SHA256SUMS",
+            "2ca1726fc088d1fe9c58cdb4f6a0d185b7570488c9b1af9c735850e257912569",
         )],
         archived: &[],
     },
@@ -2592,6 +2611,15 @@ const PINS: &[Pin] = &[
             "README.md",
             "e8a2bc2771a0cc684875fd44fd3a71b10da1e4d1349480a9d896eba29b22a137",
         )],
+    },
+    Pin {
+        // The reply of a Fonso whose new shared instructions wait.
+        dir: "agent-persona-v1.5",
+        manifests: &[(
+            "SHA256SUMS",
+            "3059fd36873f19e4c3f97266564b25a790f240a6d3903b7a548cb75b426b7da0",
+        )],
+        archived: &[],
     },
     Pin {
         // The same set at a later tag, whose private personas name their version.
@@ -3765,6 +3793,14 @@ const PINS: &[Pin] = &[
         archived: &[],
     },
     Pin {
+        dir: "engram-before-first-backup-v1-pretag",
+        manifests: &[(
+            "SHA256SUMS",
+            "15162ba5fb44e4b04063b720f7c6a8fa9f98ce91c4cde57be812b320e829aa23",
+        )],
+        archived: &[],
+    },
+    Pin {
         dir: "engram-folder-did-not-fit-1230-pretag",
         manifests: &[(
             "SHA256SUMS",
@@ -4200,7 +4236,7 @@ const PINS: &[Pin] = &[
     },
     Pin {
         // Browser and Computer Use: first check and explicit denial on macOS.
-        dir: "permission-status-v1-pretag",
+        dir: "permission-status-v1",
         manifests: &[(
             "SHA256SUMS",
             "abe369faf08e15dd80c9d8a28845792eed32eed2a5b8869a66d505271ca0b8d1",
@@ -4400,11 +4436,11 @@ const PINS: &[Pin] = &[
         archived: &[],
     },
     Pin {
-        // Connected Devices recorded its open refusals before tagging them.
-        dir: "pairing-qr-open-refusals-v1-pretag",
+        // Connected Devices' tag `pairing-qr-open-refusals-vectors-v1.0`.
+        dir: "pairing-qr-open-refusals-v1",
         manifests: &[(
             "SHA256SUMS",
-            "467aecadf4f19c979e31e0247ab3d50c0656a6534e933d969513074a34086c1c",
+            "a2369790fff92312e3fc26af3c8b13efe5454172efdc1bfae9bd4c63884cef69",
         )],
         archived: &[],
     },
@@ -4698,9 +4734,9 @@ fn desktop_mail_pins_match_the_producer_manifests() {
     for (dir, digest, prefixes, count) in [
         (
             "mail-assignments-v1-pretag",
-            "3f20c388d7f0375f5fd9fde8f5cc524decbbbd7491960b852fdf4993cdb3c2d6",
+            "2e6d0c533f077d1eac30f2f7d2c3cff43367ce1aa5f7f48445cb9fe5c31dd9f4",
             [""].as_slice(),
-            47,
+            56,
         ),
         (
             "apple-mail-access-lift",
@@ -4715,7 +4751,7 @@ fn desktop_mail_pins_match_the_producer_manifests() {
             1,
         ),
         (
-            "apple-mail-source-v1-pretag",
+            "apple-mail-source-v1",
             "63e69c27fc17486f834467e1814beb7496871a85c1dfb22b44bd0b5262a67593",
             [""].as_slice(),
             6,
@@ -4751,6 +4787,38 @@ fn desktop_mail_pins_match_the_producer_manifests() {
 fn pin_checksums_damaged_astrocyte() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures");
     check_pin(&root, &DAMAGED_ASTROCYTE);
+}
+
+#[test]
+fn companion_recordings_match_the_producer_manifest() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures");
+    check_pin(
+        &root,
+        &Pin {
+            dir: "own-alfonso-v1",
+            manifests: &[(
+                "SHA256SUMS",
+                "b7a5232376e26d57afb71b050ce479676593d0766905d9bb44e52c3adeb295b3",
+            )],
+            archived: &[],
+        },
+    );
+}
+
+#[test]
+fn companion_readiness_matches_the_producer_manifest() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures");
+    check_pin(
+        &root,
+        &Pin {
+            dir: "own-app-state-v1",
+            manifests: &[(
+                "SHA256SUMS",
+                "569defb450492e73297bd5ba6bfe45eec9dcfa661e3f0b84cbc5daf821a0ac13",
+            )],
+            archived: &[],
+        },
+    );
 }
 
 #[test]

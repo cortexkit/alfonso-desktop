@@ -108,6 +108,17 @@ pub(crate) const SCENES: &[crate::Scene] = &[
         programs(s, READY);
         place(s, remove());
     }),
+    ("harness-remove-waiting", |s| {
+        crate::panes::settings::programs::scene(s);
+        programs(s, READY);
+        let mut opened = remove();
+        opened.removing = opened.page(s);
+        s.data
+            .harness_programs
+            .programs
+            .begin(Write::Remove, CLAUDE_CODE);
+        place(s, opened);
+    }),
     ("harness-remove-busy", |s| {
         crate::panes::settings::programs::scene(s);
         programs(s, READY);
@@ -188,6 +199,7 @@ fn beside(harness: &str, signed_in: bool) -> Opened {
             signed_in,
             fresh: false,
         },
+        removing: None,
         signed_in: None,
         return_focus: None,
     }

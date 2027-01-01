@@ -1,6 +1,6 @@
 //! A request that closes because the person stopped the Fonso, for each kind of
 //! card, as Approvals answered it
-//! (`fixtures/consent-person-stopped-v1-pretag`).
+//! (`fixtures/consent-person-stopped-v1`).
 
 use serde_json::{Value, json};
 
@@ -9,7 +9,7 @@ use super::{Answered, Approvals, Card, PERSON_STOPPED, Update, answered, card_fr
 fn cases() -> serde_json::Map<String, Value> {
     serde_json::from_str(include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../fixtures/consent-person-stopped-v1-pretag/cases.json"
+        "/../../fixtures/consent-person-stopped-v1/cases.json"
     )))
     .unwrap()
 }

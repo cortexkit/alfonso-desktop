@@ -82,6 +82,7 @@ pub(crate) struct View {
     job_details: Option<String>,
     /// What this window picked on the card that turns on backup.
     setup_choice: setup::Choice,
+    recovery_lock_not_me: Option<alfonso_core::panes::backup::recovery::LockQuestion>,
     /// Whether the last rows of the list, and of what is open, were in
     /// sight at the last draw, so the poll reads the next page.
     pub(crate) sight: Rc<Sight>,
@@ -104,7 +105,10 @@ impl AreaState for State {
     // A line about a folder the page couldn't open belongs to the page that
     // showed the button, and must not be waiting on a later visit.
     fn leave_view(&mut self) {
-        Shown::apply(&mut self.view, |view| view.open_failure.clear());
+        Shown::apply(&mut self.view, |view| {
+            let cleared_recovery = view.recovery_lock_not_me.take().is_some();
+            view.open_failure.clear() || cleared_recovery
+        });
     }
 
     #[cfg(test)]
@@ -172,9 +176,10 @@ fn opening_ready(s: &App, _: WindowId) -> bool {
     // The overview carries the local backup and enrollment state. If it
     // selects a setup card, only that card's answers matter; otherwise the
     // first page of restore points and the three side cards must be ready.
-    held.overview_failure.is_some()
-        || held.overview_damage.is_some()
-        || (held.overview.is_some() && (setup::local_face(s).is_some() || page_ready(s)))
+    !held.setup_reading()
+        && (held.overview_failure.is_some()
+            || held.overview_damage.is_some()
+            || (held.overview.is_some() && (setup::local_face(s).is_some() || page_ready(s))))
 }
 
 fn account_maximum(s: &App) -> Option<u64> {

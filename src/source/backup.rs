@@ -4,8 +4,9 @@
 //! - **While the place is in sight** in some window: the overview's watch
 //!   (`backup.overview_watch`) is open, and the storage, computers, past
 //!   runs and restore points are read once on arriving. A watch event that
-//!   says a backup finished or the storage changed reads them again; what
-//!   was read is not read again on a timer. A read that failed goes again
+//!   says a backup finished or the storage changed reads them again. The
+//!   account lists also refresh on a timer: the local watch need not see
+//!   another computer's backup. A read that failed goes again
 //!   after a pause that grows ([`AskAgain`]), and at once over a new link or
 //!   when the watch is back. Leaving the place closes the watch.
 //! - **A restore point opened** reads what it holds, a page at a time.
@@ -124,10 +125,13 @@ pub enum Event {
     /// The overview's watch ended with a failure, in plain words.
     OverviewFailed(String),
     OverviewDamaged(alfonso_core::wire::DamagedRead),
+    SetupOverview(Result<Overview, Failure>),
     Usage(Result<Usage, Failure>),
     Computers(Result<Page<Computer>, Failure>),
     History(Result<Page<Run>, Failure>),
     Points(Option<String>, Result<Page<RestorePoint>, Failure>),
+    /// One page of a fresh list that will replace the one in sight together.
+    FreshPoints(Result<Page<RestorePoint>, Failure>),
     Entries(Place, Option<String>, Result<Page<Entry>, Failure>),
     Children(Place, Option<String>, Result<Page<Child>, Failure>),
     /// A pause or resume answered.
@@ -178,6 +182,7 @@ pub(crate) enum Again {
     Points,
     /// The page of restore points after those shown.
     OlderPoints,
+    SetupOverview,
 }
 
 impl Again {
@@ -208,10 +213,12 @@ pub struct Held {
     /// The restore points read so far; none before the first page answered.
     pub points: Option<Vec<RestorePoint>>,
     points_next: Option<String>,
+    older_retry: bool,
     /// The points read are the whole list: one that isn't there is gone.
     pub points_whole: bool,
     points_out: bool,
     points_reread: bool,
+    fresh_points: Vec<RestorePoint>,
     /// Points engram refused because the manifest was replaced. An old dialog
     /// or box cannot send another write while the new list is on its way.
     pub changed_points: HashSet<Place>,
@@ -266,6 +273,9 @@ pub struct Held {
     decline_paused_shown: bool,
     /// Whether some window shows the place, as last polled.
     visible: bool,
+    /// When the page last started reading the account lists.
+    account_lists_at: Option<f64>,
+    setup_probe: setup::Probe,
     /// The overview's watch, open while the place is in sight.
     watch: Option<tokio::task::AbortHandle>,
     /// The job whose watch is open.
@@ -273,6 +283,8 @@ pub struct Held {
     events: Vec<Event>,
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) calls: Option<Calls>,
+    #[cfg(any(test, feature = "test-support"))]
+    held_reply: Option<(alfonso_core::wire::Op, Option<Event>)>,
 }
 
 impl Held {
@@ -284,6 +296,10 @@ impl Held {
             && (self.usage.is_some() || self.side_answered & 1 != 0)
             && (self.computers.is_some() || self.side_answered & 2 != 0)
             && (self.history.is_some() || self.side_answered & 4 != 0)
+    }
+
+    pub fn setup_reading(&self) -> bool {
+        self.setup_probe.reading()
     }
 
     pub fn copy_uncertain(&self, restore: &Restore) -> bool {
@@ -302,7 +318,12 @@ impl Held {
     /// Whether the restore points go on past those shown, and reading them
     /// failed.
     pub fn older_unread(&self) -> bool {
-        self.points_next.is_some() && self.again.has_failed(&Again::OlderPoints)
+        self.older_retry
+            || (self.points_next.is_some() && self.again.has_failed(&Again::OlderPoints))
+    }
+
+    pub fn older_retry_waiting(&self) -> bool {
+        self.older_retry
     }
 
     /// Notes whether the read that `event` answers goes again, and when. A
@@ -313,8 +334,11 @@ impl Held {
             Event::Computers(result) => (Again::Computers, result.is_err()),
             Event::History(result) => (Again::History, result.is_err()),
             Event::Points(None, result) => {
-                if result.is_ok() {
-                    // The list starts over, and its next page with it.
+                if result
+                    .as_ref()
+                    .is_ok_and(|page| self.points_next != page.next)
+                {
+                    // A different cursor has no failed read to try again.
                     self.again.answered(&Again::OlderPoints);
                 }
                 (Again::Points, result.is_err())
@@ -426,6 +450,22 @@ pub fn stand_in(s: &mut App, calls: Calls) {
 }
 
 #[cfg(any(test, feature = "test-support"))]
+pub fn hold_test_reply(s: &mut App, op: alfonso_core::wire::Op) {
+    let held = Shown::quiet(&mut s.data.backup);
+    assert!(held.calls.is_some());
+    assert!(held.held_reply.replace((op, None)).is_none());
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub fn release_test_reply(s: &mut App) {
+    let held = Shown::quiet(&mut s.data.backup);
+    let (_, reply) = held.held_reply.take().expect("a held backup reply");
+    held.events
+        .push(reply.expect("the backup request was sent"));
+    s.wake_for_poll();
+}
+
+#[cfg(any(test, feature = "test-support"))]
 pub fn deliver_for_test(s: &mut App, event: Event) {
     Shown::quiet(&mut s.data.backup).events.push(event);
     s.wake_for_poll();
@@ -457,8 +497,15 @@ fn call_with(
     #[cfg(any(test, feature = "test-support"))]
     if let Some(calls) = Shown::peek(&s.data.backup).calls.clone() {
         let event = answer(calls(op, &params));
-        Shown::quiet(&mut s.data.backup).events.push(event);
-        s.wake_for_poll();
+        let held = Shown::quiet(&mut s.data.backup);
+        if let Some((method, reply)) = &mut held.held_reply
+            && *method == op
+        {
+            assert!(reply.replace(event).is_none());
+        } else {
+            held.events.push(event);
+            s.wake_for_poll();
+        }
         return;
     }
     let Some((conn, out, runtime)) = conn(s) else {
@@ -479,7 +526,7 @@ fn read_once(s: &mut App, read: Again) {
         Again::History => read_history(s),
         Again::Points => read_points(s, None),
         // Reads on from what is shown, in `poll`.
-        Again::OlderPoints => {}
+        Again::OlderPoints | Again::SetupOverview => {}
     }
 }
 
@@ -545,14 +592,57 @@ fn read_points(s: &mut App, cursor: Option<String>) {
     });
 }
 
-/// A press on Try again under the restore points: the next page is read now,
-/// and the line goes until that fails, too.
+fn read_fresh_points(s: &mut App, cursor: Option<String>) {
+    let held = Shown::quiet(&mut s.data.backup);
+    held.points_out = true;
+    held.opening_calls |= 8;
+    held.again.begin(&Again::Points);
+    call(s, backup::list(cursor.as_deref()), |result| {
+        Event::FreshPoints(backup::page(result, "restore point"))
+    });
+}
+
+/// Keeps the old rows until as much of the new list has been read. In
+/// particular, the first page of a refresh must not close an older point
+/// the person is looking at just because it comes on a later page.
+fn fresh_points(
+    s: &mut App,
+    result: Result<Page<RestorePoint>, Failure>,
+    visible: bool,
+) -> Option<Event> {
+    let held = Shown::quiet(&mut s.data.backup);
+    if !visible {
+        held.fresh_points.clear();
+        held.points_out = false;
+        held.opening_calls &= !8;
+        return None;
+    }
+    let mut page = match result {
+        Ok(page) => page,
+        Err(failure) => {
+            held.fresh_points.clear();
+            return Some(Event::Points(None, Err(failure)));
+        }
+    };
+    held.fresh_points.append(&mut page.items);
+    if let Some(next) = &page.next
+        && held.fresh_points.len() < held.points.as_ref().map_or(0, Vec::len)
+    {
+        read_fresh_points(s, Some(next.clone()));
+        return None;
+    }
+    page.items = std::mem::take(&mut held.fresh_points);
+    Some(Event::Points(None, Ok(page)))
+}
+
+/// A press on Try again under the restore points reads the next page now.
 pub fn older_points_again(s: &mut App) {
     if !can_call(s) {
         return;
     }
     Shown::apply(&mut s.data.backup, |held| {
         let shown = held.older_unread();
+        held.older_retry |= shown;
         held.again.at_once(&Again::OlderPoints);
         shown
     });
@@ -910,7 +1000,7 @@ fn take_job(
 
 /// Applies what arrived; true when what a window draws changed. Each value
 /// is written only when it differs from the one held.
-fn arrivals(s: &mut App, now: f64) -> bool {
+fn arrivals(s: &mut App, now: f64, visible: bool) -> bool {
     let at = crate::gate::now(s);
     let events = std::mem::take(&mut Shown::quiet(&mut s.data.backup).events);
     let mut changed = false;
@@ -923,6 +1013,23 @@ fn arrivals(s: &mut App, now: f64) -> bool {
     let mut removal_answered = false;
     let on_before = setup::turned_on(Shown::peek(&s.data.backup));
     for event in events {
+        let event = match event {
+            Event::FreshPoints(result) => {
+                let Some(event) = fresh_points(s, result, visible) else {
+                    continue;
+                };
+                event
+            }
+            Event::SetupOverview(result) => {
+                let Some(overview) =
+                    setup::probe_reply(Shown::quiet(&mut s.data.backup), result, now)
+                else {
+                    continue;
+                };
+                Event::Overview(overview)
+            }
+            event => event,
+        };
         let opening = match &event {
             Event::Usage(_) => 1,
             Event::Computers(_) => 2,
@@ -941,6 +1048,7 @@ fn arrivals(s: &mut App, now: f64) -> bool {
             None => {}
         }
         if let Event::Overview(overview) = &event {
+            held.setup_probe.watch_answered();
             stale |= held.overview.as_ref().is_some_and(|was| {
                 was.last_backup_at != overview.last_backup_at
                     || was.used_bytes != overview.used_bytes
@@ -976,9 +1084,14 @@ fn arrivals(s: &mut App, now: f64) -> bool {
             let ready = held.page_ready();
             held.side_answered |= opening & 7;
             held.note_read(&event, now);
-            let differs = apply(held, event, prompt.as_ref(), at)
+            let answered_older = matches!(event, Event::Points(Some(_), _));
+            let applied = apply(held, event, prompt.as_ref(), at);
+            let retry_ended = (answered_older || held.points_next.is_none())
+                && std::mem::take(&mut held.older_retry);
+            let differs = applied
                 | (held.older_unread() != unread)
-                | (held.page_ready() != ready);
+                | (held.page_ready() != ready)
+                | retry_ended;
             changed |= differs;
             differs
         });
@@ -998,6 +1111,7 @@ fn arrivals(s: &mut App, now: f64) -> bool {
             held.opening_out = 0;
             held.opening_calls = 0;
             let unread = held.older_unread();
+            held.older_retry = false;
             held.again.all_at_once();
             changed |= unread;
             unread
@@ -1018,15 +1132,15 @@ fn arrivals(s: &mut App, now: f64) -> bool {
     if reread || removal_answered {
         recovery::read_overview(s);
     }
-    if removal_answered && !(stale && s.data.backup.visible) {
+    if removal_answered && !(stale && visible) {
         read_computers(s);
     }
-    if stale && s.data.backup.visible {
+    if stale && visible {
         read_usage(s);
         read_computers(s);
         read_history(s);
         Shown::quiet(&mut s.data.backup).points_reread = true;
-    } else if limit_set && s.data.backup.visible {
+    } else if limit_set && visible {
         read_usage(s);
     }
     changed
@@ -1041,12 +1155,26 @@ fn replace<T: PartialEq>(held: &mut Option<T>, value: T) -> bool {
     true
 }
 
+/// Backup and Restore can still answer while its own database is damaged, and
+/// says so in the overview. The page then shows what it shows for such an
+/// answer that was refused: the sentence, and the way to the doctor. True
+/// when that changed.
+fn take_damage(held: &mut Held, overview: &Overview) -> bool {
+    let damage = overview.code.as_deref().and_then(|code| {
+        let sentence = overview.sentence.as_deref().unwrap_or_default();
+        alfonso_core::wire::DamagedRead::from_refusal("engram", code, sentence)
+    });
+    let changed = held.overview_damage != damage;
+    held.overview_damage = damage;
+    changed
+}
+
 /// Applies one event to `held`; true when what a window draws changed.
 fn apply(held: &mut Held, event: Event, prompt: Prompt, now: Instant) -> bool {
     match event {
         Event::Overview(overview) => {
             let cleared = held.overview_failure.take().is_some();
-            let healed = held.overview_damage.take().is_some();
+            let healed = take_damage(held, &overview);
             let setup = setup_rules::shown(overview.setup.clone());
             let turned = held.setup.notice_at(setup, now);
             replace(&mut held.overview, overview) || cleared || healed || turned
@@ -1232,6 +1360,8 @@ fn apply(held: &mut Held, event: Event, prompt: Prompt, now: Instant) -> bool {
             setup::peer_overview(held, computer, number, overview, now)
         }
         Event::PeerDeclined(computer, number) => setup::peer_declined(held, &computer, number),
+        Event::FreshPoints(_) => unreachable!("fresh pages are combined before they are applied"),
+        Event::SetupOverview(_) => unreachable!("the setup probe handles its own answer"),
     }
 }
 
@@ -1327,7 +1457,8 @@ pub fn decline_pause_poll(s: &mut App, tx: &mut rune::Tx) -> bool {
 /// Whether a window draws something new, and when a read that failed goes
 /// again.
 pub fn poll(s: &mut App, wanted: Wanted, now: f64) -> (bool, Option<f64>) {
-    let changed = arrivals(s, now) | setup::follow(s, wanted.visible || wanted.dialog);
+    let mut changed =
+        arrivals(s, now, wanted.visible) | setup::follow(s, wanted.visible || wanted.dialog);
     if !can_call(s) {
         return (changed, None);
     }
@@ -1379,11 +1510,16 @@ pub fn poll(s: &mut App, wanted: Wanted, now: f64) -> (bool, Option<f64>) {
     if arriving {
         open_watch(s);
         for (index, read) in Again::ON_ARRIVING.into_iter().enumerate() {
-            if Shown::peek(&s.data.backup).opening_out & (1 << index) == 0 {
+            let held = Shown::peek(&s.data.backup);
+            if held.opening_calls & (1 << index) == 0 && !(read == Again::Points && held.points_out)
+            {
                 read_once(s, read);
             }
         }
+        Shown::quiet(&mut s.data.backup).account_lists_at = Some(now);
     }
+    let (setup_changed, setup_due) = setup::probe(s, now);
+    changed |= setup_changed;
     if s.data.backup.points_reread && !s.data.backup.points_out {
         read_points(s, None);
     }
@@ -1394,6 +1530,7 @@ pub fn poll(s: &mut App, wanted: Wanted, now: f64) -> (bool, Option<f64>) {
         }
     }
     read_opening(s);
+    let account_due = refresh_account_lists(s, now);
     let held = &s.data.backup;
     if wanted.more_points
         && !held.points_out
@@ -1421,8 +1558,51 @@ pub fn poll(s: &mut App, wanted: Wanted, now: f64) -> (bool, Option<f64>) {
         .iter()
         .chain(wanted.more_points.then_some(&Again::OlderPoints))
         .filter_map(|read| again.pause_ends(read))
+        .chain(account_due)
+        .chain(setup_due)
         .reduce(f64::min);
     (changed, due)
+}
+
+/// The account's computer and restore point lists have no watch. Refresh
+/// them sooner while a backup could be about to appear, without interrupting
+/// an outstanding read or bypassing the pause after a failure.
+fn refresh_account_lists(s: &mut App, now: f64) -> Option<f64> {
+    let held = Shown::peek(&s.data.backup);
+    let expected = held.overview.as_ref().is_some_and(backup_expected)
+        || setup::peer_backup_expected(held)
+        || held.computers.iter().flatten().any(|computer| {
+            !computer.this_computer
+                && !computer.only_points_left()
+                && computer.last_backup_at.is_none()
+        });
+    let interval = if expected { 10. } else { 60. };
+    let due = held.account_lists_at? + interval;
+    if now < due {
+        return Some(due);
+    }
+    let computers = held.opening_calls & 2 == 0 && held.again.may_ask(&Again::Computers, now);
+    let points = !held.points_out && held.again.may_ask(&Again::Points, now);
+    if computers {
+        read_computers(s);
+    }
+    if points {
+        read_fresh_points(s, None);
+    }
+    Shown::quiet(&mut s.data.backup).account_lists_at = Some(now);
+    Some(now + interval)
+}
+
+fn backup_expected(overview: &Overview) -> bool {
+    use backup::setup::State;
+    overview.running.is_some()
+        || overview.state == backup::State::BackingUp
+        || overview.setup.as_ref().is_some_and(|setup| {
+            matches!(setup.state, State::WaitingForPerson | State::SettingUp)
+                || (setup.state == State::On
+                    && overview.paused.is_none()
+                    && overview.last_backup_at.is_none())
+        })
 }
 
 /// Bits for the opening reads not yet answered. Keep the answers that did

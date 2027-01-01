@@ -536,7 +536,7 @@ fn a_covered_workspace_removal_keeps_its_reply_beneath_the_cover() {
             "Workspace removed. No projects or files were deleted."
         };
         assert!(top_of(&rt, expected).is_some(), "expected {expected}");
-        assert!(top_of(&rt, "Waiting for you to verify it\u{2019}s you…").is_none());
+        assert!(top_of(&rt, alfonso_core::panes::computer_check::WAITING).is_none());
         assert!(rect_of(&rt, CONFIRM).is_none());
         assert_eq!(calls.writes().len(), 1);
     }

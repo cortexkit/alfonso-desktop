@@ -14,7 +14,7 @@ mod you;
 pub(crate) use dreamer::{open_dreamer, open_memories};
 pub(crate) use memories::settle_text;
 pub(crate) use panes::{group_key, group_pane};
-pub(crate) use place::{CHOOSE as CHOOSE_PROJECT, draw_projects};
+pub(crate) use place::{CHOOSE as CHOOSE_PROJECT, dismiss_projects, draw_projects};
 pub(crate) use removed::{
     is_question as is_leftovers_question, note_gone as project_note_gone,
     question as delete_all_question,
@@ -123,7 +123,7 @@ fn tab_list(
     let lines = Rc::new(lines);
     let keys = lines.clone();
     let names_revision = seen
-        .run_detail()
+        .drawn_run()
         .is_some()
         .then(|| Shown::version(&s.data.model_names));
     let rows = col()

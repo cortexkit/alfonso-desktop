@@ -144,6 +144,42 @@ pub(crate) fn running_model(s: &App, key: &Key) -> Option<Selection> {
         .map(|change| to_wire(change.running.clone()))
 }
 
+pub(crate) fn fonso_running_model(s: &App, agent: &str) -> Option<Selection> {
+    let key = s.data.chat_of(agent)?;
+    let running = running_model(s, &key)?;
+    fonso_entry_agrees(s, agent, &key, &running).then_some(running)
+}
+
+fn fonso_entry_agrees(s: &App, agent: &str, chat: &Key, running: &Selection) -> bool {
+    let details = crate::shown::ShownBy::of(&s.data.details, agent);
+    if details.moved_from(agent).is_none() {
+        return true;
+    }
+    let Some((_, saved)) = names::hosted(details, agent) else {
+        return false;
+    };
+    if !s.data.model_entry_is_current(agent, chat) {
+        return false;
+    }
+    if running.same_as(saved) {
+        return true;
+    }
+    // A copy of the previous chat can still name its running model. When the
+    // new chat names a change to the saved selection, use its running side
+    // only if it isn't the selection we already know was left behind.
+    if !details.entry_confirmed(agent)
+        && details
+            .previous_models(agent)
+            .any(|old| running.same_as(old))
+    {
+        return false;
+    }
+    s.data
+        .chat_model_inputs(agent)
+        .1
+        .is_some_and(|next| next_model(&next).same_as(saved))
+}
+
 fn named(s: &App, selection: &Selection) -> Model {
     let name = names::chat_model_name(Some(selection), None, "", &s.data.model_names)
         .unwrap_or_else(|| alfonso_core::wire::model_names::made_of_id(&selection.model));

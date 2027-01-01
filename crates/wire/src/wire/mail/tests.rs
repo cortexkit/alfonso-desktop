@@ -62,7 +62,7 @@ fn mail_registry_served_requests_and_refusals() {
         count += 1;
         agrees(request, req, "entorhinal");
     }
-    assert_eq!(count, 28);
+    assert_eq!(count, 34);
 }
 
 fn registry_dir() -> std::path::PathBuf {
@@ -282,7 +282,7 @@ fn mail_apple_desktop_provider_examples() {
 #[test]
 fn mail_apple_served_desktop_replies() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../fixtures/apple-mail-source-v1-pretag");
+        .join("../../fixtures/apple-mail-source-v1");
     let source = Provider::AppleMail;
     let mut count = 0;
     for file in ["addresses", "state", "refusals"] {

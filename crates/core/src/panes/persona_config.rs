@@ -29,8 +29,8 @@ use self::plugins::PluginSave;
 use crate::gate::Operation;
 use crate::phrases::and_list;
 use crate::wire::agent_configuration::{
-    Capability, Change, Configuration, Configured, Delivery, Flow, Kind, Need, Refused, Runs,
-    Skill, State, Tool, configure, configure_with_skills,
+    AlwaysOn, Capability, Change, Configuration, Configured, Delivery, Flow, Kind, Need, Refused,
+    Runs, Skill, State, Tool, configure, configure_with_skills,
 };
 use crate::wire::agent_details::Request;
 use crate::wire::flows::Template;
@@ -342,6 +342,8 @@ impl Tag {
 /// The check at a row's start.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Check {
+    /// There is no switch for tools that every Fonso gets.
+    Absent,
     /// On, and the person can't turn it off.
     Locked,
     On,
@@ -462,9 +464,10 @@ impl Draft {
         self.edited = apply(&read, &changes);
         // The checks left under another module were made over the older
         // read; the newer one may have saved others, which picking that
-        // module again must show rather than send back. The skills say
-        // nothing of a module's tools.
-        if !same_but_skills(&self.read, &read) {
+        // module again must show rather than send back. A skill inventory
+        // or a change to the tools every Fonso gets says nothing about
+        // the tools of the module the person picked.
+        if !same_but_separate_lists(&self.read, &read) {
             self.left.clear();
         }
         self.skills.reread(read.skill_inventory.as_deref());
@@ -647,15 +650,16 @@ impl Draft {
     }
 }
 
-/// Whether two reads differ in nothing but their skill inventory. It names
-/// every member, so one added later is weighed here too.
-fn same_but_skills(was: &Configuration, now: &Configuration) -> bool {
+/// Whether two reads differ only in the skill inventory or the tools every
+/// Fonso gets. This names every member so a new one is weighed here too.
+fn same_but_separate_lists(was: &Configuration, now: &Configuration) -> bool {
     let Configuration {
         persona,
         persona_in_effect,
         revision,
         autonomy,
         listed,
+        always_on: _,
         options,
         other,
         skill_inventory: _,
@@ -1635,8 +1639,8 @@ fn skill_row(skill: &Skill, listed: bool, draft: &Draft) -> Row {
     }
 }
 
-/// The sections of `tab`, in order. Tools: the persona's capabilities, then
-/// those on this computer it doesn't list. Flows: those set up for the
+/// The sections of `tab`, in order. Tools: the persona's capabilities, the
+/// ones every Fonso gets, then this computer's others. Flows: those set up for the
 /// Alfonso, those it starts when needed, then those Prefrontal doesn't mark
 /// either way. Skills: the persona's, then this computer's others. A
 /// section with no rows is left out, except the persona's tools. The other
@@ -1664,6 +1668,21 @@ fn tool_sections(draft: &Draft, context: &Context<'_>) -> Vec<Section> {
             .map(|capability| capability_row(capability, true, draft, context))
             .collect(),
     }];
+    if let Some(groups) = edited
+        .always_on
+        .as_deref()
+        .filter(|groups| !groups.is_empty())
+    {
+        sections.push(Section {
+            key: "always-on",
+            title: "Always on".into(),
+            count: Some(groups.len().to_string()),
+            about: Some(About::plain(
+                "Every Fonso has these. They can’t be switched off.",
+            )),
+            rows: groups.iter().map(always_on_row).collect(),
+        });
+    }
     let others: Vec<Row> = edited
         .other
         .iter()
@@ -1680,6 +1699,49 @@ fn tool_sections(draft: &Draft, context: &Context<'_>) -> Vec<Section> {
         });
     }
     sections
+}
+
+fn always_on_row(group: &AlwaysOn) -> Row {
+    let missing: Vec<_> = group
+        .tools
+        .iter()
+        .filter(|tool| tool.in_chat == Some(false))
+        .map(|tool| tool.name.as_str())
+        .collect();
+    let note = (!missing.is_empty()).then(|| {
+        let start = if missing.len() == group.tools.len() {
+            "Missing".into()
+        } else {
+            let verb = if missing.len() == 1 { "is" } else { "are" };
+            format!("{} {verb} missing", and_list(&missing))
+        };
+        Note {
+            text: format!(
+                "{start} in this chat for now. If it doesn’t come back by itself, update CortexKit."
+            ),
+            tone: Tone::Warn,
+        }
+    });
+    Row {
+        item: Item::capability(&group.tag),
+        title: group.title.clone(),
+        tag: None,
+        summary: Some(group.summary.clone()),
+        tools: None,
+        check: Check::Absent,
+        checkable: false,
+        fixed: None,
+        delivery: None,
+        served_by: None,
+        opens: false,
+        open: false,
+        note,
+        changed: false,
+        refused: false,
+        tool_rows: Vec::new(),
+        tools_unread: false,
+        install: None,
+    }
 }
 
 fn flow_sections(draft: &Draft, context: &Context<'_>) -> Vec<Section> {

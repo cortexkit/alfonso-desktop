@@ -268,11 +268,14 @@ pub enum Completed {
         state: AssignmentState,
         effective_ms: Option<i64>,
     },
+    /// The service said `removed: true` before it said `state`, and a saved
+    /// answer keeps its form.
     Unassign {
         assignment_id: String,
-        revision: Decimal,
+        revision: Option<Decimal>,
         restriction_revision: Decimal,
-        state: AssignmentState,
+        state: Option<AssignmentState>,
+        removed: Option<bool>,
         effective_ms: Option<i64>,
     },
     LiftLimit {

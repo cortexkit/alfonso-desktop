@@ -166,6 +166,8 @@ fn button(w: &mut Window) -> String {
 
 #[test]
 fn paired_folder_approval_uses_the_named_computer_and_exact_offer_by_mouse_and_keyboard() {
+    use crate::test_support::waiting;
+
     for (workspace, op) in [
         (false, ProjectApproveRootConfirmed),
         (true, ProjectApproveWorkspaceRootConfirmed),
@@ -200,12 +202,34 @@ fn paired_folder_approval_uses_the_named_computer_and_exact_offer_by_mouse_and_k
         workshop.replace_reply_when(ProjectsEnumerate.name(), json!({}), &to_bytes(&after));
         let reads = enumerates(&workshop);
         crate::gate::take_authorized();
+        let release = waiting::hold_reply(&workshop, op.name());
         if workspace {
             tab_to(&mut w.rt, &id);
-            key(&mut w.rt, Key::Enter);
-        } else {
-            press(&mut w.rt, &id);
         }
+        let seen = waiting::observe_after_hold(
+            &mut w.rt,
+            &id,
+            |rt| {
+                if workspace {
+                    key(rt, Key::Enter);
+                } else {
+                    press(rt, &id);
+                }
+            },
+            |_| writes(&workshop).len() == 1,
+            |rt| {
+                key(rt, Key::Enter);
+                assert_eq!(writes(&workshop).len(), 1);
+                release();
+            },
+            |rt| rt.state.panes.projects.sending.is_none(),
+        );
+        assert!(
+            seen.while_waiting().is_empty(),
+            "{:?}",
+            seen.while_waiting()
+        );
+        assert_eq!(seen.focus_problem(), None);
         w.until("the target's approval and updated list", |rt| {
             writes(&workshop).len() == 1
                 && enumerates(&workshop) > reads

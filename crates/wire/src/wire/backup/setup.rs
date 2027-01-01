@@ -59,6 +59,9 @@ pub struct Setup {
     /// The other computer the person is asked on, as an empty name when
     /// engram can't name it.
     pub waiting_for: Option<String>,
+    /// Which computer [`Self::waiting_for`] is, by the id Connected Devices has
+    /// for it. An engram before 0.1.10 never says it.
+    pub waiting_for_id: Option<String>,
     /// Backups that were made on this computer and never uploaded, beside
     /// [`State::Removed`], [`State::KeysLost`] and [`State::Copied`]. Absent
     /// when none wait, and from an engram older than this member.
@@ -197,6 +200,8 @@ pub enum Reason {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct First {
     pub name: Option<String>,
+    /// The id Connected Devices has for it, where engram knows it.
+    pub fingerprint: Option<String>,
     pub since_ms: Option<i64>,
 }
 
@@ -240,11 +245,13 @@ pub fn setup(value: Value) -> Result<Setup, String> {
     #[serde(rename_all = "camelCase")]
     struct RawFirst {
         name: Option<String>,
+        fingerprint: Option<String>,
         since_ms: Option<i64>,
     }
     #[derive(Deserialize)]
     struct RawWaitingFor {
         name: Option<String>,
+        fingerprint: Option<String>,
     }
     let raw: Raw = serde_json::from_value(value).map_err(|error| error.to_string())?;
     Ok(Setup {
@@ -263,6 +270,7 @@ pub fn setup(value: Value) -> Result<Setup, String> {
         retry_at_ms: raw.retry_at_ms,
         first_computer: raw.first_computer.map(|first| First {
             name: first.name,
+            fingerprint: first.fingerprint,
             since_ms: first.since_ms,
         }),
         computers: raw
@@ -270,6 +278,10 @@ pub fn setup(value: Value) -> Result<Setup, String> {
             .map(|rows| rows.into_iter().filter_map(paired_computer).collect()),
         alone: raw.alone == Some(true),
         only_here: raw.only_here == Some(true),
+        waiting_for_id: raw
+            .waiting_for
+            .as_ref()
+            .and_then(|waiting| waiting.fingerprint.clone()),
         // Another computer is asked even when engram can't name it, and only
         // a join asks one, so an unnamed one stays as an empty name.
         waiting_for: raw

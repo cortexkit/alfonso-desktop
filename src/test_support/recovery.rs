@@ -1,5 +1,6 @@
 //! Plays back the vault's status answers without opening a daemon connection.
 
+use alfonso_core::wire::Request;
 use rune::Tx;
 use subc_client_rs::CallError;
 
@@ -24,6 +25,19 @@ pub fn answer_status(s: &mut App, tx: &mut Tx, reply: Result<Vec<u8>, CallError>
         "the vault has not been asked for its status"
     );
     recovery::receive_for_test(s, Purpose::Status, Answer::Vault(reply), tx);
+}
+
+/// Requests captured by the same vault stand-in as the held status read.
+pub fn lock_calls(s: &App) -> &[Request] {
+    &Shown::peek(&s.panes.sign_ins)
+        .recovery
+        .driver
+        .held_lock_calls
+}
+
+pub fn answer_lock(s: &mut App, tx: &mut Tx, reply: Result<Vec<u8>, CallError>) {
+    assert!(crate::area::confirming_vault_lock(s).is_some());
+    recovery::receive_for_test(s, Purpose::LockConfirm, Answer::Vault(reply), tx);
 }
 
 pub fn import_target(

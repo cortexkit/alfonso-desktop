@@ -574,6 +574,7 @@ fn progress(s: &InWindow, track: &Track, facts: &Facts<'_>, file: &str) -> (Stri
             cut_id: earlier.cut_id.clone(),
             agent_id: earlier.agent_id.clone(),
             state: stage.clone(),
+            kept_chat_copy: false,
         });
         if let Some(line) = earlier.words(facts).line
             && words_now.line.as_ref() != Some(&line)

@@ -1,0 +1,8 @@
+[
+  {
+    "path": "fixtures/agent-identity-reads-v1/README.md",
+    "category": "execution-id",
+    "sha256": "6fcc271d976462911c3506eafc19aa4171ee86119f575034c9069cf471195cc3",
+    "reason": "Synthetic absent-agent ID used to map the avatar test vectors, as described in this README"
+  }
+]

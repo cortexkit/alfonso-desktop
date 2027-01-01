@@ -3,14 +3,16 @@
 //! says of a run outside it. `ck` does the update; the words here stand
 //! around what it says.
 
-use super::settings::updates::{Action, Row};
+use super::settings::updates::{
+    Action, OPEN_SETUP, Row, leftover_setup, leftover_words, unfinished_words, without_command,
+};
 pub use super::settings::updates::{RUNNING, SHOW};
 use crate::doctor::Completion;
 use crate::gate::Operation;
 use crate::setup::state::{Part, SetupState};
 use crate::setup::upgrade::{
     CutOff, Ended, Finish, Last, Named, NeedsApproval, NoChange, Outcome, Planned, Preview,
-    RunState, StopReply, valid_run_id,
+    RunState, StillToDo, StopReply, valid_run_id,
 };
 use crate::setup::{Event, Line, MACOS_TOO_OLD, PartState, Phase, PlanPart, Protection};
 
@@ -536,7 +538,10 @@ impl Run {
             return None;
         }
         if self.state.prompt.is_some() {
-            return Some("Waiting for you to verify it\u{2019}s you".into());
+            return Some(
+                crate::computer_check::waiting_with("Waiting for you to verify it\u{2019}s you")
+                    .into(),
+            );
         }
         if let Some((part, wait)) = self
             .state
@@ -797,6 +802,15 @@ pub fn stays<'a>(page: &Page<'a>, run: Option<&'a Run>) -> &'a [NeedsApproval] {
     }
 }
 
+pub fn end_leftovers(run: &Run) -> &[StillToDo] {
+    if run.lost == Lost::No {
+        run.ended()
+            .map_or(&[], |ended| ended.still_to_do.as_slice())
+    } else {
+        &[]
+    }
+}
+
 /// The sentences under the plan's parts.
 pub fn review_lines(plan: &Preview) -> Vec<String> {
     let mut first = Vec::new();
@@ -854,20 +868,25 @@ fn named(parts: &[Named], one: &str, many: &str) -> Vec<String> {
 }
 
 /// The quiet notes on an ended page under its parts: `ck`'s notices, what is
-/// still true of a module that doesn't run, what the update left to do, and the
-/// settings-protection sentence when this run turned it on. Nothing here is a failure, and what a
-/// part's own row says already isn't said again.
+/// still true of a module that doesn't run, and the settings-protection
+/// sentence when this run turned it on. A part's own row isn't said again.
 pub fn end_notes(run: &Run) -> Vec<String> {
     let ended = (run.lost == Lost::No).then(|| run.ended()).flatten();
     let not_running = ended.map_or(&[][..], |ended| ended.not_running.as_slice());
-    let left = ended.map_or(&[][..], |ended| ended.still_to_do.as_slice());
+    let left = end_leftovers(run);
     let told = |sentence: &str| {
-        let later = not_running.iter().map(|entry| &entry.sentence);
-        let mut later = later.chain(left.iter().map(|entry| &entry.sentence));
-        later.any(|own| own == sentence)
+        not_running.iter().any(|entry| entry.sentence == sentence)
+            || left.iter().any(|entry| {
+                entry.sentence == sentence
+                    || entry.message.as_deref() == Some(sentence)
+                    || leftover_words(entry) == sentence
+            })
     };
     let notices = run.state.notices.iter().filter(|notice| !told(notice));
-    let mut lines: Vec<String> = notices.cloned().collect();
+    let mut lines: Vec<String> = notices
+        .map(|notice| without_command(notice))
+        .filter(|notice| !notice.is_empty())
+        .collect();
     // Such a part's row ends "it isn't running, as before the update".
     let in_its_row = |module: &str| {
         run.end_rows().into_iter().any(|part| {
@@ -881,8 +900,14 @@ pub fn end_notes(run: &Run) -> Vec<String> {
     let rest = not_running
         .iter()
         .filter(|entry| !in_its_row(&entry.module_id));
-    lines.extend(rest.map(|entry| entry.sentence.clone()));
-    lines.extend(left.iter().map(|entry| entry.sentence.clone()));
+    lines.extend(rest.map(|entry| {
+        let words = without_command(&entry.sentence);
+        if words.is_empty() {
+            unfinished_words(&entry.name)
+        } else {
+            words
+        }
+    }));
     if let Some(protection @ Protection::On) =
         ended.and_then(|ended| ended.settings_protection.as_ref())
     {
@@ -965,6 +990,7 @@ pub enum Act {
     Stopping,
     /// Reads the plan again.
     ReadPlan,
+    OpenSetup,
     /// Follows the running update again. It starts nothing.
     LookAgain,
     OpenLog,
@@ -1032,19 +1058,60 @@ pub fn buttons(page: &Page<'_>, run: Option<&Run>, backup: bool) -> Vec<Button> 
         | Page::NothingChanged { .. }
         | Page::Stopped
         | Page::Unseen => vec![close],
-        Page::Updated => std::iter::once(close)
-            .chain(
-                run.is_some_and(Run::app_waits)
-                    .then(|| button(super::settings::updates::RESTART, Act::RestartAlfonso, true)),
-            )
-            .collect(),
-        Page::Partly | Page::PartlyTold(_) | Page::Failed(_) => run
-            .and_then(|run| run.state.log_path())
-            .map(|_| button(SHOW_DETAILS, Act::OpenLog, false))
-            .into_iter()
-            .chain([close])
-            .collect(),
+        Page::Updated => {
+            let rows = run.map_or(&[][..], end_leftovers);
+            let mut buttons = vec![close];
+            if run.is_some_and(Run::app_waits) {
+                buttons.push(button(
+                    super::settings::updates::RESTART,
+                    Act::RestartAlfonso,
+                    !has_setup(rows),
+                ));
+            }
+            setup_button(rows, buttons)
+        }
+        Page::Partly | Page::PartlyTold(_) | Page::Failed(_) => {
+            let buttons = run
+                .and_then(|run| run.state.log_path())
+                .map(|_| button(SHOW_DETAILS, Act::OpenLog, false))
+                .into_iter()
+                .chain([close])
+                .collect();
+            let rows = if *page == Page::Partly {
+                run.map_or(&[][..], end_leftovers)
+            } else {
+                &[]
+            };
+            setup_button(rows, buttons)
+        }
     }
+}
+
+fn has_setup(rows: &[StillToDo]) -> bool {
+    rows.iter().any(|row| leftover_setup(row).is_some())
+}
+
+fn setup_button(rows: &[StillToDo], mut buttons: Vec<Button>) -> Vec<Button> {
+    if has_setup(rows) {
+        buttons.push(Button {
+            label: OPEN_SETUP,
+            act: Act::OpenSetup,
+            main: true,
+        });
+    }
+    buttons
+}
+
+/// What Return presses when the dialog itself has focus, as its footer says.
+pub fn return_button(page: &Page<'_>, buttons: &[Button]) -> Option<Button> {
+    buttons
+        .last()
+        .filter(|button| {
+            button.main
+                && (matches!(page, Page::Review { .. } | Page::CutOff(_))
+                    || button.act == Act::OpenSetup)
+        })
+        .cloned()
 }
 
 pub const START: &str = "update.start";

@@ -126,6 +126,66 @@ fn details_permissions_empty_and_failed_have_no_count() {
 }
 
 #[test]
+fn details_permissions_retry_dims_in_place_until_the_list_answers() {
+    use crate::test_support::waiting;
+    use alfonso_core::wire::permissions::inventory;
+
+    let (mut rt, id, _) = window();
+    show(&mut rt, &id);
+    key(&mut rt, Key::Text("5".into()));
+    let failure = "Couldn’t read permissions.";
+    let retry = "details-permissions-retry";
+    rt.update(|s, tx| {
+        s.data.force_permission_read(false);
+        let (ticket, _) = s.data.begin_permission_read(true).unwrap();
+        s.data.permission_read_landed(ticket, Err(failure.into()));
+        s.data.permission_calls = Some(Default::default());
+        crate::ui::focus_when_shown(tx, retry);
+    });
+    settle(&mut rt, 3);
+    let seen = waiting::observe(
+        &mut rt,
+        retry,
+        |rt| {
+            !rt.state
+                .data
+                .permission_calls
+                .as_ref()
+                .unwrap()
+                .sent
+                .is_empty()
+        },
+        |rt| {
+            let note = element(rt, |e| e.text.as_deref() == Some(failure)).unwrap();
+            assert_eq!(note.opacity, 0.55);
+            key(rt, Key::Enter);
+            assert_eq!(
+                rt.state.data.permission_calls.as_ref().unwrap().sent.len(),
+                1
+            );
+            rt.update(|s, _| {
+                let ticket = s.data.permission_calls.as_mut().unwrap().take(0);
+                s.data.permission_read_landed(
+                    ticket,
+                    inventory(&serde_json::json!({"version":"empty","modules":[]})),
+                );
+            });
+        },
+        |rt| rect_of(rt, retry).is_none() && !text(rt, failure),
+    );
+    assert!(
+        seen.while_waiting().is_empty(),
+        "{:?}",
+        seen.while_waiting()
+    );
+    assert_eq!(seen.focus_problem(), None);
+    assert_eq!(
+        rt.state.data.permission_calls.as_ref().unwrap().sent.len(),
+        1
+    );
+}
+
+#[test]
 fn details_permissions_revoke_checks_one_exact_linked_row() {
     use crate::panes::device_approvals::calls::{Calls, requests};
     use serde_json::json;

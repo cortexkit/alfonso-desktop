@@ -37,7 +37,7 @@ use alfonso_core::wire::{Op, no_paired_link, withheld};
 use subc_client_rs::CallError;
 
 use super::{
-    Call, GrantCheck, apply_abilities, apply_choices, apply_plugins, configure_answer, reply,
+    Call, ChoiceRead, GrantCheck, apply_abilities, apply_plugins, configure_answer, reply,
     unconfirmed,
 };
 use crate::shown::Shown;
@@ -375,18 +375,16 @@ pub(super) fn read_choices(
     ability: String,
     read_number: u64,
     at: PairedAccess,
+    read: ChoiceRead,
 ) -> bool {
-    let request = abilities_wire::choices(&agent, &ability);
+    let request = read.request(&agent, &ability);
     let over = at.clone();
     read_over(
         s,
         &agent,
         &over,
-        |conn, link, catalog| async move {
-            let reply = conn.read_ability_choices(&link, &catalog, &request).await;
-            abilities_wire::choices_reply(reply)
-        },
-        move |data, agent, read| {
+        |conn, link, catalog| async move { conn.read_ability_choices(&link, &catalog, &request).await },
+        move |data, agent, reply| {
             let at = AccessAt::Paired(at);
             let current =
                 ability_place(data, agent).is_some_and(|place| place.at == at && place.choices);
@@ -396,7 +394,7 @@ pub(super) fn read_choices(
                 );
                 return;
             }
-            apply_choices(data, agent, &ability, read_number, &at, read);
+            read.land(data, agent, &ability, read_number, reply);
         },
     )
 }

@@ -203,6 +203,95 @@ fn the_computers_programs_follow_the_selection_even_while_a_menu_is_open() {
     assert_eq!(sent.params["message"]["text"], "Hello");
 }
 
+/// The person installs a program in a terminal while the form is open. The
+/// list learns of it when the window comes back, and when the list is opened,
+/// and keeps its rows until then, also when the read fails.
+#[test]
+fn an_open_form_learns_of_a_program_installed_meanwhile() {
+    let mut rig = window();
+    let mut ops = NEEDS.to_vec();
+    ops.push(Op::CoreChatHosts);
+    let a = offering(&ops);
+    let hosts = Op::CoreChatHosts.name();
+    let recorded = |bytes_of: &str| {
+        bytes(&json!({"result": serde_json::from_str::<Value>(bytes_of).unwrap()}))
+    };
+    let (ready, missing) = (
+        recorded(include_str!(
+            "../../../../fixtures/chat-hosts-v1/all-ready.json"
+        )),
+        recorded(include_str!(
+            "../../../../fixtures/chat-hosts-v1/runner-not-answering.json"
+        )),
+    );
+    a.reply(hosts, missing.clone());
+    pair_ledgers(&mut rig, &[("fa", Some(A), Some(&a))]);
+    rig.until("Studio ready", |rig| {
+        ready_for(&rig.rt.state, &key(A)).is_some() && rig.rail(1).is_some_and(|rail| rail.ready)
+    });
+    let id = open(&mut rig);
+    let mut desk = Desk {
+        rig,
+        a: Recorder::new(),
+        id,
+    }
+    .on_studio();
+    desk.choose(PROJECT, ONE_ROOT);
+    let listed = |rig: &Rig| {
+        let s = &rig.rt.state;
+        let at = forms::program_place(s, forms::form(s, id).unwrap().picks()).unwrap();
+        crate::source::programs::list(s, &at)
+    };
+    desk.rig.until("the list", |rig| {
+        matches!(listed(rig), crate::source::programs::List::Read(_))
+    });
+    desk.rig.settle();
+    let asked = |a: &Ledger| a.asked().into_iter().filter(|q| q.method == hosts).count();
+    let before = asked(&a);
+    let rows = |desk: &mut Desk| {
+        desk.clicks(RUNNER);
+        let rows = spoken(&desk.rig.rt);
+        press(&mut desk.rig.rt, Key::Escape);
+        desk.rig.settle();
+        rows
+    };
+
+    // The window comes back: one read, and the rows stay until its answer.
+    a.replace_reply_when(hosts, json!({}), &ready);
+    a.hold_replies(hosts);
+    desk.rig.rt.window_focus(false);
+    desk.rig.settle();
+    assert_eq!(asked(&a), before, "a window that goes back asks nothing");
+    desk.rig.rt.window_focus(true);
+    desk.rig.until("the second look", |_| asked(&a) > before);
+    let missing_row = "Pi, Not installed".to_owned();
+    assert!(rows(&mut desk).contains(&missing_row));
+    a.release_replies(hosts);
+    desk.rig.until("Pi is there", |rig| {
+        matches!(listed(rig), crate::source::programs::List::Read(rows)
+            if rows.iter().any(|row| row.harness == "pi" && row.can_open()))
+    });
+    assert!(rows(&mut desk).contains(&"Pi".to_owned()));
+
+    // Opening the list looks again as well, and a pick from it still counts.
+    a.replace_reply_when(hosts, json!({}), &missing);
+    desk.rig.settle();
+    assert!(rows(&mut desk).contains(&"Pi".to_owned()));
+    desk.rig.until("Pi is gone", |rig| {
+        matches!(listed(rig), crate::source::programs::List::Read(rows)
+            if rows.iter().all(|row| row.harness != "pi" || !row.can_open()))
+    });
+    desk.choose(RUNNER, "Claude Code");
+    assert_eq!(desk.form().picks().harness, Some("claude-code"));
+    a.replace_reply_when(hosts, json!({}), b"{}");
+    assert!(rows(&mut desk).contains(&missing_row));
+    desk.rig.settle();
+    assert!(
+        rows(&mut desk).contains(&missing_row),
+        "a failed look takes nothing away"
+    );
+}
+
 #[test]
 fn a_session_opens_over_its_own_computers_link_and_no_other() {
     let mut rig = window();

@@ -28,6 +28,24 @@ fn asks_as_recorded(request: &Request, record: &Value) {
     assert_eq!(body["params"], record["request"]);
 }
 
+/// Many installed packages: each is read, with its own title as it was sent.
+#[test]
+fn an_installed_list_of_300_packages_is_read_whole() {
+    let record = record(fixture!("catalog-installed-many-pretag/many-packages.json"));
+    asks_as_recorded(&installed(), &record);
+    let rows = installed_reply(&reply(&record)).unwrap();
+    assert_eq!(rows.len(), 300);
+    let chosen = rows
+        .iter()
+        .filter(|row| row.selection.selected == Some(true));
+    assert_eq!(chosen.count(), 280);
+    let sent = record["reply"]["result"]["packages"].as_array().unwrap();
+    for (row, sent) in rows.iter().zip(sent) {
+        assert_eq!(sent["name"], row.name);
+        assert_eq!(sent["title"].as_str(), row.title.as_deref());
+    }
+}
+
 #[test]
 fn the_kinds_read_lists_each_kind_with_its_default_pack() {
     let record = record(BOTH);

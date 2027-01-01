@@ -4,8 +4,8 @@
 use crate::doctor::{Completion, ErrorEvent, Run};
 
 use super::{
-    BAD_COMMAND, Ended, Event, Id, InstalledApp, Line, Mode, NoChange, PartState, Phase, Plan,
-    PlanPart, Question, QuestionKind, SecretRequest, Start, Summary, SummaryNote,
+    AddComputerWay, BAD_COMMAND, Ended, Event, Id, InstalledApp, Line, Mode, NoChange, PartState,
+    Phase, Plan, PlanPart, Question, QuestionKind, SecretRequest, Start, Summary, SummaryNote,
 };
 
 /// How a run that wrote `end` ended, by its exit code and what it said.
@@ -79,6 +79,11 @@ pub struct SetupState {
     /// answered yet.
     pub prompt: Option<String>,
     pub notices: Vec<String>,
+    /// The suffix of notices waiting for the next stream event to place them.
+    unplaced_notices: usize,
+    working_notices: Vec<usize>,
+    question_notices: std::ops::Range<usize>,
+    pub add_computer: Option<AddComputerWay>,
     pub notes: Vec<SummaryNote>,
     pub nothing_changed: bool,
     /// Why an update changed nothing.
@@ -129,8 +134,8 @@ impl SetupState {
         }) else {
             return false;
         };
-        // Setup waits for the open request's answer, so any line but a
-        // refused input line means it has gone on past it.
+        // Most lines mean Setup has gone on past its open request. The offer
+        // to add this computer runs alongside Setup and does not answer it.
         let refused =
             matches!(&event, Event::Error(error) if error.code.as_deref() == Some(BAD_COMMAND));
         let mut changed = self.download.take().is_some();
@@ -138,7 +143,29 @@ impl SetupState {
         if !matches!(&event, Event::Start(_) | Event::End { .. }) && can_stop.is_some() {
             changed |= std::mem::replace(&mut self.can_stop, can_stop) != can_stop;
         }
+        // Only notices immediately before an input request belong to it.
+        // Keep the full list independently for the last page and for updates.
+        if !matches!(event, Event::Notice { .. }) {
+            let end = self.notices.len();
+            let pending = self.unplaced_notices..end;
+            changed |= !pending.is_empty();
+            if matches!(event, Event::Question(_) | Event::SecretNeeded(_)) {
+                self.question_notices = pending;
+            } else {
+                self.working_notices.extend(pending);
+            }
+            self.unplaced_notices = end;
+        }
+        let beside_request = matches!(event, Event::AddComputer(AddComputerWay::Code))
+            || (self.add_computer == Some(AddComputerWay::Code)
+                && self.answered.is_none()
+                && self
+                    .open
+                    .as_ref()
+                    .is_some_and(|open| !is_plan_question(open))
+                && matches!(event, Event::Part(_) | Event::Notice { .. }));
         if !refused
+            && !beside_request
             && !matches!(
                 event,
                 Event::Unknown { .. }
@@ -274,6 +301,7 @@ impl SetupState {
                 self.notices.push(text);
                 true
             }
+            Event::AddComputer(way) => self.add_computer.replace(way) != Some(way),
             Event::SummaryNote(note) => {
                 self.notes.push(note);
                 true
@@ -389,6 +417,19 @@ impl SetupState {
 
     pub fn running(&self) -> bool {
         matches!(self.run.completion, Completion::Running)
+    }
+
+    pub fn question_notices(&self) -> impl Iterator<Item = &str> {
+        self.open()
+            .into_iter()
+            .flat_map(|_| &self.notices[self.question_notices.clone()])
+            .map(String::as_str)
+    }
+
+    pub fn working_notices(&self) -> impl Iterator<Item = &str> {
+        self.working_notices
+            .iter()
+            .map(|&at| self.notices[at].as_str())
     }
 
     /// Whether the person agreed to the plan and setup went on to carry it

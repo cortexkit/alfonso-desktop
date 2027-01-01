@@ -22,7 +22,17 @@ pub(crate) struct FedLink(pub(crate) Link);
 
 impl PairedLink for FedLink {
     fn details_catalog(&self) -> Option<Box<dyn PairedCatalogWatch>> {
-        let operations = CatalogOp::details_offers().map(fed_operation).collect();
+        // Include Third-Party Harnesses in the catalog projection for its
+        // read-ahead capability. Observing the existing catalog doesn't send a status request.
+        let harness = alfonso_fed::CatalogOp {
+            module: "thalamus-harness",
+            method: alfonso_core::wire::Op::HarnessStatus.name(),
+            kind: alfonso_fed::CatalogKind::Query,
+        };
+        let operations = CatalogOp::details_offers()
+            .map(fed_operation)
+            .chain([harness])
+            .collect();
         Some(Box::new(Offers(self.0.catalog(operations))))
     }
 

@@ -63,6 +63,7 @@ const SCENES: &[Scene] = &[
     ("details-refused", refused),
     ("details-persona-today", persona_today),
     ("details-persona-waiting", persona_waiting),
+    ("details-persona-and-base-waiting", persona_and_base_waiting),
     ("details-instructions-pending", instructions_pending),
     ("details-instructions-use-now", instructions_use_now),
     ("details-persona-catalog", |s| {
@@ -727,6 +728,40 @@ fn persona_waiting(s: &mut App) {
     let held = s.data.details.by_agent.get_mut(&id).unwrap();
     held.persona = read.persona;
     held.persona_pending = read.persona_pending;
+}
+
+pub(super) fn waiting_base() -> wire::Persona {
+    wire::Persona {
+        id: "@cortexkit/fonso-base".into(),
+        title: "Fonso base".into(),
+        source: wire::PersonaSource::Catalog {
+            package: "@cortexkit/fonso-base".into(),
+            version: "1.3.6".into(),
+        },
+    }
+}
+
+fn persona_and_base_waiting(s: &mut App) {
+    persona_waiting(s);
+    s.pick_theme(alfonso_core::appearance::Theme::Light);
+    let id = super::opened(s, s.windows.first_id())
+        .unwrap()
+        .agent()
+        .to_owned();
+    if let Some(agent) = s.model.agents.iter_mut().find(|agent| agent.id == id) {
+        agent.name = "vesper".into();
+    }
+    let held = s.data.details.by_agent.get_mut(&id).unwrap();
+    held.persona_pending = Some(wire::Persona {
+        id: "@cortexkit/persona-swe-head".into(),
+        title: "Software Head".into(),
+        source: wire::PersonaSource::Catalog {
+            package: "@cortexkit/persona-swe-head".into(),
+            version: "1.2.8".into(),
+        },
+    });
+    held.persona_base_pending = Some(waiting_base());
+    s.data.persona_list.sets_fonso_persona = true;
 }
 
 fn instructions_pending(s: &mut App) {

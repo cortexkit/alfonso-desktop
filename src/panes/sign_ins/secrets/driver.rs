@@ -28,6 +28,7 @@ pub(super) enum Call {
 pub(super) enum Purpose {
     Home,
     List,
+    FollowList,
     Store,
     Edit {
         opening: u64,
@@ -88,7 +89,9 @@ impl Purpose {
             Self::Revoke(_) | Self::Preview { .. } | Self::Resolve => {
                 Doubt::Page(unanswered().into())
             }
-            Self::Home | Self::List | Self::Edit { .. } | Self::Flow(_) => return None,
+            Self::Home | Self::List | Self::FollowList | Self::Edit { .. } | Self::Flow(_) => {
+                return None;
+            }
         })
     }
 
@@ -135,6 +138,7 @@ pub(super) struct Driver {
     /// Whether a window showed the page at the last poll.
     pub(super) shown: bool,
     was_active: bool,
+    minute: Option<i64>,
     pub(super) reading: bool,
     /// The read under way only looks again at what the page shows. The page's
     /// controls go on meanwhile: what they send names the versions shown, and
@@ -314,6 +318,10 @@ pub(in super::super) fn poll(s: &mut App, showing: bool, tx: &mut Tx) -> bool {
         .and_then(|(_, inbox)| inbox.try_recv().ok())
     {
         match (purpose, reply) {
+            (Purpose::FollowList, Answer::Ordinary(reply)) => {
+                changed |= followed(s, reply, tx);
+                continue;
+            }
             (Purpose::Edit { opening, window }, Answer::Edited(reply)) => {
                 edit::answered(s, opening, window, reply, tx);
             }
@@ -327,12 +335,14 @@ pub(in super::super) fn poll(s: &mut App, showing: bool, tx: &mut Tx) -> bool {
     if changed {
         super::there_delete::close_stale(s);
     }
-    changed
+    let changed = changed
         | retry_feedback(s, shown, tx)
         | edit::poll_feedback(s, shown, tx)
         | super::detail::poll_feedback(s, shown, tx)
         | super::reported::close_stale(s)
-        | look_again(s, shown, came_forward && !opened, tx)
+        | look_again(s, shown, came_forward && !opened, tx);
+    follow(s, active, tx);
+    changed
 }
 
 fn retry_feedback(s: &mut App, shown: bool, tx: &mut Tx) -> bool {
@@ -393,6 +403,50 @@ fn look_again(s: &mut App, shown: bool, came_forward: bool, tx: &mut Tx) -> bool
         }
         _ => return false,
     }
+    true
+}
+
+/// The vault doesn't send change notifications for saved keys. Only look at an open
+/// key in the foreground, using the clock that already wakes the app.
+fn follow(s: &mut App, active: bool, tx: &mut Tx) {
+    let minute = s.model.now.div_euclid(60_000);
+    let page = &mut Shown::quiet(&mut s.panes.sign_ins).secrets;
+    let previous = page.driver.minute.replace(minute);
+    if previous.is_none_or(|previous| previous == minute)
+        || !active
+        || page.driver.reading
+        || page.busy
+        || !page.driver.listed
+        || !page
+            .opened
+            .as_deref()
+            .is_some_and(|name| page.book.entry(name).is_some())
+        || !has_transport(s)
+    {
+        return;
+    }
+    Shown::quiet(&mut s.panes.sign_ins).secrets.driver.quiet = true;
+    send(
+        s,
+        Call::Plain(secrets::list_request()),
+        Purpose::FollowList,
+        tx,
+    );
+}
+
+fn followed(s: &mut App, reply: Reply, tx: &mut Tx) -> bool {
+    let page = &mut Shown::quiet(&mut s.panes.sign_ins).secrets;
+    page.driver.reading = false;
+    page.driver.quiet = false;
+    let Ok(list) = reply.and_then(|body| secrets::decode_list(&body)) else {
+        return false;
+    };
+    if page.book.shows_list(&list) {
+        return false;
+    }
+    s.panes.sign_ins.secrets.book.set_list(Ok(list));
+    edit::listed(s, true, tx);
+    plan_look(s);
     true
 }
 
@@ -468,6 +522,10 @@ pub(super) fn retry(s: &mut App, tx: &mut Tx) {
 }
 
 pub(super) fn receive(s: &mut App, purpose: Purpose, reply: Reply, tx: &mut Tx) {
+    if matches!(purpose, Purpose::FollowList) {
+        followed(s, reply, tx);
+        return;
+    }
     let page = &mut s.panes.sign_ins.secrets;
     // Save and Delete must decode the vault's inner result first.
     if !matches!(
@@ -509,6 +567,7 @@ pub(super) fn receive(s: &mut App, purpose: Purpose, reply: Reply, tx: &mut Tx) 
                 choose_version(s, &name, window, deleted);
             }
         }
+        Purpose::FollowList => unreachable!("background list replies are handled quietly"),
         Purpose::Edit { opening, window } => {
             let reply = reply.map_or(secrets::edit::Reply::Unanswered, |body| {
                 secrets::edit::Reply::decode(&body)
@@ -849,13 +908,17 @@ pub(super) fn control<T>(
 }
 
 pub(super) fn send(s: &mut App, request: Call, purpose: Purpose, tx: &mut Tx) {
-    let write = !matches!(purpose, Purpose::List | Purpose::Home | Purpose::Flow(_));
+    let following = matches!(purpose, Purpose::FollowList);
+    let write = !matches!(
+        purpose,
+        Purpose::List | Purpose::FollowList | Purpose::Home | Purpose::Flow(_)
+    );
     if write && s.windows.get(tx.window_key()).gate.looks_only() {
         return;
     }
     let now = crate::gate::now(s);
     let driver = &mut Shown::quiet(&mut s.panes.sign_ins).secrets.driver;
-    if driver.quiet && !matches!(purpose, Purpose::List | Purpose::Home) {
+    if driver.quiet && !matches!(purpose, Purpose::List | Purpose::FollowList | Purpose::Home) {
         // The list on its way is older than what this press does, so it is
         // read again afterwards.
         driver.answers_go();
@@ -865,6 +928,8 @@ pub(super) fn send(s: &mut App, request: Call, purpose: Purpose, tx: &mut Tx) {
     if let Some(run) = Shown::peek(&s.panes.sign_ins).secrets.driver.run {
         if write {
             s.panes.sign_ins.secrets.write_begins(&purpose);
+        } else if following {
+            Shown::quiet(&mut s.panes.sign_ins).secrets.driver.reading = true;
         } else {
             s.panes.sign_ins.secrets.driver.reading = true;
         }
@@ -878,7 +943,11 @@ pub(super) fn send(s: &mut App, request: Call, purpose: Purpose, tx: &mut Tx) {
         return;
     };
     let wake = live.poll_waker();
-    let page = &mut s.panes.sign_ins.secrets;
+    let page = if following {
+        &mut Shown::quiet(&mut s.panes.sign_ins).secrets
+    } else {
+        &mut s.panes.sign_ins.secrets
+    };
     if page.driver.epoch != Some(epoch) {
         return;
     }

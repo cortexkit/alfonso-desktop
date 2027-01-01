@@ -58,6 +58,66 @@ fn the_unaltered_fresh_read_does_not_offer_an_autonomy_change() {
     assert_eq!(read.autonomy, Autonomy::Unavailable);
 }
 
+#[test]
+fn always_on_reads_wrapped_rows_without_changing_editable_tools() {
+    let mut reply = current("fresh")["reply"].clone();
+    let read =
+        |reply: &Value| agent_configuration_reply(Ok(reply.to_string().into_bytes())).unwrap();
+    let legacy = read(&reply);
+    assert!(legacy.always_on.is_none());
+
+    reply["result"]["alwaysOn"] = json!([
+        {"tag":"prefrontal:board/v1", "title":"Board", "summary":"Keeps a board.",
+         "tools":[{"name":"board"}]},
+        {"tag":"broken", "title":"Not a row without a summary", "tools":[]},
+        {"tag":"blank", "title":"", "summary":"No title.", "tools":[]},
+        {"tag":"prefrontal:rooms/v1", "title":"Rooms and meetings", "summary":"Talks in rooms.",
+         "tools":[{"name":"room", "in_chat":true}, {"name":"room_wait", "in_chat":false}]},
+        {"tag":"bad-tool", "title":"Bad tool", "summary":"Not a boolean.",
+         "tools":[{"name":"board", "in_chat":"false"}]}
+    ]);
+    let mut current = read(&reply);
+    let groups = current.always_on.take().unwrap();
+    assert_eq!(groups.len(), 2);
+    assert_eq!(groups[0].title, "Board");
+    assert_eq!(groups[0].tools[0].in_chat, None);
+    assert_eq!(groups[1].tools[0].in_chat, Some(true));
+    assert_eq!(groups[1].tools[1].in_chat, Some(false));
+    assert_eq!(current, legacy);
+
+    reply["result"]["alwaysOn"] = json!({"not": "a list"});
+    assert_eq!(read(&reply), legacy);
+}
+
+#[test]
+fn always_on_recorded_rows_replay_in_an_agent_configuration_reply() {
+    let rows: Value = serde_json::from_str(include_str!(
+        "../../../../../fixtures/agent-configuration-v1.16/always-on.json"
+    ))
+    .unwrap();
+    let mut reply = current("fresh")["reply"].clone();
+    for (case, expected) in [
+        ("before_the_chat_started", vec![("board", None)]),
+        ("in_the_chat", vec![("board", Some(true))]),
+        ("missing_in_the_chat", vec![("board", Some(false))]),
+        (
+            "one_of_two_missing",
+            vec![("room", Some(true)), ("room_wait", Some(false))],
+        ),
+    ] {
+        reply["result"]["alwaysOn"] = rows[case].clone();
+        let read = agent_configuration_reply(Ok(reply.to_string().into_bytes())).unwrap();
+        let groups = read.always_on.unwrap();
+        assert_eq!(groups.len(), 1, "{case}");
+        let tools: Vec<_> = groups[0]
+            .tools
+            .iter()
+            .map(|tool| (tool.name.as_str(), tool.in_chat))
+            .collect();
+        assert_eq!(tools, expected, "{case}");
+    }
+}
+
 fn capability<'a>(read: &'a Configuration, tag: &str) -> &'a Capability {
     read.listed
         .capabilities

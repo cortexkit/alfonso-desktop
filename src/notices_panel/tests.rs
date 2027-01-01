@@ -369,6 +369,98 @@ fn a_dialog_opened_above_notices_returns_focus_to_the_panel() {
 }
 
 #[test]
+fn a_reopened_notices_watch_keeps_the_first_page_until_its_replacement_answers() {
+    use crate::source::Live;
+    use crate::source::reach::fake::Recorder;
+    use crate::test_support::waiting::hold_reply;
+    use alfonso_core::wire::{conn::Conn, snapshot, user_notices};
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    let daemon = Recorder::new();
+    let watch = Op::CoreNoticeWatch.name();
+    let list = Op::CoreNoticeList.name();
+    let first = daemon.live_events(watch);
+    let next = daemon.next_live_events(watch);
+    let recorded: serde_json::Value = serde_json::from_str(include_str!(
+        "../../fixtures/notice-app-v1/notice-watch.json"
+    ))
+    .unwrap();
+    let resync = |seq| {
+        let mut reply = recorded["reply"].clone();
+        reply["asOf"]["seq"] = json!(seq);
+        reply["cursor"]["seq"] = json!(seq);
+        serde_json::to_vec(&reply).unwrap()
+    };
+    let page = |id| {
+        let mut row = recorded["changes"][0]["changed"][0]["row"].clone();
+        row["notices"][0]["id"] = json!(id);
+        serde_json::to_vec(&json!({"result":row})).unwrap()
+    };
+    daemon.reply(list, page(31));
+    let live = Live::for_avatar_benchmark(Arc::new(|| {}));
+    let _service = daemon.serve_all_here(&live);
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let follower = runtime.spawn(snapshot::follow(
+        Conn::Here(live.document_consumer().unwrap().clone()),
+        user_notices::source(),
+        tx,
+    ));
+    first.send(resync(1)).unwrap();
+    let mut rt = prepared();
+    let mut await_frame = |rt: &mut Runtime<App>, ready: &dyn Fn(&Runtime<App>) -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !ready(rt) {
+            rt.update(|s, _| {
+                while let Ok(update) = rx.try_recv() {
+                    s.data.apply_notices(update);
+                }
+            });
+            rt.frame(1. / 60.);
+            assert!(
+                Instant::now() < deadline,
+                "the notices watch didn't reach the expected state"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    await_frame(&mut rt, &|rt| {
+        rt.state.data.notices.list().iter().any(|n| n.id == 31)
+    });
+    open(&mut rt);
+    let row = row_key(31);
+    let bounds = |rt: &Runtime<App>| [rect_of(rt, LIST), rect_of(rt, &row)];
+    let before = bounds(&rt);
+    assert!(before.iter().all(Option::is_some));
+
+    daemon.replace_reply_when(list, json!({}), &page(32));
+    let release = hold_reply(&daemon, list);
+    drop(first);
+    next.send(resync(2)).unwrap();
+    let lists = || daemon.asked().iter().filter(|a| a.method == list).count();
+    await_frame(&mut rt, &|_| lists() == 2);
+    for _ in 0..66 {
+        rt.frame(1. / 60.);
+        assert_eq!(bounds(&rt), before);
+    }
+    let held = rt
+        .elements()
+        .into_iter()
+        .find(|e| !e.exiting && e.key.as_deref() == Some(&row))
+        .unwrap();
+    assert_eq!(held.opacity, 1.);
+    release();
+    await_frame(&mut rt, &|rt| rect_of(rt, &row_key(32)).is_some());
+    assert!(rect_of(&rt, &row).is_none());
+    follower.abort();
+}
+
+#[test]
 fn vertical_keys_clamp_scroll_and_ask_once_near_the_end() {
     let mut rt = prepared();
     open(&mut rt);

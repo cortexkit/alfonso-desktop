@@ -529,7 +529,7 @@ impl Recorder {
         write: bool,
     ) -> PairedFuture<'_, Result<Vec<u8>, PairedError>> {
         let body: Value = serde_json::from_slice(&body).unwrap_or_default();
-        let method = body["method"].as_str().unwrap_or_default().to_owned();
+        let method = operation(&body).to_owned();
         let (reply, pause) = {
             let mut held = self.held.lock().unwrap();
             held.asked.push(Asked {
@@ -759,10 +759,14 @@ fn catalog_op(op: Op) -> CatalogOp {
 }
 
 fn method(body: &[u8]) -> String {
-    serde_json::from_slice::<Value>(body).unwrap_or_default()["method"]
+    operation(&serde_json::from_slice::<Value>(body).unwrap_or_default()).to_owned()
+}
+
+fn operation(body: &Value) -> &str {
+    body["method"]
         .as_str()
+        .or_else(|| body["op"].as_str())
         .unwrap_or_default()
-        .to_owned()
 }
 
 struct CatalogWatch {

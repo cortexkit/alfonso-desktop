@@ -480,7 +480,7 @@ pub(super) fn composer(s: &InWindow, pane: u64, side: f32, column: f32, c: &Tone
         }
         let speed = crate::source::stats_reads::quick_place(&s.data, chat)
             .and_then(|place| super::speed::beside(s, pane, place, (Some(&known.model), None), c));
-        Some(std::iter::once(model(s, visit, named, c)).chain(speed))
+        Some(std::iter::once(model(s, pane, visit, named, c)).chain(speed))
     });
     let (dropped, pressed) = (chat.clone(), at.clone());
     let refused = refused(s, chat, &files.staged);
@@ -574,8 +574,8 @@ pub(super) fn composer(s: &InWindow, pane: u64, side: f32, column: f32, c: &Tone
 /// The session's model under its message box: a button that opens the model
 /// picker, as a Fonso's is, where the model can be changed from here, and
 /// else only its name.
-fn model(s: &InWindow, visit: &Visit, named: ChatModel, c: &Tones) -> El {
-    let line = super::pane::model_label(named, c);
+fn model(s: &InWindow, pane: u64, visit: &Visit, named: ChatModel, c: &Tones) -> El {
+    let line = super::pane::model_label(named, super::fallback::room(pane), c);
     if !changes_model(s, s.id()) {
         return line;
     }

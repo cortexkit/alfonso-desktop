@@ -23,7 +23,7 @@ fn module(code: &str, message: &str, detail: Option<Value>) -> CallError {
 
 #[test]
 fn the_recorded_open_refusals_choose_their_own_remedies() {
-    let vectors = cases(fixture!("pairing-qr-open-refusals-v1-pretag/cases.json"));
+    let vectors = cases(fixture!("pairing-qr-open-refusals-v1/cases.json"));
     assert_eq!(vectors.len(), 5);
     for case in vectors {
         let id = case["id"].as_str().unwrap();
@@ -50,7 +50,7 @@ fn the_recorded_open_refusals_choose_their_own_remedies() {
 
 #[test]
 fn an_unrecognized_first_cause_never_repeats_a_write() {
-    let vectors = cases(fixture!("pairing-qr-open-refusals-v1-pretag/cases.json"));
+    let vectors = cases(fixture!("pairing-qr-open-refusals-v1/cases.json"));
     let mut error = vectors[0]["outcome"]["error"].clone();
     let causes = error["detail"]["causes"].as_array_mut().unwrap();
     let mut first = causes[0].clone();

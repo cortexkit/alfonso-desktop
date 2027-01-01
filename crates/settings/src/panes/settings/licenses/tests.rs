@@ -135,6 +135,26 @@ fn a_page_shows_every_text_with_what_the_file_says_beside_it() {
 }
 
 #[test]
+fn the_country_names_data_license_can_be_read_on_the_licenses_page() {
+    let components: serde_json::Value =
+        serde_json::from_str(include_str!("../../../../../../licenses/components.json")).unwrap();
+    let cldr = components
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["name"] == "Unicode CLDR country names")
+        .unwrap();
+    assert_eq!(cldr["license"], "Unicode-3.0");
+    assert_eq!(cldr["text_file"], "cldr-country-names.txt");
+    let text = include_str!("../../../../../../licenses/cldr-country-names.txt").trim();
+    let release_shape = SAMPLE.replace("Unicode terms.", text);
+    let licenses =
+        Licenses::parse(&release_shape).expect("the bundled Unicode license can be displayed");
+    let page = &licenses.projects()[licenses.position("both", "1.2.3").unwrap()];
+    assert_eq!(page.parts[1].text.as_ref(), text);
+}
+
+#[test]
 fn the_standard_librarys_own_files_are_one_project_and_its_crates_join_the_rest() {
     let library = project("Rust standard library", "1.99.0");
     assert!(library.addresses.is_empty());

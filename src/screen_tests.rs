@@ -431,7 +431,12 @@ pub(crate) fn physical_return_with(rt: &mut Runtime<App>, mods: Mods) {
 
 /// Leave the frame to the caller so a key can arrive at an exact dwell
 /// boundary, or repeat while it is still down.
-fn queue_physical_key(rt: &mut Runtime<App>, event: KeyEvent, pressed: bool, repeat: bool) {
+pub(crate) fn queue_physical_key(
+    rt: &mut Runtime<App>,
+    event: KeyEvent,
+    pressed: bool,
+    repeat: bool,
+) {
     let (key, letter) = match &event.key {
         Key::Enter => (rune::PhysicalKeyCode::Enter, None),
         Key::Text(s) if s == "s" => (rune::PhysicalKeyCode::KeyS, Some('s')),

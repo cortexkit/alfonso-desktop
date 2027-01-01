@@ -166,7 +166,12 @@ fn work(from: u64, through: u64) -> impl Iterator<Item = Value> {
 /// A chat pane at Conversation on a chat of `rows`, of which the window holds
 /// the last sixty.
 fn sparse(rows: &[Value]) -> (Runtime<App>, Served) {
+    sparse_at(rows, None)
+}
+
+fn sparse_at(rows: &[Value], clock: Option<std::time::Instant>) -> (Runtime<App>, Served) {
     let mut rt = window_of((1200., 900.));
+    rt.state.test_reveal_at = clock;
     let agent = crate::rail::order(&rt.state.model, None)[0].id.clone();
     let chat = ("broca".to_owned(), "sparse".to_owned());
     let mut served = None;
@@ -254,4 +259,87 @@ fn a_conversation_that_needs_the_whole_history_comes_to_rest_in_a_sparse_chat() 
         "it stopped after {answered} reads"
     );
     assert_eq!(read_on(&mut rt, &served), 0);
+}
+
+#[test]
+fn reading_earlier_waits_three_hundred_ms_and_leaves_the_newest_row_where_it_was() {
+    use std::time::{Duration, Instant};
+    let newest = "The machine finished the last check.";
+    let note = "Reading earlier messages…";
+    let mut rows = vec![said(1, "user", FIRST_WORDS)];
+    rows.extend(work(2, 200));
+    rows.push(said(201, "assistant", newest));
+    let start = Instant::now();
+    let (mut rt, served) = sparse_at(&rows, Some(start));
+    wait(&mut rt, "the newest row", |rt| top_of(rt, newest).is_some());
+    settle(&mut rt, 3);
+    let newest_top = top_of(&rt, newest).unwrap();
+    let [_, y, _, h] = rect_of(&rt, &chat_area(&rt.state, PANE)).unwrap();
+    assert!(newest_top > y + h / 2., "a partial chat stands at the end");
+    let pass = |rt: &mut Runtime<App>, ms| {
+        rt.update(|s, _| {
+            s.test_reveal_at = Some(start + Duration::from_millis(ms));
+            s.draw_chat_lists();
+        });
+        settle(rt, 3);
+    };
+    pass(&mut rt, 299);
+    assert!(top_of(&rt, note).is_none());
+    pass(&mut rt, 300);
+    wait(&mut rt, "the quiet line", |rt| top_of(rt, note).is_some());
+    assert_eq!(top_of(&rt, newest), Some(newest_top));
+    rt.update(|s, _| assert!(served.answers(s)));
+    wait(&mut rt, "the earliest row", |rt| {
+        top_of(rt, FIRST_WORDS).is_some()
+    });
+    assert!(top_of(&rt, note).is_none());
+    assert_eq!(top_of(&rt, newest), Some(newest_top));
+}
+
+#[test]
+fn a_new_level_keeps_the_old_rows_until_the_first_conversation_rows_arrive() {
+    use crate::chat::subject::Subject;
+    use alfonso_chat::list::shared::Answer;
+
+    let old = "The field log has been sorted by station.";
+    let new = "Can you send me the map?";
+    let (mut rt, agent, key) = opening();
+    let rows = json!([
+        {"id":"m1", "place":"1", "rev":1, "kind":"person", "simple":true, "content":{"text":new}},
+        {"id":"m2", "place":"2", "rev":2, "kind":"passage", "simple":false, "content":{"text":old}}
+    ]);
+    let opening: Answer = serde_json::from_value(json!({
+        "log":"level-change", "asOf":2, "view":"full", "stretches":[{"from":"2"}],
+        "entries":[rows[1]],
+    }))
+    .unwrap();
+    rt.update(|s, _| {
+        s.set_chat_level(crate::state::FIRST, PANE, Some(Level::Everything));
+        s.data.hold_chat_as(&key, &opening, 0);
+    });
+    wait(&mut rt, "the work row", |rt| top_of(rt, old).is_some());
+    rt.update(|s, _| s.set_chat_level(crate::state::FIRST, PANE, Some(Level::Conversation)));
+    assert_eq!(
+        rt.state.detail_of(crate::state::FIRST, PANE, &agent).level,
+        Level::Conversation
+    );
+    for _ in 0..4 {
+        assert!(top_of(&rt, old).is_some());
+        assert!(top_of(&rt, new).is_none());
+        let reader = rt
+            .state
+            .peek_chat(crate::state::FIRST, PANE, &Subject::Alfonso(agent.clone()))
+            .unwrap();
+        assert!(reader.listed().unwrap().fading);
+        rt.frame(1. / 60.);
+    }
+    let complete: Answer = serde_json::from_value(json!({
+        "log":"level-change", "asOf":2, "view":"full", "stretches":[{}], "entries":rows,
+    }))
+    .unwrap();
+    rt.update(|s, _| assert!(s.data.serve_chat_list(&key, &complete)));
+    wait(&mut rt, "the conversation row", |rt| {
+        top_of(rt, new).is_some()
+    });
+    assert!(top_of(&rt, old).is_none());
 }

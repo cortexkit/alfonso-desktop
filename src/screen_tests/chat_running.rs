@@ -285,6 +285,49 @@ fn the_line_keeps_the_newest_step_while_the_turn_goes_on() {
     }
 }
 
+/// A Fonso that works through notices ends many turns without a word, and the
+/// next begins a second later. Its steps once folded to one line in between:
+/// everything in sight went and came back.
+#[test]
+fn a_turn_that_ends_without_a_word_leaves_its_steps_open() {
+    let mut w = window(Level::Activity, running_page(), |_| {});
+    let working = |rt: &Runtime<App>| rect_of(rt, "now").is_some();
+    w.until("the Fonso works", working);
+    w.idle();
+    let rows = |rt: &Runtime<App>| -> Vec<String> {
+        rt.elements()
+            .iter()
+            .filter(|one| !one.exiting)
+            .filter_map(|one| {
+                let (list, row) = one.path.rsplit_once('/')?;
+                let list = list.rsplit('/').next()?;
+                (list.starts_with("rows-") && !["now", "end"].contains(&row))
+                    .then(|| row.to_owned())
+            })
+            .collect()
+    };
+    let steps = rows(&w.rt);
+    assert!(steps.len() > 1, "the steps are open: {steps:?}");
+
+    let ended = json_of(include_bytes!(
+        "../../fixtures/phone-reader-running-v1/06-watch-run-ended.json"
+    ));
+    let session = w.rt.state.data.chat_of(&w.agent).unwrap().1;
+    let stands = |w: &Paired, activity: &str, run: Value| {
+        let says = json!({"running": null, "lastRun": run, "activity": {"state": activity}});
+        w.here.chat_goes_on(&session, |chat| chat.stands(says));
+    };
+    stands(&w, "idle", ended["lastRun"].clone());
+    w.until("the turn over", |rt| !working(rt));
+    w.idle();
+    assert_eq!(rows(&w.rt), steps);
+
+    stands(&w, "busy", json!({"runId": "run-next", "state": "active"}));
+    w.until("the next turn", working);
+    w.idle();
+    assert_eq!(rows(&w.rt), steps);
+}
+
 #[test]
 fn a_second_window_can_need_the_call_even_when_the_first_shows_the_work() {
     use alfonso_core::views::PageAction;

@@ -2,6 +2,7 @@ use serde::de::{DeserializeOwned, Error};
 
 use super::*;
 use crate::doctor::check::{Advice, Finding, FixOffer, GroupEvent, GroupOutcome, Phase};
+use crate::doctor::fix::FixStep;
 use crate::doctor::{nullable_object, objects};
 
 const SCHEMA: &str = "ck.doctor.event/v1";
@@ -74,11 +75,13 @@ fn decode_event(
                 Event::Group(line)
             }
         }
-        "plan" | "fix_skipped" | "fix_started" | "fix_result" => fix(mode, &kind, fields)?,
+        "plan" | "fix_skipped" | "fix_started" | "fix_progress" | "fix_result" => {
+            fix(mode, &kind, fields, unreadable_fields)?
+        }
         "confirm_wait" | "confirm_result" if mode == Mode::Issue => {
             Event::IssueConfirmation(confirm(&kind, &mut fields)?)
         }
-        "confirm_wait" | "confirm_result" => fix(mode, &kind, fields)?,
+        "confirm_wait" | "confirm_result" => fix(mode, &kind, fields, unreadable_fields)?,
         "issue_result" => Event::IssueResult(fields.decode()?),
         "setup_needed" => Event::Agent(AgentEvent::SetupNeeded {
             download_bytes: fields.take("download_bytes")?,
@@ -333,7 +336,12 @@ fn degraded<T>(
     }
 }
 
-fn fix(mode: Mode, kind: &str, mut fields: Fields) -> serde_json::Result<Event> {
+fn fix(
+    mode: Mode,
+    kind: &str,
+    mut fields: Fields,
+    unreadable: &mut Vec<&'static str>,
+) -> serde_json::Result<Event> {
     #[derive(Deserialize)]
     struct WithPlan {
         #[serde(deserialize_with = "objects")]
@@ -357,14 +365,47 @@ fn fix(mode: Mode, kind: &str, mut fields: Fields) -> serde_json::Result<Event> 
         "fix_started" => FixEvent::Started {
             key: fields.take("key")?,
         },
+        "fix_progress" => FixEvent::Progress {
+            key: fields.take("key")?,
+            step: FixStep {
+                sentence: repair_sentence(fields.take("sentence")?, 200)?,
+                count: if fields.has_any(&["done", "of"]) {
+                    let done = fields.take::<u64>("done")?;
+                    let of = fields.take::<u64>("of")?;
+                    if done > of {
+                        return Err(invalid("done exceeds of"));
+                    }
+                    Some((done, of))
+                } else {
+                    None
+                },
+            },
+        },
         "fix_result" => FixEvent::Result {
             key: fields.take("key")?,
             outcome: fields.take("outcome")?,
             sentence: fields.take("sentence")?,
+            part_sentence: degraded(
+                fields
+                    .optional("part_sentence")
+                    .and_then(|text| text.map(|text| repair_sentence(text, 600)).transpose()),
+                "part_sentence",
+                unreadable,
+            )
+            .flatten(),
         },
         _ => FixEvent::Confirmation(confirm(kind, &mut fields)?),
     };
     Ok(Event::Fix { command_id, event })
+}
+
+fn repair_sentence(text: String, max: usize) -> serde_json::Result<String> {
+    if text.chars().count() > max || text.contains(['\n', '\r', '\u{85}', '\u{2028}', '\u{2029}']) {
+        return Err(invalid(format!(
+            "expected one line of up to {max} characters"
+        )));
+    }
+    Ok(text)
 }
 
 fn confirm(kind: &str, fields: &mut Fields) -> serde_json::Result<ConfirmationEvent> {

@@ -20,7 +20,7 @@ use crate::panes::sign_ins::{list::command, note};
 use crate::state::App;
 use crate::ui::action::{Size, Weight};
 use crate::ui::avatar;
-use crate::ui::scale::{PERMISSION_NARROW, S4, S8, S16};
+use crate::ui::scale::{PERMISSION_NARROW, S2, S4, S8, S16};
 
 /// Below this pane width each row stacks its words, and Revoke goes on its
 /// own line under them: the width the Sign-ins list stacks its rows at.
@@ -248,8 +248,18 @@ fn grant_row(
     .flatten()
     .collect::<Vec<_>>()
     .join("\n");
+    // Keep the room for a held grant's status after it becomes active.
+    let keeps_state_room =
+        matches!(place, Place::Own) && matches!(grant.state, GrantState::Held | GrantState::Live);
+    let status = keeps_state_room.then(|| {
+        state.as_deref().map_or_else(
+            || note(s, fleet::NOT_ACTIVE).opacity(0.).a11y_hidden(),
+            |state| note(s, state).color(s.palette.page_warning),
+        )
+    });
     let notes = state
         .as_ref()
+        .filter(|_| !keeps_state_room)
         // The heading over a copy names its computer already.
         .filter(|_| matches!(place, Place::Own) || grant.state != GrantState::Live || removing)
         .map(|words| display::Note {
@@ -337,7 +347,12 @@ fn grant_row(
             key,
             line,
             control,
-            help: below,
+            help: match (status, below) {
+                (Some(status), Some(below)) => {
+                    Some(col().min_w(0.).gap(S2).child(status).child(below))
+                }
+                (status, below) => status.or(below),
+            },
             copy,
             reached: false,
             focusable: true,

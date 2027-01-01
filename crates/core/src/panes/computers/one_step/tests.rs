@@ -610,6 +610,7 @@ fn without_the_member_every_computer_counts() {
     studio.remote_pairing = Some(crate::wire::computers::RemotePairing {
         confirm_classes: Vec::new(),
         confirmed_devices: vec!["phone".into()],
+        one_app: false,
     });
     assert_eq!(left_out(&held, Some("phone")).len(), 2);
 }

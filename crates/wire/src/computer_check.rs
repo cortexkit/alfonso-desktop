@@ -34,8 +34,42 @@ pub const VERIFY: &str = verify_its_you!();
 /// first."
 pub const VERIFY_MID: &str = verify_its_you!(mid);
 
-/// "Waiting for you to verify it’s you…", while the step is open.
-pub const WAITING: &str = concat!("Waiting for you to ", verify_its_you!(mid), "\u{2026}");
+/// A choice that already carries waiting words keeps them short. The Linux
+/// direction belongs outside the button.
+pub const SHORT_WAITING: &str = concat!("Waiting for you to ", verify_its_you!(mid), "\u{2026}");
+macro_rules! look_behind {
+    () => {
+        "If you don’t see its window, look behind this one."
+    };
+}
+pub const LOOK_BEHIND: &str = look_behind!();
+const LINUX_WAITING: &str = concat!(
+    "Waiting for you to ",
+    verify_its_you!(mid),
+    "… ",
+    look_behind!()
+);
+
+/// What to show while the check is open on this computer.
+pub const WAITING: &str = waiting_on(std::env::consts::OS);
+
+/// Linux desktops can raise the app over the password window, which belongs
+/// to another program. Give the direction as soon as the check opens.
+pub const fn waiting_on(os: &str) -> &'static str {
+    waiting_with_on(os, SHORT_WAITING)
+}
+
+/// Keep a screen's existing wording elsewhere, but give Linux the same hint.
+pub const fn waiting_with(other: &'static str) -> &'static str {
+    waiting_with_on(std::env::consts::OS, other)
+}
+
+const fn waiting_with_on(os: &str, other: &'static str) -> &'static str {
+    match os.as_bytes() {
+        b"linux" => LINUX_WAITING,
+        _ => other,
+    }
+}
 
 /// "Verify it’s you to approve": the button that approves after the step.
 pub const TO_APPROVE: &str = concat!(verify_its_you!(), " to approve");
@@ -96,7 +130,7 @@ pub fn badge_spoken(badge: &str) -> String {
 mod tests {
     use super::{
         ALREADY_OPEN, DID_NOT_COMPLETE, TO_APPROVE, VERIFY, VERIFY_MID, WAITING, badge,
-        badge_spoken, fingerprint_on, verify_to,
+        badge_spoken, fingerprint_on, verify_to, waiting_on, waiting_with_on,
     };
 
     #[test]
@@ -107,12 +141,23 @@ mod tests {
             DID_NOT_COMPLETE,
             "Verifying it\u{2019}s you didn\u{2019}t complete"
         );
-        assert_eq!(WAITING, "Waiting for you to verify it\u{2019}s you\u{2026}");
         assert_eq!(TO_APPROVE, verify_to("Approve"));
         assert_eq!(
             ALREADY_OPEN,
             "Verify it\u{2019}s you is already open. Nothing was sent."
         );
+    }
+
+    #[test]
+    fn only_linux_adds_directions_to_the_local_waiting_line() {
+        let linux = "Waiting for you to verify it’s you… If you don’t see its window, look behind this one.";
+        assert_eq!(waiting_on("linux"), linux);
+        assert_eq!(waiting_with_on("linux", "Existing notice."), linux);
+        for os in ["macos", "windows"] {
+            assert_eq!(waiting_on(os), "Waiting for you to verify it’s you…");
+            assert_eq!(waiting_with_on(os, "Existing notice."), "Existing notice.");
+        }
+        assert_eq!(WAITING, waiting_on(std::env::consts::OS));
     }
 
     #[test]

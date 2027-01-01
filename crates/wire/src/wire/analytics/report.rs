@@ -12,6 +12,9 @@ use super::Failure;
 use super::computers::{Computers, Coverage, scoped_result};
 use crate::wire::{Op, full_read_options, request};
 
+pub const WORKER_FOLDERS_CAPABILITY: &str = "report-worker-folders/v1";
+pub const UNKNOWN_WORKER_REPOSITORY: &str = "worker_checkouts:unknown";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Grain {
@@ -76,6 +79,8 @@ pub struct Request {
     computers: Computers,
     #[serde(skip)]
     shared_credit_history: bool,
+    #[serde(skip)]
+    worker_folders: bool,
 }
 
 /// Origin is a filter, not an axis. Unlike a dimension it accepts exactly
@@ -117,6 +122,7 @@ impl Request {
             filters: Filters::default(),
             computers: Computers::This,
             shared_credit_history: false,
+            worker_folders: false,
         }
     }
 
@@ -149,6 +155,11 @@ impl Request {
         self
     }
 
+    pub fn with_worker_folders(mut self, fold: bool) -> Self {
+        self.worker_folders = fold;
+        self
+    }
+
     pub fn group_by(mut self, first: Grouping, second: Option<Grouping>) -> Self {
         self.grouping = std::iter::once(first).chain(second).collect();
         self
@@ -170,6 +181,9 @@ impl Request {
     pub fn params(&self) -> Value {
         let mut params = json!(self);
         super::credit_history::request(self.computers, self.shared_credit_history, &mut params);
+        if self.worker_folders {
+            params["worker_folders"] = "in_repository".into();
+        }
         params
     }
 }
@@ -284,6 +298,9 @@ pub struct Row {
     pub measurements_total: u64,
     pub unpriced_events_by_reason: BTreeMap<String, u64>,
     pub unpriced_measurements_by_reason: BTreeMap<String, u64>,
+    /// Distinct worker checkouts in this bucket and group. Older replies and
+    /// groups without worker checkouts leave the member out.
+    pub worker_checkouts: Option<u64>,
     #[serde(flatten)]
     pub amounts: Amounts,
     /// Only requested dimensions are present. A present None is an unknown
@@ -558,6 +575,9 @@ pub async fn read_scoped(
         .map_err(|error| Failure::from_call(&error))?;
     report_scoped(&bytes, params.computers)
 }
+
+#[cfg(test)]
+mod worker_folders_tests;
 
 #[cfg(test)]
 mod spend_fleet_scoped {

@@ -148,13 +148,7 @@ fn checked(report: &subc_control::UpgradeCheckReport) -> Computer {
     Computer {
         pending,
         skipped: held.chain(unmanaged).collect(),
-        still_to_do: still_to_do(report.extra.get("still_to_do"))
-            .into_iter()
-            .map(|left| Skipped {
-                name: left.name,
-                reason: left.sentence,
-            })
-            .collect(),
+        still_to_do: still_to_do(report.extra.get("still_to_do")),
     }
 }
 
@@ -379,6 +373,32 @@ mod tests {
         assert_eq!(versions("claustrum"), (vec![("2.0.0", false)], true));
         assert_eq!(of("mcp-stdio-adapter"), Some(&Changes::WithCortexKit));
         assert_eq!(of("plexus"), None);
+    }
+
+    /// Magic Context and the Local AI Engine are alphas, and write the number in
+    /// different ways. Their rows open their changes like every other one.
+    #[test]
+    fn an_update_between_two_alphas_shows_its_changes_in_the_page() {
+        let report: serde_json::Value =
+            serde_json::from_slice(fixture_bytes!("updates-v1/ck-held.json")).unwrap();
+        for alpha in ["1.0.0-alpha", "0.1.0-alpha."] {
+            let version = |n: u64| format!("{alpha}{n}");
+            let note = |n: u64| json!({"version": version(n), "notes": "- **Faster.**"});
+            let mut report = report.clone();
+            let row = &mut report["updates"][0];
+            row["from"] = json!(version(7));
+            row["to"] = json!(version(9));
+            row["notes_url"] = json!("https://github.com/cortexkit/claustrum/releases/tag/v9");
+            row["changelog"] = json!({"entries": [note(9), note(8)]});
+            let status = UpdatesStatus::new(Some(serde_json::from_value(report).unwrap()), false);
+            let body = serde_json::to_value(&status).unwrap();
+            let shown = projected(&serde_json::from_value(body).unwrap()).computer();
+            assert!(shown.rows[0].action.is_none(), "no link beside the changes");
+            let Some(Changes::Listed(log)) = shown.pending[0].changes.as_ref() else {
+                panic!("{alpha}: the update shows its changes")
+            };
+            assert_eq!(log.entries.len(), 2);
+        }
     }
 
     #[test]
@@ -946,9 +966,10 @@ mod tests {
     }
 
     /// The list stands beside what the check found and takes nothing from it:
-    /// the software is as current as without it, and no button comes.
+    /// the software is as current as without it, and rows that need attention come first.
     #[test]
     fn what_an_update_left_to_do_is_listed_under_a_current_computer() {
+        use super::super::updates::{AUTOMATIC_LEFTOVERS, Action, OPEN_SETUP};
         let with = |list: serde_json::Value| {
             let mut report: UpgradeCheckReport =
                 serde_json::from_slice(fixture_bytes!("updates-v1/ck-current.json")).unwrap();
@@ -959,9 +980,14 @@ mod tests {
         assert_eq!(none.still_to_do(), None);
 
         let page = with(json!([
-            {"code": "chrome_extension", "module_id": "cerebellum",
-             "name": "Browser and Computer Use", "sentence": "Open Chrome once."},
+            {"code": "chrome_extension", "module_id": "cerebellum", "fix": "upgrade",
+             "name": "Browser and Computer Use", "sentence": "The extension for your own Chrome isn’t up to date yet."},
             {"code": "a_later_code", "name": "A later part", "sentence": "Do this."},
+            {"code": "chrome_extension", "module_id": "cerebellum", "name": "Legacy", "sentence": "Run ck setup cerebellum."},
+            {"code": "chrome_extension", "name": "Setup first", "sentence": "Old", "fix": "setup", "part": "cerebellum", "message": "Open setup."},
+            {"code": "chrome_extension", "name": "Setup unspecified", "sentence": "Old", "fix": "setup"},
+            {"code": "chrome_extension", "name": "Another way", "sentence": "Old", "fix": "something_else"},
+            {"code": "unfamiliar", "name": "Manual part", "sentence": "Old", "message": "Run `ck setup` again."},
             {"code": "chrome_extension", "name": "Without a sentence"},
             {"code": "chrome_extension", "name": "Empty", "sentence": " "},
         ]));
@@ -978,11 +1004,40 @@ mod tests {
         assert_eq!(
             rows,
             [
-                ("Browser and Computer Use", "Open Chrome once."),
                 ("A later part", "Do this."),
+                (
+                    "Legacy",
+                    "The extension for your own Chrome doesn’t have its new version yet."
+                ),
+                ("Setup first", "Open setup."),
+                ("Setup unspecified", "Old"),
+                ("Another way", "Old"),
+                ("Manual part", "Manual part isn’t finished yet."),
+                (
+                    "Browser and Computer Use",
+                    "The extension for your own Chrome isn’t up to date yet."
+                ),
             ]
         );
-        assert!(left.rows.iter().all(|row| row.action.is_none()));
+        assert_eq!(
+            page.leftover_captions(),
+            [
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                Some(AUTOMATIC_LEFTOVERS)
+            ]
+        );
+        assert_eq!(
+            left.rows[2].action,
+            Some((OPEN_SETUP, Action::OpenSetup("cerebellum".into())))
+        );
+        for at in [0, 1, 3, 4, 5, 6] {
+            assert!(left.rows[at].action.is_none());
+        }
     }
 
     #[test]

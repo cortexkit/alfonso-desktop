@@ -325,6 +325,84 @@ fn simulator_lands_only_the_newest_limit() {
     assert!(held.ranking(&query(Some(session()), Some(1_500))).is_some());
 }
 
+#[test]
+fn simulator_keeps_both_parts_in_place_until_the_new_limit_answers() {
+    use alfonso_core::magic_context::simulator::Section;
+
+    let (mut rt, calls, name) = simulator(answers, false);
+    let gets = format!("At its next rebuild, {name} gets 4 of this project’s 6 memories.");
+    until(&mut rt, |rt| {
+        band_head(rt).as_deref() == Some(gets.as_str())
+    });
+    rt.update(|s, _| {
+        view_mut(s).simulator.unfolded.insert(Section::In);
+        source::hold_answers(s, |op, params| {
+            op == Op::McMemoriesFit && params["budget_tokens"] == 1_500
+        });
+    });
+    crate::screen_tests::settle(&mut rt, 4);
+    let snapshot = |rt: &Runtime<App>| {
+        rt.elements()
+            .into_iter()
+            .filter(|e| {
+                !e.exiting && (e.path.contains("mc-sim-band") || e.path.contains("mc-sim-list"))
+            })
+            .filter(|e| e.key.is_some() || e.text.is_some())
+            .map(|e| (e.path, e.rect, e.text))
+            .collect::<Vec<_>>()
+    };
+    let opacity = |rt: &Runtime<App>| {
+        let els = rt.elements();
+        ["mc-sim-band", "mc-sim-list"].map(|key| {
+            els.iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+                .unwrap()
+                .opacity
+        })
+    };
+    let before = snapshot(&rt);
+    assert!(before.len() > 5);
+    enter_limit(&mut rt, "1500");
+    until(&mut rt, |_| budgets(&calls).contains(&1_500));
+    assert_eq!(snapshot(&rt), before);
+    assert_eq!(opacity(&rt), [1., 1.]);
+
+    rt.frame(0.13);
+    until(&mut rt, |rt| opacity(rt) == [0.55, 0.55]);
+    assert_eq!(snapshot(&rt), before);
+    assert!(
+        rt.state
+            .windows
+            .first()
+            .magic
+            .simulator
+            .unfolded
+            .contains(&Section::In)
+    );
+    rt.frame(1.);
+    crate::screen_tests::settle(&mut rt, 3);
+    assert_eq!(snapshot(&rt), before);
+    assert_eq!(opacity(&rt), [0.55, 0.55]);
+
+    rt.update(|s, _| source::release_held(s));
+    let at = format!("At 1,500 tokens, {name} would get 5 of this project’s 6 memories.");
+    until(&mut rt, |rt| band_head(rt).as_deref() == Some(at.as_str()));
+    assert_eq!(opacity(&rt), [1., 1.]);
+    assert!(
+        !rt.state
+            .windows
+            .first()
+            .magic
+            .simulator
+            .unfolded
+            .contains(&Section::In)
+    );
+    let after = snapshot(&rt);
+    assert_ne!(after, before);
+    crate::screen_tests::settle(&mut rt, 3);
+    assert_eq!(snapshot(&rt), after);
+}
+
 /// Every limit Magic Context takes is asked for as typed: the smallest, the
 /// highest the limit could once be set to (20,000), past it, and the
 /// largest. The field shows each grouped in threes once Return takes it.

@@ -138,6 +138,11 @@ impl Replay {
         self.writes(&row);
     }
 
+    /// The Fonso begins to work, or rests.
+    pub(super) fn works(&mut self, works: bool) {
+        self.rt.update(|s, _| s.data.chat_works(&self.key, works));
+    }
+
     /// The list has this of the step that is being written.
     pub(super) fn writes(&mut self, row: &Value) {
         self.rt.update(|s, _| s.data.chat_writes(&self.key, row));

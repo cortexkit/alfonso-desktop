@@ -66,6 +66,43 @@ pub struct Cause {
     pub started: Option<String>,
 }
 
+/// Words for the vault’s recovery-key causes, not diagnostics from the wire.
+pub fn recovery_cause_words(
+    code: &str,
+    group: &str,
+    values: Option<&Map<String, Value>>,
+) -> Option<cause_words::Told> {
+    if !matches!(
+        code,
+        "recovery_key_earlier"
+            | "restore_earlier_recovery_key"
+            | "recovery_lock_needs_person"
+            | "recovery_lock_mismatch"
+            | "recovery_lock_wrong_entry"
+    ) {
+        return None;
+    }
+    let cause = serde_json::from_value(serde_json::json!({
+        "code": code, "group": group, "values": values.cloned().unwrap_or_default(),
+    }))
+    .ok()?;
+    cause_words::tell(
+        &[cause],
+        &cause_words::Asked {
+            module: "claustrum",
+            changes: false,
+            same_again: false,
+            on: cause_words::Where::Here,
+        },
+        &cause_words::Reader {
+            language: sentences::Language::English,
+            names: &(),
+        },
+    )
+    .into_iter()
+    .find(|line| line.is_known)
+}
+
 #[derive(Debug, Deserialize, PartialEq, Eq)]
 pub struct Ended {
     pub run: String,

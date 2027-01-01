@@ -471,12 +471,10 @@ fn draw(s: &InWindow, opened: &Opened) -> Frame {
                 .min_w(0.)
                 .wrap(),
         )
-        .children(refused);
+        .children(refused)
+        .children(waiting.then(|| super::draw::waiting_status("backup-restore-check-status")));
     let hints: [Hint; 0] = [];
     let mut foot = Foot::new(hints);
-    if waiting {
-        foot.note = Some(rules::WAITING_FOR_CHECK.into());
-    }
     let operation = opened.restore.operation();
     foot.actions.push(
         foot_action(
@@ -487,21 +485,23 @@ fn draw(s: &InWindow, opened: &Opened) -> Frame {
             } else {
                 "Restore\u{2026}"
             },
-            if waiting {
-                Weight::Preparing
-            } else {
-                Weight::Primary
-            },
+            Weight::Primary,
         )
         .bind(|button| {
-            button
+            let button = button
                 .test_id("button:restore")
                 .cursor(alfonso_desktop::ui::hand_if(enabled))
                 .focusable(true)
-                .disabled(!enabled)
-                .tab_index(BODY_TAB)
-                .press_on_return()
-                .on_press(move |s: &mut App, tx: &mut Tx| restore_pressed(s, tx, &operation))
+                .focus_on_press()
+                .tab_index(BODY_TAB);
+            if waiting {
+                action::dim_waiting(button)
+            } else {
+                button
+                    .disabled(!enabled)
+                    .press_on_return()
+                    .on_press(move |s: &mut App, tx: &mut Tx| restore_pressed(s, tx, &operation))
+            }
         }),
     );
     Frame {

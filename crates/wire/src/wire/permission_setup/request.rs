@@ -94,8 +94,9 @@ fn read(pair: Pair, bytes: &[u8]) -> RequestAnswer {
     }
 }
 
-/// Send once to the process the row named, never to its replacement. A focus
-/// return also has an absolute deadline: after it only another press can ask.
+/// Send once to the process the row named, never to its replacement. A
+/// follow-up has an absolute deadline below the service's 120 seconds:
+/// after that deadline only another press can ask.
 pub async fn ask_permission(
     consumer: &SubcConsumer,
     row: &VerifiedRow,

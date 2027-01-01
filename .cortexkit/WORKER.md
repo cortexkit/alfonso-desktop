@@ -51,16 +51,19 @@ document for its area in `docs/`, never into these two.
   untracked files but never git-ignored ones. Keep a job's own script in an
   untracked folder you make at the checkout's root, and delete it before you
   deliver.
-  Ask for `linux,4c,8gb`, without `net`, and under an hour (`timeout: 3400000`); a
-  larger or longer job waits much longer. Build servers are scarce: run only what your
-  change needs, start with `cargo check` after a change across many files, never run
-  a red job again without a change, and end a job whose result you no longer need. One job for a checkout at a time, and end one
-  whose code you've changed since. Start it with
-  `export CARGO_BUILD_JOBS=4 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0`,
-  also with 8 CPUs: more compilers at once fill the memory, and the job then crawls
-  into its time limit without a result. If one still does, use `3`. Each step (tests,
-  clippy, a program for pictures) compiles the large crates again in its own form, so
-  leave out every step your change doesn't need.
+  Ask for the smallest job that does the work, and under an hour (`timeout:
+  3400000`): `linux,2c,8gb,net` for the rule crates and pictures, and
+  `linux,2c,10gb,net` for the window's own tests, whose build alone needs more than
+  8 GB (8.6 measured). A larger or longer job waits much longer. Build servers are
+  scarce: run only what your change needs, never run a red job again without a
+  change, and end a job whose result you no longer need. One job for a checkout at a
+  time, and end one whose code you've changed since. A job that waits half an hour
+  keeps its place; ending it and asking again puts you at the end. Start it with
+  `export CARGO_BUILD_JOBS=2 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0`,
+  and with `CARGO_BUILD_JOBS=1` for the window's tests: two large crates compiled at
+  once fill the memory. `ALFONSO_TESTS` takes only the areas that `build.rs` lists.
+  Each step (tests, clippy, a program for pictures) compiles the large crates again in
+  its own form, so leave out every step your change doesn't need.
 - Before delivering, remove temporary files and commit the tested change on
   your private branch. Run `script/gate --fast` from that clean commit as a job of its own,
   `runon: "linux,2c,4gb"` (formatting, the lockfile, file sizes, the `.cortexkit`
@@ -85,6 +88,9 @@ document for its area in `docs/`, never into these two.
   asks for it by name, once, at the end. The head runs the gate over several merged
   deliveries. A test that fails and looks unrelated: rerun that one test by name on
   the base commit, never the suite.
+- A new field in `Data`, `App` or `WindowState`, and a new saved file, belong to lists that
+  only their own tests check: add `shown_fields saved_files` to the names of a window run,
+  with `ALFONSO_TESTS="none"` if you run no other window test.
 - A change that touches a pane Rune keeps between frames runs its window tests once more
   with `CARGO_PROFILE_TEST_DEBUG_ASSERTIONS=false`: with those checks on, Rune draws every
   kept pane again to compare it, so a draw that does work besides drawing shows its fault

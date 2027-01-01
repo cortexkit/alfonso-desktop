@@ -73,6 +73,88 @@ fn headings(sections: &[Section]) -> Vec<(&str, Option<&str>)> {
         .collect()
 }
 
+#[test]
+fn always_on_tools_are_read_only_and_only_warn_about_explicitly_missing_tools() {
+    let mut reply = case("fresh")["reply"].clone();
+    let read = |reply: &Value| {
+        crate::wire::agent_configuration::agent_configuration_reply(Ok(reply
+            .to_string()
+            .into_bytes()))
+        .unwrap()
+    };
+    let mut draft = Draft::new(read(&reply));
+    let save = Save::default();
+    let before = drawn_in(Tab::Tools, &draft, &unknown_roster, &save);
+    for (tools, expected) in [
+        (json!([{"name":"board"}]), None),
+        (json!([{"name":"board", "in_chat":true}]), None),
+        (
+            json!([{"name":"board", "in_chat":false}]),
+            Some(
+                "Missing in this chat for now. If it doesn’t come back by itself, update CortexKit.",
+            ),
+        ),
+        (
+            json!([{"name":"room", "in_chat":true}, {"name":"room_wait", "in_chat":false}]),
+            Some(
+                "room_wait is missing in this chat for now. If it doesn’t come back by itself, update CortexKit.",
+            ),
+        ),
+        (
+            json!([{"name":"room"}, {"name":"room_wait", "in_chat":false}, {"name":"room_send", "in_chat":false}]),
+            Some(
+                "room_wait and room_send are missing in this chat for now. If it doesn’t come back by itself, update CortexKit.",
+            ),
+        ),
+    ] {
+        reply["result"]["alwaysOn"] = json!([
+            {"tag":"prefrontal:example/v1", "title":"Example", "summary":"What this offers.", "tools":tools}
+        ]);
+        assert!(draft.reread(read(&reply)));
+        let shown = drawn_in(Tab::Tools, &draft, &unknown_roster, &save);
+        let always = &shown[1];
+        assert_eq!(
+            (always.title.as_str(), always.count.as_deref()),
+            ("Always on", Some("1"))
+        );
+        assert_eq!(
+            always.about.as_ref().unwrap().words,
+            "Every Fonso has these. They can’t be switched off."
+        );
+        assert!(
+            headings(&shown)
+                .into_iter()
+                .enumerate()
+                .filter(|(at, _)| *at != 1)
+                .map(|(_, heading)| heading)
+                .eq(headings(&before))
+        );
+        assert!(
+            shown
+                .iter()
+                .enumerate()
+                .filter(|(at, _)| *at != 1)
+                .map(|(_, section)| &section.rows)
+                .eq(before.iter().map(|section| &section.rows))
+        );
+        let row = &always.rows[0];
+        assert_eq!(
+            (row.title.as_str(), row.summary.as_deref()),
+            ("Example", Some("What this offers."))
+        );
+        assert_eq!(
+            row.note
+                .as_ref()
+                .map(|note| (note.text.as_str(), note.tone)),
+            expected.map(|text| (text, Tone::Warn))
+        );
+        assert_eq!(row.check, Check::Absent);
+        assert!(!row.opens && !row.checkable);
+        assert!(!draft.toggle(&row.item, false));
+        assert!(draft.changes().is_empty());
+    }
+}
+
 /// A recorded `agent.configure` batch with obsolete flow settings and
 /// checked skill changes removed.
 fn recorded_supported_batch(name: &str) -> Value {

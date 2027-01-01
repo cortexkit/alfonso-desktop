@@ -26,6 +26,7 @@ pub(super) struct Projection {
     catalog: Option<Input>,
     software: Option<u64>,
     after_update: AfterUpdate,
+    pub(super) check_waiting: bool,
 }
 
 /// The Catalog section from the service's verdict and its typed offers.
@@ -151,6 +152,11 @@ pub(crate) fn refresh_updates(s: &mut App) -> bool {
         return false;
     }
     let active = local::discovery_current(s);
+    let waiting = active && held.discovery.schedule.manual_check_pending();
+    let wait_changed = held.update_page.check_waiting != waiting;
+    if wait_changed {
+        s.data.cloud_catalog.update_page.check_waiting = waiting;
+    }
     if active {
         // The watch can report a resync after the Catalog poll drained its
         // inbox. Withdraw the old result without waiting for the next poll.
@@ -173,7 +179,7 @@ pub(crate) fn refresh_updates(s: &mut App) -> bool {
     let catalog_changed = old.catalog != Some(input);
     let software_changed = old.software != Some(version) && updates_allowed(s);
     if !catalog_changed && !software_changed {
-        return false;
+        return wait_changed;
     }
     let catalog = catalog_changed.then(|| {
         service_packages(
@@ -223,7 +229,7 @@ pub(crate) fn refresh_updates(s: &mut App) -> bool {
     if changed && software_changed {
         crate::panes::settings::updates_page::retain_changes(s);
     }
-    changed
+    changed || wait_changed
 }
 
 #[cfg(test)]

@@ -620,3 +620,65 @@ fn another_chat_under_the_same_subject_shows_its_own_rows_and_keeps_the_choices(
         assert_eq!(pane.stretch_open("run:a"), Some(true), "{words}");
     }
 }
+
+/// Somebody reads a chat whose last steps stand folded as one line. When the
+/// Fonso goes on, that line stays shut, so nothing in sight moves away.
+#[test]
+fn steps_that_stood_folded_stay_folded_when_the_fonso_goes_on() {
+    let level = Level::Activity;
+    let detail = ResolvedDetail {
+        level,
+        ..ResolvedDetail::default()
+    };
+    let items = |names: &[&str]| vec![user("u", "Go on."), calls(names)];
+    let mut chat = Chat::new(items(&["first", "second"]), false, String::new(), level);
+    let mut pane = PaneChat::new("a".into(), detail, level.view());
+    pane.sync(&chat, detail, level.view());
+    let line = "run:first";
+    let calls_shown = |pane: &PaneChat| -> Vec<&'static str> {
+        let rows = pane.row_keys();
+        let shown = |name: &&str| rows.iter().any(|row| row.contains(*name) && row != line);
+        let all = ["first", "second", "third", "fourth"];
+        all.into_iter().filter(shown).collect()
+    };
+    assert_eq!(pane.stretch_open(line), Some(false));
+    assert!(calls_shown(&pane).is_empty());
+
+    // The turn and its first step come at the same moment.
+    chat.replace(items(&["first", "second", "third"]), true, String::new());
+    pane.sync(&chat, detail, level.view());
+    assert_eq!(pane.stretch_open(line), Some(false));
+    assert_eq!(calls_shown(&pane), ["third"]);
+
+    // A pane that was out of sight stands as it was left, however often the
+    // window let its rows go.
+    pane.rest();
+    pane.rest();
+    pane.sync(&chat, detail, level.view());
+    assert_eq!(pane.stretch_open(line), Some(false));
+    assert_eq!(calls_shown(&pane), ["third"]);
+
+    // The turn ends without a word, and the next one goes on.
+    chat.replace(items(&["first", "second", "third"]), false, String::new());
+    pane.sync(&chat, detail, level.view());
+    assert_eq!(calls_shown(&pane), ["third"]);
+    let four = ["first", "second", "third", "fourth"];
+    chat.replace(items(&four), true, String::new());
+    pane.sync(&chat, detail, level.view());
+    assert_eq!(calls_shown(&pane), ["third", "fourth"]);
+
+    // A press on the line opens the whole stretch.
+    let mut opened = PaneChat::new("a".into(), detail, level.view());
+    opened.sync(&chat, detail, level.view());
+    pane.edit_with_own_parts(|pane, parts| pane.toggle_stretch(line, parts));
+    assert_eq!(pane.stretch_open(line), Some(true));
+    assert_eq!(calls_shown(&pane), four);
+
+    // Once an answer stands below it, a line that nobody opened holds all.
+    let mut done = items(&four);
+    done.push(reply("r", "Done."));
+    chat.replace(done, false, String::new());
+    opened.sync(&chat, detail, level.view());
+    assert_eq!(opened.stretch_open(line), Some(false));
+    assert!(calls_shown(&opened).is_empty());
+}

@@ -125,13 +125,10 @@ fn an_unrecognised_copy_with_one_route_refusal_waits_for_a_new_links_answer() {
 #[cfg(not(target_os = "macos"))]
 fn unfinished_recognition_then_a_module_refusal_keeps_both_writes_until_recognition() {
     let mut script = Script::new(unfinished(), launch("index_missing"));
-    // The catalog answers, but the modules are quiet except for the writes.
+    // Module reads can still answer, so the unfinished check lets writes go
+    // before recognition learns what the service says about this copy.
     script.module_reply = |op| {
-        Some(if matches!(op, CHAT_SEND | ROOM_POST) {
-            Reply::Refuse("operator_carrier_required")
-        } else {
-            Reply::Never
-        })
+        matches!(op, CHAT_SEND | ROOM_POST).then_some(Reply::Refuse("operator_carrier_required"))
     };
     let daemon = Daemon::start(script);
     let (live, _, _) = live(daemon.file(), ELSEWHERE, DEFAULT_CALL_TIMEOUT);

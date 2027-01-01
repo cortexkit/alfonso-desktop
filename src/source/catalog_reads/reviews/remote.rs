@@ -270,9 +270,8 @@ pub(crate) fn send(s: &mut App, sent: Sent) {
 }
 
 /// Calls `request` over the paired computer `fingerprint`'s link numbered
-/// `number`, and hands its result to the poll as `event` makes it. A test's
-/// stand-in answers at once; with no stand-in and no live connection
-/// nothing is sent.
+/// `number`, and hands its result to the poll as `event` makes it. With no
+/// test stand-in and no live connection nothing is sent.
 fn call(
     s: &mut App,
     fingerprint: String,
@@ -286,10 +285,7 @@ fn call(
         .clone()
     {
         let result = call(&fingerprint, &request);
-        Shown::quiet(&mut s.data.cloud_catalog)
-            .events
-            .push(CatalogEvent::Review(event(result)));
-        s.wake_for_poll();
+        super::super::post_test_reply(s, request.op(), CatalogEvent::Review(event(result)));
         return;
     }
     let Some(live) = s.live.as_ref() else {

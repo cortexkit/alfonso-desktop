@@ -1305,6 +1305,22 @@ fn open_models_by_key(rt: &mut Runtime<App>) {
     );
 }
 
+#[test]
+fn commands_leave_the_model_picker_and_the_hire_draft_where_they_are() {
+    let (mut rt, _) = window(&["hire-supervised-resumed"]);
+    fill(&mut rt, reef(), "hiree", || "hiree".into());
+    let typed = purpose(&rt);
+    assert_eq!(typed, PURPOSE_TYPED);
+
+    open_models_by_key(&mut rt);
+    key(&mut rt, rune::Key::Command('k'));
+    assert!(choosing_model(&rt));
+    assert_eq!(focused(&rt).as_deref(), Some(crate::dialog::model::SEARCH));
+    key(&mut rt, rune::Key::Escape);
+    assert_eq!(purpose(&rt), typed);
+    assert_eq!(focused(&rt).as_deref(), Some(MODEL));
+}
+
 const PURPOSE_TYPED: &str = "Triage new GitHub issues for this project.";
 
 fn purpose(rt: &Runtime<App>) -> String {
@@ -2066,6 +2082,9 @@ fn the_avatar_picker_works_from_the_keyboard_alone() {
             .any(|e| e.focused && e.key.as_deref() == Some(tile.as_str())),
         "the keyboard is on the type"
     );
+    hit(&mut rt, rune::Key::Command('k'));
+    assert!(choosing(&rt.state));
+    assert_eq!(focused(&rt).as_deref(), Some(tile.as_str()));
     hit(&mut rt, rune::Key::Text("r".into()));
     rt.update(|_, tx| tx.focus(avatar::KEYS.use_it, true));
     settle(&mut rt, 2);

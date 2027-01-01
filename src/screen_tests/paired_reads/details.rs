@@ -142,10 +142,16 @@ fn details_open_for_an_alfonso_on_a_paired_computer_and_read_it_from_there() {
     let agent = focus_agent();
     let workshop = computer(&[&agent]);
     let mut w = on_workshop(&workshop);
+    let mut reply = made_of("fresh");
+    reply["result"]["alwaysOn"] = crate::dialog::persona_config::scenes::always_on_groups();
+    let expected =
+        alfonso_core::wire::agent_configuration::agent_configuration_reply(Ok(bytes(&reply)))
+            .unwrap();
+    workshop.replace_reply_when(CONFIGURATION, json!({}), &bytes(&reply));
     open(&mut w, "Workshop");
 
-    w.until("what it is made of, read from the workshop", |rt| {
-        configuration(rt, &agent).is_some()
+    w.until("the always-on tools read from the workshop", |rt| {
+        configuration(rt, &agent).as_ref() == Some(&expected)
     });
     assert!(
         workshop

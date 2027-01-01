@@ -5,6 +5,7 @@
 use std::cell::Cell;
 use std::collections::HashMap;
 
+use alfonso_chat::rows::fold::Live;
 use alfonso_chat::rows::{self as whole, rows_with};
 use alfonso_chat::transcript::NoFacts;
 
@@ -90,11 +91,12 @@ impl PaneChat {
             return;
         }
         let mut whole = Steps::new(self.settings.clone(), sentences::Language::English);
-        whole.set(parts, ViewChange::Working(self.live));
         for (key, open) in self.chosen() {
             let (key, open) = (key.clone(), *open);
             whole.set(parts, ViewChange::Opened { key, open });
         }
+        whole.set(parts, ViewChange::Remembers(self.view.memory()));
+        whole.set(parts, ViewChange::Working(self.live));
         let line = |row: &Row| {
             let shows = words(
                 row.above,
@@ -110,6 +112,19 @@ impl PaneChat {
         assert_eq!(drawn, expected, "the rows made from the top");
     }
 
+    /// Whether the chat's last line is shut although its Fonso has worked, and
+    /// nobody shut it. Without what the view remembers, it would be open.
+    fn goes_on_below_a_shut_line(&self) -> bool {
+        let last = self.list.rows().iter().rev().find_map(|held| {
+            let What::Line { open, .. } = &held.row.what else {
+                return None;
+            };
+            Some((&held.row.key, *open))
+        });
+        self.view.has_worked()
+            && last.is_some_and(|(key, open)| !open && !self.chosen().contains_key(key))
+    }
+
     /// Fails with the first row that differs. `items` are what `chat`
     /// was last made of.
     pub(super) fn check(&self, chat: &Shared, items: &[Item]) {
@@ -123,7 +138,11 @@ impl PaneChat {
             items,
             &self.settings,
             &chosen,
-            self.live,
+            match (self.live, self.view.has_worked()) {
+                (true, _) => Live::Works,
+                (false, true) => Live::HasWorked,
+                (false, false) => Live::Rests,
+            },
             &NoFacts,
             sentences::Language::English,
         );
@@ -141,6 +160,11 @@ impl PaneChat {
         if let Some(at) =
             (0..drawn.len().max(expected.len())).find(|at| drawn.get(*at) != expected.get(*at))
         {
+            if self.goes_on_below_a_shut_line() {
+                // Only a view knows which steps were folded when the Fonso
+                // went on, so the rows are held to the ones of a new view.
+                return self.check_drawn(&self.parts.get());
+            }
             panic!(
                 "row {at} differs from the one made from the top\n   is {:?}\n  not {:?}",
                 drawn.get(at),

@@ -584,6 +584,64 @@ fn magic_context_opened_run_keyboard_links_changed_memory_and_undoes_once() {
     );
 }
 
+#[test]
+fn magic_context_run_rows_when_another_run_is_opened_with_its_read_held() {
+    use crate::state::FIRST;
+
+    let seen = Rc::new(std::cell::Cell::new(false));
+    let reading = seen.clone();
+    let second = |op: Op, params: &Value| op == Op::McDreamerRun && params["id"] == 2;
+    let (mut rt, _) = window_replies(move |op, params| {
+        let body = source::recorded_call(op, params)?;
+        if second(op, params) {
+            reading.set(true);
+        }
+        Some(body)
+    });
+    project(&mut rt);
+    open_tab(&mut rt, "Dreamer");
+    until(&mut rt, |rt| rect_of(rt, "mc-run-3").is_some());
+    tab_to(&mut rt, "mc-run-3");
+    key(&mut rt, Key::Enter);
+    until(&mut rt, |rt| {
+        rt.state.magic_context(FIRST).run_detail().is_some()
+    });
+    assert!(!seen.get(), "second run must have no answer yet");
+    let positions = |rt: &Runtime<App>| [rect_of(rt, "mc-run-2"), rect_of(rt, "mc-run-3")];
+    let detail = |rt: &Runtime<App>| {
+        rt.elements().into_iter().find(|e| {
+            !e.exiting
+                && e.path.contains("slot-mc-run-changed/")
+                && e.text.is_some()
+                && e.visible[3] > 0.
+        })
+    };
+    rt.update(|s, _| source::hold_answers(s, second));
+    tab_to(&mut rt, "mc-run-2");
+    let before = positions(&rt);
+    assert!(before.iter().all(Option::is_some));
+    let old_detail = detail(&rt).expect("the previous run's caption is in view");
+    assert_eq!(old_detail.opacity, 1.);
+    key(&mut rt, Key::Enter);
+    until(&mut rt, |_| seen.get());
+    for _ in 0..66 {
+        rt.frame(1. / 60.);
+    }
+    assert_eq!(view(&rt.state).tabs.run, Some(2));
+    assert!(rt.state.magic_context(FIRST).run_detail().is_none());
+    assert_eq!(positions(&rt), before);
+    let held = detail(&rt).expect("the previous caption remains in view");
+    assert_eq!((held.path, held.rect), (old_detail.path, old_detail.rect));
+    assert_eq!(held.opacity, 0.55);
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|e| e.focused && e.key.as_deref() == Some("mc-run-2"))
+    );
+    rt.update(|s, _| source::release_held(s));
+    until(&mut rt, |rt| rect_of(rt, "mc-change-3").is_some());
+}
+
 /// A memory of a run's details whose read failed is read again after a pause
 /// while the details show; one Magic Context says is gone is not.
 #[test]

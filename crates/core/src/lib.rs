@@ -54,6 +54,7 @@ pub use alfonso_wire::{
     visible_text, voice, wire,
 };
 
+pub mod add_computer;
 pub mod artifacts_list;
 #[cfg(test)]
 mod below;

@@ -296,8 +296,8 @@ fn state_for_open(s: &App, record: &WindowRecord) -> WindowState {
 }
 
 /// The window's key capture hears each key before whatever holds the keyboard.
-/// Quit and New window belong here because the window's key preview never
-/// sees a key whose focus is in a dialog.
+/// Quit, New window and Commands belong here because the window's key
+/// preview never sees a key whose focus is in a dialog.
 pub(crate) fn capture_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     crate::source::approval_key::keyboard::pressed(s, ev, tx);
     capture_key_on(s, ev, tx, std::env::consts::OS)
@@ -311,6 +311,17 @@ pub(crate) fn capture_key_on(s: &mut App, ev: &KeyEvent, tx: &mut Tx, system: &s
         return false;
     }
     if quit_key(s, ev, tx, system) || crate::typing::takes_no_letter(s, ev, tx) {
+        return true;
+    }
+    if chord(ev, 'k', system)
+        && !s.run().is_setup()
+        && !crate::module_health::welcome::covers(s, tx.window_key())
+        && crate::panes::commands::can_open(s, tx.window_key())
+    {
+        if !tx.key_repeat() {
+            tx.instant();
+            crate::panes::commands::open(s, tx.window_key());
+        }
         return true;
     }
     // A held New window key opens just one window; its repeats pass on.

@@ -110,8 +110,9 @@ impl Source {
     /// its row stands in place of what a check found. One that ended badly
     /// while nobody looked has a row above that.
     fn shown(&self, s: &App, part: Part) -> Shown {
+        let outside = &*s.data.update_outside;
         if part != Part::Catalog
-            && let Some(line) = &s.data.update_outside.line
+            && let Some(line) = &outside.line
         {
             return match part {
                 Part::Computer => rules::running(line),
@@ -141,7 +142,6 @@ impl Source {
         if part != Part::Computer {
             return shown;
         }
-        let outside = &*s.data.update_outside;
         // The check knows only that the last update isn't finished. Where this
         // app knows what it left, that is said in the same place, and stays
         // after the person has looked at it.
@@ -160,6 +160,17 @@ impl Source {
         }
         shown
     }
+}
+
+fn detail(line: &Row) -> String {
+    let words = rules::without_command(&line.detail);
+    if words.is_empty()
+        && !line.detail.is_empty()
+        && let Some(name) = &line.title
+    {
+        return rules::unfinished_words(name);
+    }
+    words
 }
 
 /// Settle the opening picture after the sources have taken their replies.
@@ -257,6 +268,8 @@ fn act(s: &mut App, action: Action, tx: &mut Tx) {
         // its own in all_button: both tie the press to the offer read that
         // drew them.
         Action::ReviewUpdate { .. } | Action::UpdateAll(_) => {}
+        // These use the key of the exact row that was pressed at the gate.
+        Action::OpenSetup(_) => {}
     }
 }
 
@@ -467,7 +480,16 @@ pub(super) fn check_again(s: &App, pane: u64) -> El {
         Some(words) => face.help(&words).description(words),
         None => face,
     };
-    crate::ui::pressable(face, |s: &mut App, tx: &mut Tx| act(s, Action::Check, tx))
+    if crate::source::catalog_reads::update_check_waiting(s)
+        || matches!(
+            s.data.software.1,
+            alfonso_core::wire::updates::Check::Requesting
+        )
+    {
+        crate::ui::action::dim_waiting(face)
+    } else {
+        crate::ui::pressable(face, |s: &mut App, tx: &mut Tx| act(s, Action::Check, tx))
+    }
 }
 
 /// The page under its title: This computer, the software its check left
@@ -528,8 +550,14 @@ fn section(s: &InWindow, pane: u64, width: f32, part: Part, source: &Source) -> 
         button(s, words, action, key, drawn)
     });
     let mut reasons = (part == Part::Catalog).then(|| automatic::reasons(s));
+    let captions = if part == Part::StillToDo {
+        source.facts.leftover_captions()
+    } else {
+        Vec::new()
+    };
     let control_key = |i, line: &Row| match shown.pending_at(i) {
         Some(update) if update.changes.is_some() => changes::row_key(pane, update),
+        _ if part == Part::StillToDo => leftover_key(pane, i, line),
         _ => row_key(pane, part, line),
     };
     let stops: Rc<[String]> = shown
@@ -561,10 +589,11 @@ fn section(s: &InWindow, pane: u64, width: f32, part: Part, source: &Source) -> 
                 compact::computer(s, width, edge, (line, pending), key.clone())
             } else if matches!(line.action, Some((_, Action::ReviewUpdate { .. }))) {
                 compact::catalog(s, pane, width, edge, (line, reason), key.clone())
-            } else if matches!(part, Part::Skipped | Part::StillToDo) {
-                compact::skipped(s, width, edge, line)
+            } else if matches!(part, Part::Skipped | Part::StillToDo) && line.action.is_none() {
+                let note = captions.get(i).copied().flatten();
+                compact::skipped(s, width, edge, line, note)
             } else {
-                card_row(s, width, part, edge, line, pane)
+                card_row(s, width, part, edge, line, key.clone())
             };
             let stops = stops.clone();
             super::frame_with_divider(content, edge, p, || {
@@ -633,18 +662,17 @@ fn section(s: &InWindow, pane: u64, width: f32, part: Part, source: &Source) -> 
 /// One row on a section's card: its title over its line, and its button at the
 /// end, both in the middle of the row, which is as tall as every other row of
 /// the page while its words fit. A narrow page puts the button under the words.
-fn card_row(s: &App, width: f32, part: Part, edge: Edge, line: Row, pane: u64) -> El {
+fn card_row(s: &App, width: f32, part: Part, edge: Edge, line: Row, key: String) -> El {
     let p = &s.palette;
     // The row's own room: its least height less the card's top edge on the
     // first row, and the card's bottom edge or the line between rows,
     // which are each one point, under every row.
     let least =
         UPDATES_STATUS_ROW - if edge.first { UPDATES_DIVIDER } else { 0. } - UPDATES_DIVIDER;
-    let key = row_key(pane, part, &line);
     let drawn = Drawn::Row(part, line.clone());
     // The rows of a part have the same button, so each says what it is for.
-    let about = line.title.clone().unwrap_or_else(|| line.detail.clone());
-    let detail = line.detail;
+    let detail = detail(&line);
+    let about = line.title.clone().unwrap_or_else(|| detail.clone());
     let words = col()
         .min_w(0.)
         .shrink()
@@ -660,6 +688,9 @@ fn card_row(s: &App, width: f32, part: Part, edge: Edge, line: Row, pane: u64) -
                 .wrap_anywhere()
         }));
     let control = line.action.map(|(label, action)| {
+        if part == Part::StillToDo {
+            return leftover_button(s, label, action, &about, key, drawn);
+        }
         button(s, label, action, key, drawn).label(spoken::about_text(
             label,
             &about,
@@ -680,6 +711,42 @@ fn card_row(s: &App, width: f32, part: Part, edge: Edge, line: Row, pane: u64) -
         .py(S12)
         .pl(UPDATES_ROW_START)
         .pr(UPDATES_ROW_END)
+}
+
+fn leftover_key(pane: u64, index: usize, line: &Row) -> String {
+    format!("{}-{index}", row_key(pane, Part::StillToDo, line))
+}
+
+fn leftover_button(
+    s: &App,
+    label: &str,
+    offer: Action,
+    about: &str,
+    key: String,
+    drawn: Drawn,
+) -> El {
+    let control = action::button(&s.palette, label, Weight::Plain, Size::Compact, true)
+        .key(key.clone())
+        .label(spoken::about_text(
+            label,
+            about,
+            sentences::Language::English,
+        ));
+    crate::ui::pressable(control, move |s: &mut App, tx: &mut Tx| {
+        if !still_offered(s, &drawn) || crate::source::update::Driver::running(&s.data) {
+            return;
+        }
+        if crate::shown::Shown::peek(&s.data.updates)
+            .as_ref()
+            .is_some_and(|source| source.record.is_some())
+        {
+            act(s, offer.clone(), tx);
+            return;
+        }
+        if matches!(offer, Action::OpenSetup(_)) {
+            crate::dialog::update::open_setup(s, &key, tx);
+        }
+    })
 }
 
 /// Update all…, at the end of the Catalog heading's line: opens one review

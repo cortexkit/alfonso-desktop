@@ -78,7 +78,9 @@ impl Abilities {
             let why = match choices.get(id)? {
                 ChoicesRead::Refused(refusal) => RowRefusal::Reason(refusal.clone()),
                 ChoicesRead::Outdated => RowRefusal::Outdated,
-                ChoicesRead::Reading | ChoicesRead::Read(_) => return None,
+                ChoicesRead::Reading | ChoicesRead::Read(_) | ChoicesRead::SetupNotAsked => {
+                    return None;
+                }
             };
             Some((id.clone(), why))
         })

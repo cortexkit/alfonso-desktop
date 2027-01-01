@@ -28,7 +28,7 @@ jobs:
       fail-fast: false
       matrix:
         # Compressed bytes. Leave room under the repository-wide 10 GB ceiling
-        # for cache archive overhead. Clippy and crate tests have no dedicated entry.
+        # for cache archive overhead. The window entry also holds the other CI builds.
         include:
           - kind: package
             runner: macos-15
@@ -78,6 +78,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@be52e43a62bf64eb2a436df752ae83cd2f34e88b # 1.100.1
         with:
+          components: ${{ matrix.kind == 'window' && matrix.runner != 'macos-15-intel' && 'clippy' || '' }}
           targets: ${{ matrix.target != 'x86_64-apple-darwin' && matrix.target || '' }}
 
       - name: Install the Intel standard library for the pinned Rust toolchain
@@ -131,13 +132,30 @@ jobs:
         shell: bash
         run: python script/github-build-cache.py pack "$RUNNER_TEMP/alfonso-window-only.tar.zst" window '' 2000000000
 
-      # Use the same target directory and the same commands as the crate job.
-      # The crate tests share the window cache instead of storing a second copy.
-      - name: Compile crate-test dependencies on Intel Mac
-        if: steps.cache.outputs.cache-hit != 'true' && matrix.kind == 'window' && matrix.runner == 'macos-15-intel'
+      # Use the same commands as CI: testing the workspace unifies dependency
+      # features differently from testing the window library on its own.
+      - name: Compile crate-test dependencies
+        if: steps.cache.outputs.cache-hit != 'true' && matrix.kind == 'window'
         run: |
           cargo fetch --locked
           cargo test --locked --no-run --workspace --exclude alfonso-desktop --exclude alfonso-program --exclude 'alfonso-ui-*'
+
+      - name: Compile the program and page test dependencies
+        if: steps.cache.outputs.cache-hit != 'true' && matrix.kind == 'window' && runner.os != 'macOS'
+        shell: bash
+        run: |
+          for folder in crates/ui-*/; do
+            cargo test --locked --no-run -p "alfonso-$(basename "$folder")"
+          done
+          cargo test --locked --no-run -p alfonso-program
+
+      - name: Check dependencies in the Clippy build
+        if: steps.cache.outputs.cache-hit != 'true' && matrix.kind == 'window' && matrix.runner != 'macos-15-intel'
+        run: cargo clippy --all-targets
+
+      - name: Check dependencies in the Clippy build without default features
+        if: steps.cache.outputs.cache-hit != 'true' && matrix.kind == 'window' && runner.os == 'Linux'
+        run: cargo clippy --all-targets --no-default-features
 
       - name: Compile Mac bundle check dependencies
         if: steps.cache.outputs.cache-hit != 'true' && matrix.kind == 'mac-release-check'
@@ -152,6 +170,10 @@ jobs:
       - name: Compile dependencies of the PDF reader
         if: steps.cache.outputs.cache-hit != 'true' && matrix.kind == 'package'
         run: cargo build --locked --release -p alfonso-pdf-renderer --bin alfonso-desktop-pdf --target ${{ matrix.target }}
+
+      - name: Compile dependencies of the permission card's drag program
+        if: steps.cache.outputs.cache-hit != 'true' && matrix.kind == 'package' && runner.os == 'macOS'
+        run: cargo build --locked --release -p alfonso-drag-carrier --bin alfonso-desktop-drag --target ${{ matrix.target }}
 
       - name: Compile dependencies of the Dock plug-in
         if: steps.cache.outputs.cache-hit != 'true' && matrix.kind == 'package' && runner.os == 'macOS'

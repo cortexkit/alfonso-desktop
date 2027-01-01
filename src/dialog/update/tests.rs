@@ -2,6 +2,8 @@ use std::borrow::Cow;
 
 #[path = "drain_tests.rs"]
 mod drain_tests;
+#[path = "leftover_tests.rs"]
+mod leftover_tests;
 
 use alfonso_core::gate::Gate;
 use alfonso_core::wire::Link;
@@ -172,7 +174,7 @@ fn every_update_scene_says_its_words() {
         ("update-too-old", &["too old to update", "ck upgrade"]),
         (
             "update-prompt",
-            &["Verify it\u{2019}s you", "Verify it's you to update"],
+            &["Verify it\u{2019}s you", "Verify it’s you to update"],
         ),
         (
             "update-downloading",
@@ -200,6 +202,22 @@ fn every_update_scene_says_its_words() {
         (
             "update-updated",
             &["This computer is updated", "Updated", "Restart Alfonso…"],
+        ),
+        (
+            "update-updated-open-setup",
+            &[
+                rules::UPDATED,
+                "The extension for your own Chrome couldn’t be checked or was changed by hand.",
+                "Open Setup",
+            ],
+        ),
+        (
+            "update-updated-with-leftover",
+            &[
+                rules::UPDATED,
+                "Browser and Computer Use",
+                "CortexKit does this by itself.",
+            ],
         ),
         (
             "update-partly",
@@ -235,7 +253,7 @@ fn every_update_scene_says_its_words() {
                 "Update this computer?",
                 "Credential Vault",
                 "Stays as it is",
-                "Context and Memory Manager won't be updated.",
+                "Context and Memory Manager won’t be updated.",
                 "Open its settings",
             ],
         ),
@@ -252,7 +270,7 @@ fn every_update_scene_says_its_words() {
             &[
                 "This computer is updated",
                 "Stays as it is",
-                "Context and Memory Manager wasn't updated.",
+                "Context and Memory Manager wasn’t updated.",
                 "Open its settings",
             ],
         ),
@@ -261,7 +279,7 @@ fn every_update_scene_says_its_words() {
             &[
                 "Nothing was changed",
                 "Stays as it is",
-                "Context and Memory Manager wasn't updated.",
+                "Context and Memory Manager wasn’t updated.",
             ],
         ),
         (
@@ -276,7 +294,7 @@ fn every_update_scene_says_its_words() {
             "update-updated-not-running",
             &[
                 "This computer is updated",
-                "Updated; it isn't running, as before the update",
+                "Updated; it isn’t running, as before the update",
             ],
         ),
         (
@@ -346,12 +364,40 @@ fn every_update_scene_says_its_words() {
         for word in *words {
             assert!(shows(&rt, word), "{name} doesn't say {word:?}");
         }
+        for el in rt.elements() {
+            for value in [el.text.as_deref(), el.label.as_deref()]
+                .into_iter()
+                .flatten()
+            {
+                let [before, after] = alfonso_core::panes::setup::TOO_OLD_NOTE;
+                if *name == "update-too-old"
+                    && (value == rules::TOO_OLD_COMMAND
+                        || value == format!("{before}{}{after}", rules::TOO_OLD_COMMAND))
+                {
+                    continue;
+                }
+                assert_no_update_command(name, value);
+            }
+        }
         assert!(!shows(&rt, "No link to CortexKit"), "{name}");
     }
     let rt = scene("no-link-restarting");
     for button in ["connect-now", "no-link-start", "no-link-call-doctor"] {
         assert!(rect_of(&rt, button).is_none(), "{button} is offered");
     }
+}
+
+fn assert_no_update_command(scene: &str, value: &str) {
+    let tokens: Vec<_> = value
+        .split(|ch: char| !ch.is_alphanumeric() && ch != '_' && ch != '-')
+        .filter(|word| !word.is_empty())
+        .collect();
+    assert!(
+        !tokens
+            .windows(2)
+            .any(|words| words[0].eq_ignore_ascii_case("ck")),
+        "{scene} shows {value:?}"
+    );
 }
 
 #[test]
@@ -1366,7 +1412,7 @@ fn macos_too_old_in_update_shows_the_services_sentence_and_no_try_again() {
 
 #[test]
 fn needs_approval_with_the_new_words_leads_to_the_modules_settings() {
-    const NEW_WORDS: &str = "Settings protection is on, and the new file isn't";
+    const NEW_WORDS: &str = "Settings protection is on, and the new file isn’t";
     for name in [
         "update-review-part-stays",
         "update-updated-part-stays",

@@ -621,10 +621,10 @@ fn backup_an_invited_computer_without_a_backup_is_offered_its_first() {
         "../../../../fixtures/engram-backup-invitation-v1-pretag/invitation.json"
     ))
     .unwrap();
-    let said = |name: &str| recorded["replies"][name]["reply"]["result"].clone();
+    let not_invited = recorded["replies"]["not_invited"]["reply"]["result"].clone();
     let engram = Engram::default();
     *engram.outside.lock().unwrap() = true;
-    engram.overview(said("not_invited"));
+    engram.overview(not_invited);
     let mut rt = window_of((1400., 900.));
     rt.update(|s, _| {
         s.pin_sample_time(scenes::NOW);
@@ -635,7 +635,7 @@ fn backup_an_invited_computer_without_a_backup_is_offered_its_first() {
         shows(rt, "Cloud backup is by invitation for now")
     });
     assert!(boxed(&rt, TURN_ON).is_none());
-    let invited = said("invited");
+    let invited = before_the_first("backup.overview").unwrap();
     rt.update(move |s, _| notice(s, invited));
     until(&mut rt, |rt| boxed(rt, TURN_ON).is_some());
 
@@ -645,6 +645,42 @@ fn backup_an_invited_computer_without_a_backup_is_offered_its_first() {
     rt.update(move |s, _| notice(s, on));
     until(&mut rt, |rt| shows(rt, "Today 08:00"));
     assert!(boxed(&rt, TURN_ON).is_none());
+}
+
+/// What Backup and Restore says after a computer changed accounts: why it
+/// stopped stands on the page in its words, and nothing offers the backups
+/// of the account that the computer left. Back in that account, backup goes
+/// on without a word.
+#[test]
+fn backup_recorded_account_changes_say_why_it_stopped() {
+    let recorded: Value = serde_json::from_str(include_str!(
+        "../../../../fixtures/engram-own-account-v1-pretag/account-changed.json"
+    ))
+    .unwrap();
+    for (case, stopped) in [
+        ("left_in_no_account", true),
+        ("another_account_without_backup", true),
+        ("another_account_with_backup", true),
+        ("back_in_backup_account", false),
+    ] {
+        let reply = recorded["replies"][case]["reply"]["result"].clone();
+        let engram = Engram::default();
+        *engram.outside.lock().unwrap() = stopped;
+        engram.overview(reply.clone());
+        let mut rt = window_of((1400., 900.));
+        rt.update(|s, _| {
+            s.pin_sample_time(scenes::NOW);
+            engram.install(s);
+            s.show_view_keyed(alfonso_core::panes::backup::TITLE);
+        });
+        match reply["sentence"].as_str() {
+            Some(why) => until(&mut rt, |rt| shows(rt, why)),
+            None => until(&mut rt, |rt| shows(rt, "Today 08:00")),
+        }
+        settle(&mut rt, 3);
+        assert_eq!(reply["sentence"].is_string(), stopped, "{case}");
+        assert_eq!(boxed(&rt, USE_BACKUPS), None, "{case}");
+    }
 }
 
 /// Whether there is a backup isn't known while the restore points can't be

@@ -334,11 +334,11 @@ fn the_two_folder_guides_still_require_their_own_verified_program() {
 fn control_comes_first_and_only_an_explicit_denial_adds_input_monitoring() {
     for (response, denied) in [
         (
-            fixture!("permission-status-v1-pretag/desktop-computer-use-nothing-yet-response.json"),
+            fixture!("permission-status-v1/desktop-computer-use-nothing-yet-response.json"),
             false,
         ),
         (
-            fixture!("permission-status-v1-pretag/desktop-input-monitoring-off-response.json"),
+            fixture!("permission-status-v1/desktop-input-monitoring-off-response.json"),
             true,
         ),
     ] {

@@ -231,12 +231,13 @@ pub(in super::super) fn content(s: &InWindow, opened: &Opened, tab: i32) -> El {
     let inbox = s.data.mail.inbox(opened.agent());
     let Some((inbox, overview)) = inbox.and_then(|inbox| Some((inbox, inbox.overview.as_ref()?)))
     else {
-        let words =
-            if inbox.is_some_and(|inbox| matches!(inbox.assignments, rules::Read::Failed(_))) {
+        let words = match inbox {
+            Some(inbox) if inbox.offline => rules::OFFLINE,
+            Some(inbox) if matches!(inbox.assignments, rules::Read::Failed(_)) => {
                 rules::READ_FAILED
-            } else {
-                rules::READING
-            };
+            }
+            _ => rules::READING,
+        };
         return scrolled(rules::MAIL, vec![quiet_line(s, words)]);
     };
     let mut cards = Vec::new();
@@ -277,7 +278,14 @@ pub(in super::super) fn content(s: &InWindow, opened: &Opened, tab: i32) -> El {
                 .items_center()
                 .pb(S24 + S24)
                 .child(look)
-                .child(assign_button(s, inbox, Weight::Primary, tab).mt(-S16)),
+                .child(assign_button(s, inbox, Weight::Primary, tab).mt(-S16))
+                // Without a height of its own, so that nothing above it moves.
+                .children(inbox.offline.then(|| {
+                    col()
+                        .h(0.)
+                        .items_center()
+                        .child(quiet_line(s, rules::OFFLINE).pt(S12).shrink_by(0.))
+                })),
         );
     }
     let agent = opened.agent();
@@ -345,6 +353,10 @@ pub(in super::super) fn content(s: &InWindow, opened: &Opened, tab: i32) -> El {
                 .virtual_rows_version(inbox.facts.overview),
         )
     });
+    if inbox.offline {
+        // Below the list, where nothing in sight moves for it.
+        cards.push(quiet_line(s, rules::OFFLINE));
+    }
     scrolled(rules::MAIL, cards)
 }
 

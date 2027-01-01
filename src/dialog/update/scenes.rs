@@ -151,6 +151,7 @@ mod played {
             ]
         )
     );
+
     stream!(
         /// Only Alfonso's new version can't run on this computer and nothing else changes.
         app_needs_newer_system_nothing,
@@ -328,6 +329,54 @@ mod played {
         super::super::show_over(s, s.windows.first_id());
     }
 
+    pub(crate) fn updated_with_leftover(s: &mut App, result: &str, setup: bool) {
+        let value: Value = serde_json::from_str(&many()).unwrap();
+        let count = if setup { 3 } else { 10 };
+        let mut parts = value["plan"]["parts"].as_array().unwrap()[..count].to_vec();
+        for (i, part) in parts.iter_mut().enumerate() {
+            part["component"] = format!("part-{i}").into();
+            part["module_id"] = format!("part-{i}").into();
+        }
+        let mut lines = vec![json!({"type":"plan", "total_download_bytes":0, "parts":parts})];
+        lines.extend((0..count).map(|i| {
+            json!({
+                "type":"part", "component":format!("part-{i}"), "state":"done", "text":""
+            })
+        }));
+        let sentence = if setup {
+            "The extension for your own Chrome couldn’t be checked or was changed by hand; run ck setup cerebellum."
+        } else {
+            "The extension for your own Chrome isn’t up to date yet."
+        };
+        let mut left = json!({
+            "code":"chrome_extension", "module_id":"cerebellum",
+            "name":"Browser and Computer Use", "sentence":sentence,
+            "fix":if setup { "setup" } else { "upgrade" }
+        });
+        if setup {
+            left["part"] = "cerebellum".into();
+        }
+        lines.push(json!({"type":"notice", "text":sentence}));
+        lines.push(json!({"type":"end", "exit_code":0, "upgrade":{
+            "result":result, "still_to_do":[left]
+        }}));
+        let mut run = alfonso_core::panes::update::Run::started(DIGEST);
+        for line in cut(1, &lines).lines() {
+            run.apply(alfonso_core::setup::decode_line(line.as_bytes()));
+        }
+        crate::panes::settings::leftover_updates_scene(s);
+        if let Some(source) = s.data.updates.as_mut()
+            && let alfonso_core::panes::settings::updates::Section::Known(computer) =
+                &mut source.facts.computer
+        {
+            computer.still_to_do = alfonso_core::panes::update::end_leftovers(&run).to_vec();
+        }
+        link(s);
+        s.pick_theme(alfonso_core::appearance::Theme::Light);
+        s.data.update.run = Some(run);
+        super::super::show_over(s, s.windows.first_id());
+    }
+
     /// The failed update's dialog after Show details found nothing on this
     /// computer to open the log with.
     fn show_details_failed(s: &mut App) {
@@ -429,6 +478,12 @@ mod played {
         }),
         ("update-running-long", |s| running(s, long(), DOWNLOADING)),
         ("update-updated", |s| ended(s, RUN)),
+        ("update-updated-open-setup", |s| {
+            updated_with_leftover(s, "updated", true)
+        }),
+        ("update-updated-with-leftover", |s| {
+            updated_with_leftover(s, "updated", false)
+        }),
         ("update-partly", |s| ended(s, partly())),
         ("update-nothing-changed", |s| ended(s, not_approved())),
         ("update-current", |s| ended(s, current())),

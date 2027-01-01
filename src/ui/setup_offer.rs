@@ -161,6 +161,13 @@ pub(crate) fn poll_recheck(s: &mut App, tx: &mut rune::Tx) -> bool {
         changed |= crate::dialog::restore::drop_cannot_ask_refusal(s, window);
         changed |= crate::panes::catalog::review::drop_cannot_ask_refusals(s, window);
         let state = &mut *s.windows.get_mut(window);
+        if state
+            .vault_lock_notice
+            .as_ref()
+            .is_some_and(|(_, note)| note.cannot_ask)
+        {
+            changed |= state.clear_vault_lock_notice();
+        }
         if let Some(opened) = state.import049.as_deref_mut() {
             changed |= crate::dialog::import049::drop_cannot_ask(opened);
         }

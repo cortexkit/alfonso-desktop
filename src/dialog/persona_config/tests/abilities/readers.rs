@@ -254,7 +254,7 @@ fn a_saved_grants_reader_of_another_version_is_named_here() {
     });
     assert_eq!(
         sent(&calls, Op::AbilityAccessChoices),
-        [json!({"ability": CALENDAR, "agent_id": id})]
+        [json!({"ability": CALENDAR, "agent_id": id, "ask": false})]
     );
     assert!(!text(&rt, READS_WORK));
     assert!(note(&rt).is_none(), "nothing to save");

@@ -88,6 +88,10 @@ fn changes(s: &App, machine: &str, workspace: &str) -> Option<Changes> {
     if s.panes.projects.prompted_write_pending() {
         return None;
     }
+    offered_changes(s, machine, workspace)
+}
+
+fn offered_changes(s: &App, machine: &str, workspace: &str) -> Option<Changes> {
     let known = Known::new(s);
     let reach = paired::reach(s, &known, machine)?;
     reach.binding.as_ref()?;
@@ -107,6 +111,14 @@ fn changes(s: &App, machine: &str, workspace: &str) -> Option<Changes> {
         }),
         None => None,
     }
+}
+
+/// A pending paired folder change or approval keeps the folder controls on the same
+/// workspace page visible. It still blocks opening another folder menu.
+pub(super) fn keeps_folder_controls(s: &App, workspace: &str) -> bool {
+    matches!(&s.panes.projects.sending,
+        Some(Target::PairedWorkspaceFolder(_, shown)) if shown == workspace)
+        || super::paired_approval::keeps_workspace_controls(s, workspace)
 }
 
 /// The name this computer's list gives workspace `workspace`.
@@ -153,7 +165,12 @@ pub(super) fn peer(
     peer: &super::computers::Peer<'_>,
 ) -> El {
     let machine = peer.machine;
-    let change = changes(s, machine, workspace).map(|_| {
+    let change = if keeps_folder_controls(s, workspace) {
+        offered_changes(s, machine, workspace)
+    } else {
+        changes(s, machine, workspace)
+    };
+    let change = change.map(|_| {
         button(
             s,
             pane,
@@ -167,7 +184,7 @@ pub(super) fn peer(
         )
         .label(format!("Change folder, {}", peer.label))
     });
-    let change = match super::paired_approval::workspace(s, machine, workspace) {
+    let change = match super::paired_approval::draw_workspace(s, machine, workspace) {
         Some(approve) => Some(
             row()
                 .gap(S6)

@@ -711,9 +711,9 @@ fn failed_words(
     (target, here): (&str, Option<&str>),
     class: Class,
 ) -> String {
-    let (kind, flag, other) = match class {
-        Class::Phone => ("phones", "phone", "desktop apps"),
-        Class::App => ("desktop apps", "app", "phones"),
+    let (kind, flag) = match class {
+        Class::Phone => ("phones", "phone"),
+        Class::App => ("desktop apps", "app"),
     };
     match reason {
         // The target let this computer add the kind, but has no access list
@@ -730,13 +730,11 @@ fn failed_words(
                  Computers, pick this computer and turn on adding {kind}"
             );
             // The target may have no desktop app, so the command does the
-            // same there. It replaces what this computer may add rather than
-            // adding to it, and this computer can't see that set, so the line
-            // says how to keep the other kind.
+            // same there. `--classes` would take away what was allowed before.
             match here {
                 Some(here) => format!(
-                    "{screen}, or run `ck callosum remote-pair allow {here} --classes {flag}` \
-                     there. Use `--classes phone,app` if it should keep adding {other} too."
+                    "{screen}, or run `ck callosum remote-pair allow {here} --add-classes {flag}` \
+                     there."
                 ),
                 None => format!("{screen}."),
             }
@@ -787,8 +785,7 @@ mod tests {
              `ck callosum remote-pair devices` there names the lists."
         );
         // With this computer's name, the line also gives the command for a
-        // computer without the desktop app, and how to keep the other kind,
-        // since the command replaces what this computer may add.
+        // computer without the desktop app. It keeps what was allowed before.
         let words = failed_words(
             Some("fed_not_allowed"),
             None,
@@ -797,8 +794,8 @@ mod tests {
         );
         assert!(
             words.ends_with(
-                "or run `ck callosum remote-pair allow \"Ada\u{2019}s Air\" --classes phone` \
-                 there. Use `--classes phone,app` if it should keep adding desktop apps too."
+                "or run `ck callosum remote-pair allow \"Ada\u{2019}s Air\" --add-classes phone` \
+                 there."
             ),
             "{words}"
         );
@@ -903,7 +900,8 @@ mod tests {
         assert!(not_allowed(&state));
         let words = confirming_failed(&state, names).unwrap();
         assert!(
-            words.contains("run `ck callosum remote-pair allow mac-garden --classes app` there"),
+            words
+                .contains("run `ck callosum remote-pair allow mac-garden --add-classes app` there"),
             "{words}"
         );
     }

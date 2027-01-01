@@ -148,6 +148,82 @@ fn code_panel(page: &str) -> Runtime<App> {
 
 const ACCOUNT: &str = "01K00000000000000000000AA1";
 
+#[test]
+fn companion_waiting_for_continue_leaves_the_ordinary_sign_in_control() {
+    const WORDS: &str = "Press Continue in Alfonso Setup to finish adding this computer.";
+    let mut rt = window_of((1200., 1100.));
+    rt.update(|s, _| {
+        crate::live_computers_scene(s);
+        let mut account = Driver::for_test(RuntimeState::NotJoined { reason: None });
+        account.show_companion_continue_for_test(ACCOUNT);
+        s.panes.computers.account = account;
+    });
+    wait_until(&mut rt, WORDS, |rt| top_of(rt, WORDS).is_some());
+    let sign_in = labelled(&rt, "Join your account").expect("ordinary sign-in control");
+    assert!(top_of(&rt, WORDS).unwrap() < sign_in[1]);
+    assert_eq!(
+        rt.elements()
+            .iter()
+            .filter(|e| e.role == "status" && e.label.as_deref() == Some(WORDS) && !e.exiting)
+            .count(),
+        1
+    );
+    assert!(labelled(&rt, crate::dialog::setup::CONTINUE_ADDED).is_none());
+}
+
+#[test]
+fn companion_continue_opens_the_approval_without_authorizing_it() {
+    use std::sync::mpsc::channel;
+
+    use crate::source::setup::enrollment::resume;
+
+    let mut rt = window_of((1200., 1100.));
+    let (status, status_in) = channel();
+    let (review, review_in) = channel();
+    rt.update(|s, _| {
+        crate::live_computers_scene(s);
+        s.set_run(crate::instance::Run::classify(
+            false, false, false, false, false,
+        ));
+        s.panes.computers.account = Driver::for_test(RuntimeState::NotJoined { reason: None });
+        Driver::read_companion_continue_for_test(&mut s.data);
+        s.setup_run.enrollment.resume.status_script = Some(status_in);
+        s.setup_run.enrollment.resume.review_script = Some(review_in);
+        *s.windows.first_mut().gate = Gate::settled(crate::gate::now(s));
+    });
+    let added = include_bytes!(
+        "../../../../fixtures/login-pair-new-computer-v1.1-pretag/status-before-continue.jsonl"
+    );
+    status.send(resume::recorded((0, added), None)).unwrap();
+    let button = crate::dialog::setup::CONTINUE_ADDED;
+    wait_for(&mut rt, button);
+    assert!(top_of(&rt, "Press Continue in Alfonso Setup").is_none());
+    assert!(labelled(&rt, "Join your account").is_some());
+    assert!(top_of(&rt, "This computer is in your account now. Continue to connect it with your other computers.").is_some());
+    let root = &rt.state.view_of(crate::state::FIRST).root;
+    let pane = root
+        .panes()
+        .into_iter()
+        .find(|(_, component)| *component == alfonso_core::views::Component::Computers)
+        .map(|(pane, _)| pane)
+        .expect("the page is open");
+    assert!(
+        super::controls(&rt.state, pane).contains(&super::continue_key(pane)),
+        "Tab reaches the button"
+    );
+    crate::gate::take_authorized();
+    press(&mut rt, button);
+    review.send(resume::recorded((0, added), Some((0, include_bytes!(
+        "../../../../fixtures/login-pair-new-computer-v1/setup-closed-before-continue-then-called-again.jsonl"
+    ))))).unwrap();
+    wait_until(&mut rt, "This computer is added", |rt| {
+        top_of(rt, "This computer is added").is_some()
+    });
+    assert!(labelled(&rt, "Continue").is_some());
+    assert!(rt.state.setup_run.enrollment.started.is_empty());
+    assert!(crate::gate::take_authorized().is_empty());
+}
+
 fn waiting_request(activate_after_ms: Option<i64>) -> RuntimeState {
     RuntimeState::Pending(alfonso_fed::PendingApproval {
         account_id: ACCOUNT.into(),

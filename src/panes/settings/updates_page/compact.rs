@@ -20,6 +20,7 @@ pub(super) fn computer(
     key: String,
 ) -> El {
     let spoken = versions(&update.name, update.from.as_deref(), &update.to);
+    let detail = super::detail(&line);
     if let Some(notes) = &update.changes {
         let open = changes::open(s, update);
         let face = face(
@@ -27,7 +28,7 @@ pub(super) fn computer(
             width,
             edge,
             &update.name,
-            Some(&line.detail),
+            Some(&detail),
             None,
             Some(chevron(s, open)),
         )
@@ -52,7 +53,7 @@ pub(super) fn computer(
             }
         })
     });
-    face(s, width, edge, &update.name, Some(&line.detail), None, link)
+    face(s, width, edge, &update.name, Some(&detail), None, link)
 }
 
 pub(super) fn catalog(
@@ -64,6 +65,7 @@ pub(super) fn catalog(
     key: String,
 ) -> El {
     let drawn = Drawn::Row(Part::Catalog, line.clone());
+    let detail = super::detail(&line);
     let (label, action) = line.action.expect("the Catalog row offers review");
     let Action::ReviewUpdate { package, from, to } = &action else {
         unreachable!()
@@ -80,7 +82,7 @@ pub(super) fn catalog(
         width,
         edge,
         name,
-        Some(&line.detail),
+        Some(&detail),
         reason.as_deref(),
         Some(chevron(s, false)),
     )
@@ -128,16 +130,21 @@ pub(super) fn catalog(
         }))
 }
 
-pub(super) fn skipped(s: &App, width: f32, edge: Edge, line: Row) -> El {
+pub(super) fn skipped(s: &App, width: f32, edge: Edge, line: Row, note: Option<&str>) -> El {
     face(
         s,
         width,
         edge,
         line.title.as_deref().unwrap_or_default(),
         None,
-        Some(&line.detail),
+        Some(&super::detail(&line)),
         None,
     )
+    .children(note.map(|note| {
+        styled(note, UPDATES_DETAIL, s.palette.ink_3)
+            .min_w(0.)
+            .wrap_anywhere()
+    }))
 }
 
 fn versions(name: &str, from: Option<&str>, to: &str) -> String {

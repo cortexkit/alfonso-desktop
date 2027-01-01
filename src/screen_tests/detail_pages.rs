@@ -117,6 +117,70 @@ fn campaigns_requests_its_own_page_and_draws_the_reply() {
 }
 
 #[test]
+fn work_filters_keep_the_drawn_list_until_the_chosen_first_page_settles() {
+    let rows = |rt: &Runtime<App>| {
+        rt.elements()
+            .into_iter()
+            .filter(|e| !e.exiting && e.path.contains("work-rows-2"))
+            .filter(|e| e.key.is_some() || e.text.is_some())
+            .map(|e| (e.path, e.rect, e.text))
+            .collect::<Vec<_>>()
+    };
+    let opacity = |rt: &Runtime<App>| {
+        rt.elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some("work-list-2"))
+            .unwrap()
+            .opacity
+    };
+    for words in ["Campaigns", "Sidekicks"] {
+        let (mut rt, agent, _) = list(Component::Work, work_page("Newest", 30, Some("next")));
+        record(&mut rt);
+        let before = rows(&rt);
+        assert!(before.len() > 5);
+        let choice = labelled(&rt, words).expect("the filter chip");
+        click(&mut rt, choice);
+        settle(&mut rt, 3);
+        let page = Page::Work(
+            agent.clone(),
+            Some(if words == "Campaigns" {
+                "spec_campaign"
+            } else {
+                "sidekick"
+            }),
+        );
+        assert_eq!(calls(&rt).len(), 1);
+        assert_eq!(calls(&rt)[0].0, page);
+        assert_eq!(rows(&rt), before);
+        assert_eq!(opacity(&rt), 1.);
+        rt.frame(0.25);
+        settle(&mut rt, 3);
+        assert_eq!(rows(&rt), before);
+        assert_eq!(opacity(&rt), 0.55);
+
+        if words == "Campaigns" {
+            let mut reply = pinned_reply(OLDER);
+            reply.0.more = None;
+            answer(&mut rt, &page, Ok(reply));
+            assert!(top_of(&rt, CAMPAIGN).is_some());
+        } else {
+            answer(
+                &mut rt,
+                &page,
+                Err(("Agent Coordination didn’t answer.".into(), true)),
+            );
+            assert!(top_of(&rt, "Couldn’t read older work: Agent Coordination didn’t answer. It is read again shortly.").is_some());
+            assert!(top_of(&rt, EMPTY_KIND).is_none());
+        }
+        assert_eq!(opacity(&rt), 1.);
+        let after = rows(&rt);
+        assert_ne!(after, before);
+        settle(&mut rt, 3);
+        assert_eq!(rows(&rt), after);
+    }
+}
+
+#[test]
 fn scrolling_all_reads_one_page_until_the_new_end_is_near() {
     let (mut rt, agent, _) = list(Component::Work, work_page("Newest", 40, Some("first")));
     record(&mut rt);

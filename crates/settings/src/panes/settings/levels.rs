@@ -90,6 +90,8 @@ impl Status {
 
 struct PageRead {
     read: Read,
+    /// The retry notice and value sources to draw until the new pair settles.
+    previous_failure: Option<(Status, bool)>,
     shown_received: bool,
     above: Option<Show>,
     latest_shown: Option<Show>,
@@ -123,6 +125,16 @@ impl PageRead {
             }
         } else {
             Status::Reading
+        }
+    }
+
+    fn displayed(&self) -> (Status, bool) {
+        let status = self.status();
+        if status == Status::Reading {
+            self.previous_failure
+                .unwrap_or((status, self.shown_received))
+        } else {
+            (status, self.shown_received)
         }
     }
 
@@ -277,6 +289,10 @@ impl Reads {
             },
         };
         let old = self.pages.remove(&key);
+        let previous_failure = old.as_ref().and_then(|page| {
+            let failure = page.displayed();
+            failure.0.retry_reason().map(|_| failure)
+        });
         let (latest_shown, above_generation) = old
             .map(|page| (page.latest_shown, page.above_generation))
             .unwrap_or_default();
@@ -284,6 +300,7 @@ impl Reads {
             key,
             PageRead {
                 read: read.clone(),
+                previous_failure,
                 shown_received: false,
                 above: None,
                 latest_shown,
@@ -396,14 +413,22 @@ impl Reads {
             .map_or(Status::Reading, PageRead::status)
     }
 
+    /// The last retry notice stays visible while its replacement is read.
+    /// Admission still uses [`Self::status`], which reports the active read.
+    pub fn displayed_status(&self, key: &DraftKey) -> Status {
+        self.pages
+            .get(key)
+            .map_or(Status::Reading, |page| page.displayed().0)
+    }
+
     /// Whether the values `key`'s page shows are left from an earlier read:
-    /// its latest read failed, or read through the wrong workspace, before
-    /// the level's own values came back. A read still under way is not
-    /// stale; it has only not answered yet.
+    /// the displayed read failed before the level's own values came back.
+    /// Keep the mark until the retry can replace what the page shows.
     pub fn stale(&self, state: &SettingsState, key: &DraftKey) -> bool {
         self.pages.get(key).is_some_and(|page| {
-            page.status().retry_reason().is_some()
-                && !page.shown_received
+            let (displayed, received) = page.displayed();
+            displayed.retry_reason().is_some()
+                && !received
                 && (page.latest_shown.is_some() || state.show_pairs.contains_key(key))
         })
     }

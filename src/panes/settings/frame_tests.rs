@@ -219,6 +219,37 @@ fn settings_find_shortcut_reaches_the_search_box() {
     assert!(focused(&rt, &search_key(pane)));
 }
 
+#[test]
+fn commands_take_the_keyboard_from_settings_pages_and_project_scope_lists() {
+    let mut rt = page_at((640., 700.), json!({"limit": {"type":"integer"}}));
+    let pane = pane_id(&rt.state);
+    let page = rt.state.windows.first().panes.settings.page.clone();
+    let command = Mods {
+        cmd: true,
+        ..Mods::default()
+    };
+    for button in [toolbar::pages_key(pane), scope_picker::key(pane)] {
+        enter(&mut rt, &button);
+        assert!(rect_of(&rt, crate::ui::picker::PANEL).is_some(), "{button}");
+        assert!(focused(&rt, crate::ui::picker::FIELD));
+
+        press(&mut rt, Key::Command('k'), command);
+        assert!(rect_of(&rt, crate::ui::picker::PANEL).is_none());
+        assert!(focused(&rt, "command-query"));
+        press(
+            &mut rt,
+            Key::Text("zz-no-such-command".into()),
+            Mods::default(),
+        );
+        assert!(shows(&rt, "No results found."));
+        press(&mut rt, Key::Escape, Mods::default());
+        press(&mut rt, Key::Escape, Mods::default());
+        assert!(rt.state.windows.first().dialog.is_none());
+        assert!(rect_of(&rt, crate::ui::picker::PANEL).is_none());
+        assert_eq!(rt.state.windows.first().panes.settings.page, page);
+    }
+}
+
 /// The open lock shows only while Subconscious confirms the install has no
 /// release stamp. If that changes while the explanation is open, it must
 /// stop saying file changes apply immediately. Done returns focus to the lock.

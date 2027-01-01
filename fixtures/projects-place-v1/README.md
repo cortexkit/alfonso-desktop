@@ -42,11 +42,24 @@ link. No watch is a notification that the `enumerate` list changed.
 `agent.fleet_identity_watch` covers fleet identity, not the project and
 workspace listing. Re-read `enumerate` to refresh that listing.
 
+[`shared-repositories.json`](shared-repositories.json) shows `enumerate` with
+three projects: Atlas has one local checkout and lists only its peer's
+`octo/atlas-docs` repository; Field Notes has a local checkout and an empty
+`sharedRepositories` list; Plexus lists `cortexkit/plexus` despite having no
+local folders. When the peer removes its `octo/atlas-docs` checkout, Atlas's
+`sharedRepositories` becomes empty without changing its local roots.
+
 [`catalog-defaults.json`](catalog-defaults.json) shows `catalog.defaults {}`
 both without a held statement and with a verified statement from the
 `@cortexkit` registry. The query never fetches a list. No read browses packs
 beyond the defaults; `project.get_pack` reports `.local` for the project's
 actual pack, not for a defaults entry.
+
+[`get-pack-unknown-project.json`](get-pack-unknown-project.json) calls
+`project.get_pack` on a Direct route for an unknown project ID while another
+project is registered. The handler refuses with `code: "project_unknown"`,
+`message` set to the requested project ID, and `detail: null`, rather than
+returning a `state: "unset"` pack result.
 
 ## Writes and admission
 
@@ -64,17 +77,17 @@ serves the request.
 | Desktop action | Method | Admitted caller and presence | Sample outcomes |
 | --- | --- | --- | --- |
 | Add a project from a folder | `register` | Direct or paired Alfonso Desktop; trusted local Desktop can skip the prompt | In a workspace and unplaced, including a plain folder that binds and is approved; root already owned by another project, repository already owned, conflicting workspace, missing folder, stale approval, unauthorized caller, and prompt outcomes below |
-| New personal project | `register` with `roots: []` | Same admission and confirmation as rooted registration | [Rootless project registration and head creation](rootless-projects.json); [shared fleet refusals](rootless-sharing.json); [registration with a kind and default pack](rootless-default-pack.json); [caller-chosen ID with idempotency, rename and rootless refusal](rootless-explicit-id.json) |
+| New personal project | `register` with `roots: []` | Same admission as rooted registration, plus paired phone with confirmation on the phone | [Rootless project registration and head creation](rootless-projects.json); [shared fleet refusals](rootless-sharing.json); [registration with a kind and default pack](rootless-default-pack.json); [caller-chosen ID with idempotency, rename and rootless refusal](rootless-explicit-id.json); [phone creation and refusals](phone-creation.json) |
 | Add a folder to the selected project | `add_root` | Direct or paired Alfonso Desktop; prompts after preflight except on trusted local Desktop | [Confirmed add, cancel, unavailable prompt, timeout, folder already registered to another project, missing folder, and stale approval](folder-writes.json) |
 | Approve project folders or a workspace root on the target | `approve_root`, `approve_project`, `approve_projects`, `approve_workspace_root` | Direct or unclaimed paired Alfonso Desktop or phone; trusted local Desktop can skip the prompt | [Paired approvals, stale registration and file identity, unpaired refusal, and checking approval after a lost reply](paired-folder-approval.json) |
 | Remove a folder from the selected project | `remove_root` | Direct or reserved executive without a prompt, or paired Alfonso Desktop with confirmation | [Remove the second or first listed folder, and refuse the last folder with sharing off](folder-writes.json); [remove the last local folder with sharing on](shared-folder-removal.json) |
-| Create a workspace | `register`, then `assign_workspace` | Direct or paired Alfonso Desktop. Paired Desktop confirms both writes; Direct follows the rules for each method. | [Create Garden with its first project; join Garden without renaming it](create-workspace.json) |
+| Create a workspace | `create_workspace`, or phone `register` with `workspace: {name}` to create its first project with it | Direct or paired Alfonso Desktop or phone for `create_workspace`; the combined operation is for a paired phone. Each asks for one confirmation on the asking device. | [Phone workspace and project creation](phone-creation.json); [older Desktop flow: register, then assign to a new workspace](create-workspace.json) |
 | (note) | | | An unapproved folder's `folderApprovals[].reason` is display text and can include operating-system details. Do not match on it. |
 | Rename a project | `register` | Same admission and confirmation as registration, even without roots | Send its existing `projectId` with the new `name` and omit `roots` and `workspaceId`. `result.roots` in this reply reflects the empty input; the existing folders and workspace are kept. A name already held by another project is accepted; stale approval is refused. |
 | Approve one project folder | `approve_root` | Direct or unclaimed paired Alfonso Desktop or phone; trusted local Desktop can skip the prompt | Approves a bound folder; repeat is a no-op; unbound, replaced, stale, and unauthorized-caller refusals |
 | Approve plain folders | `approve_root`, `approve_project`, `approve_projects` | Same admission and presence as Git folders | [Startup-bound plain folders approved one at a time, by project, and in a batch](plain-folder-approval.json); missing-folder refusals, and explicit rebind after removing Git metadata |
 | Approve one project folder with expected epoch | `approve_root_confirmed` | Same admission as `approve_root`; confirmation cannot be skipped | [Confirmed approvals](approve-confirmed.json) |
-| Approve workspace root with expected file ID | `approve_workspace_root_confirmed` | Same admission as `approve_workspace_root`; confirmation cannot be skipped | [Confirmed approvals](approve-confirmed.json) |
+| Approve workspace root with expected file ID and optional path | `approve_workspace_root_confirmed` | Same admission as `approve_workspace_root`; confirmation cannot be skipped | [Confirmed approvals](approve-confirmed.json) |
 | Show the folder approval prompt | `approve_root_confirmed`, `approve_workspace_root_confirmed` | Paired Alfonso Desktop confirms on the asking device | [Exact prompts](paired-approval-prompts.json) for a unique computer name, a shared name with the shortest unique machine ID prefix, and an unnamed computer |
 | Assign or move a project | `assign_workspace` | Direct confirms when moving the project's live Fonsos' name reservations to the destination workspace. Paired Alfonso Desktop confirms even without those reservations; the local reserved executive (`prefrontal`) does not prompt. | Assign and move; unknown project, conflicting Fonso name, stale approval, and an unrelated reserved principal refused |
 | Clear project placement | `assign_workspace` with `workspaceId: null` | Direct confirms when clearing an existing placement; paired Alfonso Desktop confirms. The local reserved executive may write without prompting. | `unassign`, `unassign-noop`, `assign-null` (live project Fonsos), `unassign-fleet-not-ready` |
@@ -86,11 +99,19 @@ serves the request.
 | Retire a Fonso | `agent.dispose` | Direct with presence, or reserved executive without presence | Confirmed retirement. A new request for an already-retired Fonso succeeds with the same `gone` value and a new generation. Unknown Fonso, stale approval, and unrelated reserved principal refused. |
 | Set a Fonso's avatar (`creature.wild`) | `agent.set_avatar` | Direct; trusted local Desktop can skip the prompt. The reserved executive does not prompt. | Confirmed avatar change; stale approval, declined or unavailable prompt, unknown or retired Fonso, and invalid genome refused. A fresh write without `version` is refused before prompting ([missing-version refusal](avatar-version-refusal.json)). |
 
-`approve_root_confirmed` takes exactly `{root, expected_registration_epoch}` and
-`approve_workspace_root_confirmed` takes exactly `{workspaceId, expected_file_id}`.
-Use the root record's `registrationEpoch` or the workspace's `fileId` from
-`enumerate`, respectively. A mismatch refuses `operator_approval_stale` with
-`detail: {expected, current}` before prompting.
+`approve_root_confirmed` takes `{root, expected_registration_epoch}`.
+`approve_workspace_root_confirmed` requires `{workspaceId, expected_file_id}`
+and, when the target advertises `workspace-expected-root/v1`, also accepts
+optional `expected_root` with the exact path shown to the operator. Use the
+root record's `registrationEpoch` or the workspace's `fileId` from `enumerate`,
+respectively. A mismatch refuses `operator_approval_stale` with
+`detail: {expected, current}` before prompting. The phone samples show the old
+path refusing approval after a rename that preserves `fileId`, and the new path
+succeeding with the same `expected_file_id`. Both current and older builds
+refuse unknown fields before prompting with `invalid_params` and `detail: null`
+(shown in `workspace-checked-strict-shape` with the current field list; builds
+before `workspace-expected-root/v1` refuse `expected_root` the same way with
+`` unknown field `expected_root`, expected `workspaceId` or `expected_file_id` ``).
 The confirmed approval samples also cover retries on already approved folders
 and a workspace and project using the same folder path.
 
@@ -120,6 +141,14 @@ project ID, new `workspaceId`, and `workspaceName`. Passing a new ID to
 `register` would name the workspace after its ID. Assigning to an existing
 ID joins that workspace and ignores `workspaceName`. Workspace names need
 not be unique, and there is no workspace rename method.
+
+The phone samples name the existing workspace in `workspaceId`, request an
+atomic new workspace and project with `workspace: {name}`, or leave the
+project unplaced. The reply returns the selected IDs and a retry with the same
+request key replays the reply. An invalid name identifies `field: "name"` for
+a single name or `field: "workspace"` for the workspace in a combined request.
+The samples replace generated workspace IDs with fixed IDs to keep the files
+stable.
 
 For `register` and `agent.rename`, cancel and the handler's 270-second
 deadline both return `operator_declined` with the same message and no

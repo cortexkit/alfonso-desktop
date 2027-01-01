@@ -1651,6 +1651,57 @@ fn review_number(review: &super::super::paired_folders::Review) -> u64 {
 }
 
 #[test]
+fn waiting_controls_remove_a_workspace_folder_on_a_paired_computer() {
+    let shed = paired(
+        &shed_listing(),
+        &[ProjectsEnumerate, ProjectSetWorkspaceRoot],
+    );
+    shed.answer_when(ProjectSetWorkspaceRoot.name(), json!({}), lost());
+    let mut w = window(&shed);
+    w.show(Pick::Workspace("wk-studio".into()));
+    let change = Action::PeerFolderMenu {
+        machine: SHED_BOX.into(),
+        workspace: "wk-studio".into(),
+    }
+    .id();
+    w.until("the shed's Change…", |rt| rect_of(rt, &change).is_some());
+    press(&mut w.rt, &change);
+    let clear = labelled(&w.rt, rules::NO_FOLDER).expect("No folder");
+    click(&mut w.rt, clear);
+    w.until("the review", |rt| drawn(rt, words::USE_NONE));
+    let confirm = Action::FolderReviewUse(0).id();
+    let release = crate::test_support::waiting::hold_reply(&shed, ProjectSetWorkspaceRoot.name());
+    w.rt.update(|s, tx| {
+        crate::test_support::gate_later(s, 1.);
+        crate::ui::focus(tx, &confirm);
+    });
+    w.rt.frame(1.);
+    let seen = crate::test_support::waiting::observe(
+        &mut w.rt,
+        &confirm,
+        |_| !writes(&shed).is_empty(),
+        |rt| {
+            press(rt, &confirm);
+            assert_eq!(writes(&shed).len(), 1);
+            release();
+        },
+        |rt| {
+            drawn(
+                rt,
+                "Shed didn’t confirm whether the folder for Studio changed.",
+            )
+        },
+    );
+    assert!(
+        seen.while_waiting().is_empty(),
+        "{:?}",
+        seen.while_waiting()
+    );
+    assert_eq!(seen.focus_problem(), None);
+    assert_eq!(writes(&shed).len(), 1);
+}
+
+#[test]
 fn an_unanswered_folder_change_says_so_under_its_row_and_is_not_sent_again() {
     let shed = paired(
         &shed_listing(),

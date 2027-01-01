@@ -2,8 +2,9 @@
 # Build on a Mac with TARGET=aarch64-apple-darwin or TARGET=x86_64-apple-darwin:
 #   cargo build --locked --release --bin alfonso-desktop --target "$TARGET"
 #   cargo build --locked --release -p alfonso-pdf-renderer --bin alfonso-desktop-pdf --target "$TARGET"
+#   cargo build --locked --release -p alfonso-drag-carrier --bin alfonso-desktop-drag --target "$TARGET"
 #   cargo build --locked --release -p alfonso-dock-tile --target "$TARGET"
-# Bring both executables and libalfonso_dock_tile.dylib back to one fresh directory and use a checkout at the
+# Bring the executables and libalfonso_dock_tile.dylib back to one fresh directory and use a checkout at the
 # build's commit, with the same bundle version as on the server.
 # Put THIRD-PARTY-NOTICES.md beside them, written from that checkout by the
 # notices step the release workflow names; licenses/README.md has the command.
@@ -179,6 +180,8 @@ verify_signature() {
         verify_setup_helper "$app" "$identity" "$setup_ck"
     else
         verify_pdf_reader "$app" "$identity"
+        source "$scripts/check-macos-package.sh"
+        check_macos_drag_carrier "$app" "$bundle_id" "$details" || fail 'Drag carrier signature verification failed'
         verify_dock_plug_in "$app" "$identity"
     fi
     cdhash=$(awk -F= '/^CDHash=/ { print $2 }' <<< "$details")
@@ -314,6 +317,9 @@ main() {
         helper="${binary%/*}/alfonso-desktop-pdf"
         [[ -f "$helper" && -x "$helper" ]] || fail "Missing release executable: $helper"
         [[ $(python3 "$scripts/check-macos-binary.py" "$helper") == "$arch" ]] || fail "The macOS PDF reader must match $arch"
+        helper="${binary%/*}/alfonso-desktop-drag"
+        [[ -f "$helper" && -x "$helper" ]] || fail "Missing release executable: $helper"
+        [[ $(python3 "$scripts/check-macos-binary.py" "$helper") == "$arch" ]] || fail "The macOS drag carrier must match $arch"
         # It takes the Dock plug-in's library from there too.
         helper="${binary%/*}/libalfonso_dock_tile.dylib"
         [[ -f "$helper" ]] || fail "Missing release library: $helper"

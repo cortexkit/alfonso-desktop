@@ -35,7 +35,7 @@ use alfonso_core::wire::map_states::MapStates;
 use alfonso_core::wire::model_names::{ModelName, Names};
 use alfonso_core::wire::outbox;
 use alfonso_core::wire::quick_chat::QuickChatKey;
-use alfonso_core::wire::transcript::{Key, Naming, QueuedSend};
+use alfonso_core::wire::transcript::{Key, Naming, QueuedSend, Whose};
 use serde_json::Value;
 
 use super::App;
@@ -350,7 +350,10 @@ impl Beside for Here<'_> {
                 app,
                 zone,
                 &self.computer,
-                Naming::default(),
+                Naming {
+                    whose: self.kept.setting.whose,
+                    ..Naming::default()
+                },
                 &saved,
                 self.kept.setting.language,
             );
@@ -363,6 +366,7 @@ impl Beside for Here<'_> {
                 .map(|line| (line, next))
         } else {
             let naming = Naming {
+                whose: self.kept.setting.whose,
                 computer: self.kept.computer.as_deref(),
                 models: Some(self.models),
             };
@@ -610,6 +614,10 @@ impl App {
         Setting {
             language: sentences::Language::English,
             addressee: names.addressee,
+            whose: match subject {
+                Subject::Quick(_) => Whose::Session,
+                _ => Whose::Fonso,
+            },
             waits_for: match subject {
                 Subject::Quick(_) => "the session".to_owned(),
                 _ => name.clone(),
@@ -876,6 +884,7 @@ impl App {
                 moved_to: None,
                 serving: None,
                 naming: Naming {
+                    whose: Whose::Session,
                     computer: computer.as_deref(),
                     models: Some(Shown::peek(&self.data.model_names)),
                 },

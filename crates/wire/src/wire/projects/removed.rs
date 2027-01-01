@@ -68,9 +68,10 @@ mod tests {
         assert_eq!(
             rows,
             [
-                ("pj-alpha", Some("Alpha Renamed"), Some(3000)),
-                ("pj-beta", Some("Beta Removed"), Some(2000)),
-                ("pj-gamma", Some("Gamma Removed"), Some(2000)),
+                ("pj-alpha", Some("Alpha Renamed"), Some(1_700_000_003_000)),
+                ("pj-beta", Some("Beta Removed"), Some(1_700_000_002_000)),
+                ("pj-gamma", Some("Gamma Removed"), Some(1_700_000_002_000)),
+                ("pj-legacy", Some("Legacy timestamp"), None),
             ]
         );
         assert_eq!(reply(EMPTY).unwrap(), []);
@@ -110,9 +111,13 @@ mod tests {
             .unwrap()
             .retain(|key, _| key == "project_id");
         let rows = reply(&serde_json::to_vec(&body).unwrap()).unwrap();
-        assert_eq!(rows.len(), 2);
+        assert_eq!(rows.len(), 3);
         assert_eq!((&rows[0].name, rows[0].removed_at_ms), (&None, None));
         assert_eq!(rows[1].name.as_deref(), Some("Gamma Removed"));
+        assert_eq!(
+            (rows[2].name.as_deref(), rows[2].removed_at_ms),
+            (Some("Legacy timestamp"), None)
+        );
         assert!(
             reply(br#"{"result":{}}"#).is_err(),
             "a reply without its list doesn't say that nothing was removed"

@@ -13,9 +13,11 @@
 
 use super::jobs::{self, Action};
 use super::{DASH, Tone};
+use crate::gate::Operation;
 use crate::phrases::and_list;
+use crate::wire::Op;
 use crate::wire::backup::{Failure, MoveState, Overview, WHO};
-use crate::wire::recovery::Status;
+use crate::wire::recovery::{LockFinding, LockWaiting, Status};
 
 /// The card's title.
 pub const TITLE: &str = "Recovery";
@@ -30,6 +32,180 @@ pub const SET_UP: &str = "Set up recovery key…";
 pub const CANNOT_RECOVER: &str =
     "If you lose this computer, the sign-ins and keys saved on it can’t come back.";
 pub const CANNOT_CHECK: &str = "Couldn’t check whether this computer has your recovery key.";
+
+pub const LOCK_QUESTION: &str =
+    "Your account has a recovery key that this computer doesn’t know yet.";
+pub const LOCK_DETAILS: &str = "If you set it up yourself, let it open this computer’s backup, too. Otherwise that key can’t bring back the sign-ins and keys saved here if you lose this computer.";
+pub const LOCK_DETAILS_NO_TOO: &str = "If you set it up yourself, let it open this computer’s backup. Otherwise that key can’t bring back the sign-ins and keys saved here if you lose this computer.";
+pub const LOCK_DETAILS_ENDS_KEY: &str = "If you set it up yourself, let it open this computer’s backup. Your earlier 24 words then no longer open it. Otherwise the new key can’t bring back the sign-ins and keys saved here if you lose this computer.";
+pub const LOCK_CONFIRM: &str = "Let it open this backup";
+pub const LOCK_NOT_ME: &str = "It wasn’t me…";
+pub const LOCK_BACK: &str = "Back";
+pub const OPEN_COMPUTERS: &str = "Open Computers";
+pub const LOCK_NOT_ME_LINE: &str = "Then somebody else may have set it up.";
+pub const LOCK_NOT_ME_DETAILS: &str = "Look at your computers, and remove any that you don’t know. Nothing has changed on this computer, and its backup still opens as before.";
+pub const LOCK_NO_PAIR: &str = "The entry in your cloud backup doesn’t match your recovery key. Nothing changes on this computer.";
+pub const LOCK_WRONG: &str = "The entry for your recovery key in the cloud backup isn’t yours.";
+pub const LOCK_WRONG_DETAILS: &str = "Somebody may control one of your computers. Look at your computers, and remove any that you don’t know.";
+pub const LOCK_STILL_OPENS: &str = "Your 24 words still open this computer’s backup.";
+
+/// A separate face replaces the usual Recovery card only while the vault has
+/// a finding. Looking at the advice does not answer the vault's question.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LockCard {
+    Question(LockQuestion),
+    NotMe(LockQuestion),
+    NoPair,
+    WrongEntry { still_opens: bool },
+}
+
+pub fn lock_card(
+    overview: Read<&Overview>,
+    vault: Read<&Status>,
+    not_me: Option<&LockQuestion>,
+) -> Option<LockCard> {
+    let Read::Answered(status) = vault else {
+        return None;
+    };
+    match status.recovery_lock? {
+        LockFinding::NeedsPerson => Some(match lock_question(vault) {
+            Some(question) if Some(&question) == not_me => LockCard::NotMe(question),
+            Some(question) => LockCard::Question(question),
+            None => LockCard::NoPair,
+        }),
+        LockFinding::WrongEntry => Some(LockCard::WrongEntry {
+            still_opens: LocalKey::compare(overview, vault) == LocalKey::Matches
+                || status
+                    .recovery_key_id
+                    .as_deref()
+                    .is_some_and(|id| status.opened_by(id)),
+        }),
+    }
+}
+
+/// A yes is tied both to the new entry and to the keys it would stop opening
+/// the backup with. The same entry can have different consequences later.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LockQuestion {
+    pub pair: LockWaiting,
+    ending_recovery_keys: Vec<String>,
+    also_opens: bool,
+}
+
+impl LockQuestion {
+    pub fn detail(&self) -> &'static str {
+        if !self.ending_recovery_keys.is_empty() {
+            LOCK_DETAILS_ENDS_KEY
+        } else if self.also_opens {
+            LOCK_DETAILS
+        } else {
+            LOCK_DETAILS_NO_TOO
+        }
+    }
+
+    /// What a press on this question would authorize. The vault receives only
+    /// the pair; the input gate records the consequences shown with it.
+    pub fn operation(&self) -> Operation {
+        Operation {
+            kind: Op::VaultRecoveryLockConfirm.name(),
+            target: self.pair.recovery_key_id.clone(),
+            choice: serde_json::json!({
+                "entry_sha256": self.pair.entry_sha256,
+                "ending_recovery_keys": self.ending_recovery_keys,
+                "also_opens": self.also_opens,
+            })
+            .to_string(),
+        }
+    }
+}
+
+pub fn lock_question(vault: Read<&Status>) -> Option<LockQuestion> {
+    let Read::Answered(status) = vault else {
+        return None;
+    };
+    if status.recovery_lock != Some(LockFinding::NeedsPerson) {
+        return None;
+    }
+    let pair = status.recovery_lock_waiting.as_ref()?;
+    let mut ending_recovery_keys: Vec<_> = status
+        .recovery_opens_with
+        .iter()
+        .flatten()
+        .filter(|id| status.recovery_key_id.as_ref() != Some(*id) && *id != &pair.recovery_key_id)
+        .cloned()
+        .collect();
+    ending_recovery_keys.sort_unstable();
+    ending_recovery_keys.dedup();
+    let also_opens = ending_recovery_keys.is_empty()
+        && status.recovery_opens_with.is_some()
+        && status.recovery_key_id.is_some();
+    Some(LockQuestion {
+        pair: pair.clone(),
+        ending_recovery_keys,
+        also_opens,
+    })
+}
+
+pub fn lock_operation(vault: Read<&Status>, drawn: &LockQuestion) -> Option<Operation> {
+    (lock_question(vault).as_ref() == Some(drawn)).then(|| drawn.operation())
+}
+
+pub(crate) fn lock_gate_words(choice: &str) -> &'static str {
+    let replaces = serde_json::from_str::<serde_json::Value>(choice).is_ok_and(|choice| {
+        choice["ending_recovery_keys"]
+            .as_array()
+            .is_some_and(|ids| !ids.is_empty())
+    });
+    if replaces {
+        "Let the new recovery key open this backup instead of the earlier 24 words"
+    } else {
+        LOCK_CONFIRM
+    }
+}
+
+/// Every answer except a definite decline is followed by a read. No answer
+/// authorizes another confirmation, including one for the same entry.
+pub fn lock_read_after(answer: &Result<String, crate::wire::recovery::Failure>) -> bool {
+    !matches!(answer, Err(crate::wire::recovery::Failure::Refused { code, .. }) if code == "approval_declined")
+}
+
+/// A refusal of a yes that still has the same question to answer after a read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LockNotice {
+    pub words: String,
+    pub cannot_ask: bool,
+}
+
+pub fn lock_notice(failure: &crate::wire::recovery::Failure) -> Option<LockNotice> {
+    use crate::sign_ins::recovery::words;
+    use crate::vault_view::confirmation_check_words;
+    use crate::wire::recovery::Failure;
+
+    if matches!(failure, Failure::Refused { code, .. } if code == "approval_declined" || code == "lock_entry_changed")
+    {
+        return None;
+    }
+    let cannot_ask = matches!(failure, Failure::Refused { code, reason, .. }
+        if code == "approval_unavailable" && matches!(reason.as_deref(), None | Some("operator_prompt_setup_required" | "no_presence")));
+    let words = match failure {
+        Failure::Lost | Failure::Unreadable => "It isn’t known whether it worked.".into(),
+        Failure::Refused { code, reason, .. }
+            if code == "approval_unavailable" && reason.as_deref() == Some("timeout") =>
+        {
+            "The check expired. Try again.".into()
+        }
+        Failure::Refused { code, .. } if code == "approval_invalid" => {
+            "The computer didn’t accept the approval. It may have expired or been answered already."
+                .into()
+        }
+        _ => failure
+            .computer_check()
+            .and_then(|refusal| confirmation_check_words(&refusal))
+            .map(|line| format!("{line} Nothing changed."))
+            .unwrap_or_else(|| words::refusal(failure).into()),
+    };
+    Some(LockNotice { words, cannot_ask })
+}
 
 /// A read may still be on its way, or it may have failed with older data cached.
 #[derive(Clone, Copy, Default)]

@@ -1,6 +1,4 @@
-//! The page for a copy of Alfonso that the CortexKit service refuses on every
-//! route. When it does, and what the page says, are core's rules
-//! ([`alfonso_core::wire::copy_refused`]). The page goes once a route opens.
+//! Pages for a copy of Alfonso that CortexKit is still checking or has refused.
 
 use alfonso_core::panes::doctor::CalledFrom;
 use alfonso_core::panes::settings::updates;
@@ -24,6 +22,7 @@ mod tests;
 pub(crate) const PRIMARY: &str = "copy-refused-primary";
 /// The page.
 pub(crate) const REFUSED: &str = "copy-refused";
+pub(crate) const STILL_CHECKING: &str = "copy-still-checking";
 
 /// The refusal the page stands for. A copy that Subconscious doesn't
 /// recognise as it connects has the page of [`recovery`] instead.
@@ -59,6 +58,15 @@ pub(super) fn draw(s: &InWindow, refusal: &Refusal) -> El {
         ..Sheet::new(tile(p, &icons::CIRCLE_ALERT), rules::TITLE, notice.line)
     };
     whole::draw(s, REFUSED, Some(sheet), Vec::new(), true)
+}
+
+pub(super) fn draw_still_checking(s: &InWindow) -> El {
+    let sheet = Sheet::new(
+        tile(&s.palette, &icons::CIRCLE_ALERT),
+        "CortexKit is still checking this copy of Alfonso",
+        "If a question about Alfonso is open on this computer, answer it there. Alfonso goes on by itself after that.",
+    );
+    whole::draw(s, STILL_CHECKING, Some(sheet), Vec::new(), true)
 }
 
 fn check_again(s: &mut App, tx: &mut Tx) {
@@ -116,6 +124,14 @@ pub(crate) const SCENES: &[crate::Scene] = &[
     ("copy-refused-settings", |s| {
         refused(s, RELEASED);
         s.show_view_keyed(crate::views::SETTINGS_PLACE);
+    }),
+    ("copy-still-checking", |s| {
+        s.show_view_keyed("Fleet");
+        *s.data.link = Link::Connected {
+            modules: 12,
+            ready: 12,
+        };
+        *s.data.copy_still_checking = true;
     }),
 ];
 #[cfg(not(any(feature = "tooling", test)))]

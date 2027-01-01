@@ -8,11 +8,11 @@ use alfonso_core::panes::model_dialog;
 use alfonso_core::panes::work_side::{self, SideTab};
 use alfonso_core::wire::head_model::Selection;
 use alfonso_core::wire::model_names::{self, ModelNames, Names};
-use alfonso_core::wire::transcript::{FallbackRound, NextModel};
+use alfonso_core::wire::transcript::{FallbackRound, Key, NextModel};
 use tokio::sync::oneshot::{self, Receiver, error::TryRecvError};
 
 use super::Data;
-use crate::shown::Shown;
+use crate::shown::{Shown, ShownBy};
 use crate::state::{App, Which};
 use crate::views::{Component, NodeView as _};
 
@@ -25,6 +25,84 @@ pub(super) struct Reads {
 }
 
 impl Data {
+    pub(crate) fn model_departure(&self, agent: &str) -> Option<&Key> {
+        ShownBy::of(&self.details, agent).moved_from(agent)
+    }
+
+    pub(crate) fn model_moved(&self, agent: &str) -> bool {
+        self.model_departure(agent).is_some()
+    }
+
+    pub(crate) fn model_waiting_after_move(&self, agent: &str) -> bool {
+        self.model_moved(agent)
+            && self
+                .details_of(agent)
+                .and_then(|row| row.head.as_ref())
+                .is_none()
+    }
+
+    /// The redirect can be known before the fleet or paired session watch
+    /// names the new chat. Its source entry must not shade the new selection.
+    pub(crate) fn model_entry_is_current(&self, agent: &str, chat: &Key) -> bool {
+        self.model_departure(agent) != Some(chat)
+    }
+
+    pub(super) fn check_model_after_move(&mut self, agent: &str) {
+        if !self.model_moved(agent) {
+            return;
+        }
+        let check = (|| {
+            let (_, saved) = self.details_of(agent)?.head.as_ref()?;
+            let chat = self.chat_of(agent)?;
+            let now = self.chat_now(&chat)?;
+            let selected = now.model.as_ref()?;
+            let running = now.model_change.as_ref().map(|change| &change.running);
+            let saved_id = (&saved.provider, &saved.model);
+            let reported = running.map_or((&selected.provider, &selected.model), |one| {
+                (&one.provider, &one.model)
+            });
+            let (variant, tier) = running
+                .map_or((&selected.variant, &selected.service_tier), |one| {
+                    (&one.variant, &one.service_tier)
+                });
+            let confirm = self.model_entry_is_current(agent, &chat)
+                && reported == saved_id
+                && variant == &saved.variant
+                && tier.as_deref().unwrap_or("standard") == saved.tier();
+            let selected_matches = (&selected.provider, &selected.model) == saved_id;
+            let previous_running = running.is_some_and(|one| {
+                ShownBy::peek(&self.details)
+                    .previous_models(agent)
+                    .any(|old| (&one.provider, &one.model) == (&old.provider, &old.model))
+            });
+            let confirmed = ShownBy::peek(&self.details).entry_confirmed(agent);
+            let disagreement = (reported != saved_id
+                && (!selected_matches || previous_running && !confirmed))
+                .then(|| {
+                    (
+                        format!("{}/{}", saved_id.0, saved_id.1),
+                        format!("{}/{}", reported.0, reported.1),
+                    )
+                });
+            Some((confirm, disagreement))
+        })();
+        let Some((confirm, disagreement)) = check else {
+            return;
+        };
+        if confirm && !ShownBy::peek(&self.details).entry_confirmed(agent) {
+            ShownBy::apply_key(&mut self.details, agent, |held| held.confirm_entry(agent));
+        }
+        if let Some((saved, entry)) = disagreement
+            && ShownBy::quiet(&mut self.details).note_model_disagreement(
+                agent,
+                saved.clone(),
+                entry.clone(),
+            )
+        {
+            alfonso_core::log_line!("details: model {saved}; chat entry {entry}");
+        }
+    }
+
     /// The same inputs serve the catalog request and the line it names.
     pub(crate) fn chat_model_inputs(&self, agent: &str) -> (Option<&Selection>, Option<NextModel>) {
         let hosted = self
@@ -33,15 +111,27 @@ impl Data {
             .map(|(_, selection)| selection);
         let reader = self
             .chat_of(agent)
+            .filter(|key| self.model_entry_is_current(agent, key))
             .and_then(|key| self.chat_now(&key)?.model.clone());
+        let reader = reader.filter(|reader| {
+            !self.model_moved(agent)
+                || hosted.is_some_and(|head| {
+                    head.provider == reader.provider && head.model == reader.model
+                })
+        });
         (hosted, reader)
     }
 
     /// The fallback round in force on `agent`'s chat, as its session's facts
     /// last said, whatever plan it stands in for.
     pub(crate) fn chat_fallback_round(&self, agent: &str) -> Option<FallbackRound> {
-        self.chat_of(agent)
-            .and_then(|key| self.chat_now(&key)?.fallback.clone())
+        let chat = self.chat_of(agent)?;
+        if !self.model_entry_is_current(agent, &chat)
+            || self.model_moved(agent) && self.chat_model_inputs(agent).1.is_none()
+        {
+            return None;
+        }
+        self.chat_now(&chat)?.fallback.clone()
     }
 
     pub(crate) fn begin_model_names(
@@ -85,12 +175,16 @@ pub(crate) fn wanted(s: &App, which: impl Which) -> Vec<String> {
         if let Some(row) = s.agent(agent) {
             let (hosted, reader) = s.data.chat_model_inputs(agent);
             let reader = reader.as_ref();
-            ids.extend(model_dialog::chat_model_id(hosted, reader, &row.model));
+            let reported = if s.data.model_moved(agent) {
+                ""
+            } else {
+                &row.model
+            };
+            ids.extend(model_dialog::chat_model_id(hosted, reader, reported));
             // While another model answers for the plan's, the line names it
             // and its explanation names the plan's model.
             let round = s.data.chat_fallback_round(agent);
-            if let Some(round) =
-                model_dialog::shown_round(hosted, reader, &row.model, round.as_ref())
+            if let Some(round) = model_dialog::shown_round(hosted, reader, reported, round.as_ref())
             {
                 for id in [&round.answered, &round.requested] {
                     if !ids.contains(id) {

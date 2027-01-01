@@ -10,7 +10,7 @@ use alfonso_core::wire::{Op, call_options};
 
 use super::{Data, project_computers::offer_now, reach::WritePlace};
 use crate::shown::Shown;
-use crate::state::App;
+use crate::state::{App, WindowId};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum List {
@@ -102,6 +102,10 @@ pub(crate) struct Lists {
     local_drawn: Option<(u64, Arc<[Host]>)>,
     next: u64,
     by_place: HashMap<WritePlace, (u64, List)>,
+    /// Lists to read again. What they hold stays in use until the answer.
+    due: HashSet<WritePlace>,
+    /// The window that was in front at the last look.
+    front: Option<WindowId>,
 }
 
 pub(super) fn observe(data: &mut Data, local: Option<(u64, bool)>) {
@@ -214,6 +218,15 @@ pub(crate) fn again(s: &mut App, place: &WritePlace) {
     }
 }
 
+/// Reads the list again and keeps what it holds until the answer, since the
+/// person may have installed a program outside the app meanwhile.
+pub(crate) fn look(s: &mut App, place: &WritePlace) {
+    if matches!(list(s, place), List::Read(_) | List::Failed) {
+        Shown::quiet(&mut s.data.programs).due.insert(place.clone());
+        s.wake_for_poll();
+    }
+}
+
 pub(crate) fn poll(s: &mut App) -> bool {
     let mut wanted = HashSet::new();
     crate::dialog::hire::program_places(s, &mut wanted);
@@ -226,11 +239,23 @@ pub(crate) fn poll(s: &mut App) -> bool {
         changed = before != lists.by_place.len();
         changed
     });
+    let front = s
+        .windows
+        .ids()
+        .into_iter()
+        .find(|window| *Shown::peek(&s.windows.get(*window).window_active));
+    let lists = Shown::quiet(&mut s.data.programs);
+    lists.due.retain(|place| wanted.contains(place));
+    if front.is_some() && lists.front != front {
+        lists.due.extend(wanted.iter().cloned());
+    }
+    lists.front = front;
     let Some(live) = Shown::peek(&s.live).as_ref() else {
         return changed;
     };
     for place in wanted {
-        if Shown::peek(&s.data.programs).by_place.contains_key(&place) {
+        let lists = Shown::peek(&s.data.programs);
+        if lists.by_place.contains_key(&place) && !lists.due.contains(&place) {
             continue;
         }
         let Some(link) = live.write_at(&mut s.data, &place) else {
@@ -239,27 +264,40 @@ pub(crate) fn poll(s: &mut App) -> bool {
         let lists = Shown::quiet(&mut s.data.programs);
         lists.next += 1;
         let number = lists.next;
+        lists.due.remove(&place);
         lists
             .by_place
-            .insert(place.clone(), (number, List::Reading));
+            .entry(place.clone())
+            .or_insert((number, List::Reading))
+            .0 = number;
         let out = live.out.clone();
         live.runtime.spawn(async move {
             let read = hosts();
             let answer = link.read(read.op(), read.params(), call_options()).await;
             let rows = answer.ok().and_then(|bytes| decode_hosts(&bytes).ok());
             out.change(move |data| {
-                if place.link_current(data)
-                    && Shown::peek(&data.programs)
-                        .by_place
-                        .get(&place)
-                        .is_some_and(|(n, _)| *n == number)
-                {
-                    let list = rows.map_or(List::Failed, |rows| List::Read(rows.into()));
-                    if matches!(place, WritePlace::Here) {
-                        Shown::quiet(&mut data.programs).local_drawn = None;
-                    }
-                    data.programs.by_place.insert(place, (number, list));
+                if !place.link_current(data) {
+                    return;
                 }
+                let here = matches!(place, WritePlace::Here);
+                Shown::apply(&mut data.programs, |lists| {
+                    let Some((_, held)) = lists
+                        .by_place
+                        .get_mut(&place)
+                        .filter(|(asked, _)| *asked == number)
+                    else {
+                        return false;
+                    };
+                    let list = match rows {
+                        Some(rows) => List::Read(rows.into()),
+                        // A second look that failed takes nothing away.
+                        None if matches!(held, List::Read(_)) => return false,
+                        None => List::Failed,
+                    };
+                    let changed = *held != list;
+                    *held = list;
+                    (here && lists.local_drawn.take().is_some()) | changed
+                });
             });
         });
     }

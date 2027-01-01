@@ -362,7 +362,7 @@ fn a_computer_that_doesnt_allow_it_gives_the_command() {
             "# Pairing this app with server",
             "server doesn\u{2019}t let laptop add apps yet. Run this on server, then press Try \
              again:",
-            "$ ck callosum remote-pair allow 51c309aa7e42d1b86f03c4d72a90e6f5 --classes phone,app",
+            "$ ck callosum remote-pair allow 51c309aa7e42d1b86f03c4d72a90e6f5 --add-classes phone,app",
             "[Not now (Esc)] [Try again (o) strong]",
         ]
     );

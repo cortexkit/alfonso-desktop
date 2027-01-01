@@ -41,7 +41,7 @@ fn stands(sent: &Sent) -> Standing {
             serving: Some("Studio"),
             naming: Naming {
                 computer: Some("Studio"),
-                models: None,
+                ..Naming::default()
             },
         },
         |_| "9:41".into(),

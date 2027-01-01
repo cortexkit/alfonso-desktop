@@ -433,9 +433,8 @@ pub enum Update {
 #[derive(Debug, Default)]
 pub struct Changes {
     pub agents: Vec<String>,
-    /// The previous home chat is no longer current, even if the board and
-    /// activity times stayed put. Initial discovery is not a departure.
-    pub departed: Vec<String>,
+    /// Old and new home chats, even when board and activity times stayed put.
+    pub homes: Vec<HomeChange>,
     /// The unread notice count or completion of the first resync changed.
     pub fleet: bool,
     /// A resync's last part arrived, so the rows held are the whole fleet
@@ -448,16 +447,27 @@ pub struct Changes {
     starts: Vec<String>,
 }
 
+#[derive(Debug)]
+pub struct HomeChange {
+    pub agent: String,
+    pub previous: Option<super::transcript::Key>,
+    pub current: Option<super::transcript::Key>,
+}
+
 impl Changes {
     fn compare_home(&mut self, id: &str, old: Option<&Residence>, new: Option<&Residence>) {
         fn home(row: &Residence) -> Option<(&str, &str)> {
             let chat = row.residence.as_ref()?;
             Some((&chat.harness, chat.session.as_deref()?))
         }
-        if let Some(previous) = old.and_then(home)
-            && new.and_then(home) != Some(previous)
-        {
-            self.departed.push(id.to_owned());
+        let (previous, current) = (old.and_then(home), new.and_then(home));
+        if previous != current {
+            let key = |(harness, session): (&str, &str)| (harness.to_owned(), session.to_owned());
+            self.homes.push(HomeChange {
+                agent: id.to_owned(),
+                previous: previous.map(key),
+                current: current.map(key),
+            });
         }
     }
 
@@ -548,11 +558,10 @@ impl Residences {
                     changed.agents.push(id.clone());
                 }
             }
-            changed.agents.extend(
-                rows.keys()
-                    .filter(|id| !self.rows.contains_key(*id))
-                    .cloned(),
-            );
+            for (id, row) in rows.iter().filter(|(id, _)| !self.rows.contains_key(*id)) {
+                changed.compare_home(id, None, Some(row));
+                changed.agents.push(id.clone());
+            }
             self.rows = rows;
             self.read = true;
             self.say_residents();

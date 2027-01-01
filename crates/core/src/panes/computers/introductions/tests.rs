@@ -146,6 +146,40 @@ fn recorded_missing_pairs_give_their_lines_and_controls() {
 }
 
 #[test]
+fn companion_connection_wait_takes_precedence_until_the_addition_ends() {
+    let mut held = read("missing_link_not_paired");
+    let pair = only_row(&held).pair;
+    let old_review = review(&held, &pair).expect("ordinary unpaired row");
+    let mut waiting =
+        case("missing_link_waiting_for_connection")["reply"]["missing_links"][0].clone();
+    // Either ordering identifies the same pair.
+    waiting["left"] = pair.right.clone().into();
+    waiting["right"] = pair.left.clone().into();
+    let mut inventory = case("missing_link_not_paired")["reply"].clone();
+    inventory["missing_links"]
+        .as_array_mut()
+        .unwrap()
+        .push(waiting.clone());
+    let pending = with_inventory(&inventory);
+    let row = only_row(&pending);
+    assert_eq!(
+        row.words,
+        "laptop and server are paired as soon as laptop is connected."
+    );
+    assert!(row.button.is_none() && row.review.is_none());
+    assert_eq!(press(&pending, &old_review), None);
+
+    let over = only_row(&held);
+    assert_eq!(over.words, "laptop isn’t paired with server.");
+    assert_eq!(over.button.unwrap().label, PAIR_THEM);
+
+    held = read("missing_link_refused_removed");
+    let taken_back = only_row(&held);
+    assert_eq!(taken_back.words, "laptop and server couldn’t be paired.");
+    assert_eq!(taken_back.button.unwrap().label, PAIR_THEM);
+}
+
+#[test]
 fn unfamiliar_reasons_never_turn_into_a_connection_wait() {
     for (id, key, can_pair) in [
         ("missing_link_refused_declined", "reason", true),

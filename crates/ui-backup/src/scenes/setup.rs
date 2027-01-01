@@ -33,6 +33,58 @@ const PEER: &str = "sample-peer";
 const PEER_MACHINE: &str = "sample-peer-machine";
 const LONG_NAME: &str = "OperationsAndContinuityReviewWorkstation OperationsAndContinuityReviewWorkstation OperationsAndContinuityReviewWorkstation";
 
+pub(super) fn same_name(s: &mut App) {
+    use alfonso_core::wire::computers::{Device, Inventory};
+    show(s, "other-dialog");
+    let here = "14ee112214ee112214ee112214ee1122";
+    let there = "28dd334428dd334428dd334428dd3344";
+    let name = "Studio";
+    s.data.computers.inventory = Some(Inventory {
+        fingerprint: Some(here.into()),
+        name: Some(name.into()),
+        devices: vec![Device {
+            fingerprint: there.into(),
+            name: Some(name.into()),
+            class: "computer".into(),
+            trust: Some("verified".into()),
+            ..Device::default()
+        }],
+        ..Inventory::default()
+    });
+    let held = &mut *s.data.backup;
+    held.peers.remove(PEER);
+    held.peers.insert(
+        there.into(),
+        Peer {
+            machine: None,
+            name: name.into(),
+            reachable: true,
+            standing: Standing::seeded(
+                Setup {
+                    state: State::WaitingForPerson,
+                    ..Setup::default()
+                },
+                false,
+            ),
+        },
+    );
+    for row in held.computers.iter_mut().flatten() {
+        row.name = Some(name.into());
+        row.machine = None;
+        row.fingerprint = Some(if row.this_computer { here } else { there }.into());
+    }
+    let pane = s
+        .shown_panes(s.windows.first_id())
+        .into_iter()
+        .find_map(|(pane, component)| (component == Component::Backup).then_some(pane))
+        .unwrap();
+    *s.windows.scene_mut().dialog = Some(Dialog::Of(Box::new(Opened::sample(
+        pane,
+        there.into(),
+        name.into(),
+    ))));
+}
+
 /// The `setup` of the recorded overview `name` of a computer that fell out of
 /// the backup.
 fn recorded(name: &str) -> Setup {
@@ -101,6 +153,7 @@ pub(crate) fn show(s: &mut App, scene: &str) {
     }
     let first = First {
         name: Some("Studio".into()),
+        fingerprint: None,
         since_ms: Some(DECEMBER_3),
     };
     // A computer that was in the backup before.
@@ -136,6 +189,7 @@ pub(crate) fn show(s: &mut App, scene: &str) {
             setup.first_computer = Some(if scene == "long" {
                 First {
                     name: Some(LONG_NAME.into()),
+                    fingerprint: None,
                     ..first.clone()
                 }
             } else {
@@ -250,6 +304,7 @@ pub(crate) fn show(s: &mut App, scene: &str) {
             setup.state = State::NeedsApproval;
             setup.first_computer = Some(First {
                 name: (scene == "join-pair").then(|| "Studio".into()),
+                fingerprint: None,
                 ..first.clone()
             });
             setup.computers = Some(Vec::new());

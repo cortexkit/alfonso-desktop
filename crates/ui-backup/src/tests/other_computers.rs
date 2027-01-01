@@ -185,6 +185,135 @@ impl Window {
     }
 }
 
+#[test]
+fn backup_distinguishes_same_named_computers_on_the_page_and_in_the_dialog() {
+    let mut rt = window_of((1400., 900.));
+    let (_, show) = scenes::SCENES
+        .iter()
+        .find(|(name, _)| *name == "backup-same-name")
+        .unwrap();
+    rt.update(|s, _| show(s));
+    until(&mut rt, |rt| boxed(rt, "setup-dialog-body").is_some());
+    assert_shows(
+        &rt,
+        &[
+            "Back up Studio · 28dd3344",
+            "Verify it’s you on Studio · 28dd3344.",
+        ],
+    );
+    let spoken = rt.accessibility_json().to_string();
+    assert!(spoken.contains("Back up Studio · 28dd3344"), "{spoken}");
+    assert!(
+        spoken.contains("Verify it’s you on Studio · 28dd3344."),
+        "{spoken}"
+    );
+    rt.update(|s, _| *s.windows.scene_mut().dialog = None);
+    settle(&mut rt, 3);
+    let spoken = rt.accessibility_json().to_string();
+    for who in ["Studio · 14ee1122, this computer", "Studio · 28dd3344."] {
+        assert!(spoken.contains(who), "{spoken}");
+    }
+}
+
+#[test]
+fn backup_explains_a_missing_app_pairing_only_once_computers_has_answered() {
+    let mut rt = window_of((1440., 960.));
+    rt.update(|s, _| {
+        scenes::story(s, "rest");
+        area::sample_app_pairing_missing(s);
+        s.data
+            .computers
+            .read
+            .as_mut()
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .registry = "waiting".into();
+    });
+    until(&mut rt, |rt| boxed(rt, "computers").is_some());
+    let key = crate::draw::computers_link_key(pane(&rt));
+    assert!(rect_of(&rt, &key).is_none());
+    let pause = crate::draw::toggle_key(pane(&rt));
+    let before = rect_of(&rt, &pause).unwrap();
+    rt.update(|s, _| {
+        s.data
+            .computers
+            .read
+            .as_mut()
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .registry = "synced".into();
+    });
+    until(&mut rt, |rt| rect_of(rt, &key).is_some());
+    assert_shows(
+        &rt,
+        &["This app isn’t paired with Garden shed yet, so its backup isn’t shown here."],
+    );
+    assert_eq!(rect_of(&rt, &pause), Some(before));
+    let spoken = rt.accessibility_json().to_string();
+    assert!(spoken.contains("Open Computers"), "{spoken}");
+
+    rt.update(move |_, tx| tx.focus(key, false));
+    settle(&mut rt, 3);
+    tab::press(&mut rt, Key::Enter);
+    until(&mut rt, |rt| {
+        shows(
+            rt,
+            "This app isn’t paired with Garden shed, so it can’t show its chats and approvals.",
+        )
+    });
+}
+
+#[test]
+fn waiting_controls_backup_and_restore() {
+    let laptop = computer(json!({"state": "off"}));
+    laptop.reply(
+        Op::BackupEnable.name(),
+        answer(json!({"state": "waiting_for_person"})),
+    );
+    let mini = computer(json!({"state": "off"}));
+    let mut window = place(&laptop, &mini);
+    window.open_laptop();
+    let key = window
+        .rt
+        .elements()
+        .into_iter()
+        .find(|e| {
+            !e.exiting
+                && e.visible[2] > 0.
+                && e.visible[3] > 0.
+                && e.test_id.as_deref() == Some(TURN_ON)
+                && e.key.as_deref().is_some_and(|key| key.contains(TURN_ON))
+        })
+        .expect("the paired computer's Turn on button")
+        .key
+        .unwrap();
+    let release = support::waiting::hold_reply(&laptop, Op::BackupEnable.name());
+    window.rt.update(|s, tx| {
+        gate_later(s, 1.);
+        tx.focus(key.clone(), true);
+    });
+    window.rt.frame(1.);
+    let seen = support::waiting::observe(
+        &mut window.rt,
+        &key,
+        |_| calls(&laptop) == 1,
+        |_| release(),
+        |rt| shows(rt, "Verify it’s you"),
+    );
+    assert!(
+        seen.while_waiting().is_empty(),
+        "{:?}",
+        seen.while_waiting()
+    );
+    assert_eq!(seen.focus_problem(), None);
+    assert_eq!(
+        (calls(&laptop), calls(&mini), calls(&window.here)),
+        (1, 0, 0)
+    );
+}
+
 /// Laptop and Mini both can be turned on, and this computer shows its own
 /// card as well: the call goes to the computer the dialog is about.
 #[test]

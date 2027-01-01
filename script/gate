@@ -117,6 +117,7 @@ release_check script/release/test-windows-runtime.py python3
 release_check script/release/test-version.sh
 release_check script/release/test-publish.sh
 release_check script/release/test-workflow-caches.py python3
+release_check script/release/test-workflow-notices.py python3
 release_check script/release/test-check-components.py python3
 release_check script/release/check-components.py python3
 printf 'Release checks: %s passed, %s skipped (%s s)\n' "$release_passed" "$release_skipped" "$((SECONDS - release_started))"

@@ -1,0 +1,8 @@
+[
+  {
+    "path": "fixtures/mail-assignments-v1-page-all-pretag/assignments-read-all.json",
+    "category": "execution-id",
+    "sha256": "00225020494c5a09979f177cf0e56b275c5e35bddf3bc807369bb6831e1c4325",
+    "reason": "Ids made by the test program that recorded the sample"
+  }
+]

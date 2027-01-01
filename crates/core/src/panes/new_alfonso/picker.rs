@@ -6,7 +6,9 @@ use new_fonso::{Head, Project};
 
 use crate::wire::{fleet::Fleet, projects::Listing};
 
-pub use new_fonso::{Abilities, Above, Lead, List, Lists, Pick, Step, Workspace, above, rows};
+pub use new_fonso::{
+    Abilities, Above, LONGEST_NAME, Lead, List, Lists, Pick, Step, Workspace, above, rows,
+};
 
 use super::{Space, takes_head};
 
@@ -68,14 +70,25 @@ fn workspace(list: Option<&Listing>, fleet: &Fleet, id: Option<&str>, name: &str
     let fonsos = projects.clone().filter(|_| fleet.read).map(|projects| {
         projects
             .filter_map(|project| super::places::tree(fleet, project))
-            .map(|tree| tree.head.iter().count() + tree.hired.len())
-            .sum::<usize>() as u64
+            .flat_map(|tree| tree.head.into_iter().chain(tree.hired))
+            .map(|fonso| fonso.display_name.clone())
+            .collect::<Vec<_>>()
     });
     Workspace {
         id: id.map(str::to_owned),
         name: name.into(),
-        projects: projects.map(|projects| projects.count() as u64),
-        fonsos,
+        projects: projects.clone().map(|projects| projects.count() as u64),
+        fonsos: fonsos.as_ref().map(|fonsos| fonsos.len() as u64),
+        // Before the fleet was read, a workspace would show its projects here
+        // and change to its Fonsos a moment later.
+        known_by: match fonsos {
+            Some(fonsos) if fonsos.is_empty() => projects
+                .into_iter()
+                .flatten()
+                .map(|project| project.name.clone())
+                .collect(),
+            fonsos => fonsos.unwrap_or_default(),
+        },
     }
 }
 

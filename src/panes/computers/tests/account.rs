@@ -24,7 +24,7 @@ fn computers_ended_account_card_names_both_reasons_and_waits_for_the_hold() {
     });
     assert!(top_of(&rt, rules::ACCOUNT_ENDED).is_none());
     for (reason, words) in [
-        (AccountEnded::Removed, rules::ACCOUNT_REMOVED_REASON),
+        (AccountEnded::Removed, rules::APP_REMOVED_REASON),
         (AccountEnded::SignInEnded, rules::SIGN_IN_ENDED_REASON),
     ] {
         rt.update(|s, _| s.panes.computers.account.ended = Some(reason));
@@ -40,6 +40,33 @@ fn computers_ended_account_card_names_both_reasons_and_waits_for_the_hold() {
         assert!(rt.state.panes.computers.account.requests.is_empty());
         press(&mut rt, Key::Escape);
         assert_eq!(rt.state.panes.computers.account.ended, Some(reason));
+    }
+}
+
+/// Somebody who removed the whole computer isn't told about the app alone.
+#[test]
+fn computers_ended_account_card_names_the_computer_when_it_was_removed_too() {
+    use alfonso_core::account_login::Standing;
+    use alfonso_core::panes::computers::desktop as rules;
+
+    let mut rt = account_window(RuntimeState::Joined {
+        device_list_revision: 0,
+        pairing: None,
+    });
+    for (standing, computer) in [
+        (Standing::NotIn, true),
+        (Standing::Removed("old-account".into()), true),
+        (Standing::In("account".into()), false),
+    ] {
+        rt.update(|s, _| {
+            s.panes.computers.account.ended = Some(alfonso_fed::AccountEnded::Removed);
+            s.panes.computers.add_here =
+                crate::source::account_login::Driver::pictured(Some(standing), None);
+        });
+        settle(&mut rt, 3);
+        let shows = |words| top_of(&rt, words).is_some();
+        assert_eq!(shows(rules::COMPUTER_REMOVED_REASON), computer);
+        assert_eq!(shows(rules::APP_REMOVED_REASON), !computer);
     }
 }
 

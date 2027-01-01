@@ -2,9 +2,9 @@
 //! programs that wait for a permission, and the press on one permission.
 //!
 //! The page reads when a window comes to it, when the person comes back to
-//! a window that shows it, and on Check again, and by itself only while its
-//! last check found nothing to list. It also reads once when Settings comes
-//! into sight, so that the page is whole when the person gets there. The
+//! a window that shows it, and on Check again, and by itself while a question
+//! is unanswered or its last check found nothing to list. It also reads once
+//! when Settings comes into sight, so the page is whole when the person gets there. The
 //! last states stay until the next ones are in, also while the page is
 //! closed: a page that starts empty each time moves under the pointer. Only
 //! the list of what needs a permission is read when the command list comes
@@ -231,6 +231,8 @@ pub(crate) enum Call {
     /// The program's file for one press.
     Resolve(u64, VerifiedRow),
     Request(u64, VerifiedRow),
+    /// Reads the answer through the question still held by the service.
+    Followup(u64, VerifiedRow),
     /// Shows the file in its folder.
     Reveal(u64, PathBuf),
     /// The watch, on the connection with this number. Only a test keeps it
@@ -314,7 +316,7 @@ pub(crate) struct Reads {
     press: Option<Press>,
     /// The reader whose row opened the card beside System Settings.
     guided: Option<mail_access::Target>,
-    followup: request::Followup,
+    followup: Option<request::Followup>,
     watch: Option<Watch>,
     inbox: Vec<Answer>,
     /// Stands in for the connection in a test: each call is kept here
@@ -403,7 +405,7 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
     let returned = follow_windows(s, tx);
     take_answers(s, tx);
     show_check_feedback(s, tx);
-    request::returned(s, &returned);
+    request::poll(s, &returned, false, tx);
     crate::shown::write_stamp() != before
 }
 
@@ -422,7 +424,7 @@ fn follow_connection(s: &mut App) {
         reads.again = false;
         reads.retry.0.clear();
         reads.press = None;
-        reads.followup = request::Followup::default();
+        reads.followup = None;
         reads.inbox.clear();
         // What the windows show counts as new on the new connection.
         reads.seen.clear();
@@ -611,11 +613,11 @@ fn check_later(s: &mut App, tx: &mut Tx) {
 /// with them and moves only where something changed; that visit reads them
 /// afresh. Nothing that a press left on the page stays.
 fn leave(s: &mut App) {
+    request::cancel(s);
     let reads = &mut s.data.permission_setup_reads;
     reads.again = false;
     reads.retry.0.clear();
     reads.press = None;
-    reads.followup = request::Followup::default();
     change(s, |held| {
         held.checking = false;
         held.check_feedback = Default::default();
@@ -645,8 +647,8 @@ pub(crate) fn check_again(s: &mut App, tx: &mut Tx) {
         && page::in_sight(s, s.windows.id_of(tx.window_key()))
         && Shown::peek(&s.data.permission_setup).can_check()
     {
-        s.data.permission_setup_reads.followup = request::Followup::default();
         check(s);
+        request::poll(s, &[], true, tx);
         let now = crate::gate::now(s);
         change(s, |held| {
             if held.checking {
@@ -790,6 +792,7 @@ fn take_read(s: &mut App, serial: u64, found: Result<Reading, Gone>) {
     let again = std::mem::take(&mut reads.again);
     if let Ok(reading) = &found {
         close_card_once_allowed(s, reading);
+        request::checked(s, serial, reading);
     }
     let now = crate::gate::now(s);
     change(s, |held| {
@@ -899,11 +902,11 @@ fn resolve_press(
     if held.waiting || !offered {
         return;
     }
-    let reads = &mut s.data.permission_setup_reads;
-    if reads.epoch.is_none() {
+    if s.data.permission_setup_reads.epoch.is_none() {
         return;
     }
-    reads.followup = request::Followup::default();
+    request::cancel(s);
+    let reads = &mut s.data.permission_setup_reads;
     let serial = reads.next();
     reads.press = Some(Press {
         serial,

@@ -56,6 +56,8 @@ pub struct Details {
     /// What was chosen but has not taken effect. The same package can be
     /// waiting for another version. Earlier replies do not distinguish it.
     pub persona_pending: Option<Persona>,
+    /// The version of the shared base that is waiting to take effect.
+    pub persona_base_pending: Option<Persona>,
     /// Where Prefrontal's next page of older work starts, from the reply's
     /// `workCursor`; none when no older work is left.
     pub more: Option<String>,
@@ -126,6 +128,7 @@ pub fn details(body: &[u8]) -> Result<(Details, Vec<String>), String> {
     };
     let persona = read_persona("persona");
     let persona_pending = read_persona("persona_pending");
+    let persona_base_pending = read_persona("persona_base_pending");
     let mut work = Vec::new();
     // Prefrontal's work page holds the newest rows, finished or not, so a
     // burst of short finished work can push older work that still runs off it.
@@ -225,6 +228,7 @@ pub fn details(body: &[u8]) -> Result<(Details, Vec<String>), String> {
                 .and_then(Value::as_i64),
             persona,
             persona_pending,
+            persona_base_pending,
             runner_harness: reply
                 .get("runnerHarness")
                 .and_then(Value::as_str)
@@ -522,6 +526,7 @@ pub struct AgentDetails {
     /// How many reads of each Fonso's details named no model
     /// ([`Self::model_due`]).
     without_model: HashMap<String, u32>,
+    moved: HashMap<String, MovedModel>,
     /// Work older than each Alfonso's first page, read as the person scrolls,
     /// by Alfonso and kind filter ([`Older`]).
     older: HashMap<(String, Option<String>), Older>,
@@ -532,6 +537,13 @@ pub struct AgentDetails {
     /// ([`Self::let_go_older`]), by Alfonso. What was read of such a chat is
     /// still held as that Alfonso's, and is forgotten when it moves.
     workers_let_go: HashMap<String, HashSet<Key>>,
+}
+
+struct MovedModel {
+    from: Key,
+    previous: [Option<super::head_model::Selection>; 2],
+    entry_confirmed: bool,
+    disagreement: Option<(String, String)>,
 }
 
 /// One of an Alfonso's two lists that are read further back as the person
@@ -578,6 +590,14 @@ pub struct Older {
     /// Why the last page couldn't be read, until it is read again.
     pub failed: Option<String>,
     failures: u32,
+}
+
+impl Older {
+    /// An empty first page still answers a filter. A later page being read
+    /// does not make the filter's first answer unknown again.
+    pub fn first_page_answered(&self) -> bool {
+        self.next != Next::Start
+    }
 }
 
 /// Where an Alfonso's next page of older work starts.
@@ -670,7 +690,98 @@ impl AgentDetails {
 
     /// Model choices and unapplied changes belong to the old chat. Work,
     /// timeline and closed asks belong to the Fonso and stay on screen.
-    pub fn leave_chat(&mut self, agent: &str) -> bool {
+    pub fn leave_chat(
+        &mut self,
+        agent: &str,
+        from: &Key,
+        running: Option<super::head_model::Selection>,
+    ) -> bool {
+        let new_move = self
+            .moved
+            .get(agent)
+            .is_none_or(|move_| move_.from != *from);
+        if new_move {
+            let previous = self.by_agent.get(agent).and_then(|row| row.head.as_ref());
+            self.moved.insert(
+                agent.to_owned(),
+                MovedModel {
+                    from: from.clone(),
+                    previous: [previous.map(|(_, selection)| selection.clone()), running],
+                    entry_confirmed: false,
+                    disagreement: None,
+                },
+            );
+        }
+        self.clear_chat_details(agent) || new_move
+    }
+
+    /// The context reader and the home watch can report the same move. Only
+    /// a new redirect needs another read before the home watch catches up.
+    pub fn redirect_chat(
+        &mut self,
+        agent: &str,
+        from: &Key,
+        running: Option<super::head_model::Selection>,
+    ) -> bool {
+        self.moved
+            .get(agent)
+            .is_none_or(|move_| move_.from != *from)
+            && self.leave_chat(agent, from, running)
+    }
+
+    pub fn arrive_chat(&mut self, agent: &str, chat: &Key) -> bool {
+        let Some(moved) = self.moved.get(agent) else {
+            return false;
+        };
+        if moved.from == *chat {
+            // The same home came back. A temporarily missing row does not
+            // make its chat a copy imported into another program.
+            self.moved.remove(agent);
+            self.clear_chat_details(agent);
+            return true;
+        }
+        self.clear_chat_details(agent)
+    }
+
+    pub fn moved_from(&self, agent: &str) -> Option<&Key> {
+        Some(&self.moved.get(agent)?.from)
+    }
+
+    pub fn previous_models(
+        &self,
+        agent: &str,
+    ) -> impl Iterator<Item = &super::head_model::Selection> {
+        self.moved
+            .get(agent)
+            .into_iter()
+            .flat_map(|moved| moved.previous.iter().flatten())
+    }
+
+    pub fn entry_confirmed(&self, agent: &str) -> bool {
+        self.moved
+            .get(agent)
+            .is_some_and(|moved| moved.entry_confirmed)
+    }
+
+    pub fn confirm_entry(&mut self, agent: &str) -> bool {
+        self.moved
+            .get_mut(agent)
+            .is_some_and(|moved| !std::mem::replace(&mut moved.entry_confirmed, true))
+    }
+
+    pub fn note_model_disagreement(&mut self, agent: &str, saved: String, entry: String) -> bool {
+        let Some(moved) = self.moved.get_mut(agent) else {
+            return false;
+        };
+        let pair = (saved, entry);
+        if moved.disagreement.as_ref() == Some(&pair) {
+            return false;
+        }
+        moved.disagreement = Some(pair);
+        true
+    }
+
+    fn clear_chat_details(&mut self, agent: &str) -> bool {
         self.forget(agent);
         self.without_model.remove(agent);
         let Some(row) = self.by_agent.get_mut(agent) else {
@@ -683,8 +794,9 @@ impl AgentDetails {
             row.pending_plan_changes.take(),
             row.pending_plan_changes_since.take(),
             row.persona_pending.take(),
+            row.persona_base_pending.take(),
         );
-        old != (None, None, None, None, None, None)
+        old != (None, None, None, None, None, None, None)
     }
 
     /// How long to wait before the details are read again for `agent`'s model,
@@ -772,6 +884,10 @@ impl AgentDetails {
         self.paced.remove(agent);
     }
 
+    pub fn asked_agents(&self) -> impl Iterator<Item = &String> {
+        self.asked.keys()
+    }
+
     /// Lets `agent`'s details be asked for again over another link to the
     /// same computer, keeping what was read. What was on its way went with
     /// the old link. Returns whether an older page was, since a list says
@@ -794,6 +910,7 @@ impl AgentDetails {
     /// Drops the details, all older pages and their read and retry state
     /// for an agent that will now be read from another computer.
     pub fn forget_agent(&mut self, agent: &str) {
+        self.moved.remove(agent);
         self.by_agent.remove(agent);
         self.failed.remove(agent);
         self.asked.remove(agent);
@@ -1146,6 +1263,26 @@ async fn read_with(conn: &Conn, params: Value, work_page: bool) -> Result<Read, 
     let result = conn.call(op, &params, options).await;
     let ms = sent.elapsed().as_millis();
     let agent = params["agentId"].as_str().unwrap_or("?");
+    let (result, outcome) = match result {
+        Ok(bytes) => match details(&bytes) {
+            Ok(read) => (Ok(read), "decoded reply"),
+            Err(reason) => (Err((reason, false)), "unreadable reply"),
+        },
+        Err(error) => {
+            let outcome = if matches!(error, CallError::Module(_)) {
+                "refused"
+            } else {
+                "call failed"
+            };
+            (
+                Err((
+                    describe_core(&error, "this Fonso’s details", true),
+                    may_be_running(&error),
+                )),
+                outcome,
+            )
+        }
+    };
     if work_page {
         if ms >= 300 {
             let (action, time) = if result.is_ok() {
@@ -1162,17 +1299,11 @@ async fn read_with(conn: &Conn, params: Value, work_page: bool) -> Result<Read, 
         // The first reply feeds both Timeline and Delegated work. Keep its
         // queue wait separate from the time Prefrontal took to answer.
         crate::log_line!(
-            "details: {agent}: waited {} ms for its turn, prefrontal answered in {ms} ms",
+            "details: {agent}: waited {} ms for its turn, {outcome} in {ms} ms",
             sent.duration_since(asked).as_millis(),
         );
     }
-    match result {
-        Ok(bytes) => details(&bytes).map_err(|reason| (reason, false)),
-        Err(error) => Err((
-            describe_core(&error, "this Fonso’s details", true),
-            may_be_running(&error),
-        )),
-    }
+    result
 }
 
 #[cfg(test)]
@@ -1275,9 +1406,10 @@ mod tests {
         assert!(
             timings[1].ends_with("work: agent-a: prefrontal failed agent.details after 420 ms\n")
         );
-        assert!(timings[2].ends_with(
-            "details: agent-a: waited 0 ms for its turn, prefrontal answered in 450 ms\n"
-        ));
+        assert!(
+            timings[2]
+                .ends_with("details: agent-a: waited 0 ms for its turn, decoded reply in 450 ms\n")
+        );
     }
 
     #[test]
@@ -1335,7 +1467,35 @@ mod tests {
                 pending
             );
             assert_ne!(read.persona_pending, read.persona);
+            assert!(read.persona_base_pending.is_none());
         }
+    }
+
+    #[test]
+    fn pending_persona_base_is_read_separately_and_malformed_base_is_skipped() {
+        let record = reply(fixture!("agent-persona-v1.5/details-pending-base.json"));
+        let mut body: Value = serde_json::from_slice(&record).unwrap();
+        let mut without = body.clone();
+        let result = without["result"].as_object_mut().unwrap();
+        result.remove("persona_base_pending").unwrap();
+        let (legacy, _) = details(without.to_string().as_bytes()).unwrap();
+        let (mut current, skipped) = details(body.to_string().as_bytes()).unwrap();
+        assert!(skipped.is_empty());
+        let base = current.persona_base_pending.take().unwrap();
+        assert_eq!(
+            (base.id.as_str(), base.title.as_str()),
+            ("@cortexkit/persona-base", "Fonso base")
+        );
+        assert!(
+            matches!(base.source, super::super::agent_details::PersonaSource::Catalog { version, .. } if version == "1.1.0")
+        );
+        assert_eq!(current, legacy);
+
+        body["result"]["persona_base_pending"]["source"]["version"] = serde_json::json!(42);
+        let (current, skipped) = details(body.to_string().as_bytes()).unwrap();
+        assert_eq!(current, legacy);
+        assert_eq!(skipped.len(), 1);
+        assert!(skipped[0].starts_with("persona_base_pending:"));
     }
 
     #[test]
@@ -1888,7 +2048,7 @@ mod tests {
         all.ask("b", 6).unwrap();
         assert_eq!(all.apply("b".into(), page(false)), None);
         // Another chat may well have one.
-        all.leave_chat("b");
+        all.leave_chat("b", &("broca".into(), "old".into()), None);
         all.ask("b", 6).unwrap();
         assert_eq!(
             all.apply("b".into(), page(false)),
@@ -2077,12 +2237,22 @@ mod tests {
             Some(serde_json::json!({ "agentId": "a", "limit": MORE_PAGE, "kinds": ["sidekick"] }))
         );
         all.begin_more("a", Some("sidekick"));
+        assert!(
+            !all.older("a", Some("sidekick"))
+                .unwrap()
+                .first_page_answered()
+        );
         let wait = all.apply_more(
             "a",
             Some("sidekick"),
             Err(("Agent Coordination didn't answer in time.".into(), true)),
         );
         assert!(wait.is_some());
+        assert!(
+            !all.older("a", Some("sidekick"))
+                .unwrap()
+                .first_page_answered()
+        );
         assert_eq!(
             all.more_request("a", Some("sidekick")),
             None,
@@ -2090,6 +2260,22 @@ mod tests {
         );
         all.retry_more("a", Some("sidekick"));
         assert!(all.more_request("a", Some("sidekick")).is_some());
+        all.begin_more("a", Some("sidekick"));
+        assert_eq!(
+            all.apply_more("a", Some("sidekick"), first(serde_json::json!([]))),
+            None
+        );
+        assert!(
+            all.older("a", Some("sidekick"))
+                .unwrap()
+                .first_page_answered()
+        );
+        all.begin_more("a", Some("sidekick"));
+        assert!(
+            all.older("a", Some("sidekick"))
+                .unwrap()
+                .first_page_answered()
+        );
 
         // A newer first page pushes m2 past it: it stays, ahead of the
         // older page already read.

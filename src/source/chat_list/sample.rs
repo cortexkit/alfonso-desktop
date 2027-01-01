@@ -342,7 +342,11 @@ impl Data {
                     What::Watch { .. } => _ = lists.samples.insert(chat.clone(), ask.id),
                     What::Read { .. } => {
                         let chat = chat.clone();
-                        lists.waiting.push(Waiting { chat, ask });
+                        lists.waiting.push(Waiting {
+                            chat,
+                            ask,
+                            since: Instant::now(),
+                        });
                     }
                 }
             }

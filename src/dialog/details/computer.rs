@@ -1297,6 +1297,7 @@ pub(super) fn section(s: &InWindow, opened: &Opened, agent: &Agent, tab: i32) ->
             title,
             banner,
             notices,
+            kept_copy,
         } => framed(
             ROW,
             col()
@@ -1313,7 +1314,11 @@ pub(super) fn section(s: &InWindow, opened: &Opened, agent: &Agent, tab: i32) ->
                         notice.first,
                         Some(notice.second),
                     )
-                })),
+                }))
+                .children(
+                    kept_copy
+                        .map(|line| wrap(line, 12., p.ink_2).key("details-computer-kept-copy")),
+                ),
         ),
         Shown::Stopped {
             title,

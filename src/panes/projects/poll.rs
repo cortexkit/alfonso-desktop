@@ -268,7 +268,12 @@ pub(super) fn read_list(s: &mut App) {
         s.data.first_reads.asked(First::Projects);
         let now = crate::gate::now(s);
         Shown::quiet(&mut s.panes.projects).looks.reading();
-        let held = Shown::quiet(&mut s.data.projects);
+        // The folder's Check again button dims while this read is out.
+        let held = if next == ListRead::Check {
+            &mut *s.data.projects
+        } else {
+            Shown::quiet(&mut s.data.projects)
+        };
         held.list_begun = Some(now);
         held.list_pending = Some(next);
         held.outdated = false;
@@ -436,7 +441,11 @@ fn fact_answered(s: &mut App, epoch: u64, owed: Owed, answered: bool) -> bool {
 }
 
 fn list_arrived(s: &mut App, reason: ListRead, list: Option<Listing>) {
-    Shown::quiet(&mut s.data.projects).list_pending = None;
+    if s.data.projects.list_pending == Some(ListRead::Check) {
+        s.data.projects.list_pending = None;
+    } else {
+        Shown::quiet(&mut s.data.projects).list_pending = None;
+    }
     if let ListRead::Form(read) = reason
         && s.panes
             .projects

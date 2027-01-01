@@ -454,10 +454,9 @@ pub struct Facts<'a> {
 }
 
 /// The command that lets this computer add phones and desktop apps to the
-/// computer it is run on. It replaces what was allowed before, so it names
-/// both kinds.
+/// computer it is run on. What was allowed there before stays.
 pub fn allow_command(here_id: &str) -> String {
-    format!("ck callosum remote-pair allow {here_id} --classes phone,app")
+    format!("ck callosum remote-pair allow {here_id} --add-classes phone,app")
 }
 
 fn reading(name: &str) -> Part {

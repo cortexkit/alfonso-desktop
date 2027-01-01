@@ -936,6 +936,10 @@ fn open_runners(s: &mut App, id: OpenDraftId, tx: &mut Tx) {
     };
     let listed = crate::source::programs::list(s, &place);
     if listed != crate::source::programs::List::Older {
+        crate::source::programs::look(s, &place);
+        let Some(form) = forms::form(s, id) else {
+            return;
+        };
         return crate::menu::programs::choices(
             RUNNER,
             place,

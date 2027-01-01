@@ -160,3 +160,42 @@ fn only_an_answer_replaces_a_name_after_it_expires() {
     reply(&mut rt, unnamed + KEEP_FOR, Ok(answer("Catalog Sol again")));
     wait_for_words(&mut rt, "Catalog Sol again · xhigh");
 }
+
+/// A provider's name once kept its width, and where it was long, as a
+/// gateway's own can be, the microphone stood on the line. It goes where the
+/// model would have no letters left, and nothing of the line ever reaches the
+/// controls at its right.
+#[test]
+fn a_long_provider_name_leaves_the_room_to_the_model() {
+    const LONG: &str = "workshop-gateway-for-the-garden";
+    for (wide, provider, shown) in [
+        (420., "anthropic", true),
+        // No pane gets narrower than this.
+        (300., "anthropic", true),
+        (600., LONG, true),
+        (300., LONG, false),
+    ] {
+        let at = format!("{provider} at {wide}");
+        let mut rt = window_of((1200., 700.));
+        rt.update(|s, _| {
+            scenes::model_line(s, ModelLine::Named);
+            scenes::pane_at(s, wide);
+            let mut details = s.data.details.by_agent.values_mut();
+            let held = details.find_map(|one| one.head.as_mut()).unwrap();
+            held.1.provider = provider.into();
+        });
+        super::settle(&mut rt, 12);
+        let named = rect_of(&rt, "model-provider");
+        assert_eq!(named.is_some(), shown, "{at}");
+        let words = rect_of(&rt, "model-words").unwrap();
+        if let Some(named) = named {
+            assert!(named[0] + named[2] <= words[0], "{at}: {named:?} {words:?}");
+        }
+        assert!(words[2] > 20., "{at}: {words:?}");
+        let controls = rect_of(&rt, "composer-gap").unwrap();
+        assert!(
+            words[0] + words[2] <= controls[0],
+            "{at}: {words:?} {controls:?}"
+        );
+    }
+}

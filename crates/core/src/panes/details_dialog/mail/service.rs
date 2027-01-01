@@ -169,7 +169,13 @@ pub fn outcome(
                 }
                 | wire::Completed::Unassign {
                     assignment_id,
-                    state: wire::AssignmentState::Removed,
+                    state: Some(wire::AssignmentState::Removed),
+                    ..
+                }
+                | wire::Completed::Unassign {
+                    assignment_id,
+                    state: None,
+                    removed: Some(true),
                     ..
                 },
         }) if !assignment_id.is_empty() => Outcome::Done,
@@ -221,6 +227,9 @@ pub fn assignments(
     value: wire::Assignments,
     names: &impl Names,
 ) -> Result<Assignments, Refusal> {
+    if value.sync_state == wire::SyncState::Offline {
+        return Err(Refusal::Offline);
+    }
     if value.sync_state != wire::SyncState::Current || value.agent_id.as_deref() != Some(agent) {
         return Err(Refusal::Other);
     }

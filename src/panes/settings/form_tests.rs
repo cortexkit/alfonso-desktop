@@ -102,6 +102,90 @@ fn next_read(bench: &mut Bench, key: &DraftKey) -> Read {
     read
 }
 
+#[test]
+fn settings_read_again_keeps_the_form_and_links_in_place() {
+    use crate::test_support::waiting::observe;
+
+    for (nested, retry) in [(false, false), (true, false), (false, true)] {
+        let mut bench = if nested {
+            Bench::new(Setup {
+                key: DraftKey::new("demo", Level::User),
+                schema: json!({"type":"object", "properties":{
+                    "flags":{"type":"array", "items":{"type":"boolean"}}
+                }}),
+                watch: module_watch("demo", 0, false),
+                generation: 0,
+                shown: (json!({"flags":[false,"invalid"]}), json!({"/flags":"user"})),
+                above: (json!({}), json!({})),
+            })
+        } else {
+            missing_switch()
+        };
+        let key = bench.key.clone();
+        let pane = pane_id(&bench.rt.state);
+        let page_link = format!("settings-read-again-{pane}");
+        let field_link = fields::read_again_key(pane, if nested { "/flags/1" } else { "/paid" });
+        let field = fields::control_key(pane, if nested { "/flags/0" } else { "/limit" });
+        if nested {
+            bench
+                .rt
+                .update(|s, tx| go(s, pane, Page::Values("demo".into(), "/flags".into()), tx));
+        }
+        if retry {
+            enter(&mut bench.rt, &field_link);
+            let first = next_read(&mut bench, &key);
+            bench
+                .rt
+                .update(|s, _| take_shows(&mut s.data, &first, None, None));
+        }
+        let link = if retry { &page_link } else { &field_link };
+        wait_for(&mut bench.rt, |rt| {
+            rect_of(rt, link).is_some() && rect_of(rt, &field).is_some()
+        });
+        focus(&mut bench.rt, link);
+        settle(&mut bench.rt, 3);
+        let start = calls(&bench.rt).len();
+        let requested = |rt: &Runtime<App>| {
+            calls(rt)[start..].iter().find_map(|call| match call {
+                Request::Shows(read) if read.key() == &key => Some(read.clone()),
+                _ => None,
+            })
+        };
+        let seen = observe(
+            &mut bench.rt,
+            link,
+            |rt| requested(rt).is_some(),
+            |rt| {
+                let at = rect_of(rt, link);
+                if let Some(at) = at {
+                    click(rt, at);
+                    settle(rt, 2);
+                }
+                assert_eq!(
+                    calls(rt)[start..]
+                        .iter()
+                        .filter(|call| matches!(call, Request::Shows(read) if read.key() == &key))
+                        .count(),
+                    1
+                );
+                let read = requested(rt).unwrap();
+                rt.update(|s, _| take_shows(&mut s.data, &read, None, None));
+            },
+            |rt| {
+                rect_of(rt, &page_link).is_some()
+                    && has(rt, alfonso_core::wire::settings::lifecycle::UNREADABLE)
+            },
+        );
+        let moved = seen.while_waiting_at(&[link, &field, &page_link]);
+        assert!(
+            moved.is_empty(),
+            "nested={nested}, retry={retry}: {moved:?}"
+        );
+        assert_eq!(seen.focus_problem(), None, "nested={nested}, retry={retry}");
+        assert!(writes(&bench).is_empty());
+    }
+}
+
 /// A missing global switch with a default is Unknown: it has no switch,
 /// says why and offers Read again for that module at that scope. Read
 /// again asks for exactly one read; its answer brings back the value and
@@ -310,6 +394,40 @@ fn a_late_read_again_answer_lands_on_its_own_scope_after_the_window_moves() {
     let control = fields::control_key(pane, "/paid");
     wait_for(&mut bench.rt, |rt| role_of(rt, &control) == Some("switch"));
     assert!(writes(&bench).is_empty());
+}
+
+#[test]
+fn settings_read_again_stays_on_its_page_when_appearance_is_opened() {
+    let mut bench = missing_switch();
+    let pane = pane_id(&bench.rt.state);
+    let field = fields::control_key(pane, "/paid");
+    let link = fields::read_again_key(pane, "/paid");
+    enter(&mut bench.rt, &link);
+    let key = bench.key.clone();
+    let read = next_read(&mut bench, &key);
+    let appearance = nav_key(pane, &Page::Appearance);
+    let target = rect_of(&bench.rt, &appearance).expect("Appearance is in the page list");
+    click(&mut bench.rt, target);
+    let theme = appearance::control_key(&bench.rt.state, pane, rules::search::Control::Theme);
+    wait_for(&mut bench.rt, |rt| rect_of(rt, &theme).is_some());
+    settle(&mut bench.rt, 3);
+    let before = rect_of(&bench.rt, &theme).unwrap();
+    for _ in 0..66 {
+        bench.rt.frame(1. / 60.);
+        assert_eq!(rect_of(&bench.rt, &theme), Some(before));
+        assert!(!has_key(&bench.rt, &link) && !has_key(&bench.rt, &field));
+    }
+    bench
+        .rt
+        .update(|s, _| take_shows(&mut s.data, &read, None, None));
+    settle(&mut bench.rt, 3);
+    assert_eq!(rect_of(&bench.rt, &theme), Some(before));
+    assert!(!bench.shows(alfonso_core::wire::settings::lifecycle::UNREADABLE));
+    let back = nav_key(pane, &Page::Module(key.module_id));
+    let target = rect_of(&bench.rt, &back).expect("the module is in the page list");
+    click(&mut bench.rt, target);
+    wait_for(&mut bench.rt, |rt| has_key(rt, &link));
+    assert!(bench.shows(alfonso_core::wire::settings::lifecycle::UNREADABLE));
 }
 
 #[test]

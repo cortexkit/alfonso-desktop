@@ -91,7 +91,18 @@ pub(crate) fn draw(s: &InWindow, opened: &Opened, window_width: f32) -> Frame {
     let p = &s.palette;
     let catalog = &s.data.cloud_catalog;
     let attempts = &catalog.reviews.attempts;
-    let (view, pending, drawn) = super::shown(s, opened);
+    let outstanding = opened
+        .dialog
+        .attempt_key()
+        .and_then(|key| attempts.get(key))
+        .is_some_and(|attempt| attempt.state == rules::AttemptState::Sent);
+    let waiting = outstanding
+        .then_some(opened.waiting_install.as_ref())
+        .flatten();
+    let (view, pending, drawn) = match waiting {
+        Some((view, drawn)) => (view.clone(), None, drawn.clone()),
+        None => super::shown(s, opened),
+    };
     let operation = opened.dialog.opening().operation;
     let local = operation == Operation::ApproveHere;
     let narrow = window_width < PACKAGE_NARROW;
@@ -110,7 +121,12 @@ pub(crate) fn draw(s: &InWindow, opened: &Opened, window_width: f32) -> Frame {
         );
         line.button.then_some(line)
     });
-    let reviewed = opened.dialog.reviewed().filter(|_| view.review);
+    let reviewed = if waiting.is_some() {
+        opened.dialog.approved()
+    } else {
+        opened.dialog.reviewed()
+    }
+    .filter(|_| view.review);
     let noun = reviewed.map_or_else(
         || kind_noun(s, &view.package),
         |shown| Noun::of_review(&shown.review().subject.kind),
@@ -198,7 +214,7 @@ pub(crate) fn draw(s: &InWindow, opened: &Opened, window_width: f32) -> Frame {
         id,
         operation,
         &view,
-        drawn,
+        (drawn, waiting.is_some()),
         signs,
         approvals.as_ref().map(|offer| (offer, revision)),
     );
@@ -1412,7 +1428,9 @@ fn flow_card(
         tools.push(source.label(named(present::SOURCE_CODE, open)));
     }
     if view.comparable {
-        let open = shown.comparison(&card.package) != Shown::Closed;
+        let state = shown.comparison(&card.package);
+        let waiting = state == Shown::Loading;
+        let open = state != Shown::Closed && !waiting;
         let compare = sections::disclosure(
             s,
             "catalog-review-compare",
@@ -1422,7 +1440,12 @@ fn flow_card(
             TAB,
             fold(s.id(), id, Disclosure::Compare(card.package.clone())),
         );
-        tools.push(compare.label(named(present::COMPARE_FILES, open)));
+        let compare = compare.label(named(present::COMPARE_FILES, open));
+        tools.push(if waiting {
+            action::dim_waiting(compare)
+        } else {
+            compare
+        });
     }
     let mut parts = vec![
         copy,
@@ -1483,18 +1506,25 @@ fn fold(window: WindowId, id: u64, fold: Disclosure) -> impl Fn(&mut App) + Clon
 fn compare(s: &InWindow, opened: &Opened, shown: &rules::Reviewed, package: &str) -> Vec<El> {
     let p = &s.palette;
     let id = opened.opening_id();
-    let open = shown.comparison(package) != Shown::Closed;
+    let state = shown.comparison(package);
+    let waiting = state == Shown::Loading;
+    let open = state != Shown::Closed;
+    let control = sections::disclosure_at(
+        s,
+        "catalog-review-compare",
+        present::COMPARE_FILES,
+        open && !waiting,
+        false,
+        TAB,
+        REVIEW_CARD_INSET,
+        fold(s.id(), id, Disclosure::Compare(package.to_owned())),
+    );
     let mut parts = vec![sections::divide(
-        sections::disclosure_at(
-            s,
-            "catalog-review-compare",
-            present::COMPARE_FILES,
-            open,
-            false,
-            TAB,
-            REVIEW_CARD_INSET,
-            fold(s.id(), id, Disclosure::Compare(package.to_owned())),
-        ),
+        if waiting {
+            action::dim_waiting(control)
+        } else {
+            control
+        },
         p,
     )];
     parts.extend(compared_body(s, id, shown, package));
@@ -1533,8 +1563,7 @@ fn script_body(
 fn compared_body(s: &InWindow, id: u64, shown: &rules::Reviewed, package: &str) -> Option<El> {
     let retry = Disclosure::Compare(package.to_owned());
     match shown.comparison(package) {
-        Shown::Closed => None,
-        Shown::Loading => Some(info(s, present::COMPARING, None)),
+        Shown::Closed | Shown::Loading => None,
         Shown::Retry => Some(info(s, rules::COMPARE_FAILED, Some((id, retry)))),
         Shown::Shown(compared) => Some(files(s, compared)),
     }
@@ -1629,7 +1658,7 @@ fn foot(
     id: u64,
     operation: Operation,
     view: &View,
-    drawn: Drawn,
+    (drawn, waiting): (Drawn, bool),
     signs: bool,
     setup: Option<(&crate::source::approval_key::local_setup::Offer, u64)>,
 ) -> Foot {
@@ -1712,7 +1741,9 @@ fn foot(
                 })
                 .bind(move |control| {
                     let control = control.focusable(ready).disabled(!ready).tab_index(TAB);
-                    if ready {
+                    if waiting {
+                        action::dim_waiting(control)
+                    } else if ready {
                         crate::ui::pressable(control.cursor(Cursor::Pointer), move |s, tx| {
                             super::install_pressed(s, id, &drawn, tx)
                         })

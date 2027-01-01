@@ -109,6 +109,7 @@ fn readings(s: &mut App) {
     computer.remote_pairing = Some(RemotePairing {
         confirm_classes: vec!["app".into()],
         confirmed_devices: vec![PHONE.into()],
+        one_app: false,
     });
     let mut phone = device(PHONE, "Test handset", "phone");
     phone.vault_held = Some(true);

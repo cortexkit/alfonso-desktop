@@ -67,6 +67,9 @@ impl PaneChat {
         if self.anew.is_none() {
             let (touched, all) = chat.since(self.taken);
             if !touched.is_empty() || !all {
+                // Said first, so that a turn's first step stands below the
+                // line of the steps before it and doesn't join them.
+                self.view.works_from_now(self.live);
                 let changes = {
                     let parts = self.parts.get();
                     self.view.update(&parts, &touched)
@@ -93,6 +96,8 @@ impl PaneChat {
         let mut chosen = self.chosen().clone();
         chosen.retain(|key, _| !self.forgotten.contains(key));
         self.anew = Some(chosen);
+        // A pane that rests already has an empty view, which knows nothing.
+        self.memory.get_or_insert_with(|| self.view.memory());
         self.forgotten.clear();
         if let Some(place) = &mut self.stands.place
             && let Some(at) = self.list.named(&place.row)
@@ -121,11 +126,14 @@ impl PaneChat {
         let forgotten = std::mem::take(&mut self.forgotten);
         if let Some(chosen) = self.anew.take() {
             self.hold_ring();
+            let memory = self.memory.take();
+            let memory = memory.unwrap_or_else(|| self.view.memory());
             let mut view = Steps::new(self.settings.clone(), sentences::Language::English);
-            view.set(parts, ViewChange::Working(self.live));
             for (key, open) in chosen {
                 view.set(parts, ViewChange::Opened { key, open });
             }
+            view.set(parts, ViewChange::Remembers(memory));
+            view.set(parts, ViewChange::Working(self.live));
             self.view = view;
             self.works = self.live;
             self.list.show(&self.view);

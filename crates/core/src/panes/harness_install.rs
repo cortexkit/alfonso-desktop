@@ -1093,7 +1093,9 @@ fn settings_row(row: &Program, programs: &Programs) -> Option<Row> {
         facts.insert(0, "Switched off".to_owned());
     }
     let mut buttons = Vec::new();
-    if !runs && sending.is_none() {
+    // A removal can still fail. Keep the listed controls' room until its
+    // answer updates the row; the pane won't let them act in the meantime.
+    if !runs {
         if row.can_install() {
             let label = if row.state == State::Failed {
                 TRY_AGAIN_MORE

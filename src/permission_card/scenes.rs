@@ -50,6 +50,18 @@ pub(crate) const SCENES: &[Scene] = &[
     ("permission-card-computer-use", |s| {
         show(s, Feature::ComputerUse, Permission::Accessibility, false)
     }),
+    ("permission-card-screen-recording", |s| {
+        show_mac(
+            s,
+            Feature::ComputerUse,
+            Permission::ScreenRecording,
+            false,
+            (27, 3),
+        );
+        if let Some(card) = s.permission_card.card.as_mut() {
+            card.guide = super::rules::Guide::Listed;
+        }
+    }),
     ("permission-card-mail", |s| {
         show(s, Feature::Mail, Permission::FullDiskAccess, false)
     }),
@@ -116,6 +128,10 @@ fn show_mac(
         },
         icon: icon(),
         drag_icon: None,
+        #[cfg(target_os = "macos")]
+        carrier_picture: None,
+        #[cfg(target_os = "macos")]
+        carrier: None,
         changed,
         window: None,
         dragged: Cell::new(false),

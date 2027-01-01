@@ -721,7 +721,7 @@ pub(crate) fn draw(s: &InWindow, opened: &Opened) -> Frame {
             );
             review(s, plan)
         }
-        Stage::Sending(_) => line("Waiting for you to verify it\u{2019}s you…"),
+        Stage::Sending(_) => line(alfonso_core::panes::computer_check::WAITING),
         Stage::CannotAsk(_) => {
             let today = rules::problem(&Failure::CannotAsk, true);
             let offer = crate::ui::setup_offer::unavailable(s, today);

@@ -40,6 +40,7 @@ pub(super) struct Sent {
 enum ReadBack {
     Unanswered,
     Changed,
+    Stale,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -338,7 +339,7 @@ pub(super) fn answered(
                     .and_then(|rows| rows.iter_mut().find(|row| row.name == name))
             {
                 *held = *row;
-                review_changed(s, tx);
+                review_changed(s, rules::changed, tx);
             } else {
                 form.read_back = Some(ReadBack::Changed);
                 driver::read_list(s, tx);
@@ -358,7 +359,14 @@ pub(super) fn answered(
         }
         wire::Reply::Refused(error) => {
             form.receipt_pending = false;
-            if error == wire::Refusal::Conflict {
+            if matches!(
+                error,
+                wire::Refusal::ApprovalStale | wire::Refusal::StatementOutdated
+            ) {
+                form.sent = None;
+                form.read_back = Some(ReadBack::Stale);
+                driver::read_list(s, tx);
+            } else if error == wire::Refusal::Conflict {
                 driver::choose_after_read(s, name, window, tx);
             } else if let Some(words) = rules::refusal(error) {
                 report(s, words, tx);
@@ -400,7 +408,9 @@ pub(super) fn listed(s: &mut App, read: bool, tx: &mut Tx) {
     }
     if !read {
         if matches!(after, Some(ReadBack::Changed)) {
-            review_changed(s, tx);
+            review_changed(s, rules::changed, tx);
+        } else if matches!(after, Some(ReadBack::Stale)) {
+            review_changed(s, rules::outdated, tx);
         }
         return;
     }
@@ -412,8 +422,10 @@ pub(super) fn listed(s: &mut App, read: bool, tx: &mut Tx) {
         .book
         .reviewed_edit(&name, form.part)
         .is_some_and(|shown| shown != form.shown);
-    if matches!(after, Some(ReadBack::Changed)) || changed && !form.receipt_pending {
-        review_changed(s, tx);
+    if matches!(after, Some(ReadBack::Stale)) {
+        review_changed(s, rules::outdated, tx);
+    } else if matches!(after, Some(ReadBack::Changed)) || changed && !form.receipt_pending {
+        review_changed(s, rules::changed, tx);
     }
 }
 
@@ -439,7 +451,7 @@ fn close_with(s: &mut App, words: &'static str, tx: &mut Tx) {
     }
 }
 
-fn review_changed(s: &mut App, tx: &mut Tx) {
+fn review_changed(s: &mut App, words: fn(rules::Part) -> &'static str, tx: &mut Tx) {
     let page = &mut s.panes.sign_ins.secrets;
     let Some(form) = &mut page.edit else {
         return;
@@ -447,7 +459,7 @@ fn review_changed(s: &mut App, tx: &mut Tx) {
     if let Some(shown) = page.book.reviewed_edit(form.name(), form.part) {
         form.shown = shown;
     }
-    let words = rules::changed(form.part);
+    let words = words(form.part);
     report(s, words.into(), tx);
 }
 
@@ -498,7 +510,7 @@ pub(super) fn picture(s: &mut App, part: rules::Part, typed: &str, refusal: Opti
         .expect("the pictured row can be edited");
     let mut form = Form::new(window, opening, part, shown);
     if part == rules::Part::Websites {
-        form.fields.push(TextEdit::new(typed));
+        form.fields[0] = TextEdit::new(typed);
     } else {
         form.fields[0] = TextEdit::new(typed).secure();
     }

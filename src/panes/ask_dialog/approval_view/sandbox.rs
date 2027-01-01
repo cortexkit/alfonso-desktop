@@ -522,7 +522,8 @@ fn answer(
         .flatten();
     let decline_check = decline.is_none();
     let can_act = send::can_act(s, s.id());
-    let enabled = !unread && can_act && setup.is_none_or(|t| t.stage != CardStage::SettingUp);
+    let checking = setup.is_some_and(|t| t.stage == CardStage::SettingUp);
+    let enabled = !unread && can_act && !checking;
     let label = if let Some(button) = setup.and_then(|t| t.face.button.as_deref()) {
         button
     } else if sending && check.is_some() {
@@ -546,10 +547,10 @@ fn answer(
         .key(send::option_key(index))
         .role("button")
         .label(spoken.clone())
-        .focusable(enabled)
+        .focusable(enabled || checking)
         // Return on the focused answer answers as its number key does.
         .press_on_return()
-        .disabled(!enabled)
+        .disabled(!enabled && !checking)
         .tab_index(answer_tab(index))
         .w_full()
         .min_w(0.)
@@ -579,7 +580,7 @@ fn answer(
         .children(check.filter(|_| !sending).map(|check| {
             super::sections::check_badge(check, p).key(format!("ask-option-{index}-check"))
         }))
-        .children(enabled.then(|| number(key, p)))
+        .children((enabled || checking).then(|| number(key, p)))
         .on_press(move |s: &mut App, tx: &mut rune::Tx| {
             send::option_clicked_as_drawn(s, index, decline.as_ref(), tx)
         });
@@ -588,8 +589,32 @@ fn answer(
     } else {
         button
     };
-    if enabled || sending {
-        button
+    if checking {
+        let opening = opened.serial;
+        crate::ui::action::dim_waiting(button).on_mount(move |s: &mut App, tx| {
+            let Some(opened) =
+                send::waiting(s, tx.window_key()).filter(|opened| opened.serial == opening)
+            else {
+                return;
+            };
+            let Some((_, previous)) = opened.command_setup_focus.take_if(|(at, _)| *at == index)
+            else {
+                return;
+            };
+            // Renewal still cancels old pointer presses. The dialog surface
+            // is the fallback when the old row is removed, not another choice.
+            if matches!(tx.focused(), None | Some(crate::dialog::SURFACE))
+                || tx.focused_path() == previous.as_deref()
+            {
+                crate::ui::focus_when_shown(tx, send::option_key(index));
+            }
+        })
+    } else if enabled || sending {
+        if setup.is_some() {
+            button.focus_on_press()
+        } else {
+            button
+        }
     } else if unread && can_act {
         sight::quiet(button, &spoken).opacity(0.4)
     } else {

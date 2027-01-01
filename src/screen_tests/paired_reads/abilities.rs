@@ -343,7 +343,7 @@ fn the_workshops_abilities_and_the_choices_of_one_on_are_read_there() {
     );
     assert_eq!(
         reads(&workshop, CHOICES),
-        [json!({"ability": CALENDAR, "agent_id": agent})],
+        [json!({"ability": CALENDAR, "agent_id": agent, "ask": false})],
         "only the choices of the ability that is on"
     );
     assert!(drawn(&w.rt, "1 of 3 on"));

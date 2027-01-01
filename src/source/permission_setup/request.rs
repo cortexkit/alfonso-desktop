@@ -1,5 +1,5 @@
 //! A permission request is tied to one gated press and one verified process.
-//! The only continuation asks what macOS answered when that window returns.
+//! An unanswered question is checked while its page stays in sight.
 
 use alfonso_core::gate::{Operation, Press as GatePress};
 use subc_client_rs::{PermissionStatusRow, PermissionStatusState as State};
@@ -7,20 +7,19 @@ use subc_client_rs::{PermissionStatusRow, PermissionStatusState as State};
 use super::*;
 use wire::{Pair, RequestAnswer};
 
-/// Leave a margin before the module can open another question at 120 seconds.
+/// Stop below the service's 120 seconds, after which a request can ask again.
 const FOCUS_LIMIT: Duration = Duration::from_secs(110);
+const CHECK_EVERY: Duration = Duration::from_secs(4);
+const WAKE: rune::WakeKey = rune::WakeKey::new(0x4d41_4350_4552_4d52);
 
-struct Return {
+pub(super) struct Followup {
     row: VerifiedRow,
     window: WindowId,
     until: Instant,
+    next: Instant,
     epoch: u64,
-}
-
-#[derive(Default)]
-pub(super) struct Followup {
-    ready: Option<Return>,
-    sent: Option<(u64, Return)>,
+    after_read: u64,
+    sent: Option<u64>,
 }
 
 pub(crate) fn press_request(s: &mut App, row: VerifiedRow, epoch: u64, control: &str, tx: &mut Tx) {
@@ -56,8 +55,8 @@ pub(super) fn start(
         return;
     }
     let began = crate::gate::now(s);
+    cancel(s);
     let reads = &mut s.data.permission_setup_reads;
-    reads.followup = Followup::default();
     let serial = reads.next();
     reads.press = Some(Press {
         serial,
@@ -73,20 +72,28 @@ pub(super) fn start(
         held.presses.failed = None;
         true
     });
-    ask(s, serial, row, epoch, began + alfonso_core::gate::EXPIRY);
+    ask(
+        s,
+        serial,
+        row,
+        epoch,
+        began + alfonso_core::gate::EXPIRY,
+        false,
+    );
 }
 
-fn ask(s: &mut App, serial: u64, row: VerifiedRow, epoch: u64, until: Instant) {
-    send(
-        s,
-        Call::Request(serial, row.clone()),
-        move |consumer| async move {
-            Answer::Requested(
-                serial,
-                wire::ask_permission(&consumer, &row, epoch, until).await,
-            )
-        },
-    );
+fn ask(s: &mut App, serial: u64, row: VerifiedRow, epoch: u64, until: Instant, followup: bool) {
+    let call = if followup {
+        Call::Followup(serial, row.clone())
+    } else {
+        Call::Request(serial, row.clone())
+    };
+    send(s, call, move |consumer| async move {
+        Answer::Requested(
+            serial,
+            wire::ask_permission(&consumer, &row, epoch, until).await,
+        )
+    });
 }
 
 pub(super) fn take_first(s: &mut App, mut press: Press, reply: RequestAnswer) {
@@ -96,7 +103,6 @@ pub(super) fn take_first(s: &mut App, mut press: Press, reply: RequestAnswer) {
     let mut failed = false;
     let open = match reply {
         RequestAnswer::Unsupported => {
-            s.data.permission_setup_reads.followup = Followup::default();
             change(s, |held| std::mem::take(&mut held.presses.may_request));
             true
         }
@@ -106,11 +112,14 @@ pub(super) fn take_first(s: &mut App, mut press: Press, reply: RequestAnswer) {
             if state == State::NotRequested
                 && let (Some(began), Some(epoch)) = (press.began, connection(s))
             {
-                s.data.permission_setup_reads.followup.ready = Some(Return {
+                s.data.permission_setup_reads.followup = Some(Followup {
                     window: press.window,
                     row: press.row.clone(),
                     until: began + FOCUS_LIMIT,
+                    next: crate::gate::now(s) + CHECK_EVERY,
                     epoch,
+                    after_read: s.data.permission_setup_reads.serial,
+                    sent: None,
                 });
             }
             press.listed = true;
@@ -187,7 +196,7 @@ pub(super) fn was_granted(s: &App, row: &VerifiedRow) -> bool {
         .is_some_and(|answer| answer.state == State::Granted)
 }
 
-fn still_shown(s: &App, follow: &Return) -> bool {
+fn still_shown(s: &App, follow: &Followup) -> bool {
     !s.run().looks_only()
         && !s.run().draws_pictures()
         && s.windows.has(follow.window)
@@ -197,26 +206,91 @@ fn still_shown(s: &App, follow: &Return) -> bool {
         && Shown::peek(&s.data.permission_setup).contains(&follow.row)
 }
 
-pub(super) fn returned(s: &mut App, windows: &[WindowId]) {
-    let followup = &mut s.data.permission_setup_reads.followup;
-    let ready = followup.ready.take();
-    let sent = followup.sent.take();
-    if let Some((serial, sent)) = sent.filter(|(_, sent)| still_shown(s, sent)) {
-        s.data.permission_setup_reads.followup.sent = Some((serial, sent));
-    }
-    let Some(follow) =
-        ready.filter(|ready| crate::gate::now(s) < ready.until && still_shown(s, ready))
-    else {
+/// Calendar, Reminders and Contacts check access in their reader apps, not
+/// in the process that answers permission.status. While the question is
+/// pending, permission.request joins it and reads its answer. The pinned
+/// process, connection and deadline prevent that call from asking anew.
+fn needs_request(s: &App, row: &VerifiedRow) -> bool {
+    matches!(
+        Pair::of(row),
+        Some(Pair::Calendar | Pair::Reminders | Pair::Contacts)
+    ) && Shown::peek(&s.data.permission_setup)
+        .found
+        .as_ref()
+        .and_then(|found| found.as_ref().ok()?.answer_for(row))
+        .is_some_and(|answer| answer.state == State::Unknown)
+}
+
+pub(super) fn poll(s: &mut App, windows: &[WindowId], manual: bool, tx: &mut Tx) {
+    let Some(mut follow) = s.data.permission_setup_reads.followup.take() else {
+        tx.cancel_wake(WAKE);
         return;
     };
-    if windows.contains(&follow.window) {
-        let reads = &mut s.data.permission_setup_reads;
-        let serial = reads.next();
-        let (row, epoch, until) = (follow.row.clone(), follow.epoch, follow.until);
-        reads.followup.sent = Some((serial, follow));
-        ask(s, serial, row, epoch, until);
+    let now = crate::gate::now(s);
+    if now >= follow.until || !still_shown(s, &follow) {
+        forget_pending(s, &follow.row);
+        tx.cancel_wake(WAKE);
+        return;
+    }
+    let returned = windows.contains(&follow.window);
+    let on_screen = s.windows.get(follow.window).on_screen;
+    if on_screen && follow.sent.is_none() && (returned || manual || now >= follow.next) {
+        follow.next = now + CHECK_EVERY;
+        if needs_request(s, &follow.row) {
+            let serial = s.data.permission_setup_reads.next();
+            follow.sent = Some(serial);
+            ask(
+                s,
+                serial,
+                follow.row.clone(),
+                follow.epoch,
+                follow.until,
+                true,
+            );
+        } else if !returned && !manual {
+            // Coming back to the page and pressing Check again already
+            // start the full status check.
+            super::start(s, true);
+        }
+    }
+    let at = if !on_screen || follow.sent.is_some() {
+        follow.until
     } else {
-        s.data.permission_setup_reads.followup.ready = Some(follow);
+        follow.next.min(follow.until)
+    };
+    tx.wake_after_key(WAKE, at.saturating_duration_since(now));
+    s.data.permission_setup_reads.followup = Some(follow);
+}
+
+pub(super) fn cancel(s: &mut App) {
+    if let Some(follow) = s.data.permission_setup_reads.followup.take() {
+        forget_pending(s, &follow.row);
+    }
+}
+
+fn forget_pending(s: &mut App, row: &VerifiedRow) {
+    change(s, |held| {
+        let before = held.presses.requested.len();
+        held.presses
+            .requested
+            .retain(|kept| &kept.row != row || kept.answer.state != State::NotRequested);
+        before != held.presses.requested.len()
+    });
+}
+
+pub(super) fn checked(s: &mut App, serial: u64, reading: &Reading) {
+    if s.data
+        .permission_setup_reads
+        .followup
+        .as_ref()
+        .is_some_and(|follow| {
+            serial > follow.after_read
+                && reading.answer_for(&follow.row).is_some_and(|answer| {
+                    !matches!(answer.state, State::Unknown | State::NotRequested)
+                })
+        })
+    {
+        cancel(s);
     }
 }
 
@@ -224,23 +298,27 @@ pub(super) fn is_followup(s: &App, serial: u64) -> bool {
     s.data
         .permission_setup_reads
         .followup
-        .sent
         .as_ref()
-        .is_some_and(|(id, _)| *id == serial)
+        .is_some_and(|follow| follow.sent == Some(serial))
 }
 
 pub(super) fn take_followup(s: &mut App, reply: RequestAnswer) {
-    let follow = s
-        .data
-        .permission_setup_reads
-        .followup
-        .sent
-        .take()
-        .map(|(_, follow)| follow);
-    let Some(follow) = follow.filter(|follow| still_shown(s, follow)) else {
+    let Some(mut follow) = s.data.permission_setup_reads.followup.take() else {
         return;
     };
+    let now = crate::gate::now(s);
+    if now >= follow.until || !still_shown(s, &follow) {
+        forget_pending(s, &follow.row);
+        return;
+    }
     match reply {
+        RequestAnswer::State(answer)
+            if matches!(answer.state, State::NotRequested | State::Unknown) =>
+        {
+            follow.sent = None;
+            follow.next = now + CHECK_EVERY;
+            s.data.permission_setup_reads.followup = Some(follow);
+        }
         RequestAnswer::State(answer) => {
             if answer.state == State::Granted {
                 close_guide(s, &follow.row);
@@ -249,7 +327,8 @@ pub(super) fn take_followup(s: &mut App, reply: RequestAnswer) {
         }
         RequestAnswer::Unsupported => {
             change(s, |held| std::mem::take(&mut held.presses.may_request));
+            forget_pending(s, &follow.row);
         }
-        RequestAnswer::Refused(_) | RequestAnswer::Failed => {}
+        RequestAnswer::Refused(_) | RequestAnswer::Failed => forget_pending(s, &follow.row),
     }
 }

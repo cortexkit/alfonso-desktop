@@ -586,3 +586,35 @@ fn the_apps_own_sign_in_is_one_line_that_no_debug_print_shows() {
     );
     assert_eq!(format!("{line:?}"), "StdinLine(<redacted>)");
 }
+#[test]
+fn setup_status_reads_the_recorded_added_not_used_marker() {
+    let status = include_bytes!(
+        "../../../../fixtures/login-pair-new-computer-v1.1-pretag/status-before-continue.jsonl"
+    );
+    assert_eq!(
+        super::added_not_used(Some(0), status),
+        Some(super::AddedNotUsed {
+            by: Some("home-server".into()),
+            by_fingerprint: Some("66be3652a1b2c3d4e5f60718293a4b5c".into()),
+            at_ms: Some(1798740605000),
+        })
+    );
+    assert_eq!(super::added_not_used(Some(1), status), None);
+}
+
+#[test]
+fn setup_status_accepts_missing_approval_details_beside_joining() {
+    let status = br#"{"signed_in":true,"account_id":"acct","joining":{"state":"waiting"},"added_not_used":{"by":null,"at_ms":null}}"#;
+    assert_eq!(
+        super::added_not_used(Some(0), status),
+        Some(super::AddedNotUsed {
+            by: None,
+            by_fingerprint: None,
+            at_ms: None,
+        })
+    );
+    for fields in ["", ",\"added_not_used\":null", ",\"added_not_used\":[]"] {
+        let status = format!(r#"{{"signed_in":true,"account_id":"acct"{fields}}}"#);
+        assert_eq!(super::added_not_used(Some(0), status.as_bytes()), None);
+    }
+}

@@ -1,6 +1,6 @@
 //! The vault's recovery key: the 24 words that open the vault again if this
 //! computer is lost, for example from a backup on a new computer. The vault
-//! (`claustrum`) answers four operations from this app:
+//! (`claustrum`) answers these operations from this app:
 //!
 //! - `recovery.status {}`: whether there is a key and when it was kept, a
 //!   change to it that didn't finish, a key the vault can't read, how the
@@ -12,6 +12,8 @@
 //!   the person's other computers share, if they do, as the state does.
 //! - `recovery.key_create_confirm {recovery_key_id, request_id}`: the person
 //!   wrote the words down, and the vault keeps them from now on.
+//! - `recovery.lock_confirm {recovery_key_id, entry_sha256}`: after this
+//!   computer's check, lets the account key open this computer's backup, too.
 //! - `recovery.key_change_discard {}`: after this computer's check, throws
 //!   away a change that didn't finish and answers the state after it.
 //!
@@ -81,6 +83,49 @@ pub fn discard_request() -> Request {
     request(Op::VaultRecoveryDiscard, &json!({}))
 }
 
+pub fn lock_confirm_request(waiting: &LockWaiting) -> Request {
+    request(
+        Op::VaultRecoveryLockConfirm,
+        &json!({
+            "recovery_key_id": waiting.recovery_key_id,
+            "entry_sha256": waiting.entry_sha256,
+        }),
+    )
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LockFinding {
+    NeedsPerson,
+    WrongEntry,
+}
+
+fn lock_finding<'de, D: Deserializer<'de>>(de: D) -> Result<Option<LockFinding>, D::Error> {
+    Ok(match Option::<String>::deserialize(de)?.as_deref() {
+        Some("needs_person") => Some(LockFinding::NeedsPerson),
+        Some("wrong_entry") => Some(LockFinding::WrongEntry),
+        _ => None,
+    })
+}
+
+/// A yes names both parts: an entry can change without changing the key id.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct LockWaiting {
+    pub recovery_key_id: String,
+    pub entry_sha256: String,
+}
+
+fn lock_waiting<'de, D: Deserializer<'de>>(de: D) -> Result<Option<LockWaiting>, D::Error> {
+    let value = serde_json::Value::deserialize(de)?;
+    let pair = serde_json::from_value::<LockWaiting>(value).ok();
+    let lower_hex = |s: &str, len| {
+        s.len() == len
+            && s.bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    };
+    Ok(pair
+        .filter(|pair| lower_hex(&pair.recovery_key_id, 32) && lower_hex(&pair.entry_sha256, 64)))
+}
+
 /// What the vault says of its recovery key.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct Status {
@@ -125,6 +170,10 @@ pub struct Status {
     // backup, which `opened_by` reads instead.
     #[serde(default)]
     pub recovery_opens_with: Option<Vec<String>>,
+    #[serde(default, deserialize_with = "lock_finding")]
+    pub recovery_lock: Option<LockFinding>,
+    #[serde(default, deserialize_with = "lock_waiting")]
+    pub recovery_lock_waiting: Option<LockWaiting>,
 }
 
 impl Status {
@@ -329,6 +378,15 @@ pub fn decode_discard(reply: Result<&[u8], &CallError>) -> Result<Status, Failur
 
 /// `recovery.key_create_confirm`'s answer: the id of the key now kept.
 pub fn decode_confirm(reply: Result<&[u8], &CallError>) -> Result<String, Failure> {
+    confirmed_id(reply)
+}
+
+/// `recovery.lock_confirm`'s answer: the id of the key now accepted.
+pub fn decode_lock_confirm(reply: Result<&[u8], &CallError>) -> Result<String, Failure> {
+    confirmed_id(reply)
+}
+
+fn confirmed_id(reply: Result<&[u8], &CallError>) -> Result<String, Failure> {
     #[derive(Deserialize)]
     struct Kept {
         recovery_key_id: String,

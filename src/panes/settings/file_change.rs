@@ -951,7 +951,19 @@ fn foot(s: &App, view: &ReviewView, scroll_hint: bool) -> Foot {
             ));
         }
     }
-    if let Some(waiting) = view.waiting {
+    if cfg!(target_os = "linux")
+        && (view.waiting.is_some()
+            || view
+                .approve
+                .as_ref()
+                .is_some_and(|approve| approve.operation.is_some()))
+    {
+        foot.over = Some(super::approval_review::checking_line(
+            s,
+            WAITING,
+            view.waiting.is_some(),
+        ));
+    } else if let Some(waiting) = view.waiting {
         let width = (line_width(waiting, 12., 16., REGULAR) + 20.).min(240.);
         foot.actions.push(FootAction::fixed(
             row()

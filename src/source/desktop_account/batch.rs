@@ -293,7 +293,14 @@ pub(crate) fn standing(
 
 /// The app's local route to this computer's Callosum, over the connection
 /// to its daemon.
-struct Route(Arc<SubcConsumer>);
+struct Route(Arc<SubcConsumer>, Option<super::companion::Offer>);
+
+pub(super) fn companion_route(
+    consumer: Arc<SubcConsumer>,
+    offer: super::companion::Offer,
+) -> Arc<dyn LocalRoute> {
+    Arc::new(Route(consumer, Some(offer)))
+}
 
 fn route_error(error: &CallError) -> RouteError {
     match error {
@@ -311,11 +318,18 @@ impl LocalRoute for Route {
         params: serde_json::Value,
     ) -> Reply<Result<Vec<u8>, RouteError>> {
         let consumer = self.0.clone();
+        let offer = self.1.clone();
         let op = match method {
             Method::Accept => Op::CallosumRemotePairingOfferAccept,
             Method::Report => Op::CallosumRemotePairingOfferReport,
         };
         Box::pin(async move {
+            if let Some(offer) = offer {
+                return offer
+                    .send(&consumer, op, &params)
+                    .await
+                    .map_err(|error| route_error(&error));
+            }
             let (target, identity, body) = alfonso_core::wire::request(op, &params);
             alfonso_core::wire::call(&consumer, target, identity, body, call_options())
                 .await
@@ -325,13 +339,21 @@ impl LocalRoute for Route {
 
     fn watch(&self, params: serde_json::Value) -> Reply<Result<Notices, RouteError>> {
         let consumer = self.0.clone();
+        let offer = self.1.clone();
         Box::pin(async move {
             let (target, identity, body) =
                 alfonso_core::wire::request(Op::CallosumRemotePairingOfferWatch, &params);
-            let mut watch = consumer
-                .subscribe(target, identity, body, SubscribeOptions::default())
-                .await
-                .map_err(|error| route_error(&error))?;
+            let options = SubscribeOptions::default();
+            let mut watch = if let Some(offer) = offer {
+                let route = offer
+                    .open(&consumer, target, identity, call_options())
+                    .await
+                    .map_err(|error| route_error(&error))?;
+                consumer.subscribe_route(&route, body, options).await
+            } else {
+                consumer.subscribe(target, identity, body, options).await
+            }
+            .map_err(|error| route_error(&error))?;
             let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
             tokio::spawn(async move {
                 // The runner never opens this watch again: when it ends, it
@@ -389,7 +411,7 @@ pub(crate) fn poll(s: &mut App) -> bool {
     };
     let send = driver.batch.sender(&connection.out.1);
     connection.runtime.spawn(async move {
-        let route: Arc<dyn LocalRoute> = Arc::new(Route(consumer));
+        let route: Arc<dyn LocalRoute> = Arc::new(Route(consumer, None));
         let started = runtime
             .pair_with_all(reply, &request_id, route)
             .await

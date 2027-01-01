@@ -1,0 +1,8 @@
+[
+  {
+    "path": "fixtures/login-pair-new-computer-v1.1-pretag/status-before-continue.jsonl",
+    "category": "account-id",
+    "sha256": "798c2b7a523b5fdec37391b5e6a55bfdb8c168a2ddc51bf3c6bf5d968f7ab45d",
+    "reason": "The ck account test program uses an invented account identifier; the producer's recorded status reply is kept byte for byte."
+  }
+]

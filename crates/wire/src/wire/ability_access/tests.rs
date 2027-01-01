@@ -133,6 +133,26 @@ fn the_calls_are_byte_for_byte_the_recorded_requests() {
     }
 }
 
+#[test]
+fn quiet_choices_retry_only_the_specific_unknown_member() {
+    // These are the specified reply shapes until tagged recordings are available.
+    let reply = |field, reason| {
+        Ok(serde_json::to_vec(&json!({"result": {
+            "outcome": "invalid_request", "detail": {"field": field, "reason": reason}
+        }}))
+        .unwrap())
+    };
+    assert!(rejects_quiet_choices(&reply("/ask", "unknown_field")));
+    assert!(!rejects_quiet_choices(&reply("/ask", "wrong_type")));
+    assert!(!rejects_quiet_choices(&reply("/ability", "unknown_field")));
+    assert_eq!(
+        quiet_choices(AGENT, CALENDAR).params(),
+        &json!({
+            "agent_id": AGENT, "ability": CALENDAR, "ask": false
+        })
+    );
+}
+
 /// A grant sends the `reach_digest` and the option ids `choices` gave back
 /// exactly as they came.
 #[test]

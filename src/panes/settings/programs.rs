@@ -87,6 +87,8 @@ pub(super) fn part(s: &InWindow, pane: u64, module: &str, width: f32) -> Option<
 
 fn card_row(s: &InWindow, pane: u64, width: f32, program: Row, listed: bool) -> El {
     let p = &s.palette;
+    let removing =
+        s.data.harness_programs.programs.sending(&program.harness) == Some(Write::Remove);
     let spoken = format!("{}, {}", program.name, program.facts);
     let words = col()
         .min_w(0.)
@@ -124,6 +126,9 @@ fn card_row(s: &InWindow, pane: u64, width: f32, program: Row, listed: bool) -> 
                 .label(format!("{label} {}", program.name));
             if !listed {
                 return button.disabled(true).focusable(false);
+            }
+            if removing {
+                return action::dim_waiting(button);
             }
             crate::ui::pressable(button, move |s: &mut App, tx: &mut Tx| {
                 let write = match opens {
