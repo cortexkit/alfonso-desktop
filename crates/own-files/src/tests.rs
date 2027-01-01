@@ -28,6 +28,30 @@ const APP: &str = if cfg!(windows) {
 };
 
 #[test]
+fn release_paths_follow_the_programs_system_not_the_checkers_system() {
+    let exe = Path::new("Alfonso Setup.app/Contents/MacOS/alfonso-desktop");
+    assert_eq!(
+        beside_program(exe, true, "Resources", "NOTICES.md"),
+        Some(PathBuf::from(
+            "Alfonso Setup.app/Contents/Resources/NOTICES.md"
+        ))
+    );
+    assert_eq!(
+        beside_program(exe, false, "Resources", "NOTICES.md"),
+        Some(PathBuf::from("Alfonso Setup.app/Contents/MacOS/NOTICES.md"))
+    );
+    assert_eq!(
+        beside_program(
+            Path::new("Alfonso Setup.exe"),
+            false,
+            "Resources",
+            "NOTICES.md"
+        ),
+        Some(PathBuf::from("NOTICES.md"))
+    );
+}
+
+#[test]
 fn the_renderer_is_beside_a_program_outside_a_bundle() {
     let (_dir, root) = scratch();
     let exe = root.join("app").join(APP);

@@ -251,6 +251,7 @@ dependencies = [
  "alfonso-analytics",
  "alfonso-catalog",
  "alfonso-chat",
+ "alfonso-own-files",
  "alfonso-settings",
  "alfonso-wire",
  "automation-review",

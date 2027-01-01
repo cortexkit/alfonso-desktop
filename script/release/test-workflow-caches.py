@@ -36,17 +36,17 @@ class WorkflowTest(unittest.TestCase):
     def test_budget_and_targets(self):
         warm = WARM.read_text()
         release = (WORKFLOWS / "release.yml").read_text()
+        package = (WORKFLOWS / "package-release.yml").read_text()
         caps = [int(size) for size in re.findall(r"(?m)^            bytes: (\d+)$", warm)]
         self.assertEqual(len(caps), len(re.findall(r"(?m)^          - kind:", warm)))
         self.assertLess(sum(caps), 10_000_000_000)
         self.assertCountEqual(re.findall(r"(?m)^            target: (\S+)$", warm),
-                              re.findall(r"(?m)^            target: (\S+)$", release))
+                               re.findall(r"(?m)^ {6}(?: {6})?target: (\S+)$", release))
         commands = r"cargo build --locked --release .+ --target \$\{\{ matrix\.target \}\}"
-        self.assertCountEqual(re.findall(commands, warm), re.findall(commands, release))
+        self.assertCountEqual(re.findall(commands, warm), re.findall(commands, package.replace("inputs.target", "matrix.target")))
 
     def test_everything_that_publishing_reads_goes_up_with_the_archives(self):
-        release = (WORKFLOWS / "release.yml").read_text()
-        package = release.split("\n  archives:\n", 1)[1].split("\n  intel-start:\n", 1)[0]
+        package = (WORKFLOWS / "package-release.yml").read_text()
         before, upload = package.split("        id: upload-archives\n", 1)
         self.assertIn("          path: dist/\n", upload)
         into_dist = [line for line in before.splitlines() if "dist/" in line]

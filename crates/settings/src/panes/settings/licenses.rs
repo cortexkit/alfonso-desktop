@@ -24,6 +24,8 @@ mod tests;
 /// The file's name, in the app's bundle on macOS and beside the program on
 /// Windows and Linux.
 pub const FILE: &str = "THIRD-PARTY-NOTICES.md";
+/// The folder that holds the file in a macOS application bundle.
+pub const BUNDLE_FOLDER: &str = "Resources";
 
 /// The page's title, and its entry in the list down the left.
 pub const TITLE: &str = "Licenses";

@@ -60,6 +60,7 @@ test-support = ["alfonso-analytics/test-support", "alfonso-settings/test-support
 [dev-dependencies]
 alfonso-analytics = { path = "../analytics", features = ["test-support"] }
 alfonso-catalog = { path = "../catalog", features = ["test-support"] }
+alfonso-own-files = { path = "../own-files" }
 alfonso-settings = { path = "../settings", features = ["test-support"] }
 alfonso-wire = { path = "../wire", features = ["test-support"] }
 base64.workspace = true

@@ -46,10 +46,14 @@ fn setup_folder_in(data: Option<PathBuf>, home: Option<PathBuf>) -> Option<PathB
 /// installed beside it. None when `exe` isn't a real file.
 fn installed_with(exe: &Path, bundled: &str, name: &str) -> Option<PathBuf> {
     let exe = std::fs::canonicalize(exe).ok()?;
+    beside_program(&exe, cfg!(target_os = "macos"), bundled, name)
+}
+
+/// Where to find a file for a known real program path, without touching disk.
+/// Release checks use it for paths inside ZIPs made for another system.
+pub fn beside_program(exe: &Path, macos: bool, bundled: &str, name: &str) -> Option<PathBuf> {
     let folder = exe.parent()?;
-    if cfg!(target_os = "macos")
-        && let Some(contents) = bundle_contents(folder)
-    {
+    if macos && let Some(contents) = bundle_contents(folder) {
         return Some(contents.join(bundled).join(name));
     }
     Some(folder.join(name))

@@ -1,0 +1,365 @@
+name: Build one release package
+
+on:
+  workflow_call:
+    inputs:
+      platform:
+        type: string
+        required: true
+      runner:
+        type: string
+        required: true
+      target:
+        type: string
+        required: true
+      arch:
+        type: string
+        required: true
+      programs:
+        type: string
+        required: true
+      ck-notices:
+        type: string
+        required: true
+      msvc:
+        type: string
+      msvc-runtime:
+        type: string
+    secrets:
+      DEVELOPER_ID_APPLICATION_CERTIFICATE_BASE64:
+        required: false
+      DEVELOPER_ID_APPLICATION_CERTIFICATE_PASSWORD:
+        required: false
+      APP_STORE_CONNECT_API_KEY:
+        required: false
+      APP_STORE_CONNECT_API_KEY_ID:
+        required: false
+      APP_STORE_CONNECT_API_ISSUER_ID:
+        required: false
+
+jobs:
+  package:
+    name: ${{ inputs.platform }}
+    runs-on: ${{ inputs.runner }}
+    env:
+      # Keep the freshly generated list outside the packaging inputs so a
+      # packaging step can't change both the ZIP and the file it is checked against.
+      NOTICE_REFERENCE: target/release-notices/THIRD-PARTY-NOTICES.md
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Require public source code when a license needs it
+        if: github.event_name == 'push' && github.event.repository.private
+        shell: bash
+        run: |
+          python - <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+
+          entries = json.loads(Path('licenses/components.json').read_text(encoding='utf-8'))
+          if any('public_source' in entry for entry in entries):
+              sys.exit('This release needs public source code, but the repository is private.')
+          PY
+      - uses: dtolnay/rust-toolchain@be52e43a62bf64eb2a436df752ae83cd2f34e88b # 1.100.1
+        with:
+          targets: ${{ inputs.platform != 'darwin-x64' && inputs.target || '' }}
+      - name: Install the Intel standard library for the pinned Rust toolchain
+        if: inputs.platform == 'darwin-x64'
+        run: rustup target add x86_64-apple-darwin
+      - name: Set the app version and build label
+        id: version
+        run: python script/release/version.py .
+      # Fonts, pictures and data compiled in are listed by hand, because the
+      # shared action does not discover those files. The check reads the crates
+      # of every platform, so one job is enough.
+      - name: Check that every bundled font, picture and data file has its license listed
+        if: inputs.platform == 'linux-x64'
+        run: python script/release/check-components.py
+      # take-ck.py builds a Rust program to verify the signed release list.
+      # It must run on the build host, before selecting the Windows Arm target
+      # and outside Git Bash, which puts its link.exe ahead of Visual Studio's.
+      - name: Take the verified ck for Alfonso Setup
+        id: ck
+        run: python script/first-install/take-ck.py ${{ inputs.platform }} target/setup-ck/${{ runner.os == 'Windows' && 'ck.exe' || 'ck' }}
+      - name: Require the license texts that came with ck
+        if: steps.ck.outputs.setup_available == 'true'
+        shell: bash
+        run: test -s target/setup-ck/ck-THIRD-PARTY-NOTICES.md
+      - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
+        if: runner.os == 'Windows'
+        with:
+          arch: ${{ inputs.msvc }}
+
+      - name: Install Linux build and packaging prerequisites
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y binutils cmake pkg-config zip libssl-dev libwebkit2gtk-4.1-dev \
+            libx11-dev libx11-xcb-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libasound2-dev
+      - name: Check that the Linux page viewer is in the workspace
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          cargo metadata --locked --no-deps --format-version 1 | python -c '
+          import json, sys
+          for package in json.load(sys.stdin)["packages"]:
+              if package["name"] == "alfonso-page-view" and any(
+                  target["name"] == "alfonso-desktop-page-view" and "bin" in target["kind"]
+                  for target in package["targets"]
+              ):
+                  break
+          else:
+              sys.exit("Missing release target: alfonso-page-view must provide the alfonso-desktop-page-view binary")
+          '
+
+      # Only the dedicated warmer on master can write this dependency cache.
+      # Pull requests cannot seed the compiled code that this job links.
+      - uses: ./.github/actions/dependency-cache
+        with:
+          kind: package
+          target: ${{ inputs.target }}
+
+      - name: Build Alfonso with its default features
+        env:
+          ALFONSO_BUILD_LABEL: ${{ steps.version.outputs.label }}
+        run: cargo build --locked --release --bin alfonso-desktop --target ${{ inputs.target }}
+      - name: Copy Alfonso for Setup with its own Mac executable identity
+        if: runner.os == 'macOS' && steps.ck.outputs.setup_available == 'true'
+        run: >-
+          python script/release/mac-setup-program.py
+          target/${{ inputs.target }}/release/alfonso-desktop
+          target/${{ inputs.target }}/release/alfonso-setup
+      # The app reads PDF documents through this separate program, which every
+      # archive carries: beside the app on Linux and Windows, and in
+      # Alfonso.app/Contents/Helpers on macOS.
+      - name: Build the PDF reader
+        run: cargo build --locked --release -p alfonso-pdf-renderer --bin alfonso-desktop-pdf --target ${{ inputs.target }}
+      # Shows the picked icon color in the Dock while Alfonso is closed. It
+      # goes into Alfonso.app/Contents/PlugIns.
+      - name: Build the Dock plug-in
+        if: runner.os == 'macOS'
+        run: cargo build --locked --release -p alfonso-dock-tile --target ${{ inputs.target }}
+
+      - name: Build the Linux page viewer
+        if: runner.os == 'Linux'
+        run: cargo build --locked --release -p alfonso-page-view --bin alfonso-desktop-page-view --target ${{ inputs.target }}
+      # The desktop's portal refuses the app itself, so this small program makes
+      # the connections for file pickers and the desktop's look.
+      - name: Build the Linux bus helper
+        if: runner.os == 'Linux'
+        run: cargo build --locked --release -p alfonso-bus-helper --bin alfonso-desktop-bus --target ${{ inputs.target }}
+      # Opens the app from the Start menu and from Linux's applications menu.
+      - name: Build the launcher
+        if: runner.os == 'Windows' || runner.os == 'Linux'
+        run: cargo build --locked --release -p alfonso-launcher --bin alfonso-launcher --target ${{ inputs.target }}
+
+      # The license texts of everything in the archive. The packaging steps take
+      # the file from beside the programs; on macOS it goes inside Alfonso.app
+      # and Alfonso Setup.app before they are signed. Setup is a copy of the
+      # app executable, so both use the same notices.
+      # Linux uses Cargo's normal linker. Both Windows targets use +crt-static
+      # in .cargo/config.toml.
+      - name: List the license texts of everything in the archive
+        id: notices
+        uses: &third-party-notices cortexkit/commons/.github/actions/third-party-notices@19fee31f8bf3f76d205ac1f5b4c90fcfb160cf14
+        with:
+          manifest-paths: ${{ inputs.programs }}
+          target: ${{ inputs.target }}
+          program-name: Alfonso
+          msvc-runtime: ${{ inputs.msvc-runtime }}
+          output: ${{ env.NOTICE_REFERENCE }}
+
+      - name: Copy the fresh license texts beside the programs for packaging
+        shell: bash
+        env:
+          NOTICES_DIGEST: ${{ steps.notices.outputs.sha256 }}
+        run: |
+          if [[ ! "$NOTICES_DIGEST" =~ ^[0-9a-f]{64}$ ]]; then
+            echo 'The notices generator must report the checksum of the file it wrote.' >&2
+            exit 1
+          fi
+          cp "$NOTICE_REFERENCE" target/${{ inputs.target }}/release/THIRD-PARTY-NOTICES.md
+
+      - name: Package Linux executables and measure the glibc floor
+        if: runner.os == 'Linux'
+        env:
+          PLATFORM: ${{ inputs.platform }}
+          ARCH: ${{ inputs.arch }}
+          SOURCE: target/${{ inputs.target }}/release
+        run: |
+          floor=$(bash script/release/check-glibc.sh "$SOURCE")
+          printf 'Highest %s glibc requirement: %s.\n' "$PLATFORM" "GLIBC_$floor" >> "$GITHUB_STEP_SUMMARY"
+          bash script/release/package-unix-archives.sh linux "$ARCH" "$SOURCE" dist
+          bash script/release/package-unix-archives.sh linux "$ARCH" "$SOURCE" dist target/setup-ck/ck
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            printf '%s\n' "$floor" > "dist/glibc-$PLATFORM.txt"
+          fi
+
+      - name: Sign Alfonso.app, notarize it for a release, and package it
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          SOURCE: target/${{ inputs.target }}/release
+          ARCH: ${{ inputs.arch }}
+          SETUP_AVAILABLE: ${{ steps.ck.outputs.setup_available }}
+          ALFONSO_RELEASE_VERSION: ${{ steps.version.outputs.version }}
+          RELEASE_BUILD_LABEL: ${{ steps.version.outputs.label }}
+          DEVELOPER_ID_APPLICATION_CERTIFICATE_BASE64: ${{ secrets.DEVELOPER_ID_APPLICATION_CERTIFICATE_BASE64 }}
+          DEVELOPER_ID_APPLICATION_CERTIFICATE_PASSWORD: ${{ secrets.DEVELOPER_ID_APPLICATION_CERTIFICATE_PASSWORD }}
+          APP_STORE_CONNECT_API_KEY: ${{ github.event_name == 'push' && secrets.APP_STORE_CONNECT_API_KEY || '' }}
+          APP_STORE_CONNECT_API_KEY_ID: ${{ github.event_name == 'push' && secrets.APP_STORE_CONNECT_API_KEY_ID || '' }}
+          APP_STORE_CONNECT_API_ISSUER_ID: ${{ github.event_name == 'push' && secrets.APP_STORE_CONNECT_API_ISSUER_ID || '' }}
+        run: |
+          set -euo pipefail
+          set +x
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            : "${DEVELOPER_ID_APPLICATION_CERTIFICATE_BASE64:?Developer ID Application certificate is required for a release build}"
+            : "${DEVELOPER_ID_APPLICATION_CERTIFICATE_PASSWORD:?Developer ID Application certificate password is required for a release build}"
+          fi
+
+          # Send passwords to security on stdin, not in process arguments.
+          security_command() {
+            local arg line=''
+            for arg in "$@"; do
+              if [[ "$arg" == *$'\n'* || "$arg" == *$'\r'* ]]; then
+                echo 'security commands cannot take arguments with line breaks' >&2
+                return 1
+              fi
+              arg=${arg//\\/\\\\}
+              arg=${arg//\"/\\\"}
+              line+="\"$arg\" "
+            done
+            printf '%s\n' "$line" | security -i >/dev/null
+          }
+
+          export -n DEVELOPER_ID_APPLICATION_CERTIFICATE_PASSWORD
+          args=(--commit "$GITHUB_SHA")
+          if [[ -n "$DEVELOPER_ID_APPLICATION_CERTIFICATE_BASE64" && -n "$DEVELOPER_ID_APPLICATION_CERTIFICATE_PASSWORD" ]]; then
+            work=$(mktemp -d "$RUNNER_TEMP/alfonso-sign.XXXXXX")
+            keychain="$work/developer-id.keychain-db"
+            cleanup() {
+              local status=$?
+              if [[ -e "$keychain" ]]; then
+                security delete-keychain "$keychain" || status=1
+              fi
+              rm -rf -- "$work" || status=1
+              exit "$status"
+            }
+            trap cleanup EXIT
+            trap 'exit 130' INT
+            trap 'exit 143' TERM
+            (umask 077; python3 - "$work/developer-id.p12" <<'PY'
+          import base64
+          import os
+          from pathlib import Path
+          import sys
+
+          encoded = "".join(os.environ["DEVELOPER_ID_APPLICATION_CERTIFICATE_BASE64"].split())
+          Path(sys.argv[1]).write_bytes(base64.b64decode(encoded, validate=True))
+          PY
+            )
+            unset DEVELOPER_ID_APPLICATION_CERTIFICATE_BASE64
+            keychain_password=$(uuidgen)
+            security_command create-keychain -p "$keychain_password" "$keychain"
+            security set-keychain-settings -lut 21600 "$keychain"
+            security_command unlock-keychain -p "$keychain_password" "$keychain"
+            security_command import "$work/developer-id.p12" -k "$keychain" -P "$DEVELOPER_ID_APPLICATION_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+            rm -f -- "$work/developer-id.p12"
+            # codesign looks for a key only in the keychains of the search list.
+            security list-keychains -d user -s "$keychain"
+            security_command set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$keychain_password" "$keychain"
+            args+=(--keychain "$keychain")
+          else
+            args+=(--identity -)
+          fi
+          unset DEVELOPER_ID_APPLICATION_CERTIFICATE_BASE64 DEVELOPER_ID_APPLICATION_CERTIFICATE_PASSWORD
+
+          if [[ "$GITHUB_EVENT_NAME" != push ]]; then
+            args+=(--skip-notarize --build-label "$RELEASE_BUILD_LABEL")
+          fi
+          script/release/macos-sign-notarize.sh "${args[@]}" "$SOURCE/alfonso-desktop"
+          if [[ "$SETUP_AVAILABLE" == true ]]; then
+            script/release/macos-sign-notarize.sh "${args[@]}" --setup-ck target/setup-ck/ck "$SOURCE/alfonso-setup"
+          fi
+          if [[ "$GITHUB_EVENT_NAME" != push ]]; then
+            bash script/release/package-unix-archives.sh darwin "$ARCH" "$SOURCE" dist
+            if [[ "$SETUP_AVAILABLE" == true ]]; then
+              bash script/release/package-unix-archives.sh darwin "$ARCH" "$SOURCE" dist target/setup-ck/ck
+            fi
+          fi
+          test -s "dist/alfonso-desktop-darwin-$ARCH.zip"
+
+      - name: Authenticode signing (not yet available)
+        if: runner.os == 'Windows'
+        run: Write-Output 'Alfonso.exe, its PDF reader and the launcher ship unsigned until CortexKit has a Windows code-signing certificate.'
+      - name: Check Windows runtime imports, icons and crate versions
+        if: runner.os == 'Windows'
+        run: python script/release/check-windows-runtime.py target/${{ inputs.target }}/release ${{ inputs.arch }}
+      - name: Package the Windows app, PDF reader and launcher
+        if: runner.os == 'Windows'
+        run: ./script/release/package-windows-archives.ps1 -SourceDirectory target/${{ inputs.target }}/release -DistDirectory dist -Arch ${{ inputs.arch }}
+      - name: Package Alfonso Setup for Windows
+        if: runner.os == 'Windows'
+        run: ./script/release/package-windows-archives.ps1 -SourceDirectory target/${{ inputs.target }}/release -DistDirectory dist -Arch ${{ inputs.arch }} -SetupCk target/setup-ck/ck.exe
+
+      - name: Keep the verified Intel Setup decision with the archives
+        if: inputs.platform == 'darwin-x64'
+        run: cp target/setup-ck/setup-availability-darwin-x64.txt dist/
+
+      # Publishing reads it beside the archives, so it goes up with them.
+      - name: Keep the version of Setup's ck with the archives
+        if: steps.ck.outputs.setup_available == 'true'
+        run: cp target/setup-ck/ck-version.txt dist/setup-ck-${{ inputs.platform }}.txt
+
+      # Testers can fetch the files while the final checks run. Publication
+      # still takes artifacts only from a successful release workflow run.
+      - uses: actions/upload-artifact@v4
+        id: upload-archives
+        with:
+          name: alfonso-desktop-${{ steps.version.outputs.label }}-${{ inputs.platform }}
+          path: dist/
+          if-no-files-found: error
+          compression-level: 0
+          # A release's files wait for their tag.
+          retention-days: ${{ github.event_name == 'push' && 30 || 7 }}
+          overwrite: true
+
+      # Use the shared ZIP and linker checks on the list made for these binaries,
+      # without resolving the same target's Cargo dependencies again.
+      - name: Check the license texts inside the finished archive
+        if: ${{ !cancelled() && steps.upload-archives.outcome != 'skipped' }}
+        uses: *third-party-notices
+        with:
+          mode: check
+          manifest-paths: ${{ inputs.programs }}
+          target: ${{ inputs.target }}
+          program-name: Alfonso
+          msvc-runtime: ${{ inputs.msvc-runtime }}
+          notices: ${{ env.NOTICE_REFERENCE }}
+          notices-sha256: ${{ steps.notices.outputs.sha256 }}
+          archive: dist/alfonso-desktop-${{ inputs.platform }}.zip
+      # The Linux ck was linked with Zig and carries its own license texts.
+      # Its own notices must cover its unwinder if present. The next step
+      # compares both ck and its notices with the signed release's originals.
+      - name: Check the license texts inside the finished Alfonso Setup archive
+        if: ${{ !cancelled() && steps.upload-archives.outcome != 'skipped' && steps.ck.outputs.setup_available == 'true' }}
+        uses: *third-party-notices
+        with:
+          mode: check
+          manifest-paths: ${{ inputs.programs }}
+          target: ${{ inputs.target }}
+          program-name: Alfonso
+          msvc-runtime: ${{ inputs.msvc-runtime }}
+          notices: ${{ env.NOTICE_REFERENCE }}
+          notices-sha256: ${{ steps.notices.outputs.sha256 }}
+          archive: dist/alfonso-setup-${{ inputs.platform }}.zip
+          programs-with-own-notices: ${{ inputs.ck-notices }}
+
+      - name: Verify the bootstrap program and its license texts inside Setup
+        if: ${{ !cancelled() && steps.upload-archives.outcome != 'skipped' && steps.ck.outputs.setup_available == 'true' }}
+        run: python script/first-install/check-setup.py ${{ inputs.platform }} target/setup-ck dist

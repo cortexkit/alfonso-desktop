@@ -588,7 +588,7 @@ check_notary_cleanup
 unset APP_STORE_CONNECT_API_KEY APP_STORE_CONNECT_API_KEY_ID APP_STORE_CONNECT_API_ISSUER_ID
 
 # Load only the quoting helper, not the workflow step that imports a certificate.
-python3 - "$scripts/../../.github/workflows/release.yml" "$fixture/quoting.sh" <<'PY'
+python3 - "$scripts/../../.github/workflows/package-release.yml" "$fixture/quoting.sh" <<'PY'
 from pathlib import Path
 import re
 import sys

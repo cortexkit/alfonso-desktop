@@ -78,6 +78,7 @@ jobs:
           python3 script/release/test-mac-setup-program.py
           python3 script/release/test-first-install-macos.py
           bash script/release/test-publish.sh
+          python3 script/release/test-workflow-notices.py
       - name: Check that only the default branch warmer can save caches
         if: ${{ !cancelled() }}
         run: python3 script/release/test-workflow-caches.py
