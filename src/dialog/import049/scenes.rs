@@ -762,7 +762,7 @@ fn chat_interrupted(s: &mut App) {
     );
     chat["stopped"] = json!({
         "code": "claim_unavailable",
-        "message": "This chat's import stopped (claim_unavailable).",
+        "message": "This chat’s import stopped (claim_unavailable).",
         "retryable": true,
     });
     open(
