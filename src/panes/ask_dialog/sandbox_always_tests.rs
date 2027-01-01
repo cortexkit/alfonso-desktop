@@ -11,7 +11,7 @@ use alfonso_core::wire::consent::{AnswerRequest, sandbox_escape::Choice};
 use rune::{Key, KeyEvent, Mods, Runtime};
 use serde_json::{Value, json};
 
-use super::{Dialog, sandbox_scenes};
+use super::{Dialog, sandbox_scenes, sandbox_tests::seen};
 use crate::screen_tests::{click, labelled, rect_of, top_of, window_of};
 use crate::state::App;
 
@@ -93,7 +93,8 @@ fn advertise_card_checks(rt: &mut Runtime<App>, module: &'static str) {
 }
 
 #[test]
-fn a_local_command_without_a_check_says_sending_for_both_grants() {
+fn a_local_command_without_a_check_asks_for_a_second_press_and_then_says_sending() {
+    use super::rules::PRESS_AGAIN_TO_ALLOW;
     for (button, choice) in [(RUN, Choice::RunOnce), (ALWAYS, Choice::Always)] {
         let (mut rt, wire) = window(with_worktrees);
         advertise_card_checks(&mut rt, "other");
@@ -105,17 +106,53 @@ fn a_local_command_without_a_check_says_sending_for_both_grants() {
         for i in 0..3 {
             assert!(rect_of(&rt, &format!("ask-option-{i}-check")).is_none());
         }
+        let places = |rt: &Runtime<App>| [RUN, ALWAYS, DECLINE].map(|row| rect_of(rt, row));
+        let before = places(&rt);
+        hit(&mut rt, button);
+        wait(&mut rt, "the answer readied", |rt| {
+            top_of(rt, PRESS_AGAIN_TO_ALLOW).is_some()
+        });
+        assert!(wire.borrow().is_empty(), "one press ran the command");
+        assert!(crate::gate::take_authorized().is_empty());
+        assert_eq!(places(&rt), before, "the answers moved");
+        // The other answer only readies itself, and waiting lets go of it.
+        let other = if button == RUN { ALWAYS } else { RUN };
+        rt.frame(1.);
+        hit(&mut rt, other);
+        assert!(wire.borrow().is_empty(), "a press on each ran one");
+        rt.frame(5.);
+        wait(&mut rt, "nothing readied", |rt| {
+            top_of(rt, PRESS_AGAIN_TO_ALLOW).is_none()
+        });
+        hit(&mut rt, button);
+        rt.frame(1.);
         hit(&mut rt, button);
         wait(&mut rt, "a pending answer", |rt| {
             top_of(rt, super::approval::sheet::SENDING).is_some()
         });
         assert!(top_of(&rt, CONFIRM).is_none());
-        assert!(top_of(&rt, super::approval::sandbox::computer_check()).is_none());
+        assert!(seen(&rt, super::approval::sandbox::computer_check()).is_none());
         assert_eq!(wire.borrow().len(), 1);
         assert_eq!(wire.borrow()[0].choice(), choice.id());
         key(&mut rt, Key::Text("1".into()));
         assert_eq!(wire.borrow().len(), 1);
     }
+}
+
+#[test]
+fn ticking_the_box_lets_go_of_the_answer_readied_without_it() {
+    let (mut rt, wire) = window(with_worktrees);
+    advertise_card_checks(&mut rt, "cingulate");
+    hit(&mut rt, ALWAYS);
+    rt.frame(1.);
+    hit(&mut rt, BOX);
+    hit(&mut rt, ALWAYS);
+    assert!(wire.borrow().is_empty(), "the box changed what was readied");
+    rt.frame(1.);
+    hit(&mut rt, ALWAYS);
+    assert_eq!(wire.borrow().len(), 1);
+    let body: Value = serde_json::from_slice(wire.borrow()[0].body()).unwrap();
+    assert_eq!(body["params"]["includeWorktrees"], true);
 }
 
 #[test]
@@ -184,13 +221,13 @@ fn assert_sent(wire: &Wire, case: &str, worktrees: Option<bool>) {
 fn assert_waiting(rt: &mut Runtime<App>, wire: &Wire) {
     let line = super::approval::sandbox::computer_check();
     wait(rt, "the computer's check", |rt| {
-        top_of(rt, CONFIRM).is_some() && top_of(rt, line).is_some()
+        top_of(rt, CONFIRM).is_some() && seen(rt, line).is_some()
     });
     assert!(
         top_of(rt, LABEL).is_none(),
         "the pressed answer says what it waits for"
     );
-    assert!(top_of(rt, line).unwrap() > top_of(rt, "Don't run").unwrap());
+    assert!(seen(rt, line).unwrap() > top_of(rt, "Don't run").unwrap());
     for (button, digit) in [(RUN, "1"), (ALWAYS, "2"), (DECLINE, "3")] {
         hit(rt, button);
         key(rt, Key::Text(digit.into()));
@@ -322,14 +359,21 @@ fn sandbox_always_moves_dont_run_to_three_and_never_sends_the_box_with_it() {
     assert!(top_of(&rt, CONFIRM).is_none());
 }
 
-/// The command card's answer pressed once by `press`: the choices sent and
+/// The command card's answer pressed by `press` as often as it asks for where
+/// no check follows, twice to run it and once to refuse: the choices sent and
 /// the operations the window's gate passed.
-fn answer_once(
+fn answer_without_a_check(
+    row: &str,
     press: impl Fn(&mut Runtime<App>),
 ) -> (Vec<String>, Vec<alfonso_core::gate::Operation>) {
     let (mut rt, wire) = window(with_worktrees);
     advertise_card_checks(&mut rt, "cingulate");
     let _ = crate::gate::take_authorized();
+    if row != DECLINE {
+        press(&mut rt);
+        assert!(wire.borrow().is_empty(), "one press ran the command");
+        rt.frame(1.);
+    }
     press(&mut rt);
     crate::screen_tests::settle(&mut rt, 3);
     let choices = wire
@@ -344,9 +388,9 @@ fn answer_once(
 fn return_on_a_focused_command_answer_answers_as_its_number_key_does() {
     use super::approval_tests::return_keys::{physical_number, return_on};
     for (digit, row) in [('1', RUN), ('3', DECLINE)] {
-        let by_number = answer_once(|rt| physical_number(rt, digit));
+        let by_number = answer_without_a_check(row, |rt| physical_number(rt, digit));
         assert_eq!(by_number.0.len(), 1, "the number key answers");
-        let by_return = answer_once(|rt| return_on(rt, row));
+        let by_return = answer_without_a_check(row, |rt| return_on(rt, row));
         assert_eq!(by_return, by_number, "Return on the focused {row}");
     }
 }

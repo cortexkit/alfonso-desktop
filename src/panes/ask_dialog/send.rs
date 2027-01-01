@@ -897,6 +897,22 @@ fn command_pressed(
     let computer = paired_grant.map(|there| there.computer.clone());
     let check =
         needs_assistive_check(s, &operation, press).then(|| (card.clone(), operation.clone()));
+    // One press runs the command only where a check of the person follows it.
+    // With the check switched off, a stray key would run it, so the answer
+    // asks for a second press, as on every other card.
+    if choice.grants() {
+        let verifies = sandbox::needs_check(
+            target.is_some(),
+            s.data.module_names.command_card_presence(),
+            card.require_presence,
+        );
+        if !ready_card_answer(s, row, verifies || check.is_some(), press, tx) {
+            return;
+        }
+        if let Some(opened) = waiting(s, which) {
+            opened.armed = None;
+        }
+    }
     let commit = move |s: &mut App, _: &mut Tx| {
         let allowed = match computer {
             Some(computer) => crate::source::approval_key::presence_ui::allows_expecting(
@@ -963,6 +979,8 @@ pub(super) fn sandbox_worktrees_toggled(s: &mut App, which: impl Which) {
     super::replaced::pressed(s, which);
     if let Some(opened) = waiting(s, which) {
         opened.sandbox_worktrees = !opened.sandbox_worktrees;
+        // A press readied the answer as the box stood then.
+        opened.armed = None;
     }
 }
 

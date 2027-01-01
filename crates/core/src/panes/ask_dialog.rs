@@ -775,13 +775,16 @@ pub fn option_by_key(key: &str) -> Option<usize> {
     }
 }
 
+/// What an answer that allows something says once a first press readied it.
+pub const PRESS_AGAIN_TO_ALLOW: &str = "Press again to allow";
+
 /// The note at the end of an option's row: a line asking for the second
 /// press while a first press has `armed` it, else "Recommended" when the
 /// agent recommends it, else none.
 pub fn option_tag(option: &AskOption, armed: bool) -> Option<&'static str> {
     if armed {
         Some(if option.grant {
-            "Press again to allow"
+            PRESS_AGAIN_TO_ALLOW
         } else {
             "Press again to answer"
         })

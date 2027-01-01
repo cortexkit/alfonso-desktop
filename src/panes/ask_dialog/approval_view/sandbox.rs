@@ -4,6 +4,7 @@ use alfonso_core::model::left_phrase;
 use alfonso_core::panes::approval_key::{CardStage, Line};
 use alfonso_core::panes::ask_dialog::{
     self as rules,
+    answer::Armed,
     approval::{self, sandbox, sheet},
 };
 use alfonso_core::wire::consent::{Card, sandbox_escape as escape};
@@ -17,7 +18,7 @@ use super::{
 };
 use crate::icons;
 use crate::panes::ask_dialog::sight::{self, COMMAND_LINE};
-use crate::panes::ask_dialog::{Opened, SERIF};
+use crate::panes::ask_dialog::{Opened, SERIF, parts};
 use crate::state::{App, InWindow};
 use crate::ui::scale::{CLEAR, S4, S6, S8, S10, S12};
 use crate::ui::tick::{MARK, tick_box};
@@ -243,8 +244,11 @@ pub(super) fn draw(
         .as_ref()
         .and_then(|t| t.face.notice.as_ref())
         .filter(|_| pending);
-    let notice = if let Some((summary, Line::Summary)) = guidance {
-        Some(summary.as_str())
+    // What the paired computer's card says of itself stays as long as its
+    // state does. What became of the last press comes and goes.
+    let standing = guidance.map(|(words, _)| words.as_str());
+    let passing = if matches!(guidance, Some((_, Line::Summary))) {
+        None
     } else if opened.approval_recheck.is_some() {
         Some(sheet::SENDING)
     } else {
@@ -253,8 +257,8 @@ pub(super) fn draw(
             .over
             .as_deref()
             .or(opened.exchange.failure.as_deref())
-            .or_else(|| guidance.map(|(words, _)| words.as_str()))
     };
+    let notice = passing.or(standing);
     let check_notice = if check_required
         && details
             .choices()
@@ -270,6 +274,33 @@ pub(super) fn draw(
             .key("approval-status")
             .px(S4)
             .role("status")
+    };
+    // The line below the answers that says what the check is waiting for has
+    // its room from the start, so that the answers stay under the pointer
+    // while the check runs. What came of it takes the same place.
+    let may_wait = check_required
+        && setup.is_none()
+        && details
+            .choices()
+            .iter()
+            .any(|choice| choice.grants() && offers(*choice));
+    let check_slot = may_wait.then(|| {
+        col()
+            .key("approval-computer-check")
+            .w_full()
+            .min_w(0.)
+            .child(match check_notice.or(passing) {
+                Some(line) => status(line),
+                None => words(s, sandbox::computer_check(), SMALL, p.ink_2)
+                    .px(S4)
+                    .opacity(0.)
+                    .a11y_hidden(),
+            })
+    });
+    let below = if may_wait {
+        standing
+    } else {
+        check_notice.or(notice)
     };
     let foot = super::sections::divide(super::sections::footer_shell(), p)
         .children((run || decline).then(|| caption(s, sheet::YOUR_ANSWER)))
@@ -314,7 +345,6 @@ pub(super) fn draw(
                         }),
                 ),
         )
-        .children(check_notice.map(status))
         .children((pending && !may_allow).then(|| {
             words(s, escape::NOT_HERE, SMALL, p.danger)
                 .key("sandbox-not-here")
@@ -322,11 +352,8 @@ pub(super) fn draw(
                 .role("status")
         }))
         .child(super::sections::silence_line(s, silence))
-        .children(
-            notice
-                .filter(|text| Some(*text) != check_notice)
-                .map(status),
-        );
+        .children(check_slot)
+        .children(below.map(status));
     surface(
         s,
         opened,
@@ -535,12 +562,19 @@ fn answer(
     };
     let key = rules::option_number(index);
     let ink = if grant { p.ink } else { p.danger };
+    let readied = grant
+        && enabled
+        && !sending
+        && opened
+            .current_arm()
+            .is_some_and(|(what, _)| what == Armed::Option(index));
     // The check the press runs is said with the answer, before its key.
     let spoken = match check.filter(|_| !sending) {
         Some(check) => format!(
             "{label}, {}, {key}",
             alfonso_core::panes::computer_check::badge_spoken(check)
         ),
+        None if readied => format!("{label}, {}, {key}", rules::PRESS_AGAIN_TO_ALLOW),
         None => format!("{label}, {key}"),
     };
     let button = row()
@@ -561,14 +595,29 @@ fn answer(
         .py(S8)
         .radius(RADIUS)
         .fill(p.sheet)
-        .border(1., p.rule)
+        .border(
+            1.,
+            if readied {
+                p.picked_rule_strong
+            } else {
+                p.rule
+            },
+        )
         .border_layout()
-        .hover_border(p.rule_2)
+        .hover_border(if readied {
+            p.picked_rule_strong
+        } else {
+            p.rule_2
+        })
         .cursor(crate::ui::hand_if(enabled))
         .child(if sending {
             icon(&super::sections::SENDING_RING, 16., p.ink_2)
         } else if grant {
-            icon(&icons::SHIELD_CHECK, 16., p.ink_2)
+            icon(
+                &icons::SHIELD_CHECK,
+                16.,
+                if readied { p.picked_mark } else { p.ink_2 },
+            )
         } else {
             icon(&icons::CIRCLE_X, 16., ink)
         })
@@ -581,6 +630,9 @@ fn answer(
             super::sections::check_badge(check, p).key(format!("ask-option-{index}-check"))
         }))
         .children((enabled || checking).then(|| number(key, p)))
+        .children(
+            readied.then(|| parts::readied_edge(index, rules::PRESS_AGAIN_TO_ALLOW, false, p)),
+        )
         .on_press(move |s: &mut App, tx: &mut rune::Tx| {
             send::option_clicked_as_drawn(s, index, decline.as_ref(), tx)
         });

@@ -415,12 +415,45 @@ fn sandbox_escape_waits_for_the_computer_and_blocks_both_answers_even_after_reop
     assert_eq!(crate::gate::take_attempted().len(), 1);
 }
 
+/// How far down `words` are drawn for somebody to see. The card keeps the room
+/// of the line about the check with that line's own, hidden words.
+pub(super) fn seen(rt: &Runtime<App>, words: &str) -> Option<f32> {
+    rt.elements()
+        .into_iter()
+        .find(|element| {
+            element.text.as_deref() == Some(words) && !element.exiting && element.opacity > 0.
+        })
+        .map(|element| element.rect[1])
+}
+
+#[test]
+fn the_answers_keep_their_places_while_the_computer_checks_and_after_it_says_no() {
+    let (mut rt, wire) = window(false);
+    let line = super::approval::sandbox::computer_check();
+    let places =
+        |rt: &Runtime<App>| [RUN, DECLINE, "approval-no-answer"].map(|key| rect_of(rt, key));
+    read_card(&mut rt);
+    rt.frame(1.);
+    let before = places(&rt);
+    assert!(before.iter().all(Option::is_some));
+    assert_eq!(seen(&rt, line), None, "nothing is checked yet");
+
+    hit(&mut rt, RUN);
+    assert_waiting(&mut rt);
+    assert_eq!(places(&rt), before, "the answers moved as the check began");
+
+    deliver(&mut rt, &wire, AnswerDelivery::CommandCheckRefused);
+    wait(&mut rt, |rt| seen(rt, REFUSED).is_some());
+    assert_eq!(seen(&rt, line), None, "the check is over");
+    assert_eq!(places(&rt), before, "the answers moved as the check ended");
+}
+
 fn assert_waiting(rt: &mut Runtime<App>) {
     let line = super::approval::sandbox::computer_check();
     wait(rt, |rt| {
-        top_of(rt, CONFIRM).is_some() && top_of(rt, line).is_some()
+        top_of(rt, CONFIRM).is_some() && seen(rt, line).is_some()
     });
-    assert!(top_of(rt, line).unwrap() > top_of(rt, "Don't run").unwrap());
+    assert!(seen(rt, line).unwrap() > top_of(rt, "Don't run").unwrap());
     assert!(labelled(rt, "Verify it\u{2019}s you…, 1").is_none());
     assert!(labelled(rt, "Don't run, 2").is_none());
 }
