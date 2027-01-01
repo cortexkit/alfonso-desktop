@@ -342,6 +342,11 @@ jobs:
         if: matrix.platform == 'darwin-x64'
         run: cp target/setup-ck/setup-availability-darwin-x64.txt dist/
 
+      # Publishing reads it beside the archives, so it goes up with them.
+      - name: Keep the version of Setup's ck with the archives
+        if: steps.ck.outputs.setup_available == 'true'
+        run: cp target/setup-ck/ck-version.txt dist/setup-ck-${{ matrix.platform }}.txt
+
       # Testers can fetch the files while the final checks run. Publication
       # still takes artifacts only from a successful release workflow run.
       - uses: actions/upload-artifact@v4

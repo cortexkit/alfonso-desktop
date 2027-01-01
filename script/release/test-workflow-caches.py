@@ -44,6 +44,15 @@ class WorkflowTest(unittest.TestCase):
         commands = r"cargo build --locked --release .+ --target \$\{\{ matrix\.target \}\}"
         self.assertCountEqual(re.findall(commands, warm), re.findall(commands, release))
 
+    def test_everything_that_publishing_reads_goes_up_with_the_archives(self):
+        release = (WORKFLOWS / "release.yml").read_text()
+        package = release.split("\n  archives:\n", 1)[1].split("\n  intel-start:\n", 1)[0]
+        before, upload = package.split("        id: upload-archives\n", 1)
+        self.assertIn("          path: dist/\n", upload)
+        into_dist = [line for line in before.splitlines() if "dist/" in line]
+        for record in ("setup-ck-", "setup-availability-", "glibc-"):
+            self.assertTrue(any(record + "$" in line or record + "darwin-x64.txt" in line for line in into_dist), record)
+
     def test_intel_cache_warms_both_test_builds(self):
         ci = (WORKFLOWS / "ci.yml").read_text()
         crate_job = ci.split("  crates:\n", 1)[1].split("\n  window:\n", 1)[0]
