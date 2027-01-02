@@ -74,6 +74,7 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           bash script/release/test-package-archives.sh
+          python3 script/release/test-check-setup-archives.py
           python3 script/release/test-mac-setup-program.py
           python3 script/release/test-first-install-macos.py
           bash script/release/test-publish.sh
@@ -237,6 +238,16 @@ jobs:
           export ALFONSO_TESTS="${ALFONSO_TESTS:-$(script/window-tests --areas ${{ matrix.part }})}"
           cargo test --locked -p alfonso-desktop --lib -- --ignored panes::pdf::tests::real_renderer | tee "$RUNNER_TEMP/renderer-tests"
           grep -Eq '^test result: ok\. ([3-9]|[1-9][0-9]+) passed' "$RUNNER_TEMP/renderer-tests"
+
+      # Alfonso Setup carries no ck: it loads the current one from the public
+      # release list. Before a release, do that for real on each system, and
+      # start what came. A fault of the list itself turns this red too.
+      - name: Load the current ck as Alfonso Setup does
+        if: ${{ !cancelled() && matrix.renderer && startsWith(github.ref, 'refs/heads/release/v') }}
+        run: |
+          export ALFONSO_TESTS="${ALFONSO_TESTS:-$(script/window-tests --areas ${{ matrix.part }})}"
+          cargo test --locked -p alfonso-desktop --lib -- --ignored the_released_ck_arrives_whole_and_starts | tee "$RUNNER_TEMP/ck-test"
+          grep -q '^test result: ok\. 1 passed' "$RUNNER_TEMP/ck-test"
 
   # Intel runs the same tests as Apple silicon in two parts. Run the PDF checks
   # with the part that has fewer window tests to run.

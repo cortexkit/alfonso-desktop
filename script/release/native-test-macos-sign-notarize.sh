@@ -29,6 +29,7 @@ trap 'rm -rf -- "$fixture"' EXIT
 mkdir "$fixture/build output" "$fixture/no-keychain"
 binary="$fixture/build output/alfonso-desktop"
 cc -arch "$cpu" -x c -o "$binary" - <<'C'
+__attribute__((used)) static const char kind[] = "alfonso-program-kind:app       ";
 int main(void) { return 0; }
 C
 # A different program stands in for the PDF reader, which bundle.sh takes
@@ -118,22 +119,11 @@ unzip -p "$fixture/rehearsal/$archive" Alfonso.app/Contents/Resources/THIRD-PART
     cmp - "$fixture/build output/THIRD-PARTY-NOTICES.md"
 echo 'Passed: ad hoc signing, release facts, skip and rehearsal archive'
 
-# Alfonso Setup carries a ck that was signed before, elsewhere and under its
-# own identifier. Packing it must change neither its bytes nor its signature.
-mkdir "$fixture/setup ck"
-ck="$fixture/setup ck/ck"
-ck_notices="$fixture/setup ck/ck-THIRD-PARTY-NOTICES.md"
-printf 'ck license texts fixture\n' > "$ck_notices"
-cc -arch "$cpu" -x c -o "$ck" - <<'C'
-int main(void) { return 2; }
-C
-codesign --force --sign - --options runtime --identifier io.cortexkit.test-ck "$ck"
-ck_digest=$(shasum -a 256 < "$ck")
-ck_signature=$(codesign -dv --verbose=4 "$ck" 2>&1 | grep -E '^(Identifier|CDHash|CodeDirectory|Signature)')
+# Before signing, only the installer UUID and program-kind marker should differ.
 setup_binary="$fixture/build output/alfonso-setup"
 cp "$binary" "$setup_binary"
 if "$scripts/macos-sign-notarize.sh" --identity - --skip-notarize --commit "$commit" --dist "$fixture/dist" \
-    --setup-ck "$ck" "$setup_binary" > /dev/null 2> "$fixture/error"; then
+    --setup "$setup_binary" > /dev/null 2> "$fixture/error"; then
     echo 'Accepted two bundles with the same main executable UUID' >&2
     exit 1
 fi
@@ -144,67 +134,49 @@ fi
 cc -arch "$cpu" -x c -o "$setup_binary" - <<'C'
 int main(void) { return 3; }
 C
-"$scripts/macos-sign-notarize.sh" --identity - --skip-notarize --commit "$commit" --dist "$fixture/dist" \
-    --setup-ck "$ck" "$setup_binary" > "$fixture/setup result"
+if "$scripts/macos-sign-notarize.sh" --identity - --skip-notarize --commit "$commit" --dist "$fixture/dist" \
+    --setup "$setup_binary" > /dev/null 2> "$fixture/error"; then
+    echo 'Accepted an installer that was not a copy of the app' >&2
+    exit 1
+fi
+grep -Fq 'Alfonso Setup is not a copy of Alfonso with its Setup identity' "$fixture/error"
+python3 "$scripts/mac-setup-program.py" "$binary" "$setup_binary"
 setup_app="$fixture/build output/Alfonso Setup.app"
+# Rebuilding over an old bundle must not leave the old helper or its texts.
+mkdir -p "$setup_app/Contents/Helpers" "$setup_app/Contents/Resources"
+touch "$setup_app/Contents/Helpers/ck" "$setup_app/Contents/Resources/ck-THIRD-PARTY-NOTICES.md"
+"$scripts/macos-sign-notarize.sh" --identity - --skip-notarize --commit "$commit" --dist "$fixture/dist" \
+    --setup "$setup_binary" > "$fixture/setup result"
 codesign --verify --deep --strict "$setup_app"
 setup_details=$(codesign -dv --verbose=4 "$setup_app" 2>&1)
 grep -Fxq 'Identifier=io.cortexkit.alfonso.setup' <<< "$setup_details"
-[[ ! -e "$setup_app/Contents/embedded.provisionprofile" ]]
-bash "$scripts/package-unix-archives.sh" darwin "$arch" "$fixture/build output" "$fixture/rehearsal" "$ck"
+[[ ! -e "$setup_app/Contents/embedded.provisionprofile" && ! -e "$setup_app/Contents/Helpers" ]]
+bash "$scripts/package-unix-archives.sh" darwin "$arch" "$fixture/build output" "$fixture/rehearsal" --setup
 archive="alfonso-setup-darwin-$arch.zip"
 (cd "$fixture/rehearsal" && shasum -a 256 -c "$archive.sha256")
 python3 "$scripts/check-macos-binary.py" --libraries "$archive" "$setup_app"
+python3 "$scripts/check-setup-archives.py" "darwin-$arch" "$fixture/rehearsal" "$fixture/build output" \
+    "$fixture/build output/THIRD-PARTY-NOTICES.md"
 ditto -x -k "$fixture/rehearsal/$archive" "$fixture/unpacked"
-packed="$fixture/unpacked/Alfonso Setup.app/Contents/Helpers/ck"
-[[ "$(ls "$fixture/unpacked")" == 'Alfonso Setup.app' && "$(ls "${packed%/*}")" == ck && -x "$packed" ]]
-[[ "$(shasum -a 256 < "$packed")" == "$ck_digest" && "$(shasum -a 256 < "$ck")" == "$ck_digest" ]]
-[[ "$(codesign -dv --verbose=4 "$packed" 2>&1 | grep -E '^(Identifier|CDHash|CodeDirectory|Signature)')" == "$ck_signature" ]]
+[[ "$(ls "$fixture/unpacked")" == 'Alfonso Setup.app' ]]
 codesign --verify --deep --strict "$fixture/unpacked/Alfonso Setup.app"
-status=0
-"$packed" || status=$?
-[[ "$status" == 2 ]]
-# The license texts of the program and of ck are inside, under the seal.
 resources="$fixture/unpacked/Alfonso Setup.app/Contents/Resources"
 cmp "$resources/THIRD-PARTY-NOTICES.md" "$fixture/build output/THIRD-PARTY-NOTICES.md"
-cmp "$resources/ck-THIRD-PARTY-NOTICES.md" "$ck_notices"
-printf 'changed after signing\n' >> "$resources/ck-THIRD-PARTY-NOTICES.md"
+printf 'changed after signing\n' >> "$resources/THIRD-PARTY-NOTICES.md"
 if codesign --verify --strict "$fixture/unpacked/Alfonso Setup.app" 2> /dev/null; then
-    echo 'The seal of Alfonso Setup does not cover the license texts of its ck' >&2
+    echo 'The seal of Alfonso Setup does not cover its license texts' >&2
     exit 1
 fi
-# The archive is refused when the bundle lacks either file.
-refuse_setup_archive() {
-    local missing="$setup_app/Contents/Resources/$1" message=$2
-    mv "$missing" "$fixture/aside"
-    if bash "$scripts/package-unix-archives.sh" darwin "$arch" "$fixture/build output" "$fixture/no-texts" "$ck" 2> "$fixture/error"; then
-        echo "Packaged Alfonso Setup for macOS without $1" >&2
-        exit 1
-    fi
-    grep -Fq "$message: $missing" "$fixture/error"
-    [[ ! -e "$fixture/no-texts" ]]
-    mv "$fixture/aside" "$missing"
-}
-refuse_setup_archive THIRD-PARTY-NOTICES.md 'Missing license texts'
-refuse_setup_archive ck-THIRD-PARTY-NOTICES.md 'The bundle does not carry the license texts of its ck'
-echo 'Passed: Alfonso Setup bundle and archive, its ck unchanged, the license texts of both'
-# Without the texts of ck a tag build stops before signing anything, and a
-# rehearsal goes on.
-rm "$ck_notices"
-if GITHUB_EVENT_NAME=push "$scripts/macos-sign-notarize.sh" --identity - --skip-notarize --commit "$commit" \
-    --dist "$fixture/dist" --setup-ck "$ck" "$setup_binary" > /dev/null 2> "$fixture/error"; then
-    echo 'A tag build made Alfonso Setup without the license texts of its ck' >&2
+missing="$setup_app/Contents/Resources/THIRD-PARTY-NOTICES.md"
+mv "$missing" "$fixture/aside"
+if bash "$scripts/package-unix-archives.sh" darwin "$arch" "$fixture/build output" "$fixture/no-texts" --setup 2> "$fixture/error"; then
+    echo 'Packaged Alfonso Setup for macOS without its license file' >&2
     exit 1
 fi
-grep -Fxq "A tag build of Alfonso Setup needs the license texts of its ck: $ck_notices" "$fixture/error"
-"$scripts/macos-sign-notarize.sh" --identity - --skip-notarize --commit "$commit" --dist "$fixture/dist" \
-    --setup-ck "$ck" "$setup_binary" > /dev/null 2> "$fixture/error"
-grep -Fxq "Alfonso Setup is packed without the license texts of its ck: $ck_notices" "$fixture/error"
-[[ ! -e "$setup_app/Contents/Resources/ck-THIRD-PARTY-NOTICES.md" ]]
-bash "$scripts/package-unix-archives.sh" darwin "$arch" "$fixture/build output" "$fixture/rehearsal" "$ck"
-[[ "$(unzip -Z1 "$fixture/rehearsal/$archive")" != *ck-THIRD-PARTY-NOTICES.md* ]]
-echo 'Passed: Alfonso Setup without the license texts of its ck, refused on a tag build only'
-
+grep -Fq "Missing license texts: $missing" "$fixture/error"
+[[ ! -e "$fixture/no-texts" ]]
+mv "$fixture/aside" "$missing"
+echo 'Passed: Alfonso Setup bundle and archive, distinct identity, no helpers, sealed license texts'
 # Development and review bundles give their helpers their own identifiers.
 mkdir "$fixture/other builds"
 cp "$binary" "$fixture/build output/alfonso-desktop-pdf" "$fixture/build output/alfonso-desktop-drag" \

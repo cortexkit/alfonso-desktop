@@ -1,5 +1,5 @@
 //! Runs `ck setup --stream` from the installed `ck`, or for the setup
-//! program's first install from the `ck` packed with it, and hands its lines
+//! program's first install from the `ck` it fetched, and hands its lines
 //! to the window, which keeps them in [`Data::setup`]. One setup runs at a
 //! time. The person's answers, which only a press the input gate admitted
 //! makes, go to setup's input as single lines.

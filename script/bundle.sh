@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Wrap a built executable in an application bundle. macOS addresses
 # notifications, and its accessibility tree, only to a bundle.
-# Usage: script/bundle.sh [--review | --release-id | --setup CK] [--sign IDENTITY] [--keychain PATH] [--build-label LABEL] [--profile PATH] [--release | EXECUTABLE]
+# Usage: script/bundle.sh [--review | --release-id | --setup] [--sign IDENTITY] [--keychain PATH] [--build-label LABEL] [--profile PATH] [--release | EXECUTABLE]
 # With no argument, use this workspace's debug build; with --release, its
 # release build. Builds nothing itself. Prints the bundled executable.
 # The PDF reader `alfonso-desktop-pdf` must be built beside the executable:
@@ -17,20 +17,16 @@
 # or release bundle signed with an identity, not an ad hoc or review build.
 # --setup takes a copy prepared by script/release/mac-setup-program.py. If no
 # explicit executable is given, it makes a fresh copy from the chosen build.
-# Alfonso Setup has its own bundle identifier. The CK argument names the
-# signed CortexKit command. It goes in Contents/Helpers instead of the PDF
-# reader and keeps its original signature.
-# It takes no Dock plug-in or provisioning profile.
+# Alfonso Setup has its own bundle identifier. It takes no helpers, Dock
+# plug-in or provisioning profile.
 # --release-id and --setup, for bundles people download, also need the license
 # texts of everything inside, THIRD-PARTY-NOTICES.md, beside the executable; the
 # release workflow writes it there. Development and review bundles include
 # that file when supplied, so Settings can show the same Licenses page.
-# CK's own texts, ck-THIRD-PARTY-NOTICES.md, come from beside CK.
-# Without them a tag build stops, and any other build says so and goes on.
 set -euo pipefail
 
 usage() {
-    echo 'Run script/bundle.sh [--review | --release-id | --setup CK] [--sign IDENTITY] [--keychain PATH] [--build-label LABEL] [--profile PATH] [--release | EXECUTABLE] on macOS.' >&2
+    echo 'Run script/bundle.sh [--review | --release-id | --setup] [--sign IDENTITY] [--keychain PATH] [--build-label LABEL] [--profile PATH] [--release | EXECUTABLE] on macOS.' >&2
     exit 2
 }
 if [[ "$(uname -s)" != Darwin ]]; then
@@ -39,7 +35,7 @@ fi
 
 review=false
 release_id=false
-setup_ck=
+setup=
 identity=-
 keychain=
 build_label=
@@ -56,9 +52,8 @@ while [[ "$#" -gt 0 ]]; do
             release_id=true
             ;;
         --setup)
-            [[ "$#" -ge 2 && -n "$2" && -z "$setup_ck" ]] || usage
-            setup_ck=$2
-            shift
+            [[ -z "$setup" ]] || usage
+            setup=--setup
             ;;
         --sign)
             [[ "$#" -ge 2 && "$identity" == - ]] || usage
@@ -89,10 +84,10 @@ done
 # The array expansion also works with Bash 3's nounset when the array is empty.
 set -- ${args[@]+"${args[@]}"}
 [[ "$#" -le 1 ]] || usage
-if [[ -n "$setup_ck" ]]; then
+if [[ -n "$setup" ]]; then
     [[ "$release_id" == false && -z "$provisioning_profile" ]] || usage
 fi
-if [[ "$release_id" == true || -n "$setup_ck" ]]; then
+if [[ "$release_id" == true || -n "$setup" ]]; then
     [[ "$review" == false ]] || usage
     [[ -z "$keychain" || "$identity" != - ]] || usage
 else
@@ -115,7 +110,7 @@ if [[ "$review" == true ]]; then
 elif [[ "$release_id" == true ]]; then
     bundle_id=io.cortexkit.alfonso.desktop
     bundle_name=Alfonso
-elif [[ -n "$setup_ck" ]]; then
+elif [[ -n "$setup" ]]; then
     # `is_setup_program` in crates/wire/src/instance.rs looks for this name.
     bundle_id=io.cortexkit.alfonso.setup
     bundle_name='Alfonso Setup'
@@ -140,7 +135,7 @@ else
     profile=debug
     [[ "$#" == 1 ]] && profile=release
     binary="$target/$profile/alfonso-desktop"
-    if [[ -n "$setup_ck" ]]; then
+    if [[ -n "$setup" ]]; then
         python3 "$project/script/release/mac-setup-program.py" "$binary" "$target/$profile/alfonso-setup"
         binary="$target/$profile/alfonso-setup"
     fi
@@ -149,18 +144,10 @@ if [[ ! -f "$binary" || ! -x "$binary" ]]; then
     echo "No built executable at $binary" >&2
     exit 1
 fi
-if [[ -n "$setup_ck" ]]; then
-    if [[ ! -f "$setup_ck" || ! -x "$setup_ck" ]]; then
-        echo "No ck program at $setup_ck" >&2
-        exit 1
-    fi
-    nested=$setup_ck
-    nested_name=ck
-else
+if [[ -z "$setup" ]]; then
     # The app reads PDF documents only through this separate program, so a
     # bundle without it could not show any PDF.
     nested="$(dirname "$binary")/alfonso-desktop-pdf"
-    nested_name=alfonso-desktop-pdf
     if [[ ! -f "$nested" || ! -x "$nested" ]]; then
         echo "No built PDF reader at $nested" >&2
         exit 1
@@ -177,21 +164,9 @@ else
     fi
 fi
 notices="$(dirname "$binary")/THIRD-PARTY-NOTICES.md"
-if [[ ( "$release_id" == true || -n "$setup_ck" ) && ! -s "$notices" ]]; then
+if [[ ( "$release_id" == true || -n "$setup" ) && ! -s "$notices" ]]; then
     echo "No license texts at $notices" >&2
     exit 1
-fi
-ck_notices=
-if [[ -n "$setup_ck" ]]; then
-    ck_notices="$(dirname "$setup_ck")/ck-THIRD-PARTY-NOTICES.md"
-    if [[ ! -f "$ck_notices" || ! -s "$ck_notices" ]]; then
-        if [[ "${GITHUB_EVENT_NAME:-}" == push ]]; then
-            echo "A tag build of Alfonso Setup needs the license texts of its ck: $ck_notices" >&2
-            exit 1
-        fi
-        echo "Alfonso Setup is packed without the license texts of its ck: $ck_notices" >&2
-        ck_notices=
-    fi
 fi
 
 entitlements="$project/script/entitlements.plist"
@@ -209,8 +184,11 @@ fi
 built=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 app="$(cd "$(dirname "$binary")" && pwd)/$bundle_name.app"
 program="$app/Contents/MacOS/alfonso-desktop"
-helper="$app/Contents/Helpers/$nested_name"
-mkdir -p "$app/Contents/MacOS" "$app/Contents/Helpers" "$app/Contents/Resources"
+if [[ -n "$setup" ]]; then
+    # A previous build at the same path can contain files no longer shipped.
+    rm -rf -- "$app"
+fi
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 if [[ -n "$provisioning_profile" ]]; then
     # The profile is part of the bundle's seal, so it must be in place before signing.
     cp "$profile_dir/embedded.provisionprofile" "$app/Contents/embedded.provisionprofile"
@@ -219,14 +197,14 @@ else
     rm -f "$app/Contents/embedded.provisionprofile"
 fi
 cp "$binary" "$program"
-# Remove the copy an earlier bundle left before copying the new one: copying
-# over a signed program in place can leave macOS holding the old signature for
-# the file, and it then refuses to start the new one.
-rm -f -- "$helper"
-cp "$nested" "$helper"
 # The key in the app's Info.plist that names the Dock plug-in.
 dock_plist=
-if [[ -z "$setup_ck" ]]; then
+if [[ -z "$setup" ]]; then
+    mkdir -p "$app/Contents/Helpers"
+    helper="$app/Contents/Helpers/alfonso-desktop-pdf"
+    # Copying over a signed helper in place can leave macOS holding its old signature.
+    rm -f -- "$helper"
+    cp "$nested" "$helper"
     drag_helper="$app/Contents/Helpers/alfonso-desktop-drag"
     rm -f -- "$drag_helper"
     cp "$drag_binary" "$drag_helper"
@@ -263,12 +241,9 @@ fi
 cp "$project/assets/icon/Alfonso.icns" "$project/assets/icon/macos/Assets.car" "$app/Contents/Resources/"
 # The license texts must be in place before signing, which seals them. The same
 # output path may still hold the ones of an earlier release bundle.
-rm -f -- "$app/Contents/Resources/THIRD-PARTY-NOTICES.md" "$app/Contents/Resources/ck-THIRD-PARTY-NOTICES.md"
-if [[ "$release_id" == true || -n "$setup_ck" || -s "$notices" ]]; then
+rm -f -- "$app/Contents/Resources/THIRD-PARTY-NOTICES.md"
+if [[ "$release_id" == true || -n "$setup" || -s "$notices" ]]; then
     cp "$notices" "$app/Contents/Resources/THIRD-PARTY-NOTICES.md"
-fi
-if [[ -n "$ck_notices" ]]; then
-    cp "$ck_notices" "$app/Contents/Resources/ck-THIRD-PARTY-NOTICES.md"
 fi
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -314,14 +289,12 @@ PLIST
 # the signatures of the programs nested in it, so they must be final before it
 # is made. The PDF reader, drag carrier and Dock plug-in are signed by the
 # same identity, keychain and timestamp choice, with the hardened runtime
-# but with none of the app's entitlements. Each has its own identifier. The
-# setup bundle's `ck` keeps the signature it was released with, which the
-# bundle's own signature seals.
+# but with none of the app's entitlements. Each has its own identifier.
 sign_args=(--sign "$identity" --force --options runtime --identifier "$bundle_id" --entitlements "$entitlements")
 helper_sign_args=(--sign "$identity" --force --options runtime --identifier "$bundle_id.pdf-renderer")
 drag_sign_args=(--sign "$identity" --force --options runtime --identifier "$bundle_id.drag-carrier")
 dock_sign_args=(--sign "$identity" --force --options runtime --identifier "$bundle_id.dock-tile")
-if [[ ( "$release_id" == true || -n "$setup_ck" ) && "$identity" != - ]]; then
+if [[ ( "$release_id" == true || -n "$setup" ) && "$identity" != - ]]; then
     sign_args+=(--timestamp)
     helper_sign_args+=(--timestamp)
     drag_sign_args+=(--timestamp)
@@ -333,14 +306,10 @@ if [[ -n "$keychain" ]]; then
     drag_sign_args+=(--keychain "$keychain")
     dock_sign_args+=(--keychain "$keychain")
 fi
-if [[ -z "$setup_ck" ]]; then
+if [[ -z "$setup" ]]; then
     codesign "${helper_sign_args[@]}" "$helper" >&2
     codesign "${drag_sign_args[@]}" "$drag_helper" >&2
     codesign "${dock_sign_args[@]}" "$dock_plug_in" >&2
 fi
 codesign "${sign_args[@]}" "$app" >&2
-if [[ -n "$setup_ck" ]] && ! cmp -s "$setup_ck" "$helper"; then
-    echo "The bundled ck is not the one given: $helper" >&2
-    exit 1
-fi
 printf '%s\n' "$program"

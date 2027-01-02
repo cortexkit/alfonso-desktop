@@ -1,5 +1,5 @@
 //! Opens the installed Alfonso from the setup program: right after a first
-//! install through the `ck` packed with the program, and on a computer that
+//! install through the `ck` that the program fetched, and on a computer that
 //! had CortexKit already through the installed `ck`, or on macOS through the
 //! system. What was started carries on if the program closes, but its answer
 //! only belongs to the page and window that asked for it.
@@ -136,7 +136,7 @@ impl Driver {
         let (Some(stub), Some(start)) = (&self.open_stub, start) else {
             return false;
         };
-        let after_setup = matches!(start, Start::PackedCk(_));
+        let after_setup = matches!(start, Start::FetchedCk(_));
         let (reply, result) = tokio::sync::oneshot::channel();
         let _ = stub.send(OpenRequest { start, reply });
         live.runtime.spawn(async move {
@@ -165,20 +165,24 @@ impl Driver {
         live_only(run, || {
             // Start the child before handling another press, so Close cannot
             // quit the program with an admitted open still waiting to start.
-            let spawn = |which, args, stdout| {
-                let path = ck::find_the(which).ok()?;
+            let spawn = |mut command: Command, stdout| {
                 let _enter = live.runtime.enter();
-                ck::spawn(pipes(&mut ck::command(&path, args), stdout)).ok()
+                ck::spawn(pipes(&mut command, stdout)).ok()
             };
             let deadline = Instant::now() + LIMIT;
             match start {
-                Some(Start::PackedCk(args)) => {
-                    let child = spawn(Ck::Packed, args, Stdio::piped());
+                Some(Start::FetchedCk(args)) => {
+                    // It opens Alfonso from the folder that goes with it.
+                    let fetched = ck::fetched::here();
+                    let child = fetched
+                        .as_ref()
+                        .and_then(|ck| spawn(ck.command(args), Stdio::piped()));
                     live.runtime.spawn(async move {
                         let reply = match child {
                             Some(child) => wait_for_reply(child, deadline).await,
                             None => open_app::read(&[], None),
                         };
+                        drop(fetched);
                         #[cfg(windows)]
                         if reply == Answer::Opened {
                             finish_windows_setup().await;
@@ -187,7 +191,9 @@ impl Driver {
                     });
                 }
                 Some(Start::InstalledCk(args)) => {
-                    let child = spawn(Ck::Installed, args, Stdio::null());
+                    let child = ck::find_the(Ck::Installed)
+                        .ok()
+                        .and_then(|path| spawn(ck::command(&path, args), Stdio::null()));
                     live.runtime.spawn(async move {
                         deliver(match child {
                             Some(child) => {

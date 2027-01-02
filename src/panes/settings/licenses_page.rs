@@ -1,14 +1,12 @@
 //! Settings' Licenses page: the open-source projects inside the app, a row
 //! each, and each project's own page with its license texts.
 //!
-//! The projects come from the file every download carries
-//! ([`rules::FILE`]). The first poll that finds a window showing the page
-//! reads it on a thread of its own, once, and the app keeps what came of it
-//! until it closes. A local build without the file uses the same error
-//! message as a download whose license file can't be read.
+//! The projects come from the distributed notices ([`rules::FILE`]), which
+//! Windows also has inside the executable. The first poll that finds a window
+//! showing the page reads them on a thread of its own, once.
 
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
@@ -153,11 +151,7 @@ fn start(s: &App) -> Receiver<Option<Licenses>> {
     let reader = std::thread::Builder::new()
         .name("licenses".into())
         .spawn(move || {
-            let read = match &file {
-                Some(file) => Licenses::read(file)
-                    .map_err(|why| format!("{} can’t be read: {why}", file.display())),
-                None => Err("the app’s own program has no file it can name".to_owned()),
-            };
+            let read = read_notices(file.as_deref(), crate::notices_inside::text());
             let read = read
                 .map_err(|why| alfonso_core::log_line!("licenses page: {why}"))
                 .ok();
@@ -173,6 +167,19 @@ fn start(s: &App) -> Receiver<Option<Licenses>> {
         alfonso_core::log_line!("licenses page: can't start its reader: {why}");
     }
     answer
+}
+
+fn read_notices(file: Option<&Path>, inside: Option<&str>) -> Result<Licenses, String> {
+    if let Some(file) = file {
+        match Licenses::read(file) {
+            // A present but invalid file is still reported as unreadable.
+            Err(rules::Unreadable::File(error))
+                if error.kind() == std::io::ErrorKind::NotFound && inside.is_some() => {}
+            read => return read.map_err(|why| format!("{} can’t be read: {why}", file.display())),
+        }
+    }
+    let text = inside.ok_or_else(|| "the app’s own program has no file it can name".to_owned())?;
+    Licenses::parse(text).map_err(|why| format!("the built-in notices can’t be read: {why}"))
 }
 
 /// What either page shows while there are no projects: nothing until the

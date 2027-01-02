@@ -396,7 +396,7 @@ fn a_computer_without_its_ck_is_offered_the_whole_setup() {
         });
     });
     press(&mut rt, Key::Enter, Mods::default());
-    assert_eq!(rt.state.setup_run.invoked, Some(Ck::Packed));
+    assert_eq!(rt.state.setup_run.invoked, Some(Ck::Fetched));
     assert_eq!(
         rt.state.setup_run.invocation.as_deref(),
         Some(&["setup", "--stream", "--bootstrap-desktop"].map(String::from)[..])

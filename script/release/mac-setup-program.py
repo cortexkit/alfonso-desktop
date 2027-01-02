@@ -56,17 +56,9 @@ def load_commands(binary):
     return uuids[0], end
 
 
-def copy_for_setup(source, target):
-    source_stat = source.stat()
-    if not stat.S_ISREG(source_stat.st_mode):
+def setup_bytes(source):
+    if not stat.S_ISREG(source.stat().st_mode):
         raise ValueError('source is not a regular file')
-    try:
-        target_stat = target.stat()
-    except FileNotFoundError:
-        pass
-    else:
-        if os.path.samestat(source_stat, target_stat):
-            raise ValueError('target is the source file')
 
     binary = bytearray(source.read_bytes())
     uuid_offset, commands_end = load_commands(binary)
@@ -83,6 +75,13 @@ def copy_for_setup(source, target):
         raise ValueError('derived Setup UUID is the same as the app UUID')
     binary[uuid_offset:uuid_end] = setup_uuid.bytes
     binary[marker:marker + len(APP_MARKER)] = SETUP_MARKER
+    return binary
+
+
+def copy_for_setup(source, target):
+    if target.exists() and os.path.samefile(source, target):
+        raise ValueError('target is the source file')
+    binary = setup_bytes(source)
 
     # Replace the target only after all bytes and its executable mode are in place.
     temporary = None
@@ -99,11 +98,16 @@ def copy_for_setup(source, target):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--check', action='store_true', help='check that Setup differs only in its identity')
     parser.add_argument('source', type=Path)
     parser.add_argument('target', type=Path)
     args = parser.parse_args()
     try:
-        copy_for_setup(args.source, args.target)
+        if args.check:
+            if setup_bytes(args.source) != args.target.read_bytes():
+                raise ValueError('Alfonso Setup is not a copy of Alfonso with its Setup identity')
+        else:
+            copy_for_setup(args.source, args.target)
     except (OSError, ValueError) as error:
         parser.exit(1, f'{parser.prog}: {error}\n')
 

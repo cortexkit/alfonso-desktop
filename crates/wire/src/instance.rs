@@ -56,7 +56,10 @@ fn is_review_bundle(id: Option<&str>) -> bool {
 /// program. Changing one here without the packing scripts makes the packed
 /// setup program run as the regular app.
 const SETUP_BUNDLE_ID: &str = "io.cortexkit.alfonso.setup";
-const SETUP_PROGRAM_WINDOWS: &str = "Alfonso Setup.exe";
+/// How the setup program's name begins on Windows, with what may stand between
+/// the two words: `Alfonso Setup.exe` in a ZIP, and a download that is the
+/// program itself, such as `alfonso-setup-windows-x64 (1).exe`.
+const SETUP_WORDS_WINDOWS: [&str; 2] = ["alfonso", "setup"];
 const SETUP_PROGRAM_LINUX: &str = "alfonso-setup";
 
 /// The regular app's name, and the setup program's. Each names that
@@ -65,8 +68,7 @@ pub const APP_NAME: &str = "Alfonso";
 pub const SETUP_NAME: &str = "Alfonso Setup";
 
 /// Whether this process is the setup program: the same build as the regular
-/// app, packed under another name with CortexKit's `ck` beside it. Only how
-/// it is packed says so, never an argument, the environment or a setting:
+/// app under another name. Only how it is packed says so, never an argument, the environment or a setting:
 /// the bundle's identifier on macOS, and on Windows and Linux the program's
 /// own file name once links to it are followed.
 pub fn is_setup_program() -> bool {
@@ -88,15 +90,22 @@ pub fn is_setup_program() -> bool {
 }
 
 /// [`is_setup_program`] for a program packed on `system` with this bundle
-/// identifier and file name. Exactly the packed name counts: one that only
-/// starts like it is some other program. Windows takes file names in any
-/// letter case, so there the case doesn't matter.
+/// identifier and file name. On macOS and Linux exactly the packed name
+/// counts: one that only starts like it is some other program. On Windows the
+/// download can be the program itself, whose name says the system too and gets
+/// a number from the browser the second time. The regular app is never called
+/// that, and the setup program can do less than it.
 fn names_setup_program(system: System, bundle: Option<&str>, program: Option<&str>) -> bool {
     match system {
         System::MacOs => bundle == Some(SETUP_BUNDLE_ID),
-        System::Windows => {
-            program.is_some_and(|name| name.eq_ignore_ascii_case(SETUP_PROGRAM_WINDOWS))
-        }
+        System::Windows => program.is_some_and(|name| {
+            let name = name.to_ascii_lowercase();
+            let mut words = name.split(|c: char| !c.is_ascii_alphanumeric());
+            name.ends_with(".exe")
+                && SETUP_WORDS_WINDOWS
+                    .iter()
+                    .all(|word| words.next() == Some(word))
+        }),
         System::Linux => program == Some(SETUP_PROGRAM_LINUX),
     }
 }
@@ -366,16 +375,19 @@ mod tests {
     fn only_the_packed_names_mark_the_setup_program_on_each_system() {
         let bundle = "io.cortexkit.alfonso.setup";
         assert!(names_setup_program(System::MacOs, Some(bundle), None));
-        assert!(names_setup_program(
-            System::Windows,
-            None,
-            Some("Alfonso Setup.exe")
-        ));
-        assert!(names_setup_program(
-            System::Windows,
-            None,
-            Some("ALFONSO SETUP.EXE")
-        ));
+        for name in [
+            "Alfonso Setup.exe",
+            "ALFONSO SETUP.EXE",
+            "Alfonso Setup (1).exe",
+            "alfonso-setup-windows-x64.exe",
+            "alfonso-setup-windows-arm64 (2).exe",
+            "Alfonso.Setup.exe",
+        ] {
+            assert!(
+                names_setup_program(System::Windows, None, Some(name)),
+                "{name:?}"
+            );
+        }
         assert!(names_setup_program(
             System::Linux,
             None,
@@ -403,10 +415,12 @@ mod tests {
             Some(""),
             Some("Alfonso.exe"),
             Some("Alfonso Setup"),
-            Some("Alfonso Setup (1).exe"),
             Some("Alfonso Setup.exe.old"),
-            Some("Alfonso-Setup.exe"),
             Some("alfonso-setup"),
+            Some("alfonsosetup.exe"),
+            Some("Alfonso Setups.exe"),
+            Some("My Alfonso Setup.exe"),
+            Some("alfonso-desktop.exe"),
         ] {
             assert!(
                 !names_setup_program(System::Windows, Some(bundle), name),

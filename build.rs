@@ -4,7 +4,10 @@
 //! Fonso and mood. This writes a table of them for `include!`, so adding
 //! or removing a file needs no code change.
 
-use std::{env, fs, path::Path};
+use std::{
+    env, fs,
+    path::{Path, PathBuf},
+};
 
 /// The areas of the window's tests that a run can leave out. A test file
 /// belongs to the area named where it is declared, `tests_in! { area: mod
@@ -79,6 +82,7 @@ fn main() {
     let out = env::var("OUT_DIR").expect("cargo sets OUT_DIR");
     let out = Path::new(&out);
     test_areas(out);
+    windows_notices(out);
     let manifest = env::var("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR");
     let dir = Path::new(&manifest).join("fixtures/avatars");
     println!("cargo:rerun-if-changed={}", dir.display());
@@ -105,6 +109,28 @@ fn main() {
     // For the program's build script, which writes it into the Windows program.
     let version = env::var("CARGO_PKG_VERSION").expect("cargo sets CARGO_PKG_VERSION");
     println!("cargo:version={version}");
+}
+
+fn windows_notices(out: &Path) {
+    println!("cargo:rerun-if-env-changed=ALFONSO_NOTICES");
+    println!("cargo:rustc-check-cfg=cfg(alfonso_notices)");
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
+        return;
+    }
+    let path = env::var_os("ALFONSO_NOTICES").filter(|path| !path.is_empty());
+    let Some(path) = path.map(PathBuf::from) else {
+        assert!(
+            env::var("PROFILE").as_deref() != Ok("release"),
+            "a Windows release build requires ALFONSO_NOTICES"
+        );
+        return;
+    };
+    println!("cargo:rerun-if-changed={}", path.display());
+    // Keep the exact bytes that the release check looks for in the executable.
+    let text = fs::read_to_string(&path).expect("ALFONSO_NOTICES must point to a UTF-8 file");
+    assert!(!text.trim().is_empty(), "ALFONSO_NOTICES is empty");
+    fs::write(out.join("THIRD-PARTY-NOTICES.md"), text).expect("OUT_DIR is writable");
+    println!("cargo:rustc-cfg=alfonso_notices");
 }
 
 fn sign_in_marks(manifest: &Path, out: &Path) {

@@ -77,6 +77,7 @@ mod magic_context;
 mod menu;
 mod microphones;
 mod module_health;
+mod notices_inside;
 mod notices_panel;
 mod notifications;
 mod pages;
@@ -95,6 +96,7 @@ mod rail;
 mod rail_scenes;
 mod reference_scenes;
 mod room_scenes;
+mod setup_licenses;
 mod snapshot_writer;
 use room_scenes::*;
 #[cfg(feature = "tooling")]

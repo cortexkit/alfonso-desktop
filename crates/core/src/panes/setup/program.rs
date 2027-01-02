@@ -3,9 +3,9 @@
 //! there ([`super::TOO_OLD_NOTE`]); a person who just downloaded an app has
 //! no terminal, so these pages name neither.
 
-use super::{Act, CLOSE, Foot, Step, TITLE, Weight, button};
+use super::{Act, CLOSE, Foot, Step, TITLE, TRY_AGAIN, Weight, button};
 use crate::setup::inputs::{Ck, Entry, command};
-use crate::setup::program::{INCOMPLETE, NOT_COMPLETE};
+use crate::setup::program::{HELD_BACK, NOT_COMPLETE};
 
 /// The `ck` a setup needed and couldn't run, or none when `step` is another
 /// one or this is the regular app.
@@ -18,24 +18,23 @@ pub fn lacking(setup_program: bool, entry: Entry, step: &Step<'_>) -> Option<Lac
 pub struct Lacking(Ck);
 
 impl Lacking {
-    /// Alfonso Setup carries its own `ck`, so without that one it is the
-    /// download that isn't whole.
+    /// Alfonso Setup fetched its own `ck` and checked it, so what keeps that
+    /// one from running is on this computer.
     pub fn sentence(self) -> &'static str {
         match self.0 {
-            Ck::Packed => INCOMPLETE,
+            Ck::Fetched => HELD_BACK,
             Ck::Installed => NOT_COMPLETE,
         }
     }
 
     pub fn foot(self) -> Foot {
         let main = match self.0 {
-            Ck::Packed => button(CLOSE, Act::Close, Weight::Primary),
+            Ck::Fetched => button(TRY_AGAIN, Act::TryAgain, Weight::Primary),
             Ck::Installed => button(TITLE, Act::Start(Entry::RunAgain), Weight::Primary),
         };
         let hint = main.label.clone();
-        let close = (self.0 == Ck::Installed).then(|| button(CLOSE, Act::Close, Weight::Plain));
         Foot {
-            buttons: close.into_iter().chain([main]).collect(),
+            buttons: vec![button(CLOSE, Act::Close, Weight::Plain), main],
             hints: vec![(&["Return"], hint)],
             escape: (CLOSE.into(), Act::Close),
         }

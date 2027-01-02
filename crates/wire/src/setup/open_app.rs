@@ -71,8 +71,8 @@ pub enum Way {
 /// What opening starts.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Start {
-    /// The `ck` packed with Alfonso Setup, with these arguments.
-    PackedCk(Vec<String>),
+    /// The `ck` that Alfonso Setup fetched, with these arguments.
+    FetchedCk(Vec<String>),
     /// The `ck` CortexKit's setup installed, with these arguments.
     InstalledCk(Vec<String>),
     /// The app bundle at this path, opened by macOS as the Finder does.
@@ -92,7 +92,7 @@ impl Way {
         is_there: impl Fn(&str) -> bool,
     ) -> Option<Start> {
         Some(match (self, system) {
-            (Self::AfterSetup(app), _) => Start::PackedCk(app.args()),
+            (Self::AfterSetup(app), _) => Start::FetchedCk(app.args()),
             (Self::Installed, System::MacOs) => {
                 let places = program::app_places(system, data_home, home);
                 let there = places.iter().find(|place| is_there(place));
@@ -471,7 +471,7 @@ mod tests {
         for system in [System::MacOs, System::Windows, System::Linux] {
             assert_eq!(
                 start(&Way::AfterSetup(app.clone()), system),
-                Start::PackedCk(app.args())
+                Start::FetchedCk(app.args())
             );
         }
     }

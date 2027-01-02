@@ -58,6 +58,7 @@ pub(crate) fn run() {
     #[cfg(feature = "tooling")]
     crate::poll_log::finish();
     crate::hang_watch::rest();
+    crate::source::ck::fetched::forget();
     LastStep::of_process().finish(
         alfonso_core::wire::connect_daemon,
         Limits::AFTER_THE_QUIT,

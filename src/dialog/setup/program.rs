@@ -1,6 +1,5 @@
-//! The setup program's one window: the same build as the regular app, packed
-//! under its own name with CortexKit's `ck`
-//! ([`alfonso_core::instance::is_setup_program`]). It shows the welcome and
+//! The setup program's one window: the same build as the regular app under its
+//! own name ([`alfonso_core::instance::is_setup_program`]). It shows the welcome and
 //! the setup that opens from it, and where CortexKit is set up already, a
 //! page that opens Alfonso or installs it. It never shows the regular app's
 //! frame, whatever the computer's state.

@@ -24,17 +24,15 @@ The account and approving device are shown beside **Continue** before this compu
 
 **Alfonso Setup** installs CortexKit and Alfonso together. Each release builds a first-install download and a separate app update for each system. Setup uses a copy of the app executable. On macOS, `script/release/mac-setup-program.py` gives the copy a different build UUID before signing, so local network prompts name the app that asked. It also sets a marker that makes the copy exit if it runs outside the Setup bundle. On Windows and Linux only the executable's name changes. `is_setup_program` in `crates/wire/src/instance.rs` tells which one is running from how it is packed:
 
-| System | The setup program | Its `ck` |
-|---|---|---|
-| macOS | bundle identifier `io.cortexkit.alfonso.setup` | `Alfonso Setup.app/Contents/Helpers/ck` |
-| Windows | program name `Alfonso Setup.exe` | `ck.exe` beside it |
-| Linux | program name `alfonso-setup` | `ck` beside it |
+| System | The setup program |
+|---|---|
+| macOS | bundle identifier `io.cortexkit.alfonso.setup` |
+| Windows | `Alfonso Setup.exe` in the published ZIP. If built as a bare executable: `alfonso-setup-windows-<arch>.exe`, even if a browser adds ` (1)` |
+| Linux | program named `alfonso-setup` |
 
-The app decides once at start (`Run` in `src/instance.rs`) and carries the answer. The setup program installs CortexKit with the `ck` packed with it. On a computer that has CortexKit already it starts the installed `ck` instead, at the fixed place setup puts it, to add, repair or open Alfonso (on macOS the system opens the app bundle itself). `command` in `crates/wire/src/setup/inputs.rs` and `Way` in `crates/wire/src/setup/open_app.rs` say which; neither `ck` is ever tried in place of the other. From inside the regular app's own folder it starts nothing (`crates/wire/src/setup/program.rs`). It has one window (`src/dialog/setup/program.rs`), its own lock and log in folders named `Alfonso Setup`, and no saved files. It never connects to the daemon, posts no notifications through the app's service and opens no account or key store.
+The app decides once at start whether it is running as Setup (`Run` in `src/instance.rs`). No Setup archive carries the `ck` command-line program. For a first install, Setup uses the `cortexkit-ck-fetch` library to fetch the current `ck` for the computer from the public signed release list when the person asks it to install. On a computer that has CortexKit already it starts the installed `ck` instead, at the fixed place setup puts it, to add, repair or open Alfonso (on macOS the system opens the app bundle itself). From inside the regular app's own folder it starts nothing (`crates/wire/src/setup/program.rs`). It has one window (`src/dialog/setup/program.rs`), its own lock and log in folders named `Alfonso Setup`, and no saved files. It never connects to the daemon, posts no notifications through the app's service and opens no account or key store.
 
-The release scripts pack it beside the app, with a `ck` that `script/first-install/take-ck.py` took from the signed release index. That `ck` keeps its own signature.
-
-On a clean GitHub-hosted Mac, `script/release/first-install-macos.sh` checks the finished Setup archive, runs its bundled `ck` as Setup does, then checks the service and opens the installed Alfonso; that Alfonso comes from the public release list, not necessarily the archive's release. It takes Setup's offered postponements without entering credentials and does not test Touch ID or the dialog macOS may show when someone opens a downloaded file.
+The Windows ZIP contains only `Alfonso Setup.exe`, so starting it from Explorer does not depend on other files being unpacked. The macOS ZIP carries the signed, notarized app bundle; the Linux ZIP also carries the desktop bus helper and license file. The finished archive checks refuse `ck` and compare the Setup executable with the app update (on macOS, with its own bundle signature and executable identity).
 
 ## Window appearance
 
@@ -91,7 +89,7 @@ Only the app's own place says where the files that come with it are (`crates/own
 | Linux release | `alfonso-desktop-pdf` beside `alfonso-desktop`. Subconscious starts the app from a copy in memory, which has no folder; then it is the folder setup installs the app in, `cortexkit/apps/alfonso-desktop` in the person's data folder |
 | A build that isn't bundled, on any system | beside the program, where `cargo build` puts it |
 
-Settings' Licenses page finds `THIRD-PARTY-NOTICES.md` by the same rule: in `Alfonso.app/Contents/Resources`, or beside the program. It is read once, away from the window's thread, the first time a window shows the page (`src/panes/settings/licenses_page.rs`), and a file core's parser can't follow to its last line shows as unreadable, never as a shorter list.
+Settings' Licenses page finds `THIRD-PARTY-NOTICES.md` by the same rule: in `Alfonso.app/Contents/Resources`, or beside the program. A Windows release also has those same texts inside the executable, for when the file is absent. The notices are read once, away from the window's thread, the first time a window shows the page (`src/panes/settings/licenses_page.rs`). If the parser cannot read through the last line, the page reports the notices as unreadable rather than displaying a partial list.
 
 If the renderer is missing or won't start, the app still starts. The reader reports that previews are unavailable and keeps Open in… wherever it was already available. If measurement fails, the reader reports a file error. If just one page fails, it shows the error in that page's space and keeps the others.
 

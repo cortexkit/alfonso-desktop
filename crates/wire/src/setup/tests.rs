@@ -558,7 +558,7 @@ fn settings_entries_send_the_contract_arguments() {
 }
 
 #[test]
-fn only_a_first_install_runs_the_packed_ck_and_no_other_setup_bootstraps() {
+fn only_a_first_install_runs_the_fetched_ck_and_no_other_setup_bootstraps() {
     let argv = |words: &[&str]| {
         words
             .iter()
@@ -568,7 +568,7 @@ fn only_a_first_install_runs_the_packed_ck_and_no_other_setup_bootstraps() {
     assert_eq!(
         command(true, Entry::RunAgain, Some(7)),
         (
-            Ck::Packed,
+            Ck::Fetched,
             argv(&[
                 "setup",
                 "--stream",
@@ -613,7 +613,7 @@ fn operator_prompt_entry_runs_only_that_part_with_the_installed_ck() {
     );
     assert_eq!(Entry::OperatorPrompt.name(), "operator_prompt");
     // Even inside Alfonso Setup this part belongs to the CortexKit already
-    // installed, never to the packed `ck`.
+    // installed, never to the fetched `ck`.
     for setup_program in [true, false] {
         assert_eq!(
             command(setup_program, Entry::OperatorPrompt, None),

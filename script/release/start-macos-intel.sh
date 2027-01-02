@@ -46,17 +46,7 @@ check_package() {
 }
 
 check_package desktop Alfonso
-case $(<"$dist/setup-availability-darwin-x64.txt") in
-    true) check_package setup 'Alfonso Setup' ;;
-    false)
-        [[ ! -e "$dist/alfonso-setup-darwin-x64.zip" && ! -e "$dist/alfonso-setup-darwin-x64.zip.sha256" &&
-            ! -e "$dist/setup-ck-darwin-x64.txt" ]] || {
-            echo 'Unexpected Intel Setup archive: the signed index had no Intel ck.' >&2
-            exit 1
-        }
-        ;;
-    *) echo 'Missing or invalid Intel Setup availability decision.' >&2; exit 1 ;;
-esac
+check_package setup 'Alfonso Setup'
 
 app="$work/Alfonso.app"
 cd "$scripts/../.."

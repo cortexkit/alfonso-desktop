@@ -67,6 +67,55 @@ fn first_download_never_replaces_a_question_or_claims_a_failed_install_finished(
     assert!(!state.apply(decode_line(br#"{"schema":"ck.setup.event/v1","type":"download","seq":0,"done_bytes":4,"total_bytes":3}"#)));
     assert!(first_download(&state).is_none());
 }
+
+/// Alfonso Setup fetches `ck` itself before `ck` can say anything. Its lines
+/// read as `ck`'s own, and the stream that follows begins as ever.
+#[test]
+fn setup_fetching_its_ck_reads_like_cks_own_first_download() {
+    use crate::setup::program::fetching;
+    let say = |state: &mut SetupState, line: &str| state.apply(decode_line(line.as_bytes()));
+    let fetched_half = || {
+        let mut state = SetupState::default();
+        for done in [0, 50] {
+            let line = format!(
+                r#"{{"schema":"ck.setup.event/v1","seq":0,"type":"download","done_bytes":{done},"total_bytes":200}}"#
+            );
+            assert!(say(&mut state, &line));
+        }
+        assert_eq!(first_download(&state).unwrap().1, 0.25);
+        assert_eq!(step(&state, None), Step::Starting);
+        state
+    };
+
+    let mut goes_on = fetched_half();
+    for line in FULL.lines().take(3) {
+        say(&mut goes_on, line);
+    }
+    assert!(matches!(step(&goes_on, None), Step::Plan { .. }));
+    assert_eq!(goes_on.run.health.sequence_mismatches, 0);
+
+    let mut stopped = fetched_half();
+    for line in fetching::stopped() {
+        say(&mut stopped, &line);
+    }
+    stopped.process_ended(Some(fetching::STOPPED));
+    assert_eq!(step(&stopped, None), Step::Stopped);
+    assert_eq!(stopped.run.health.sequence_mismatches, 0);
+
+    // The library's line for an error is the one that `ck` writes.
+    let recorded = fixture!("ck-setup-stream-v1/bootstrap-download-failed.jsonl");
+    let mut refused = fetched_half();
+    say(&mut refused, &fetching::started());
+    say(&mut refused, recorded.lines().nth(1).unwrap());
+    say(&mut refused, &fetching::refused());
+    refused.process_ended(Some(fetching::REFUSED));
+    assert_eq!(refused.run.health.sequence_mismatches, 0);
+    let Step::Refused(error) = step(&refused, None) else {
+        panic!("expected the error's own sentence");
+    };
+    assert_eq!(error.retry, Some(true));
+}
+
 const SEARCH_UNAVAILABLE: &str = fixture!("ck-setup-stream-v1/search-unavailable.jsonl");
 
 #[test]
@@ -938,7 +987,7 @@ fn a_stopped_setup_says_how_far_it_came_and_offers_to_go_on() {
 
 #[test]
 fn alfonso_setup_names_no_program_or_terminal_when_a_ck_cant_run() {
-    use crate::setup::program::{INCOMPLETE, NOT_COMPLETE};
+    use crate::setup::program::{HELD_BACK, NOT_COMPLETE};
     let paths = [String::from("/nowhere/ck")];
     let steps = [
         Step::TooOld,
@@ -953,15 +1002,15 @@ fn alfonso_setup_names_no_program_or_terminal_when_a_ck_cant_run() {
         let acts: Vec<_> = foot.buttons.into_iter().map(|button| button.act).collect();
         assert_eq!(acts, [Act::Close, Act::Start(Entry::RunAgain)]);
 
-        let packed = program::lacking(true, Entry::RunAgain, step).unwrap();
-        assert_eq!(packed.sentence(), INCOMPLETE);
-        let acts: Vec<_> = packed
+        let fetched = program::lacking(true, Entry::RunAgain, step).unwrap();
+        assert_eq!(fetched.sentence(), HELD_BACK);
+        let acts: Vec<_> = fetched
             .foot()
             .buttons
             .into_iter()
             .map(|button| button.act)
             .collect();
-        assert_eq!(acts, [Act::Close]);
+        assert_eq!(acts, [Act::Close, Act::TryAgain]);
 
         // The regular app keeps its own words.
         assert_eq!(program::lacking(false, Entry::RunAgain, step), None);

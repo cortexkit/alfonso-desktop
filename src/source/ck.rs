@@ -1,11 +1,12 @@
 //! Where the installed `ck` program is, and how the app starts it: from the
 //! fixed places CortexKit's setup puts it, never one found on `PATH`, and
 //! on Windows with no console window of its own. The setup program (the
-//! same build packed with a `ck` of its own, to set CortexKit up) installs
-//! CortexKit with that packed one, and on a computer that has CortexKit
-//! starts the installed one to add, repair or open Alfonso. Neither ever
-//! stands in for the other. Tests never start `ck`: they only start a stand-in
-//! program of their own, the way [`command`] and [`spawn`] start `ck`.
+//! same build under another name, to set CortexKit up) installs CortexKit with
+//! the current `ck`, which it fetches itself ([`fetched`]), and on a computer
+//! that has CortexKit starts the installed one to add, repair or open Alfonso.
+//! Neither ever stands in for the other. Tests never start `ck`: they only
+//! start a stand-in program of their own, the way [`command`] and [`spawn`]
+//! start `ck`.
 
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -19,6 +20,8 @@ use super::place::{SYSTEM, homes};
 use crate::instance::Run;
 
 mod child;
+#[cfg_attr(test, allow(dead_code, reason = "tests never fetch a program"))]
+pub(crate) mod fetched;
 pub(super) use child::{Process, Running};
 
 /// The places the installed `ck` may be, in the order to try them.
@@ -38,17 +41,6 @@ fn this_program() -> Option<PathBuf> {
     std::env::current_exe().and_then(std::fs::canonicalize).ok()
 }
 
-/// Where the setup program's own `ck` is packed, or nowhere when the
-/// program can't tell its own place or stands where the regular app is
-/// installed, from where it starts nothing.
-fn packed() -> Vec<String> {
-    this_program()
-        .filter(|_| !misplaced())
-        .and_then(|program| program::packed_ck(SYSTEM, program.to_str()?))
-        .into_iter()
-        .collect()
-}
-
 /// Whether this program stands in a folder the regular app is installed in.
 fn misplaced() -> bool {
     let (data_home, home) = homes();
@@ -59,12 +51,12 @@ fn misplaced() -> bool {
     })
 }
 
-/// The `ck` this program has for its own work: the setup program's packed
-/// one, or the installed one in the regular app. When none is there, every
+/// The `ck` this program has for its own work: the one the setup program has
+/// fetched, or the installed one in the regular app. When none is there, every
 /// place looked at.
 pub(crate) fn find() -> Result<String, Vec<String>> {
     find_the(if Run::current().is_setup() {
-        Ck::Packed
+        Ck::Fetched
     } else {
         Ck::Installed
     })
@@ -72,10 +64,12 @@ pub(crate) fn find() -> Result<String, Vec<String>> {
 
 /// The `ck` that `which` names, and never the other in its place.
 pub(crate) fn find_the(which: Ck) -> Result<String, Vec<String>> {
-    find_in(match which {
-        Ck::Packed => packed(),
-        Ck::Installed => candidates(),
-    })
+    match which {
+        Ck::Fetched => fetched::here()
+            .map(|fetched| fetched.path())
+            .ok_or_else(Vec::new),
+        Ck::Installed => find_in(candidates()),
+    }
 }
 
 /// The first place that holds something, or every place when none does.
@@ -117,7 +111,7 @@ pub(crate) fn hint() -> Here {
     let service = (!files.is_empty()).then(|| files.iter().any(|path| holds_something(path)));
     let installed = stack::hint(find_in(candidates()).is_ok(), service);
     if Run::current().is_setup() {
-        program::hint(installed, find_in(packed()).is_ok(), misplaced())
+        program::hint(installed, misplaced())
     } else {
         installed
     }
@@ -236,10 +230,14 @@ async fn said(mut command: tokio::process::Command, path: String) -> Result<Said
 /// ([`answer_with_reason`]).
 pub(crate) fn command(path: &str, args: Vec<String>) -> tokio::process::Command {
     let mut command = tokio::process::Command::new(path);
-    command.args(args).stderr(std::process::Stdio::null());
+    quietly(command.args(args));
+    command
+}
+
+fn quietly(command: &mut tokio::process::Command) {
+    command.stderr(std::process::Stdio::null());
     // Windows' CREATE_NO_WINDOW: a console program started by an app with no
     // console would otherwise open one of its own.
     #[cfg(windows)]
     command.creation_flags(1 << 27);
-    command
 }

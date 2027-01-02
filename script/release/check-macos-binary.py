@@ -45,9 +45,7 @@ def check_bundle(archive, app, version='', libraries=False):
             or actual_version != info.get('CFBundleVersion') or (version and version != actual_version)):
         raise ValueError(f'{archive}: bundle has a missing or different version (found {actual_version!r}, expected {version!r})')
     programs = [contents / 'MacOS' / executable]
-    if product == 'setup':
-        programs.append(contents / 'Helpers/ck')
-    else:
+    if product == 'desktop':
         programs.extend(contents / member for member in (
             'Helpers/alfonso-desktop-pdf',
             'Helpers/alfonso-desktop-drag',

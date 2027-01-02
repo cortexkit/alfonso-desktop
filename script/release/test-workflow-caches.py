@@ -50,8 +50,7 @@ class WorkflowTest(unittest.TestCase):
         before, upload = package.split("        id: upload-archives\n", 1)
         self.assertIn("          path: dist/\n", upload)
         into_dist = [line for line in before.splitlines() if "dist/" in line]
-        for record in ("setup-ck-", "setup-availability-", "glibc-"):
-            self.assertTrue(any(record + "$" in line or record + "darwin-x64.txt" in line for line in into_dist), record)
+        self.assertTrue(any('dist/glibc-$PLATFORM.txt' in line for line in into_dist))
 
     def test_ci_restores_the_cache_for_each_warmed_test_build(self):
         ci = (WORKFLOWS / "ci.yml").read_text()

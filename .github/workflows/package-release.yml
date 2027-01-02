@@ -18,9 +18,6 @@ on:
       programs:
         type: string
         required: true
-      ck-notices:
-        type: string
-        required: true
       msvc:
         type: string
       msvc-runtime:
@@ -81,16 +78,6 @@ jobs:
       - name: Check that every bundled font, picture and data file has its license listed
         if: inputs.platform == 'linux-x64'
         run: python script/release/check-components.py
-      # take-ck.py builds a Rust program to verify the signed release list.
-      # It must run on the build host, before selecting the Windows Arm target
-      # and outside Git Bash, which puts its link.exe ahead of Visual Studio's.
-      - name: Take the verified ck for Alfonso Setup
-        id: ck
-        run: python script/first-install/take-ck.py ${{ inputs.platform }} target/setup-ck/${{ runner.os == 'Windows' && 'ck.exe' || 'ck' }}
-      - name: Require the license texts that came with ck
-        if: steps.ck.outputs.setup_available == 'true'
-        shell: bash
-        run: test -s target/setup-ck/ck-THIRD-PARTY-NOTICES.md
       - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
         if: runner.os == 'Windows'
         with:
@@ -125,6 +112,20 @@ jobs:
           kind: package
           target: ${{ inputs.target }}
 
+      # Windows Setup runs alone from its ZIP, so its license texts must be
+      # ready before Cargo builds the executable shared by Setup and the app.
+      # Linux uses Cargo's normal linker. Both Windows targets use +crt-static
+      # in .cargo/config.toml.
+      - name: List the license texts of everything in the archive
+        id: notices
+        uses: &third-party-notices cortexkit/commons/.github/actions/third-party-notices@19fee31f8bf3f76d205ac1f5b4c90fcfb160cf14
+        with:
+          manifest-paths: ${{ inputs.programs }}
+          target: ${{ inputs.target }}
+          program-name: Alfonso
+          msvc-runtime: ${{ inputs.msvc-runtime }}
+          output: ${{ env.NOTICE_REFERENCE }}
+
       - name: Record the tree before the Mac release builds
         if: env.CHECK_MAC_RELEASE == 'true'
         shell: bash
@@ -133,9 +134,10 @@ jobs:
       - name: Build Alfonso with its default features
         env:
           ALFONSO_BUILD_LABEL: ${{ steps.version.outputs.label }}
+          ALFONSO_NOTICES: ${{ env.NOTICE_REFERENCE }}
         run: cargo build --locked --release --bin alfonso-desktop --target ${{ inputs.target }}
       - name: Copy Alfonso for Setup with its own Mac executable identity
-        if: runner.os == 'macOS' && steps.ck.outputs.setup_available == 'true'
+        if: runner.os == 'macOS'
         run: >-
           python script/release/mac-setup-program.py
           target/${{ inputs.target }}/release/alfonso-desktop
@@ -194,22 +196,6 @@ jobs:
         if: runner.os == 'Windows' || runner.os == 'Linux'
         run: cargo build --locked --release -p alfonso-launcher --bin alfonso-launcher --target ${{ inputs.target }}
 
-      # The license texts of everything in the archive. The packaging steps take
-      # the file from beside the programs; on macOS it goes inside Alfonso.app
-      # and Alfonso Setup.app before they are signed. Setup is a copy of the
-      # app executable, so both use the same notices.
-      # Linux uses Cargo's normal linker. Both Windows targets use +crt-static
-      # in .cargo/config.toml.
-      - name: List the license texts of everything in the archive
-        id: notices
-        uses: &third-party-notices cortexkit/commons/.github/actions/third-party-notices@19fee31f8bf3f76d205ac1f5b4c90fcfb160cf14
-        with:
-          manifest-paths: ${{ inputs.programs }}
-          target: ${{ inputs.target }}
-          program-name: Alfonso
-          msvc-runtime: ${{ inputs.msvc-runtime }}
-          output: ${{ env.NOTICE_REFERENCE }}
-
       - name: Copy the fresh license texts beside the programs for packaging
         shell: bash
         env:
@@ -231,7 +217,7 @@ jobs:
           floor=$(bash script/release/check-glibc.sh "$SOURCE")
           printf 'Highest %s glibc requirement: %s.\n' "$PLATFORM" "GLIBC_$floor" >> "$GITHUB_STEP_SUMMARY"
           bash script/release/package-unix-archives.sh linux "$ARCH" "$SOURCE" dist
-          bash script/release/package-unix-archives.sh linux "$ARCH" "$SOURCE" dist target/setup-ck/ck
+          bash script/release/package-unix-archives.sh linux "$ARCH" "$SOURCE" dist --setup
           if [[ "$GITHUB_EVENT_NAME" == push ]]; then
             printf '%s\n' "$floor" > "dist/glibc-$PLATFORM.txt"
           fi
@@ -242,7 +228,6 @@ jobs:
         env:
           SOURCE: target/${{ inputs.target }}/release
           ARCH: ${{ inputs.arch }}
-          SETUP_AVAILABLE: ${{ steps.ck.outputs.setup_available }}
           ALFONSO_RELEASE_VERSION: ${{ steps.version.outputs.version }}
           RELEASE_BUILD_LABEL: ${{ steps.version.outputs.label }}
           DEVELOPER_ID_APPLICATION_CERTIFICATE_BASE64: ${{ secrets.DEVELOPER_ID_APPLICATION_CERTIFICATE_BASE64 }}
@@ -319,16 +304,13 @@ jobs:
             args+=(--skip-notarize --build-label "$RELEASE_BUILD_LABEL")
           fi
           script/release/macos-sign-notarize.sh "${args[@]}" "$SOURCE/alfonso-desktop"
-          if [[ "$SETUP_AVAILABLE" == true ]]; then
-            script/release/macos-sign-notarize.sh "${args[@]}" --setup-ck target/setup-ck/ck "$SOURCE/alfonso-setup"
-          fi
+          script/release/macos-sign-notarize.sh "${args[@]}" --setup "$SOURCE/alfonso-setup"
           if [[ "$GITHUB_EVENT_NAME" != push ]]; then
             bash script/release/package-unix-archives.sh darwin "$ARCH" "$SOURCE" dist
-            if [[ "$SETUP_AVAILABLE" == true ]]; then
-              bash script/release/package-unix-archives.sh darwin "$ARCH" "$SOURCE" dist target/setup-ck/ck
-            fi
+            bash script/release/package-unix-archives.sh darwin "$ARCH" "$SOURCE" dist --setup
           fi
           test -s "dist/alfonso-desktop-darwin-$ARCH.zip"
+          test -s "dist/alfonso-setup-darwin-$ARCH.zip"
 
       - name: Authenticode signing (not yet available)
         if: runner.os == 'Windows'
@@ -341,16 +323,7 @@ jobs:
         run: ./script/release/package-windows-archives.ps1 -SourceDirectory target/${{ inputs.target }}/release -DistDirectory dist -Arch ${{ inputs.arch }}
       - name: Package Alfonso Setup for Windows
         if: runner.os == 'Windows'
-        run: ./script/release/package-windows-archives.ps1 -SourceDirectory target/${{ inputs.target }}/release -DistDirectory dist -Arch ${{ inputs.arch }} -SetupCk target/setup-ck/ck.exe
-
-      - name: Keep the verified Intel Setup decision with the archives
-        if: inputs.platform == 'darwin-x64'
-        run: cp target/setup-ck/setup-availability-darwin-x64.txt dist/
-
-      # Publishing reads it beside the archives, so it goes up with them.
-      - name: Keep the version of Setup's ck with the archives
-        if: steps.ck.outputs.setup_available == 'true'
-        run: cp target/setup-ck/ck-version.txt dist/setup-ck-${{ inputs.platform }}.txt
+        run: ./script/release/package-windows-archives.ps1 -SourceDirectory target/${{ inputs.target }}/release -DistDirectory dist -Arch ${{ inputs.arch }} -Setup zip
 
       # Testers can fetch the files while the final checks run. Publication
       # still takes artifacts only from a successful release workflow run.
@@ -379,11 +352,9 @@ jobs:
           notices: ${{ env.NOTICE_REFERENCE }}
           notices-sha256: ${{ steps.notices.outputs.sha256 }}
           archive: dist/alfonso-desktop-${{ inputs.platform }}.zip
-      # The Linux ck was linked with Zig and carries its own license texts.
-      # Its own notices must cover its unwinder if present. The next step
-      # compares both ck and its notices with the signed release's originals.
+      # Windows Setup has no separate notices file for the shared action to read.
       - name: Check the license texts inside the finished Alfonso Setup archive
-        if: ${{ !cancelled() && steps.upload-archives.outcome != 'skipped' && steps.ck.outputs.setup_available == 'true' }}
+        if: ${{ !cancelled() && steps.upload-archives.outcome != 'skipped' && runner.os != 'Windows' }}
         uses: *third-party-notices
         with:
           mode: check
@@ -394,8 +365,7 @@ jobs:
           notices: ${{ env.NOTICE_REFERENCE }}
           notices-sha256: ${{ steps.notices.outputs.sha256 }}
           archive: dist/alfonso-setup-${{ inputs.platform }}.zip
-          programs-with-own-notices: ${{ inputs.ck-notices }}
 
-      - name: Verify the bootstrap program and its license texts inside Setup
-        if: ${{ !cancelled() && steps.upload-archives.outcome != 'skipped' && steps.ck.outputs.setup_available == 'true' }}
-        run: python script/first-install/check-setup.py ${{ inputs.platform }} target/setup-ck dist
+      - name: Verify the programs, members and embedded Windows license texts in the finished ZIPs
+        if: ${{ !cancelled() && steps.upload-archives.outcome != 'skipped' }}
+        run: python script/release/check-setup-archives.py ${{ inputs.platform }} dist target/${{ inputs.target }}/release ${{ env.NOTICE_REFERENCE }}

@@ -3,8 +3,8 @@
 Alfonso Desktop is under the MIT License. Every download also carries
 `THIRD-PARTY-NOTICES.md`, the license texts of everything in it: at the root of the ZIP
 on Windows and Linux, in `Alfonso.app/Contents/Resources` on macOS. Alfonso Setup's
-downloads carry the same file in the same places, and beside it
-`ck-THIRD-PARTY-NOTICES.md`, the texts that come with the `ck` packed there. The release
+downloads carry the same file in the same places. On Windows, Alfonso Setup is one
+program, so there the texts are inside it, and its first page opens them. The release
 workflow writes the file before packaging and checks it in the finished ZIPs, with
 CortexKit's shared
 [third-party-notices](https://github.com/cortexkit/commons/tree/master/.github/actions/third-party-notices)

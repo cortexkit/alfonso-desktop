@@ -10,7 +10,7 @@
 # fork commit: Rune's own crates and its patched copies of winit, wgpu-hal and
 # the rest only compile together.
 name = "alfonso-desktop"
-version = "0.7.0"
+version = "0.7.1"
 edition = "2024"
 license.workspace = true
 publish = false
@@ -247,6 +247,10 @@ tracing.workspace = true
 rustls.workspace = true
 cortexkit-tls.workspace = true
 alfonso-open-with = { path = "crates/open-with" }
+# Makes the private folder that Alfonso Setup loads `ck` into.
+subc-os.workspace = true
+# Fetches and checks the `ck` that Alfonso Setup installs CortexKit with.
+cortexkit-ck-fetch = { git = "https://github.com/cortexkit/subconscious", rev = "1f6622a64c54c4d1d729273cd236aedada007d92" }
 # Where the files that come with the app are, such as its license texts.
 alfonso-own-files = { path = "crates/own-files" }
 # Runs the separate PDF renderer, `alfonso-desktop-pdf`, for the PDF

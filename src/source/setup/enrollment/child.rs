@@ -74,7 +74,7 @@ async fn follow(
     program: Program,
 ) -> Option<i32> {
     // The Setup stream has already checked that the installed parts run.
-    // The copy of ck packed with the installer need not know these commands.
+    // The ck that Alfonso Setup fetched is for the first install alone.
     let path = ck::find_the(Ck::Installed).ok()?;
     let mut command = ck::command(
         &path,

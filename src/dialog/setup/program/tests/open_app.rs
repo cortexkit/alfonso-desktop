@@ -95,7 +95,7 @@ fn setup_open_app_return_opens_once_and_quits() {
         .expect("Return didn't ask ck to open Alfonso");
     assert_eq!(
         request.start,
-        Start::PackedCk(
+        Start::FetchedCk(
             [
                 "app",
                 "open",
@@ -284,10 +284,10 @@ fn set_up_again_runs_the_installed_ck_once_and_its_last_page_opens_alfonso() {
 }
 
 /// An installed `ck` that is missing, broken or too old to add Alfonso: the
-/// page asks for the whole setup again, and one press starts the packed `ck`
+/// page asks for the whole setup again, and one press starts the fetched `ck`
 /// at its plan, not the same page once more.
 #[test]
-fn an_installed_ck_that_cant_repair_leads_to_the_packed_ones_plan() {
+fn an_installed_ck_that_cant_repair_leads_to_the_fetched_ones_plan() {
     for (recording, name) in [
         (
             Recording::Stream {
@@ -320,7 +320,7 @@ fn an_installed_ck_that_cant_repair_leads_to_the_packed_ones_plan() {
 
         plays(&mut rt, scenes::PLACED, 3, None);
         press(&mut rt, Key::Enter, Mods::default());
-        assert_eq!(started(&rt), with(Ck::Packed, FIRST_INSTALL), "{name}");
+        assert_eq!(started(&rt), with(Ck::Fetched, FIRST_INSTALL), "{name}");
         assert!(shows(&rt, "Install CortexKit?"), "{name}");
         // Once: the next press is the plan's own.
         plays(&mut rt, scenes::PLACED, 3, None);

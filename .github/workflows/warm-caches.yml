@@ -161,10 +161,27 @@ jobs:
         if: steps.cache.outputs.cache-hit != 'true' && matrix.kind == 'mac-release-check'
         run: cargo build --locked --release
 
+      # The Windows release build requires the license texts even when only
+      # its compiled dependencies are kept.
+      - name: Generate the Windows license texts before compiling
+        if: steps.cache.outputs.cache-hit != 'true' && matrix.kind == 'package' && runner.os == 'Windows'
+        uses: cortexkit/commons/.github/actions/third-party-notices@19fee31f8bf3f76d205ac1f5b4c90fcfb160cf14
+        with:
+          manifest-paths: |
+            crates/program/Cargo.toml
+            crates/pdf-renderer/Cargo.toml
+            crates/launcher/Cargo.toml
+          target: ${{ matrix.target }}
+          program-name: Alfonso
+          msvc-runtime: static
+          output: target/release-notices/THIRD-PARTY-NOTICES.md
+
       # Use the same feature sets and linker targets as the separate builds
       # in release.yml; combining packages can unify dependencies differently.
       - name: Compile dependencies of the app
         if: steps.cache.outputs.cache-hit != 'true' && matrix.kind == 'package'
+        env:
+          ALFONSO_NOTICES: target/release-notices/THIRD-PARTY-NOTICES.md
         run: cargo build --locked --release --bin alfonso-desktop --target ${{ matrix.target }}
 
       - name: Compile dependencies of the PDF reader

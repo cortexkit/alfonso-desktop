@@ -1,4 +1,4 @@
-"""Run Settings' license reader on the notice shipped in every package."""
+"""Run Settings' license reader on every packaged license file."""
 
 from pathlib import Path
 import shutil
@@ -17,24 +17,20 @@ def member(archive, name):
 
 
 def read_notices(reader, dist):
-    intel = (dist / 'setup-availability-darwin-x64.txt').read_text(encoding='ascii').strip()
-    if intel not in ('true', 'false'):
-        raise ValueError('Missing or invalid Intel Setup availability decision')
     programs = {
-        'darwin': ('Alfonso.app/Contents/MacOS/alfonso-desktop', 'Alfonso Setup.app/Contents/MacOS/alfonso-desktop'),
-        'linux': ('alfonso-desktop', 'alfonso-setup'),
-        'windows': ('Alfonso.exe', 'Alfonso Setup.exe'),
+        'darwin': {'desktop': 'Alfonso.app/Contents/MacOS/alfonso-desktop',
+                   'setup': 'Alfonso Setup.app/Contents/MacOS/alfonso-desktop'},
+        'linux': {'desktop': 'alfonso-desktop', 'setup': 'alfonso-setup'},
+        # The package job compares Setup's embedded text to the exact same
+        # generated license file that it checks against the Windows update.
+        'windows': {'desktop': 'Alfonso.exe'},
     }
     with tempfile.TemporaryDirectory() as work:
         file = Path(work, 'notices.md')
         for system, executables in programs.items():
             for arch in ('x64', 'arm64'):
-                for product, executable in zip(('desktop', 'setup'), executables):
+                for product, executable in executables.items():
                     path = dist / f'alfonso-{product}-{system}-{arch}.zip'
-                    if (system, arch, product, intel) == ('darwin', 'x64', 'setup', 'false'):
-                        if path.exists():
-                            raise ValueError(f'{path}: unexpected Intel Setup archive')
-                        continue
                     name = subprocess.check_output([
                         reader, '--notice-path', system, executable,
                     ], text=True).rstrip('\n')

@@ -9,8 +9,9 @@ and months: what each one is doing, what it needs from you, and your chats with 
 > but expect rough edges and changes between versions.
 
 **First install:** download [Alfonso Setup](https://github.com/cortexkit/alfonso-desktop/releases/latest)
-for your computer. Extract the ZIP and open **Alfonso Setup** on macOS,
-**Alfonso Setup.exe** on Windows or **alfonso-setup** on Linux. It installs
+for your computer. On Windows, open the ZIP and start **Alfonso Setup**; you
+don't need to extract anything. On macOS or Linux, extract the ZIP and open
+**Alfonso Setup** on macOS or **alfonso-setup** on Linux. It installs
 CortexKit and opens Alfonso.
 
 **Already using Alfonso?** Open **Settings → Updates**. The `alfonso-desktop`

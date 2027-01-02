@@ -53,9 +53,6 @@ case "$tool:$asked" in
         if IFS= read -r extra; then unexpected; fi
         ;;
     'codesign:--verify')
-        if [[ $# == 4 && "$2" == --strict && "$3" == --verbose=2 && "$4" == "$MOCK_APP/Contents/Helpers/ck" ]]; then
-            exit "$MOCK_CK_VERIFY_STATUS"
-        fi
         [[ $# == 5 && "$2" == --deep && "$3" == --strict && "$4" == --verbose=2 && "$5" == "$MOCK_APP" ]] || unexpected
         exit "$MOCK_VERIFY_STATUS"
         ;;
@@ -74,9 +71,6 @@ case "$tool:$asked" in
         elif [[ "$3" == "$MOCK_APP/Contents/PlugIns/AlfonsoDockTile.docktileplugin" ]]; then
             printf 'CodeDirectory version=20500 flags=0x%s(runtime)\nIdentifier=%s\nTeamIdentifier=%s\nAuthority=%s\n' \
                 "$MOCK_DOCK_FLAGS" "$MOCK_DOCK_IDENTIFIER" "$MOCK_DOCK_TEAM" "$MOCK_IDENTITY"
-        elif [[ "$3" == "$MOCK_APP/Contents/Helpers/ck" ]]; then
-            printf 'CodeDirectory version=20500 flags=0x%s(runtime)\nIdentifier=ck\nTeamIdentifier=%s\nAuthority=%s\n' \
-                "$MOCK_HELPER_FLAGS" "$MOCK_HELPER_TEAM" "$MOCK_IDENTITY"
         else
             unexpected
         fi
@@ -176,7 +170,7 @@ export MOCK_DRAG="$fixture/alfonso-desktop-drag"
 export MOCK_DOCK_LIBRARY="$fixture/libalfonso_dock_tile.dylib"
 export MOCK_SHA=1234567890123456789012345678901234567890
 export MOCK_IDENTITY='Developer ID Application: Example (5R5846NBPW)'
-export MOCK_IDENTIFIER=io.cortexkit.alfonso.desktop MOCK_FLAGS=10000 MOCK_TEAM=5R5846NBPW MOCK_VERIFY_STATUS=0 MOCK_CK_VERIFY_STATUS=0
+export MOCK_IDENTIFIER=io.cortexkit.alfonso.desktop MOCK_FLAGS=10000 MOCK_TEAM=5R5846NBPW MOCK_VERIFY_STATUS=0
 export MOCK_ENTITLEMENTS="$scripts/../entitlements.plist" MOCK_QUOTING=no
 export MOCK_HELPER_IDENTIFIER=io.cortexkit.alfonso.desktop.pdf-renderer MOCK_HELPER_FLAGS=10000 MOCK_HELPER_TEAM=5R5846NBPW
 export MOCK_HELPER_SHA=abcdef0123456789abcdef0123456789abcdef01 MOCK_HELPER_ENTITLEMENTS=/dev/null
@@ -364,62 +358,42 @@ run_case 'ad hoc signature CDHash' 0 "$MOCK_SHA" "$dock_calls"$'\ncodesign -d' \
     verify_signature "$MOCK_APP" - "$scripts"
 MOCK_TEAM=5R5846NBPW MOCK_DRAG_TEAM=5R5846NBPW
 
-# Alfonso Setup: its own identifier, no profile and nothing a profile would
-# grant, and the verified ck as the only nested program.
+# Alfonso Setup has its own bundle identifier and needs neither a profile nor helpers.
 regular_app=$MOCK_APP
 export MOCK_APP="$fixture/Alfonso Setup.app"
-ck="$fixture/verified ck"
-printf 'signed ck fixture\n' > "$ck"
-chmod +x "$ck"
-mkdir -p "$MOCK_APP/Contents/Helpers"
+mkdir -p "$MOCK_APP/Contents"
 write_id() {
     python3 -c 'import plistlib, sys; plistlib.dump({"CFBundleIdentifier": sys.argv[2]}, open(sys.argv[1], "wb"))' \
         "$MOCK_APP/Contents/Info.plist" "$1"
 }
 write_id io.cortexkit.alfonso.desktop
 run_case 'setup bundle under the regular identifier' 1 'must both identify io.cortexkit.alfonso.setup' "$signature_calls" \
-    verify_signature "$MOCK_APP" "$MOCK_IDENTITY" "$scripts" "$ck"
+    verify_signature "$MOCK_APP" "$MOCK_IDENTITY" "$scripts" --setup
 write_id io.cortexkit.alfonso.setup
 MOCK_IDENTIFIER=io.cortexkit.alfonso.setup
 run_case 'setup bundle passed off as the regular app' 1 'must both identify io.cortexkit.alfonso.desktop' "$signature_calls" \
     verify_signature "$MOCK_APP" "$MOCK_IDENTITY" "$scripts"
 : > "$MOCK_APP/Contents/embedded.provisionprofile"
 run_case 'setup bundle with a profile' 1 'must carry no provisioning profile' "$signature_calls" \
-    verify_signature "$MOCK_APP" "$MOCK_IDENTITY" "$scripts" "$ck"
+    verify_signature "$MOCK_APP" "$MOCK_IDENTITY" "$scripts" --setup
 rm "$MOCK_APP/Contents/embedded.provisionprofile"
 MOCK_ENTITLEMENTS="$fixture/profiled.plist"
 run_case 'setup bundle with the passkey domain' 1 'must carry only the microphone entitlement' "$entitlement_calls" \
-    verify_signature "$MOCK_APP" "$MOCK_IDENTITY" "$scripts" "$ck"
+    verify_signature "$MOCK_APP" "$MOCK_IDENTITY" "$scripts" --setup
 MOCK_ENTITLEMENTS="$scripts/../entitlements.plist"
 mkdir "$MOCK_APP/Contents/PlugIns"
 run_case 'setup bundle with a plug-in' 1 'must carry no plug-in' "$entitlement_calls" \
-    verify_signature "$MOCK_APP" "$MOCK_IDENTITY" "$scripts" "$ck"
+    verify_signature "$MOCK_APP" "$MOCK_IDENTITY" "$scripts" --setup
 rm -r "$MOCK_APP/Contents/PlugIns"
-run_case 'setup bundle without ck' 1 'must carry ck, and nothing else' "$entitlement_calls" \
-    verify_signature "$MOCK_APP" "$MOCK_IDENTITY" "$scripts" "$ck"
-printf 'another ck\n' > "$MOCK_APP/Contents/Helpers/ck"
-chmod +x "$MOCK_APP/Contents/Helpers/ck"
-run_case 'setup bundle with another ck' 1 'The packed ck is not the verified one' "$entitlement_calls" \
-    verify_signature "$MOCK_APP" "$MOCK_IDENTITY" "$scripts" "$ck"
-cp "$ck" "$MOCK_APP/Contents/Helpers/ck"
-ck_calls="$entitlement_calls"$'\ncodesign --verify'
-MOCK_CK_VERIFY_STATUS=1
-run_case 'ck with a broken signature' 1 'ck signature verification failed' "$ck_calls" \
-    verify_signature "$MOCK_APP" "$MOCK_IDENTITY" "$scripts" "$ck"
-MOCK_CK_VERIFY_STATUS=0 MOCK_HELPER_TEAM=OTHERTEAM0
-run_case 'ck from another team' 1 'ck is not signed with Developer ID Application for team' "$ck_calls"$'\ncodesign -dv' \
-    verify_signature "$MOCK_APP" "$MOCK_IDENTITY" "$scripts" "$ck"
-MOCK_HELPER_TEAM=5R5846NBPW MOCK_HELPER_FLAGS=0
-run_case 'ck without hardened runtime' 1 'ck signature does not enable hardened runtime' "$ck_calls"$'\ncodesign -dv' \
-    verify_signature "$MOCK_APP" "$MOCK_IDENTITY" "$scripts" "$ck"
-MOCK_HELPER_FLAGS=10000
-run_case 'setup bundle signed for release' 0 "$MOCK_SHA" "$ck_calls"$'\ncodesign -dv' \
-    verify_signature "$MOCK_APP" "$MOCK_IDENTITY" "$scripts" "$ck"
-run_case 'setup bundle signed ad hoc' 0 "$MOCK_SHA" "$ck_calls" \
-    verify_signature "$MOCK_APP" - "$scripts" "$ck"
-: > "$MOCK_APP/Contents/Helpers/alfonso-desktop-pdf"
-run_case 'setup bundle with a second program' 1 'must carry ck, and nothing else' "$entitlement_calls" \
-    verify_signature "$MOCK_APP" - "$scripts" "$ck"
+mkdir "$MOCK_APP/Contents/Helpers"
+printf 'old helper\n' > "$MOCK_APP/Contents/Helpers/ck"
+run_case 'setup bundle with a helper' 1 'must carry no helpers' "$entitlement_calls" \
+    verify_signature "$MOCK_APP" "$MOCK_IDENTITY" "$scripts" --setup
+rm -r "$MOCK_APP/Contents/Helpers"
+run_case 'setup bundle signed for release' 0 "$MOCK_SHA" "$entitlement_calls" \
+    verify_signature "$MOCK_APP" "$MOCK_IDENTITY" "$scripts" --setup
+run_case 'setup bundle signed ad hoc' 0 "$MOCK_SHA" "$entitlement_calls" \
+    verify_signature "$MOCK_APP" - "$scripts" --setup
 export MOCK_APP=$regular_app
 MOCK_IDENTIFIER=io.cortexkit.alfonso.desktop
 
@@ -514,10 +488,7 @@ run_case 'release bundle, Developer ID in a keychain' 0 "$out/Alfonso.app/Conten
     "$(bundle_calls Alfonso io.cortexkit.alfonso.desktop --timestamp --keychain "$fixture/release keychain")" \
     "$scripts/../bundle.sh" --release-id --sign "$MOCK_IDENTITY" --keychain "$fixture/release keychain" "$out/alfonso-desktop"
 
-# --setup makes the setup bundle: only the app is signed, ck is copied in as
-# it was verified, and neither a profile nor another bundle's flags fit it.
-digest() { python3 -c 'import hashlib, sys; print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())' "$1"; }
-verified_digest=$(digest "$ck")
+# --setup signs only the installer; neither a profile nor another bundle's flags fit it.
 setup_calls() {
     printf 'uname -s\ncargo metadata\ncodesign --sign\nsigned'
     printf ' %q' --sign "$sign_identity" --force --options runtime --identifier io.cortexkit.alfonso.setup \
@@ -525,12 +496,8 @@ setup_calls() {
 }
 check_setup_bundle() {
     local app="$out/Alfonso Setup.app"
-    [[ "$(digest "$app/Contents/Helpers/ck")" == "$verified_digest" && -x "$app/Contents/Helpers/ck" ]] ||
-        fail 'The setup bundle changed ck'
-    [[ "$(digest "$ck")" == "$verified_digest" ]] || fail 'Packing changed the verified ck itself'
-    [[ ! -e "$app/Contents/Helpers/alfonso-desktop-pdf" && ! -e "$app/Contents/Helpers/alfonso-desktop-drag" &&
-        ! -e "$app/Contents/PlugIns" && ! -e "$app/Contents/embedded.provisionprofile" ]] ||
-        fail 'The setup bundle carries more than ck'
+    [[ ! -e "$app/Contents/Helpers" && ! -e "$app/Contents/PlugIns" &&
+        ! -e "$app/Contents/embedded.provisionprofile" ]] || fail 'The setup bundle contains extra programs or a profile'
     cmp "$app/Contents/MacOS/alfonso-desktop" "$out/alfonso-desktop"
     cmp "$app/Contents/Resources/$notices" "$out/$notices" ||
         fail 'The setup bundle does not carry the license texts of its program'
@@ -544,46 +511,33 @@ assert 'NSDockTilePlugIn' not in info, info
 assert info['CFBundleName'] == info['CFBundleDisplayName'] == 'Alfonso Setup', info
 PY
 }
-# The license texts of ck come from beside it. A tag build can't do without.
-ck_notices="${ck%/*}/ck-$notices"
-packed_ck_notices="$out/Alfonso Setup.app/Contents/Resources/ck-$notices"
 sign_identity=-
 mv "$out/$notices" "$fixture/notices aside"
 run_case 'setup bundle without license texts' 1 "No license texts at $out/$notices" \
-    $'uname -s\ncargo metadata' "$scripts/../bundle.sh" --setup "$ck" "$out/alfonso-desktop"
+    $'uname -s\ncargo metadata' "$scripts/../bundle.sh" --setup "$out/alfonso-desktop"
 mv "$fixture/notices aside" "$out/$notices"
-export GITHUB_EVENT_NAME=push
-run_case 'setup bundle of a tag build without the license texts of ck' 1 \
-    "A tag build of Alfonso Setup needs the license texts of its ck: $ck_notices" \
-    $'uname -s\ncargo metadata' "$scripts/../bundle.sh" --setup "$ck" "$out/alfonso-desktop"
 [[ ! -e "$out/Alfonso Setup.app" ]] || fail 'A refused setup bundle was begun'
-printf 'ck license texts fixture\n' > "$ck_notices"
-run_case 'setup bundle, ad hoc, with the license texts of ck' 0 "$out/Alfonso Setup.app/Contents/MacOS/alfonso-desktop" \
-    "$(setup_calls)" "$scripts/../bundle.sh" --setup "$ck" "$out/alfonso-desktop"
+# The output can have files from an earlier build of the installer.
+mkdir -p "$out/Alfonso Setup.app/Contents/Helpers" "$out/Alfonso Setup.app/Contents/Resources"
+: > "$out/Alfonso Setup.app/Contents/Helpers/ck"
+: > "$out/Alfonso Setup.app/Contents/Resources/ck-$notices"
+run_case 'setup bundle, ad hoc' 0 "$out/Alfonso Setup.app/Contents/MacOS/alfonso-desktop" \
+    "$(setup_calls)" "$scripts/../bundle.sh" --setup "$out/alfonso-desktop"
 check_setup_bundle
-cmp "$packed_ck_notices" "$ck_notices" || fail 'The setup bundle does not carry the license texts of ck'
-unset GITHUB_EVENT_NAME
-rm "$ck_notices"
-run_case 'setup bundle, ad hoc, no license texts of ck' 0 \
-    "Alfonso Setup is packed without the license texts of its ck: $ck_notices" \
-    "$(setup_calls)" "$scripts/../bundle.sh" --setup "$ck" "$out/alfonso-desktop"
-check_setup_bundle
-[[ ! -e "$packed_ck_notices" ]] || fail 'A setup bundle kept the license texts of an earlier ck'
-printf 'ck license texts fixture\n' > "$ck_notices"
+[[ ! -e "$out/Alfonso Setup.app/Contents/Resources/ck-$notices" ]] || fail 'A setup bundle kept earlier helper notices'
 sign_identity=$MOCK_IDENTITY
 run_case 'setup bundle, Developer ID in a keychain' 0 "$out/Alfonso Setup.app/Contents/MacOS/alfonso-desktop" \
     "$(setup_calls --timestamp --keychain "$fixture/release keychain")" \
-    "$scripts/../bundle.sh" --setup "$ck" --sign "$MOCK_IDENTITY" --keychain "$fixture/release keychain" "$out/alfonso-desktop"
+    "$scripts/../bundle.sh" --setup --sign "$MOCK_IDENTITY" --keychain "$fixture/release keychain" "$out/alfonso-desktop"
 check_setup_bundle
-cmp "$packed_ck_notices" "$ck_notices" || fail 'The signed setup bundle does not carry the license texts of ck'
 run_case 'setup bundle with a provisioning profile' 2 'Run script/bundle.sh' 'uname -s' \
-    "$scripts/../bundle.sh" --setup "$ck" --sign "$MOCK_IDENTITY" --profile "$MOCK_BINARY" "$out/alfonso-desktop"
+    "$scripts/../bundle.sh" --setup --sign "$MOCK_IDENTITY" --profile "$MOCK_BINARY" "$out/alfonso-desktop"
 run_case 'setup bundle as the regular release' 2 'Run script/bundle.sh' 'uname -s' \
-    "$scripts/../bundle.sh" --setup "$ck" --release-id "$out/alfonso-desktop"
+    "$scripts/../bundle.sh" --setup --release-id "$out/alfonso-desktop"
 run_case 'setup bundle as the review copy' 2 'Run script/bundle.sh' 'uname -s' \
-    "$scripts/../bundle.sh" --setup "$ck" --review "$out/alfonso-desktop"
-run_case 'setup bundle without its ck' 1 "No ck program at $fixture/missing" \
-    $'uname -s\ncargo metadata' "$scripts/../bundle.sh" --setup "$fixture/missing" "$out/alfonso-desktop"
+    "$scripts/../bundle.sh" --setup --review "$out/alfonso-desktop"
+run_case 'setup bundle without an executable' 1 "No built executable at $fixture/missing" \
+    $'uname -s\ncargo metadata' "$scripts/../bundle.sh" --setup "$fixture/missing"
 
 mv "$out/libalfonso_dock_tile.dylib" "$fixture/plug-in aside"
 run_case 'no Dock plug-in beside the executable' 1 "No built Dock plug-in at $out/libalfonso_dock_tile.dylib" \

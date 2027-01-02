@@ -2,27 +2,6 @@ use super::*;
 use crate::stack;
 
 #[test]
-fn the_packed_ck_is_in_the_bundle_or_beside_the_program_and_nowhere_else() {
-    let mac = "/Users/sam/Downloads/Alfonso Setup.app/Contents/MacOS/alfonso-desktop";
-    assert_eq!(
-        packed_ck(System::MacOs, mac).as_deref(),
-        Some("/Users/sam/Downloads/Alfonso Setup.app/Contents/Helpers/ck")
-    );
-    assert_eq!(
-        packed_ck(System::Windows, r"C:\Users\Sam\Downloads\Alfonso Setup.exe").as_deref(),
-        Some(r"C:\Users\Sam\Downloads\ck.exe")
-    );
-    assert_eq!(
-        packed_ck(System::Linux, "/home/sam/Downloads/alfonso-setup").as_deref(),
-        Some("/home/sam/Downloads/ck")
-    );
-    // A program outside a bundle has no place for one on macOS.
-    for loose in ["/Users/sam/alfonso-desktop", "/Users/sam/MacOS/alfonso"] {
-        assert_eq!(packed_ck(System::MacOs, loose), None, "{loose}");
-    }
-}
-
-#[test]
 fn the_app_is_looked_for_where_setup_installs_it() {
     let home = Some("/home/sam/");
     assert_eq!(
@@ -54,29 +33,20 @@ fn the_app_is_looked_for_where_setup_installs_it() {
 }
 
 #[test]
-fn setup_is_offered_only_where_cortexkit_isnt_set_up_and_the_packed_ck_is_there() {
+fn setup_is_offered_only_where_cortexkit_isnt_set_up() {
     // What the files can say: an installed `ck` or none, and its service's
     // file there, missing, or in no place that can be named.
     for service in [Some(true), Some(false), None] {
-        let nothing = stack::hint(false, service);
-        assert_eq!(hint(nothing, true, false), Here::NotSetUp);
-        assert_eq!(hint(nothing, false, false), Here::NotInstalled);
+        assert_eq!(hint(stack::hint(false, service), false), Here::NotSetUp);
     }
-    let half = stack::hint(true, Some(false));
-    assert_eq!(hint(half, true, false), Here::NotSetUp);
-    assert_eq!(hint(half, false, false), Here::NotInstalled);
-    for packed in [true, false] {
-        let set_up = stack::hint(true, Some(true));
-        assert_eq!(hint(set_up, packed, false), Here::Unknown);
-    }
+    assert_eq!(hint(stack::hint(true, Some(false)), false), Here::NotSetUp);
+    assert_eq!(hint(stack::hint(true, Some(true)), false), Here::Unknown);
 }
 
 #[test]
 fn a_setup_program_in_the_regular_apps_folder_offers_nothing() {
     for installed in [Here::NotInstalled, Here::NotSetUp, Here::Unknown] {
-        for packed in [true, false] {
-            assert_eq!(hint(installed, packed, true), Here::NotInstalled);
-        }
+        assert_eq!(hint(installed, true), Here::NotInstalled);
     }
     let root = std::env::temp_dir().join(format!("alfonso-stands-in-{}", std::process::id()));
     let app = root.join("Alfonso");

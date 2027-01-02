@@ -5,13 +5,15 @@
 //! get it is core's rule, [`alfonso_core::panes::welcome::welcome`].
 
 use alfonso_core::panes::welcome::{self as rules, Welcome};
-use rune::{Align, Color, Cx, El, Icon, Key, KeyEvent, Mods, TextStyle, Tx, col, el, row, text};
+use rune::{
+    Align, Color, Cursor, Cx, El, Icon, Key, KeyEvent, Mods, TextStyle, Tx, col, el, row, text,
+};
 
 use crate::palette::Palette;
 use crate::shell::TITLE_BAR;
 use crate::state::{App, InWindow, Which};
 use crate::ui::action::{self, Size, Weight};
-use crate::ui::scale::{BODY, S2, S4, S8, S16, S24};
+use crate::ui::scale::{BODY, RADIUS_CONTROL, S2, S4, S8, S16, S24};
 use crate::ui::{REGULAR, SEMIBOLD, app_icon, icon, pressable};
 
 #[cfg(test)]
@@ -81,9 +83,8 @@ pub(super) fn draw(s: &InWindow, welcome: Welcome) -> El {
     }
     let download = download(s, welcome).is_some();
     let note = if s.run().is_setup() && !welcome.can_set_up() {
-        // The setup program carries its own `ck`, so only a damaged
-        // download is without one.
-        alfonso_core::setup::program::INCOMPLETE
+        // Nothing else keeps the setup program from setting up.
+        alfonso_core::setup::program::MISPLACED
     } else if download {
         rules::UPDATE_ONLY
     } else {
@@ -201,6 +202,28 @@ pub(crate) fn page(s: &InWindow, page: Page) -> El {
         })
         .child(drag_bar("welcome-bar"))
         .child(column)
+        .children(s.run().is_setup().then(|| licenses(s)))
+}
+
+/// At the lower edge of the setup program's pages, which are all a person
+/// sees of it.
+fn licenses(s: &InWindow) -> El {
+    let words = alfonso_core::setup::program::LICENSES;
+    let link = row()
+        .key("setup-licenses")
+        .px(S8)
+        .py(S4)
+        .radius(RADIUS_CONTROL)
+        .role("button")
+        .label(words)
+        .focusable(true)
+        .keyboard_focus_only()
+        .cursor(Cursor::Pointer)
+        .child(text(words).font(BODY).color(s.palette.ink_3));
+    row()
+        .pin(None, Some(0.), Some(S16), Some(0.))
+        .center()
+        .child(pressable(link, crate::setup_licenses::open))
 }
 
 /// Gives the keyboard to the page `key` itself, for a main button that stops

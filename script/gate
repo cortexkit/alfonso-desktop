@@ -94,6 +94,7 @@ release_skip() {
 release_check script/release/test-entitlements.sh
 release_check script/release/test-macos-sign-notarize.sh
 release_check script/release/test-mac-setup-program.py python3
+release_check script/release/test-check-setup-archives.py python3
 release_check script/release/test-first-install-macos.py python3
 archive_skip=''
 if [[ "$(uname -s)" != Linux ]]; then

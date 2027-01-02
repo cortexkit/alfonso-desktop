@@ -322,7 +322,7 @@ dependencies = [
 
 [[package]]
 name = "alfonso-desktop"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "alfonso-approval-key",
  "alfonso-bus-helper",
@@ -344,6 +344,7 @@ dependencies = [
  "chrono",
  "cortexkit-agent-identity",
  "cortexkit-avatar",
+ "cortexkit-ck-fetch",
  "cortexkit-fleet-records",
  "cortexkit-role-llm-runner",
  "cortexkit-tls",
@@ -375,7 +376,7 @@ dependencies = [
  "sha2",
  "speech-hints",
  "subc-client-rs",
- "subc-os",
+ "subc-os 0.1.105",
  "subc-protocol",
  "subc-transport",
  "tokio",
@@ -532,7 +533,7 @@ dependencies = [
  "alfonso-own-files",
  "alfonso-pdf-client",
  "alfonso-pdf-wire",
- "subc-os",
+ "subc-os 0.1.105",
  "tempfile",
 ]
 
@@ -648,7 +649,7 @@ dependencies = [
  "sha2",
  "subc-client-rs",
  "subc-control",
- "subc-os",
+ "subc-os 0.1.105",
  "subc-protocol",
  "tokio",
  "unicode-segmentation",
@@ -1864,6 +1865,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "cortexkit-ck-fetch"
+version = "0.1.0"
+source = "git+https://github.com/cortexkit/subconscious?rev=1f6622a64c54c4d1d729273cd236aedada007d92#1f6622a64c54c4d1d729273cd236aedada007d92"
+dependencies = [
+ "base64 0.22.1",
+ "chrono",
+ "cortexkit-causes",
+ "cortexkit-release-index",
+ "cortexkit-tls",
+ "crc32fast",
+ "flate2",
+ "rustix 1.1.6",
+ "rustls",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2",
+ "subc-os 0.1.107",
+ "ureq",
+]
+
+[[package]]
 name = "cortexkit-fed-client"
 version = "0.26.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2029,6 +2052,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "cortexkit-release-index"
+version = "0.4.1"
+source = "git+https://github.com/cortexkit/subconscious?rev=1f6622a64c54c4d1d729273cd236aedada007d92#1f6622a64c54c4d1d729273cd236aedada007d92"
+dependencies = [
+ "base64 0.22.1",
+ "ed25519-dalek",
+ "hex-literal",
+ "rustix 1.1.6",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2",
+ "subc-os 0.1.107",
+ "tempfile",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "cortexkit-restore"
 version = "0.1.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2039,7 +2080,7 @@ dependencies = [
  "serde_jcs",
  "serde_json",
  "sha2",
- "subc-os",
+ "subc-os 0.1.105",
  "tempfile",
 ]
 
@@ -3638,6 +3679,12 @@ name = "hex"
 version = "0.4.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
+
+[[package]]
+name = "hex-literal"
+version = "0.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6fe2267d4ed49bc07b63801559be28c718ea06c4738b7a03c94df7386d2cde46"
 
 [[package]]
 name = "hkdf"
@@ -7192,6 +7239,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "48e13bd8c0e9365c43cfa5c9e8f9ad49d3c8444926c9aac819e0e4dc503c8fdf"
 dependencies = [
  "aws-lc-rs",
+ "log",
  "once_cell",
  "rustls-pki-types",
  "rustls-webpki",
@@ -7877,7 +7925,7 @@ dependencies = [
  "sha2",
  "subc-config",
  "subc-control",
- "subc-os",
+ "subc-os 0.1.105",
  "subc-protocol",
  "subc-transport",
  "tokio",
@@ -7937,6 +7985,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "subc-os"
+version = "0.1.107"
+source = "git+https://github.com/cortexkit/subconscious?rev=1f6622a64c54c4d1d729273cd236aedada007d92#1f6622a64c54c4d1d729273cd236aedada007d92"
+dependencies = [
+ "libc",
+ "plist",
+ "rustix 1.1.6",
+ "sha2",
+ "socket2",
+ "windows-sys 0.61.2",
+ "zeroize",
+]
+
+[[package]]
 name = "subc-protocol"
 version = "0.40.32"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7963,7 +8025,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
- "subc-os",
+ "subc-os 0.1.105",
  "subc-protocol",
  "subtle",
  "tokio",
@@ -8665,6 +8727,34 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8ecb6da28b8a351d773b68d5825ac39017e680750f980f3a1a85cd8dd28a47c1"
 
 [[package]]
+name = "ureq"
+version = "3.5.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3ac5cecf619ca81f66a96482db09687c9f7465af65f4300a8c30cca05bd5a59d"
+dependencies = [
+ "base64 0.23.1",
+ "log",
+ "percent-encoding",
+ "rustls",
+ "rustls-pki-types",
+ "ureq-proto",
+ "utf8-zero",
+ "webpki-roots 1.0.12",
+]
+
+[[package]]
+name = "ureq-proto"
+version = "0.7.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c52bf72dd94070b2931265ffa590a5a6db92a6878e1795ce0c5591196edb0704"
+dependencies = [
+ "base64 0.23.1",
+ "http",
+ "httparse",
+ "log",
+]
+
+[[package]]
 name = "url"
 version = "2.5.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8722,6 +8812,12 @@ name = "utf-8"
 version = "0.7.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "09cc8ee72d2a9becf2f2febe0205bbed8fc6615b7cb429ad062dc7b7ddd036a9"
+
+[[package]]
+name = "utf8-zero"
+version = "0.8.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b8c0a043c9540bae7c578c88f91dda8bd82e59ae27c21baca69c8b191aaf5a6e"
 
 [[package]]
 name = "utf8_iter"

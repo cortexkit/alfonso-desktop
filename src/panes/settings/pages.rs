@@ -436,7 +436,7 @@ fn trail_links(s: &App, pane: u64, trail: Vec<Crumb>) -> Option<El> {
             .shrink()
             .gap(S4)
             .center_y()
-            .children(only.then(&arrow))
+            .children(only.then(arrow))
             .child(
                 super::toolbar::styled(&crumb.title, TEXT.lh(TRAIL_LINE), p.ink_2)
                     .min_w(0.)

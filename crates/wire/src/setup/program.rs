@@ -1,9 +1,11 @@
 //! What the setup program goes by: the small Alfonso a person downloads
-//! first, the same build as the regular app packed with CortexKit's `ck`
+//! first, the same build as the regular app under another name
 //! ([`crate::instance::is_setup_program`]). It shows the welcome and setup
-//! and nothing else. Here are the places it looks at, what they say, and the
-//! words of the pages only it has. No process lives here, and only
-//! [`stands_in`] looks at the disk.
+//! and nothing else. CortexKit's `ck` doesn't come with it: it fetches the
+//! current one when a person starts a first install, so a download never goes
+//! out of date and one file is all there is to start. Here are the places it
+//! looks at, what they say, and the words of the pages only it has. No
+//! process lives here, and only [`stands_in`] looks at the disk.
 
 use std::path::Path;
 
@@ -12,30 +14,6 @@ use crate::stack::Here;
 
 #[cfg(test)]
 mod tests;
-
-/// Where the setup program carries its `ck`, from `program`, its own path
-/// with links followed: in the bundle's `Contents/Helpers` on macOS, beside
-/// the program elsewhere. No other place is ever tried, so a `ck` that isn't
-/// the one packed with it never runs. Built for the requested system, not
-/// for the compiler's host, so tests cover all three.
-pub fn packed_ck(system: System, program: &str) -> Option<String> {
-    match system {
-        System::MacOs => {
-            let (contents, _) = program.rsplit_once("/MacOS/")?;
-            contents
-                .ends_with(".app/Contents")
-                .then(|| format!("{contents}/Helpers/ck"))
-        }
-        System::Windows => {
-            let (folder, _) = program.rsplit_once(['\\', '/'])?;
-            Some(format!(r"{folder}\ck.exe"))
-        }
-        System::Linux => {
-            let (folder, _) = program.rsplit_once('/')?;
-            Some(format!("{folder}/ck"))
-        }
-    }
-}
 
 /// The folders CortexKit's setup installs the regular app in, the usual one
 /// first. Each holds that app and nothing else; on macOS it is the bundle
@@ -90,28 +68,68 @@ pub fn stands_in(program: &Path, folder: &Path) -> bool {
 }
 
 /// What the setup program opens on. `installed` is what the files say of
-/// CortexKit on this computer ([`crate::stack::hint`]), `packed` whether the
-/// program still has its own `ck`, `misplaced` whether it stands in the
-/// regular app's folder ([`stands_in`]), where it does nothing. The welcome
-/// reads the answer as it does in the regular app: [`Here::NotSetUp`] offers
-/// setup and [`Here::NotInstalled`] says it can't run. [`Here::Unknown`] is
-/// a computer that looks set up already.
-pub fn hint(installed: Here, packed: bool, misplaced: bool) -> Here {
-    if misplaced {
-        return Here::NotInstalled;
-    }
-    match (installed, packed) {
+/// CortexKit on this computer ([`crate::stack::hint`]), `misplaced` whether
+/// the program stands in the regular app's folder ([`stands_in`]), where it
+/// does nothing. The welcome reads the answer as it does in the regular app:
+/// [`Here::NotSetUp`] offers setup and [`Here::NotInstalled`] says it can't
+/// run. [`Here::Unknown`] is a computer that looks set up already.
+pub fn hint(installed: Here, misplaced: bool) -> Here {
+    match installed {
+        _ if misplaced => Here::NotInstalled,
         // Not set up yet. Whether an installed `ck` was found makes no
-        // difference, since setup runs only the packed one.
-        (Here::NotInstalled | Here::NotSetUp, true) => Here::NotSetUp,
-        (Here::NotInstalled | Here::NotSetUp, false) => Here::NotInstalled,
-        (installed, _) => installed,
+        // difference, since a first install runs only the one it fetches.
+        Here::NotInstalled | Here::NotSetUp => Here::NotSetUp,
+        installed => installed,
     }
 }
 
-/// Under the welcome's disabled button when the download has lost its `ck`
-/// or was copied into the regular app's folder.
-pub const INCOMPLETE: &str = "This download is incomplete. Download Alfonso Setup again.";
+/// What a first install says when it ends before its `ck` runs, in the lines
+/// that `ck setup --stream` has for a download of its own. So one reader and its
+/// pages serve both. The lines of the download itself and of an error come
+/// ready from the library that fetches it.
+pub mod fetching {
+    /// Before the error that says why there is no `ck`.
+    pub fn started() -> String {
+        line(
+            1,
+            "start",
+            r#","mode":"install","dry_run":false,"version":null,"log_path":null"#,
+        )
+    }
+
+    /// The person stopped it. Nothing was changed by then.
+    pub fn stopped() -> [String; 3] {
+        [started(), line(2, "stopping", ""), ended(STOPPED)]
+    }
+
+    /// After that error.
+    pub fn refused() -> String {
+        ended(REFUSED)
+    }
+
+    /// The exit codes `ck` has for the two.
+    pub const STOPPED: i32 = 130;
+    pub const REFUSED: i32 = 2;
+
+    fn ended(code: i32) -> String {
+        line(3, "end", &format!(r#","exit_code":{code}"#))
+    }
+
+    fn line(seq: u64, kind: &str, more: &str) -> String {
+        let schema = super::super::SCHEMA;
+        format!(r#"{{"schema":"{schema}","seq":{seq},"type":"{kind}"{more}}}"#)
+    }
+}
+
+/// Under the welcome's disabled button when the program stands in the
+/// regular app's folder.
+pub const MISPLACED: &str = "Alfonso Setup can’t run from Alfonso’s own folder. Move it somewhere else, then open it again.";
+
+/// Shown when the `ck` it fetched is here and can't be started.
+pub const HELD_BACK: &str = "Alfonso Setup couldn’t start CortexKit’s installer. If an antivirus program holds it back, allow it there, then try again.";
+
+/// Opens the license texts of everything in the program.
+pub const LICENSES: &str = "Licenses";
 
 /// Finding the installed files doesn't mean every setup question was answered.
 pub const ALREADY: &str = "CortexKit is installed";
@@ -123,6 +141,6 @@ pub const NO_ALFONSO: &str = "Alfonso isn’t on this computer yet.";
 pub const INSTALL_ALFONSO: &str = "Install Alfonso";
 
 /// Shown where the installed `ck` is needed and isn't there, can't be
-/// started or is too old. The packed one never takes its place without a
+/// started or is too old. A fetched one never takes its place without a
 /// press: the button under this sentence starts the ordinary first install.
 pub const NOT_COMPLETE: &str = "CortexKit isn’t complete on this computer. Set it up again.";

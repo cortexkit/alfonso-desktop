@@ -22,6 +22,9 @@ class WorkflowTest(unittest.TestCase):
         generate, = [step for step in steps if step.startswith('name: List the license texts ')]
         self.assertIn('id: notices\n', generate)
         self.assertIn('output: ${{ env.NOTICE_REFERENCE }}', generate)
+        build, = [step for step in steps if step.startswith('name: Build Alfonso with its default features')]
+        self.assertLess(steps.index(generate), steps.index(build))
+        self.assertIn('ALFONSO_NOTICES: ${{ env.NOTICE_REFERENCE }}', build)
         self.assertIn('NOTICES_DIGEST: ${{ steps.notices.outputs.sha256 }}', package)
         self.assertIn('[[ ! "$NOTICES_DIGEST" =~ ^[0-9a-f]{64}$ ]]', package)
         self.assertIn('cp "$NOTICE_REFERENCE" target/${{ inputs.target }}/release/THIRD-PARTY-NOTICES.md', package)
@@ -37,8 +40,12 @@ class WorkflowTest(unittest.TestCase):
                 value, = re.findall(rf'(?m)^          {key}: (.+)$', generate)
                 self.assertIn(f'          {key}: {value}\n', check)
             if product == 'setup':
-                self.assertIn('programs-with-own-notices: ${{ inputs.ck-notices }}', check)
-                self.assertIn("steps.ck.outputs.setup_available == 'true'", check)
+                self.assertIn("runner.os != 'Windows'", check)
+            else:
+                self.assertNotIn("runner.os != 'Windows'", check)
+        embedded, = [step for step in steps if 'run: python script/release/check-setup-archives.py' in step]
+        self.assertNotIn("runner.os != 'Windows'", embedded)
+        self.assertIn('dist target/${{ inputs.target }}/release ${{ env.NOTICE_REFERENCE }}', embedded)
 
     def test_generator_pin_supports_checking_a_precomputed_list(self):
         package = (WORKFLOWS / 'package-release.yml').read_text()
@@ -77,13 +84,8 @@ class WorkflowTest(unittest.TestCase):
         self.assertIn('platform: darwin-x64', jobs['intel-archive'])
         self.assertIn('target: x86_64-apple-darwin', jobs['intel-archive'])
         self.assertIn('name: alfonso-desktop-${{ steps.version.outputs.label }}-${{ inputs.platform }}', package)
-        for job in ('intel-start', 'first-install'):
-            self.assertEqual(re.findall(r'(?m)^    needs: (.+)$', jobs[job]), ['intel-archive'])
-            self.assertIn('pattern: alfonso-desktop-*-darwin-x64', jobs[job])
-        self.assertIn('continue-on-error: true', jobs['first-install'])
-        self.assertIn("needs.intel-archive.result == 'success'", jobs['first-install'])
-        self.assertIn("github.ref_name == 'rehearse/first-install' && needs.intel-archive.result == 'skipped'", jobs['first-install'])
-        self.assertIn('pattern: alfonso-desktop-*-darwin-${{ matrix.arch }}', jobs['first-install'])
+        self.assertEqual(re.findall(r'(?m)^    needs: (.+)$', jobs['intel-start']), ['intel-archive'])
+        self.assertIn('pattern: alfonso-desktop-*-darwin-x64', jobs['intel-start'])
         needs, = re.findall(r'(?m)^    needs: \[([^\]]+)\]$', jobs['candidate'])
         self.assertCountEqual(needs.split(', '), ['archives', 'intel-archive', 'intel-start', 'license-reader'])
         self.assertIn('pattern: alfonso-desktop-*\n', jobs['candidate'])
@@ -97,7 +99,6 @@ class FinishedReaderTest(unittest.TestCase):
         ('linux', 'desktop'): ('alfonso-desktop', ''),
         ('linux', 'setup'): ('alfonso-setup', ''),
         ('windows', 'desktop'): ('Alfonso.exe', ''),
-        ('windows', 'setup'): ('Alfonso Setup.exe', ''),
     }
 
     def setUp(self):
@@ -106,8 +107,6 @@ class FinishedReaderTest(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.dist = Path(folder.name)
-        self.decision = self.dist / 'setup-availability-darwin-x64.txt'
-        self.decision.write_text('true\n')
         self.expected = []
         self.paths = {}
         for (system, product), (exe, resources) in self.LAYOUTS.items():
@@ -119,6 +118,10 @@ class FinishedReaderTest(unittest.TestCase):
                 with zipfile.ZipFile(path, 'w') as archive:
                     archive.writestr(exe, b'program')
                     archive.writestr(name, path.name.encode())
+        for arch in ('x64', 'arm64'):
+            path = self.dist / f'alfonso-setup-windows-{arch}.zip'
+            with zipfile.ZipFile(path, 'w') as archive:
+                archive.writestr('Alfonso Setup.exe', b'program with embedded notices')
 
     def invoke(self):
         parsed = []
@@ -141,15 +144,11 @@ class FinishedReaderTest(unittest.TestCase):
             self.read('reader', self.dist)
         return parsed
 
-    def test_parse_every_installed_notice_or_skip_only_unavailable_intel_setup(self):
+    def test_parse_every_installed_notice_except_embedded_setup_notices(self):
         self.assertCountEqual(self.invoke(), self.expected)
-        name = 'alfonso-setup-darwin-x64.zip'
-        self.decision.write_text('false\n')
-        with self.assertRaisesRegex(ValueError, 'unexpected Intel Setup'):
+        (self.dist / 'alfonso-setup-darwin-x64.zip').unlink()
+        with self.assertRaises(FileNotFoundError):
             self.invoke()
-        (self.dist / name).unlink()
-        self.expected.remove(name.encode())
-        self.assertCountEqual(self.invoke(), self.expected)
 
     def test_fail_for_a_wrong_location_missing_zip_or_rejected_text(self):
         path = self.dist / 'alfonso-desktop-darwin-arm64.zip'

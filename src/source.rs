@@ -97,7 +97,7 @@ pub(crate) mod chat_messages;
 pub(crate) mod chat_outbox;
 pub(crate) mod chat_stands;
 #[cfg_attr(test, allow(dead_code))]
-mod ck;
+pub(crate) mod ck;
 pub(crate) mod closed_questions;
 pub(crate) mod command_reads;
 pub(crate) mod computer_actions;

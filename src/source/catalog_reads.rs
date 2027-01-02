@@ -169,6 +169,12 @@ pub(crate) enum WakeEvent {
     Fire(WakeToken),
 }
 
+/// The side, in device pixels, that an icon is decoded at: its largest place,
+/// the head of a package's page, on a screen with three pixels to a point.
+/// Packages bring theirs at 512 pixels and more, and a megabyte for each of
+/// hundreds would stay for as long as the app runs.
+const ICON_SIDE: u32 = 3 * crate::ui::scale::PACKAGE_LOGO as u32;
+
 /// An icon of the directory, by the digest that names it.
 #[derive(Clone)]
 pub(crate) enum Icon {
@@ -792,7 +798,7 @@ fn arrivals(s: &mut App, now: Instant) -> bool {
         if let Event::Icon(sha256, body) = event {
             let image = body
                 .filter(|body| catalog::icon_matches(&sha256, body))
-                .and_then(|body| Shown::peek(&s.creatures).picture(body.into()));
+                .and_then(|body| Shown::peek(&s.creatures).picture_at(body.into(), ICON_SIDE));
             s.data
                 .cloud_catalog
                 .icons

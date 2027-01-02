@@ -115,12 +115,9 @@ fn the_setup_program_shows_only_the_welcome_or_that_nothing_is_left_to_set_up() 
 }
 
 #[test]
-fn a_damaged_download_says_so_and_starts_nothing() {
+fn setup_in_the_regular_apps_folder_says_so_and_starts_nothing() {
     let mut rt = start(Here::NotInstalled);
-    assert!(shows(
-        &rt,
-        "This download is incomplete. Download Alfonso Setup again."
-    ));
+    assert!(shows(&rt, alfonso_core::setup::program::MISPLACED));
     assert!(!shows(&rt, words::CANT_SET_UP));
     rt.update(|s, _| *s.windows.first_mut().gate = Gate::settled(crate::gate::now(s)));
     tap(&mut rt, SET_UP_BUTTON);
@@ -178,7 +175,7 @@ fn the_download_is_visible_from_welcome_until_the_installer_takes_over() {
 }
 
 #[test]
-fn setup_runs_the_packed_ck_and_its_last_page_closes_the_program() {
+fn setup_runs_the_fetched_ck_and_its_last_page_closes_the_program() {
     let mut rt = start(Here::NotSetUp);
     rt.update(|s, _| {
         *s.windows.first_mut().gate = Gate::settled(crate::gate::now(s));

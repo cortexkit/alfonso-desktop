@@ -26,22 +26,22 @@ pub enum Entry {
     Alfonso,
     /// Sets up only the part that lets this computer ask whether it's the
     /// person: `ck setup operator-prompt --stream`. Always runs the
-    /// installed `ck`, never a packed one.
+    /// installed `ck`, never a fetched one.
     OperatorPrompt,
 }
 
 /// Which `ck` the app starts. One is never tried in place of the other.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Ck {
-    /// The one packed with Alfonso Setup ([`super::program::packed_ck`]).
-    Packed,
+    /// The current one, which Alfonso Setup fetches for a first install.
+    Fetched,
     /// The one CortexKit's setup installed, at the place it puts it.
     Installed,
 }
 
 /// The `ck` that carries out `entry` and its arguments. `setup_program` is
-/// whether this is Alfonso Setup, which installs CortexKit with its own
-/// `ck`; adding or repairing Alfonso, and setting up this computer's check,
+/// whether this is Alfonso Setup, which installs CortexKit with the `ck` it
+/// fetched; adding or repairing Alfonso, and setting up this computer's check,
 /// are for the CortexKit already there.
 pub fn command(
     setup_program: bool,
@@ -49,7 +49,7 @@ pub fn command(
     parent_window: Option<usize>,
 ) -> (Ck, Vec<String>) {
     if setup_program && !matches!(entry, Entry::Alfonso | Entry::OperatorPrompt) {
-        (Ck::Packed, bootstrap_args(parent_window))
+        (Ck::Fetched, bootstrap_args(parent_window))
     } else {
         (Ck::Installed, args(entry, parent_window))
     }
@@ -86,7 +86,7 @@ pub fn args(entry: Entry, parent_window: Option<usize>) -> Vec<String> {
 }
 
 /// The arguments the setup program ([`super::program`]) starts the `ck` it
-/// carries with. `--bootstrap-desktop` tells that `ck` it runs before
+/// fetched with. `--bootstrap-desktop` tells that `ck` it runs before
 /// CortexKit is installed, for a person who wants Alfonso as well, which a
 /// plain `ck setup` leaves out.
 pub fn bootstrap_args(parent_window: Option<usize>) -> Vec<String> {

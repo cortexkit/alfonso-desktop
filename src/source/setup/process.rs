@@ -3,11 +3,16 @@
 //! line by line into the window, and for setup and a join the app's lines
 //! written to its input as they come.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use alfonso_core::setup::inputs::Ck;
+use alfonso_core::setup::program::fetching;
 use tokio::io::{AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, oneshot};
 
 use super::super::ck;
+use super::super::ck::fetched::{self, Fetched, NotFetched};
 use super::super::doctor::line::{Line as Bounded, Lines};
 use super::{Feed, Live, Spoken, StdinLine, Stopped};
 
@@ -84,15 +89,28 @@ async fn run<E: Spoken>(
     kind: Child,
 ) {
     let name = feed.name;
-    let path = match ck::find_the(which) {
-        Ok(path) => path,
-        Err(paths) => {
-            alfonso_core::log_line!("{name}: {which:?} ck not found; nothing started");
-            feed.stop(Stopped::NotFound(paths));
-            return;
+    // Kept until the child has ended: the folder it runs from goes with it.
+    let mut fetched = None;
+    let (path, mut command) = match which {
+        Ck::Fetched => {
+            let Some(here) = fetch(feed, &mut requested).await else {
+                return;
+            };
+            let here = fetched.insert(here);
+            (here.path(), here.command(args))
         }
+        Ck::Installed => match ck::find_the(which) {
+            Ok(path) => {
+                let command = ck::command(&path, args);
+                (path, command)
+            }
+            Err(paths) => {
+                alfonso_core::log_line!("{name}: {which:?} ck not found; nothing started");
+                feed.stop(Stopped::NotFound(paths));
+                return;
+            }
+        },
     };
-    let mut command = ck::command(&path, args);
     command
         .stdin(if kind.takes_answers() {
             std::process::Stdio::piped()
@@ -173,4 +191,66 @@ async fn run<E: Spoken>(
     let code = status.ok().and_then(|status| status.code());
     alfonso_core::log_line!("{name}: ck ended (exit {code:?})");
     feed.stop(Stopped::Exit(code));
+}
+
+/// The `ck` for a first install, fetched unless this process has it. Until
+/// it is here the window reads the lines `ck` has for a download of its own.
+/// None when it didn't come, which the window then knows.
+async fn fetch<E: Spoken>(
+    feed: &mut Feed<E>,
+    requested: &mut mpsc::UnboundedReceiver<StdinLine>,
+) -> Option<Arc<Fetched>> {
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let (progress, mut steps) = mpsc::unbounded_channel();
+    let stop = cancelled.clone();
+    let mut download = tokio::task::spawn_blocking(move || {
+        fetched::fetch(
+            move |done, total| {
+                let _ = progress.send((done, total));
+            },
+            &stop,
+        )
+    });
+    let mut listening = true;
+    let ended = loop {
+        tokio::select! {
+            biased;
+            // No question is open yet, so all a line can say is to stop, and
+            // no more lines means that the window let go of the install.
+            _ = requested.recv(), if listening => {
+                listening = false;
+                cancelled.store(true, Ordering::Relaxed);
+            }
+            Some((done, total)) = steps.recv() => {
+                say(feed, &cortexkit_ck_fetch::progress_line(done, total));
+            }
+            ended = &mut download => break ended,
+        }
+    };
+    let (lines, code) = match ended {
+        Ok(Ok(fetched)) if !cancelled.load(Ordering::Relaxed) => return Some(fetched),
+        Ok(Ok(_) | Err(NotFetched::Cancelled)) => {
+            alfonso_core::log_line!("{}: stopped before ck was here", feed.name);
+            (fetching::stopped().to_vec(), fetching::STOPPED)
+        }
+        Ok(Err(NotFetched::Refused(line))) => (
+            vec![fetching::started(), line, fetching::refused()],
+            fetching::REFUSED,
+        ),
+        Err(error) => {
+            alfonso_core::log_line!("{}: fetching ck broke off: {error}", feed.name);
+            feed.stop(Stopped::NotFound(Vec::new()));
+            return None;
+        }
+    };
+    for line in lines {
+        say(feed, &line);
+    }
+    feed.stop(Stopped::Exit(Some(code)));
+    None
+}
+
+fn say<E: Spoken>(feed: &mut Feed<E>, line: &str) {
+    let line = feed.decode(line.trim_end().as_bytes());
+    feed.line(line);
 }
